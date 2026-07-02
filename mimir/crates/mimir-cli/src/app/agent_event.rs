@@ -1,4 +1,4 @@
-use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent};
+use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent, TreeNavigationOutcome};
 use cersei_tools::ToolDisplayKind;
 
 use super::App;
@@ -113,6 +113,16 @@ impl App {
             EventOutcome::ContextCompactionCompleted(outcome) => {
                 self.state.complete_context_compaction(outcome.clone());
             }
+            EventOutcome::ContextProjection(projection) => {
+                if let Err(error) = self.apply_session_projection(projection) {
+                    self.state.fail_stream(error.to_string());
+                } else {
+                    self.state.set_status("Context compacted");
+                }
+            }
+            EventOutcome::TreeNavigationFinished(outcome) => {
+                self.handle_tree_navigation_finished(outcome);
+            }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
             EventOutcome::RunStatus(status) => self.state.set_status(status),
             EventOutcome::RunError(message) => self.state.fail_stream(message),
@@ -156,7 +166,10 @@ impl App {
         }
     }
 
-    fn sync_input_mode_to_session_mode(&mut self, session_mode: cersei_agent::SessionMode) {
+    pub(super) fn sync_input_mode_to_session_mode(
+        &mut self,
+        session_mode: cersei_agent::SessionMode,
+    ) {
         match session_mode {
             cersei_agent::SessionMode::Plan if !self.state.is_plan_mode() => {
                 self.set_input_mode(InputMode::Plan);
@@ -196,6 +209,32 @@ impl App {
         self.state.request_redraw();
     }
 
+    fn handle_tree_navigation_finished(&mut self, outcome: &TreeNavigationOutcome) {
+        match outcome {
+            TreeNavigationOutcome::Succeeded {
+                projection,
+                editor_text,
+            } => {
+                if let Err(error) = self.apply_session_projection(projection) {
+                    self.state.fail_stream(error.to_string());
+                    return;
+                }
+                if let Some(editor_text) = editor_text {
+                    self.state.restore_prompt_text(editor_text);
+                }
+                self.state.view.finish_stream("Tree branch selected");
+                self.state.set_status("Tree branch selected");
+            }
+            TreeNavigationOutcome::Cancelled => {
+                self.state.view.finish_stream("Operation aborted");
+                self.state.set_status("Operation aborted");
+            }
+            TreeNavigationOutcome::Failed(message) => {
+                self.state.fail_stream(message);
+            }
+        }
+    }
+
     async fn handle_run_complete(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
@@ -231,7 +270,6 @@ impl App {
         }
         self.handle_assistant_completion();
         self.session_active_leaf = cersei_memory::SessionLeafTarget::Default;
-        self.pending_tree_restore_prompt = None;
     }
 
     #[cfg(test)]

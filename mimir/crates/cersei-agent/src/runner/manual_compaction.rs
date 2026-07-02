@@ -109,8 +109,6 @@ pub(crate) async fn compact_context_streaming(
         &request_bundle.model,
     )
     .await;
-    history::checkpoint_session_history(agent).await?;
-
     Ok(AgentOutput {
         message: Message::assistant(""),
         usage: Usage::default(),

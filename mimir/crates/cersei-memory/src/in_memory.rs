@@ -3,7 +3,8 @@
 use crate::{
     Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
     SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionTranscript,
+    SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionTranscript,
+    SessionTreeSnapshot,
     append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 pub struct InMemory {
     store: Arc<parking_lot::Mutex<HashMap<String, SessionTranscript>>>,
     active: Arc<parking_lot::Mutex<HashMap<String, SessionLeafTarget>>>,
+    generation: Arc<parking_lot::Mutex<HashMap<String, u64>>>,
 }
 
 impl InMemory {
@@ -25,6 +27,7 @@ impl InMemory {
         Self {
             store: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             active: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            generation: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
     }
 
@@ -109,10 +112,40 @@ impl InMemory {
             session_id.to_string(),
             SessionLeafTarget::from_owned(parent_id.filter(|id| !id.trim().is_empty())),
         );
+        self.increment_generation(session_id);
         Ok(SessionCheckpointOutcome {
             appended_messages,
             appended_file_contexts,
         })
+    }
+
+    fn session_generation(&self, session_id: &str) -> u64 {
+        self.generation
+            .lock()
+            .get(session_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn increment_generation(&self, session_id: &str) -> u64 {
+        let mut generation = self.generation.lock();
+        let value = generation
+            .entry(session_id.to_string())
+            .and_modify(|value| *value = value.saturating_add(1))
+            .or_insert(1);
+        *value
+    }
+
+    fn active_target_for_transcript(
+        &self,
+        session_id: &str,
+        transcript: &SessionTranscript,
+    ) -> SessionLeafTarget {
+        self.active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| SessionLeafTarget::from_owned(transcript.default_leaf_id()))
     }
 }
 
@@ -186,6 +219,7 @@ impl Memory for InMemory {
             self.active
                 .lock()
                 .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+            self.increment_generation(session_id);
         }
         Ok(crate::SessionAppendOutcome { entry_ids })
     }
@@ -228,6 +262,89 @@ impl Memory for InMemory {
             .unwrap_or_default())
     }
 
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>> {
+        let transcript = self.load_transcript(session_id).await?;
+        let active_leaf = normalize_target(&transcript, &active_leaf)?;
+        Ok(Arc::new(SessionTreeSnapshot::from_transcript(
+            session_id.to_string(),
+            self.session_generation(session_id),
+            &transcript,
+            active_leaf,
+        )?))
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        let transcript = self.load_transcript(session_id).await?;
+        let active_leaf = normalize_target(&transcript, &active_leaf)?;
+        Ok(Arc::new(SessionProjectionSnapshot::from_transcript(
+            session_id.to_string(),
+            self.session_generation(session_id),
+            &transcript,
+            active_leaf,
+        )?))
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<crate::SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let normalized_leaf = normalize_target(transcript, &new_leaf)?;
+        let current_leaf = self.active_target_for_transcript(session_id, transcript);
+        let summary = summary.filter(|summary| !summary.summary.trim().is_empty());
+        let changed = current_leaf != normalized_leaf || summary.is_some();
+        if changed {
+            let summary_parent_id = normalized_leaf.resolved_entry_id(transcript);
+            let active_id = in_memory_entry_id(transcript.entries.len());
+            transcript.entries.push(SessionEntry::new_active_leaf(
+                active_id,
+                timestamp(),
+                summary_parent_id.clone(),
+            ));
+            self.active
+                .lock()
+                .insert(session_id.to_string(), normalized_leaf.clone());
+
+            if let Some(summary) = summary {
+                let id = in_memory_entry_id(transcript.entries.len());
+                let summary_entry = SessionEntry::new_branch_summary(
+                    id.clone(),
+                    summary_parent_id,
+                    timestamp(),
+                    summary,
+                );
+                transcript.entries.push(summary_entry);
+                self.active
+                    .lock()
+                    .insert(session_id.to_string(), SessionLeafTarget::Entry(id));
+            }
+            self.increment_generation(session_id);
+        }
+        let active_leaf = self.active_target_for_transcript(session_id, transcript);
+        let generation = self.session_generation(session_id);
+        let projection = Arc::new(SessionProjectionSnapshot::from_transcript(
+            session_id.to_string(),
+            generation,
+            transcript,
+            active_leaf,
+        )?);
+        Ok(SessionMoveOutcome {
+            changed,
+            projection,
+        })
+    }
+
     async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
         Ok(Vec::new())
     }
@@ -263,8 +380,19 @@ impl Memory for InMemory {
     async fn delete(&self, session_id: &str) -> Result<()> {
         self.store.lock().remove(session_id);
         self.active.lock().remove(session_id);
+        self.generation.lock().remove(session_id);
         Ok(())
     }
+}
+
+fn normalize_target(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> Result<SessionLeafTarget> {
+    let path = transcript.active_path_entries(target)?;
+    Ok(SessionLeafTarget::from_path(
+        path.last().map(|entry| entry.id()),
+    ))
 }
 
 fn title_from_message(message: &Message) -> Option<String> {

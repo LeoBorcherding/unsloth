@@ -241,6 +241,31 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         cersei_memory::Memory::load_transcript(&self.inner, session_id).await
     }
 
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+        cersei_memory::Memory::tree_snapshot(&self.inner, session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+        cersei_memory::Memory::project_session(&self.inner, session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: cersei_memory::SessionLeafTarget,
+        summary: Option<cersei_memory::SessionBranchSummary>,
+    ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
+        cersei_memory::Memory::move_active_leaf(&self.inner, session_id, new_leaf, summary).await
+    }
+
     async fn search(
         &self,
         query: &str,
@@ -3782,6 +3807,98 @@ async fn enter_on_session_resumes_full_transcript() {
 }
 
 #[tokio::test]
+async fn enter_on_session_resumes_persisted_active_leaf() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig {
+        id: "fresh-session".to_string(),
+        dir: tempdir.path().to_path_buf(),
+        cwd: PathBuf::from("/workspace/app"),
+        model: crate::session::ModelSettings::default(),
+        classifier: None,
+        brainstorm_mode_enabled: true,
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        trace: crate::observability::AgentTraceSettings::disabled(),
+    };
+    let memory =
+        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let root = cersei_memory::Memory::append_entries(
+        &memory,
+        "session-a",
+        cersei_memory::SessionAppendParent::Active,
+        &[cersei_memory::SessionAppendItem::Message(Message::user(
+            "root prompt",
+        ))],
+    )
+    .await
+    .expect("root should append")
+    .entry_ids[0]
+        .clone();
+    let old_leaf = cersei_memory::Memory::append_entries(
+        &memory,
+        "session-a",
+        cersei_memory::SessionAppendParent::Active,
+        &[cersei_memory::SessionAppendItem::Message(
+            Message::assistant("old answer"),
+        )],
+    )
+    .await
+    .expect("old branch should append")
+    .entry_ids[0]
+        .clone();
+    cersei_memory::Memory::append_entries(
+        &memory,
+        "session-a",
+        cersei_memory::SessionAppendParent::Target(cersei_memory::SessionLeafTarget::Entry(root)),
+        &[cersei_memory::SessionAppendItem::Message(
+            Message::assistant("new answer"),
+        )],
+    )
+    .await
+    .expect("new branch should append");
+    memory
+        .set_active_leaf_target(
+            "session-a",
+            cersei_memory::SessionLeafTarget::Entry(old_leaf.clone()),
+        )
+        .await
+        .expect("active leaf should persist");
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let sessions = load_sessions(&app.session_config.dir).await;
+    app.open_sessions();
+    let request_id = app.pending_sessions_request.expect("sessions request");
+    app.handle_sessions_loaded(request_id, sessions.map_err(|error| error.to_string()));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("resume event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    let contents = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<Vec<_>>();
+    assert_eq!(contents, ["root prompt", "old answer"]);
+    assert_eq!(
+        app.session_active_leaf,
+        cersei_memory::SessionLeafTarget::Entry(old_leaf)
+    );
+}
+
+#[tokio::test]
 async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
@@ -3884,8 +4001,9 @@ async fn fork_tree_session_starts_new_plan_session() {
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.fork_tree_session(crate::state::TreeForkSelection {
-        target,
-        restore_prompt: None,
+        selected_entry_id: target
+            .resolved_entry_id(&transcript)
+            .expect("fork target should resolve"),
     })
     .await
     .expect("fork should create a new session");
@@ -3909,9 +4027,9 @@ async fn fork_tree_session_starts_new_plan_session() {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "regression fixture covers persisted compaction, UI reload, live agent restore, and append"
+    reason = "regression fixture covers persisted compaction, UI projection, live agent restore, and append"
 )]
-async fn context_compaction_reload_rebuilds_visible_projection() {
+async fn context_compaction_projection_rebuilds_visible_history() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
         id: "session-a".to_string(),
@@ -3929,19 +4047,19 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
-    let memory =
-        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let memory = app.memory.clone();
     let messages = vec![
         Message::user("discarded prompt"),
         Message::assistant("discarded answer"),
         Message::user("kept prompt"),
         Message::assistant("kept answer"),
     ];
-    cersei_memory::Memory::checkpoint(&memory, &session_config.id, &messages, &[])
+    cersei_memory::Memory::checkpoint(&memory, &app.session_config.id, &messages, &[])
         .await
         .expect("messages should seed JSONL history");
     let transcript = memory
-        .load_transcript(&session_config.id)
+        .load_transcript(&app.session_config.id)
         .await
         .expect("transcript should load");
     let projected = transcript
@@ -3956,7 +4074,7 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
     };
     memory
         .append_entries(
-            &session_config.id,
+            &app.session_config.id,
             cersei_memory::SessionAppendParent::Active,
             &[cersei_memory::SessionAppendItem::Compaction(
                 cersei_memory::SessionCompaction {
@@ -3976,17 +4094,20 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         )
         .await
         .expect("compaction entry should append");
+    let projection = memory
+        .project_session(
+            &app.session_config.id,
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("live projection should build");
 
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.replace_history(&messages);
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
-        .memory(cersei_memory::JsonlMemory::with_cwd(
-            app.session_config.dir.clone(),
-            &app.session_config.cwd,
-        ))
+        .memory(memory.clone())
         .with_messages(messages.clone())
         .auto_compact(false)
         .build_sync()
@@ -3994,9 +4115,8 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
     app.session.attach_agent(Arc::new(agent));
     assert_eq!(app.state.transcript.turns.len(), 4);
 
-    app.reload_history_after_context_compaction()
-        .await
-        .expect("compacted transcript should reload");
+    app.apply_session_projection(&projection)
+        .expect("compacted projection should apply");
 
     let contents = app
         .state
@@ -4030,8 +4150,34 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
             .any(|message| message.display_text().contains("discarded"))
     );
     app.session
-        .append_message(Message::user("after reload"))
+        .append_message(Message::user("after projection"))
         .await
-        .expect("live agent projection should append after compaction reload");
-    assert_eq!(app.state.view.status, "Context compacted");
+        .expect("live agent projection should append after compaction projection");
+}
+
+#[tokio::test]
+async fn projection_without_mode_selection_resets_plan_input_mode() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let memory = app.memory.clone();
+    cersei_memory::Memory::checkpoint(&memory, &app.session_config.id, &[Message::user("hi")], &[])
+        .await
+        .expect("history should persist");
+    let projection = memory
+        .project_session(
+            &app.session_config.id,
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("projection should build");
+
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    assert!(app.state.is_plan_mode());
+
+    app.apply_session_projection(&projection)
+        .expect("projection should apply");
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(!app.state.is_plan_mode());
 }

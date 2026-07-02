@@ -538,11 +538,8 @@ async fn load_context_for_run(
 ) -> Result<RunInput> {
     history::load_session_history(agent, event_tx).await?;
     let input = effective_input_for_run(agent, input);
-    {
-        let mut messages = agent.conversation.messages.lock();
-        messages.push(reference_context::user_message_for_input(agent, &input)?);
-    }
-    history::checkpoint_session_history(agent).await?;
+    let user_message = reference_context::user_message_for_input(agent, &input)?;
+    history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
     Ok(input)
 }
 
@@ -585,9 +582,9 @@ async fn record_cancelled_turn_if_needed(
         emit_turn_start(agent, event_tx, turn).await;
         let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
         let response = request::cancelled_response(model);
-        record_cancelled_model_turn(agent, event_tx, turn, &response).await;
+        record_cancelled_model_turn(agent, event_tx, turn, &response).await?;
     }
-    history::checkpoint_session_history(agent).await
+    Ok(())
 }
 
 async fn record_cancelled_model_turn(
@@ -595,9 +592,10 @@ async fn record_cancelled_model_turn(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     response: &CompletionResponse,
-) -> Usage {
+) -> Result<Usage> {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative = record_model_response_as_distinct_turn(agent, event_tx, model, response).await;
+    let cumulative =
+        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?;
     emit_turn_complete(
         agent,
         event_tx,
@@ -606,7 +604,7 @@ async fn record_cancelled_model_turn(
         &response.usage,
     )
     .await;
-    cumulative
+    Ok(cumulative)
 }
 
 fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
@@ -836,7 +834,7 @@ async fn record_model_turn(
     response: &CompletionResponse,
 ) -> Result<Usage> {
     if response.stop_reason == StopReason::Cancelled {
-        return Ok(record_cancelled_model_turn(agent, event_tx, turn, response).await);
+        return record_cancelled_model_turn(agent, event_tx, turn, response).await;
     }
 
     record_completed_model_turn(agent, event_tx, turn, response).await
@@ -852,9 +850,9 @@ async fn record_completed_model_turn(
     let cumulative = if agent.mode() == SessionMode::Plan {
         // Plan submissions and intermediate answers should remain visible as separate
         // assistant turns in the transcript.
-        record_model_response_as_distinct_turn(agent, event_tx, model, response).await
+        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?
     } else {
-        record_model_response(agent, event_tx, model, response).await
+        record_model_response(agent, event_tx, model, response).await?
     };
     emit_turn_complete(
         agent,
@@ -883,7 +881,6 @@ async fn handle_stop_reason(
                 StopDecision::Continue => TurnAction::ContinueImmediately,
                 StopDecision::Break => TurnAction::Break,
             };
-            history::checkpoint_session_history(agent).await?;
             Ok(action)
         }
         StopReason::ToolUse => {
@@ -900,8 +897,7 @@ async fn handle_stop_reason(
                     mode_selection: state.selection.clone(),
                 },
             )
-            .await;
-            history::checkpoint_session_history(agent).await?;
+            .await?;
             if StopPolicy::handle_after_tool_use(
                 agent,
                 &state.tool_calls,
@@ -918,25 +914,20 @@ async fn handle_stop_reason(
         }
         StopReason::MaxTokens => {
             if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
-                return handle_terminal_stop(agent).await;
+                return Ok(handle_terminal_stop());
             }
             Ok(TurnAction::ContinueAfterCompact)
         }
-        StopReason::StopSequence | StopReason::ContentFilter => handle_terminal_stop(agent).await,
-        StopReason::Cancelled => {
-            history::checkpoint_session_history(agent).await?;
-            Ok(TurnAction::Break)
-        }
+        StopReason::StopSequence | StopReason::ContentFilter => Ok(handle_terminal_stop()),
+        StopReason::Cancelled => Ok(TurnAction::Break),
     }
 }
 
-async fn handle_terminal_stop(agent: &Agent) -> Result<TurnAction> {
-    let action = match StopPolicy::handle_terminal_stop() {
+fn handle_terminal_stop() -> TurnAction {
+    match StopPolicy::handle_terminal_stop() {
         StopDecision::Continue => TurnAction::ContinueImmediately,
         StopDecision::Break => TurnAction::Break,
-    };
-    history::checkpoint_session_history(agent).await?;
-    Ok(action)
+    }
 }
 
 #[cfg(test)]

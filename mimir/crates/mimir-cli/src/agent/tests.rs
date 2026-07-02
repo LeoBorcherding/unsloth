@@ -225,6 +225,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
         cersei_agent::SessionMode::Build,
         Some(trace_recorder),
         false,
+        cersei_memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd),
         cersei_memory::SessionLeafTarget::Default,
     )
     .await

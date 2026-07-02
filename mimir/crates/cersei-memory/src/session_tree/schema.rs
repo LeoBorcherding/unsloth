@@ -522,7 +522,9 @@ impl SessionEntry {
         truncate_chars(&single_line, SNIPPET_CHARS)
     }
 
-    pub(super) fn user_prompt_text(&self) -> Option<String> {
+    /// Returns editable user prompt text for tree navigation.
+    #[must_use]
+    pub fn user_prompt_text(&self) -> Option<String> {
         match self {
             Self::Message { message, .. } if message.role() == Role::User => {
                 Some(message.display_text())

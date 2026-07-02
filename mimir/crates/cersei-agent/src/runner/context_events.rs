@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use cersei_provider::{CompletionRequest, CompletionResponse};
-use cersei_types::{Message, StopReason, ToolResultContent, Usage};
+use cersei_types::{Message, Result, StopReason, ToolResultContent, Usage};
 use tokio::sync::mpsc;
 
+use super::history;
 use crate::{
     Agent,
     context_analyzer::ContextAnalysis,
@@ -12,12 +13,6 @@ use crate::{
         UsageEvent,
     },
 };
-
-#[derive(Debug, Clone, Copy)]
-enum AssistantRecordMode {
-    MergeAdjacent,
-    DistinctTurn,
-}
 
 pub(super) async fn emit_turn_start(
     agent: &Agent,
@@ -209,15 +204,8 @@ pub(super) async fn record_model_response(
     event_tx: &mpsc::Sender<SessionEvent>,
     model: &str,
     response: &CompletionResponse,
-) -> Usage {
-    record_model_response_with_mode(
-        agent,
-        event_tx,
-        model,
-        response,
-        AssistantRecordMode::MergeAdjacent,
-    )
-    .await
+) -> Result<Usage> {
+    record_model_response_as_distinct_turn(agent, event_tx, model, response).await
 }
 
 pub(super) async fn record_model_response_as_distinct_turn(
@@ -225,43 +213,27 @@ pub(super) async fn record_model_response_as_distinct_turn(
     event_tx: &mpsc::Sender<SessionEvent>,
     model: &str,
     response: &CompletionResponse,
-) -> Usage {
-    record_model_response_with_mode(
-        agent,
-        event_tx,
-        model,
-        response,
-        AssistantRecordMode::DistinctTurn,
-    )
-    .await
-}
-
-async fn record_model_response_with_mode(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    model: &str,
-    response: &CompletionResponse,
-    mode: AssistantRecordMode,
-) -> Usage {
+) -> Result<Usage> {
     let turn_usage = crate::cost::usage_with_model_cost(&response.usage, model);
-    agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .merge(&turn_usage);
-
-    let cumulative = agent.conversation.cumulative_usage.lock().clone();
-    emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
     let mut message = response.message.clone();
     crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
         &mut message,
     ));
-    let mut messages = agent.conversation.messages.lock();
-    match mode {
-        AssistantRecordMode::MergeAdjacent => {
-            crate::conversation::push_message(&mut messages, message);
-        }
-        AssistantRecordMode::DistinctTurn => messages.push(message),
+    let append_result = history::append_messages_with_outcome(agent, vec![message]).await;
+    let appended_messages = match &append_result {
+        Ok(appended_messages) => *appended_messages,
+        Err(error) => error.appended_messages,
+    };
+    if appended_messages > 0 {
+        agent
+            .conversation
+            .cumulative_usage
+            .lock()
+            .merge(&turn_usage);
     }
-    cumulative
+    append_result.map_err(|error| error.source)?;
+
+    let cumulative = agent.conversation.cumulative_usage.lock().clone();
+    emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
+    Ok(cumulative)
 }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
-use cersei_types::Message;
+use cersei_types::{Message, Result};
 use tokio::sync::mpsc;
 
 use crate::{Agent, ToolCallRecord, events::SessionEvent, turn_mode::ModeSelection};
@@ -28,7 +28,7 @@ pub(super) async fn execute_tool_calls(
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
     run_context: ToolExecutionRunContext,
-) {
+) -> Result<()> {
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
 
@@ -54,7 +54,7 @@ pub(super) async fn execute_tool_calls(
         msg_count,
     )
     .await;
-    record_tool_results(agent, state, event_tx, tool_calls, results).await;
+    record_tool_results(agent, state, event_tx, tool_calls, results).await
 }
 
 pub(super) async fn execute_tool_once(

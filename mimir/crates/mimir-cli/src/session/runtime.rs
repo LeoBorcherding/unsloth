@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
-use cersei_agent::events::{RunEvent, SessionEvent};
+use cersei_agent::events::{RunEvent, SessionEvent, TreeEvent};
 use cersei_agent::{
     Agent, AgentStream, RunInput, SessionMode, ToolCallRecord, TreeNavigationRequest,
 };
@@ -378,12 +378,19 @@ impl MimirSession {
             None => return None,
         };
 
-        if matches!(
-            event,
-            None | Some(SessionEvent::Run(
-                RunEvent::Complete(_) | RunEvent::Error(_)
-            ))
-        ) {
+        let stream_finished = matches!(
+            (self.stream_kind, &event),
+            (
+                Some(ActiveStreamKind::TreeNavigation),
+                Some(SessionEvent::Tree(TreeEvent::NavigationFinished(_))) | None,
+            ) | (
+                _,
+                None | Some(SessionEvent::Run(
+                    RunEvent::Complete(_) | RunEvent::Error(_)
+                )),
+            )
+        );
+        if stream_finished {
             self.clear_active_stream();
         }
 

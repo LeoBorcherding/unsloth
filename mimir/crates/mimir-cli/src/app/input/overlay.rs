@@ -30,7 +30,7 @@ impl App {
             OverlayEffect::OpenSessions => {
                 self.open_sessions();
             }
-            OverlayEffect::OpenTree => self.open_tree().await?,
+            OverlayEffect::OpenTree => self.open_tree(),
             OverlayEffect::OpenModel => self.open_model_settings(),
             OverlayEffect::OpenSettings => self.open_settings(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),

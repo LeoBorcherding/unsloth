@@ -6,7 +6,6 @@ use crate::{
     state::{InputMode, LARGE_PASTE_CHAR_THRESHOLD, Overlay, ToolStartedUpdate, TreeActionTarget},
 };
 use cersei_agent::RunReferenceKind;
-use cersei_memory::SessionLeafTarget;
 use cersei_tools::skills::SkillMeta;
 use std::path::PathBuf;
 
@@ -397,8 +396,7 @@ async fn plan_view_control_renders_above_prompt_editor() {
 async fn tree_action_choices_render_inline_in_prompt_area() {
     let mut app = App::new();
     app.state.start_tree_action(TreeActionTarget {
-        target: SessionLeafTarget::Root,
-        restore_prompt: None,
+        selected_entry_id: "user-1".to_string(),
     });
     let area = Rect::new(0, 0, 100, 7);
     let mut buffer = Buffer::empty(area);
@@ -420,8 +418,7 @@ async fn tree_action_choices_render_inline_in_prompt_area() {
 async fn tree_custom_summary_renders_prompt_editor_below_choices() {
     let mut app = App::new();
     app.state.start_tree_action(TreeActionTarget {
-        target: SessionLeafTarget::Root,
-        restore_prompt: None,
+        selected_entry_id: "user-1".to_string(),
     });
     app.state
         .pending_tree_action_mut()

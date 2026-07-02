@@ -1,10 +1,12 @@
 //! Session events: the runtime event enum, `AgentStream`, and control messages.
 
+use cersei_memory::SessionProjectionSnapshot;
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, PlanProposal, StopReason, ThinkingKind, Usage,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -23,6 +25,7 @@ pub enum SessionEvent {
     Plan(PlanEvent),
     Turn(TurnEvent),
     Context(ContextEvent),
+    Tree(TreeEvent),
     Usage(UsageEvent),
     Lifecycle(LifecycleEvent),
     Run(RunEvent),
@@ -37,6 +40,7 @@ impl SessionEvent {
             Self::Plan(_) => "plan",
             Self::Turn(_) => "turn",
             Self::Context(_) => "context",
+            Self::Tree(_) => "tree",
             Self::Usage(_) => "usage",
             Self::Lifecycle(_) => "lifecycle",
             Self::Run(_) => "run",
@@ -51,6 +55,7 @@ impl SessionEvent {
             Self::Plan(event) => event.kind(),
             Self::Turn(event) => event.kind(),
             Self::Context(event) => event.kind(),
+            Self::Tree(event) => event.kind(),
             Self::Usage(event) => event.kind(),
             Self::Lifecycle(event) => event.kind(),
             Self::Run(event) => event.kind(),
@@ -204,6 +209,7 @@ pub enum ContextEvent {
     Snapshot(ContextSnapshot),
     CompactionStarted(ContextCompactionStart),
     CompactionCompleted(ContextCompactionOutcome),
+    Projection(Arc<SessionProjectionSnapshot>),
     TokenWarning { pct_used: f64, state: WarningState },
 }
 
@@ -214,9 +220,34 @@ impl ContextEvent {
             Self::Snapshot(_) => "context_snapshot",
             Self::CompactionStarted(_) => "context_compaction_started",
             Self::CompactionCompleted(_) => "context_compaction_completed",
+            Self::Projection(_) => "context_projection",
             Self::TokenWarning { .. } => "token_warning",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum TreeEvent {
+    NavigationFinished(TreeNavigationOutcome),
+}
+
+impl TreeEvent {
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::NavigationFinished(_) => "tree_navigation_finished",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum TreeNavigationOutcome {
+    Succeeded {
+        projection: Arc<SessionProjectionSnapshot>,
+        editor_text: Option<String>,
+    },
+    Cancelled,
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]

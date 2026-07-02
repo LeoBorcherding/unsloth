@@ -76,63 +76,49 @@ impl TreeActionChooser {
             },
         };
         TreeNavigationSelection {
-            target: self.target.target.clone(),
+            selected_entry_id: self.target.selected_entry_id.clone(),
             summary,
-            restore_prompt: self.target.restore_prompt.clone(),
         }
     }
 
     pub fn fork_selection(&self) -> TreeForkSelection {
         TreeForkSelection {
-            target: self.target.target.clone(),
-            restore_prompt: self.target.restore_prompt.clone(),
+            selected_entry_id: self.target.selected_entry_id.clone(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::SessionLeafTarget;
-
     use super::*;
 
     #[test]
     fn custom_summary_choice_carries_prompt() {
         let mut chooser = TreeActionChooser::new(TreeActionTarget {
-            target: SessionLeafTarget::Entry("assistant-1".to_string()),
-            restore_prompt: None,
+            selected_entry_id: "assistant-1".to_string(),
         });
         chooser.select_index(2);
 
         let selection = chooser.navigation_selection(Some("focus on decisions".to_string()));
 
-        assert_eq!(
-            selection.target,
-            SessionLeafTarget::Entry("assistant-1".to_string())
-        );
+        assert_eq!(selection.selected_entry_id, "assistant-1");
         assert_eq!(
             selection.summary,
             TreeSummaryMode::Summarize {
                 custom_instructions: Some("focus on decisions".to_string())
             }
         );
-        assert_eq!(selection.restore_prompt, None);
     }
 
     #[test]
-    fn root_user_row_target_restores_prompt_text() {
+    fn root_user_row_selection_carries_selected_entry_id() {
         let chooser = TreeActionChooser::new(TreeActionTarget {
-            target: SessionLeafTarget::Root,
-            restore_prompt: Some("edit this prompt".to_string()),
+            selected_entry_id: "user-1".to_string(),
         });
 
         let selection = chooser.navigation_selection(None);
 
-        assert_eq!(selection.target, SessionLeafTarget::Root);
+        assert_eq!(selection.selected_entry_id, "user-1");
         assert_eq!(selection.summary, TreeSummaryMode::None);
-        assert_eq!(
-            selection.restore_prompt.as_deref(),
-            Some("edit this prompt")
-        );
     }
 }

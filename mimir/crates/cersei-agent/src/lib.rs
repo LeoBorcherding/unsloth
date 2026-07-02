@@ -52,7 +52,8 @@ pub use cersei_types::{
 pub use conversation::persisted_usage_from_messages;
 pub use events::{
     AgentStream, ContextCompactionOutcome, ContextCompactionStart, ContextEvent, LifecycleEvent,
-    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent, WarningState,
+    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TreeEvent, TreeNavigationOutcome,
+    TurnEvent, UsageEvent, WarningState,
 };
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
@@ -61,7 +62,7 @@ pub type SessionEventFilter = Box<dyn Fn(&SessionEvent) -> bool + Send + Sync>;
 /// Tree navigation request for a session transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNavigationRequest {
-    pub target: SessionLeafTarget,
+    pub selected_entry_id: String,
     pub from: Option<SessionLeafTarget>,
     pub summary: TreeSummaryMode,
 }
@@ -345,8 +346,10 @@ impl Agent {
             )
             .await;
             let event = match result {
-                Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
-                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
+                Ok(outcome) => SessionEvent::Tree(events::TreeEvent::NavigationFinished(outcome)),
+                Err(e) => SessionEvent::Tree(events::TreeEvent::NavigationFinished(
+                    events::TreeNavigationOutcome::Failed(e.to_string()),
+                )),
             };
             let _ = event_tx.send(event).await;
         });
@@ -466,19 +469,29 @@ impl Agent {
             }
         }
 
-        let messages = {
-            let mut messages = self.conversation.messages.lock();
-            conversation::push_message(&mut messages, message);
-            messages.clone()
-        };
-
         if let (Some(memory), Some(session_id)) =
             (&self.integrations.memory, &self.conversation.session_id)
         {
-            memory
-                .checkpoint(session_id, &messages, &[])
-                .await
-                .map_err(cersei_types::CerseiError::from)?;
+            let append_result = memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(message.clone())],
+                )
+                .await;
+            match append_result {
+                Ok(_) => {
+                    self.conversation.messages.lock().push(message);
+                }
+                Err(error) => {
+                    if error.appended_entries > 0 {
+                        self.conversation.messages.lock().push(message);
+                    }
+                    return Err(cersei_types::CerseiError::from(error));
+                }
+            }
+        } else {
+            self.conversation.messages.lock().push(message);
         }
 
         Ok(())

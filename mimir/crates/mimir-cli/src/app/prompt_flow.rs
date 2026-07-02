@@ -226,17 +226,14 @@ impl App {
         if self.session_config.id == follow_up.session_id() && self.session.has_agent() {
             self.session.append_prompt_command(command).await?;
         } else {
-            cersei_memory::JsonlMemory::with_cwd(
-                self.session_config.dir.clone(),
-                &self.session_config.cwd,
-            )
-            .append_entries(
-                follow_up.session_id(),
-                cersei_memory::SessionAppendParent::Active,
-                &[cersei_memory::SessionAppendItem::PromptCommand(command)],
-            )
-            .await
-            .map_err(color_eyre::Report::from)?;
+            self.memory
+                .append_entries(
+                    follow_up.session_id(),
+                    cersei_memory::SessionAppendParent::Active,
+                    &[cersei_memory::SessionAppendItem::PromptCommand(command)],
+                )
+                .await
+                .map_err(color_eyre::Report::from)?;
         }
         Ok(())
     }

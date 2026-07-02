@@ -1,9 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei_memory::{
-    SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeRow, SessionTreeRowKind,
-};
-use cersei_types::{ContentBlock, Message, StopReason};
+use cersei_memory::{SessionTreeRow, SessionTreeSnapshot};
 
 use crate::state::choice_index;
 
@@ -12,30 +9,28 @@ pub struct TreeOverlay {
     pub rows: Vec<SessionTreeRow>,
     pub selected: usize,
     pub error: Option<String>,
+    pub loading_request_id: Option<u64>,
+    pub session_id: Option<String>,
+    pub generation: Option<u64>,
     folded_entry_ids: HashSet<String>,
     hidden_entry_ids: HashSet<String>,
-    tool_names_by_entry_id: HashMap<String, String>,
-    completed_tool_result_by_assistant_id: HashMap<String, String>,
     visible_rows: Vec<TreeVisibleRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeActionTarget {
-    pub target: SessionLeafTarget,
-    pub restore_prompt: Option<String>,
+    pub selected_entry_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNavigationSelection {
-    pub target: SessionLeafTarget,
+    pub selected_entry_id: String,
     pub summary: cersei_agent::TreeSummaryMode,
-    pub restore_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeForkSelection {
-    pub target: SessionLeafTarget,
-    pub restore_prompt: Option<String>,
+    pub selected_entry_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,35 +50,94 @@ struct VisualStackItem<'a> {
 }
 
 impl TreeOverlay {
-    pub fn new(transcript: &SessionTranscript, active_target: &SessionLeafTarget) -> Self {
-        match transcript.tree_rows(active_target) {
-            Ok(rows) => {
-                let hidden_entry_ids = default_hidden_entry_ids(transcript, &rows);
-                let folded_entry_ids = default_folded_entry_ids(&rows, &hidden_entry_ids);
-                let (tool_names_by_entry_id, completed_tool_result_by_assistant_id) =
-                    tool_entry_maps(transcript);
-                let mut overlay = Self {
-                    rows,
-                    selected: 0,
-                    error: None,
-                    folded_entry_ids,
-                    hidden_entry_ids,
-                    tool_names_by_entry_id,
-                    completed_tool_result_by_assistant_id,
-                    visible_rows: Vec::new(),
-                };
-                overlay.rebuild_visible_indices(None);
-                if let Some(active_index) = overlay
+    pub fn loading(request_id: u64, session_id: impl Into<String>) -> Self {
+        Self {
+            rows: Vec::new(),
+            selected: 0,
+            error: None,
+            loading_request_id: Some(request_id),
+            session_id: Some(session_id.into()),
+            generation: None,
+            folded_entry_ids: HashSet::new(),
+            hidden_entry_ids: HashSet::new(),
+            visible_rows: Vec::new(),
+        }
+    }
+
+    pub fn from_snapshot(snapshot: &SessionTreeSnapshot) -> Self {
+        let rows = snapshot.rows.clone();
+        let hidden_entry_ids = rows
+            .iter()
+            .filter(|row| row.hidden_by_default)
+            .map(|row| row.entry_id.clone())
+            .collect();
+        let folded_entry_ids = rows
+            .iter()
+            .filter(|row| row.folded_by_default)
+            .map(|row| row.entry_id.clone())
+            .collect();
+        let mut overlay = Self {
+            rows,
+            selected: 0,
+            error: None,
+            loading_request_id: None,
+            session_id: Some(snapshot.session_id.clone()),
+            generation: Some(snapshot.generation),
+            folded_entry_ids,
+            hidden_entry_ids,
+            visible_rows: Vec::new(),
+        };
+        overlay.rebuild_visible_indices(None);
+        if let Some(selected_index) = snapshot
+            .selected_entry_id
+            .as_deref()
+            .and_then(|entry_id| {
+                overlay
+                    .visible_rows
+                    .iter()
+                    .position(|visible| overlay.rows[visible.row_index].entry_id == entry_id)
+            })
+            .or_else(|| {
+                overlay
                     .visible_rows
                     .iter()
                     .position(|visible| overlay.rows[visible.row_index].is_active_leaf)
-                {
-                    overlay.selected = active_index;
-                }
-                overlay
-            }
-            Err(error) => Self::with_error(error.to_string()),
+            })
+        {
+            overlay.selected = selected_index;
         }
+        overlay
+    }
+
+    pub fn finish_loading(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        snapshot: &SessionTreeSnapshot,
+    ) -> bool {
+        if self.loading_request_id != Some(request_id)
+            || self.session_id.as_deref() != Some(session_id)
+            || snapshot.session_id != session_id
+        {
+            return false;
+        }
+        *self = Self::from_snapshot(snapshot);
+        true
+    }
+
+    pub fn fail_loading(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        error: impl Into<String>,
+    ) -> bool {
+        if self.loading_request_id != Some(request_id)
+            || self.session_id.as_deref() != Some(session_id)
+        {
+            return false;
+        }
+        *self = Self::with_error(error);
+        true
     }
 
     pub fn with_error(error: impl Into<String>) -> Self {
@@ -91,12 +145,17 @@ impl TreeOverlay {
             rows: Vec::new(),
             selected: 0,
             error: Some(error.into()),
+            loading_request_id: None,
+            session_id: None,
+            generation: None,
             folded_entry_ids: HashSet::new(),
             hidden_entry_ids: HashSet::new(),
-            tool_names_by_entry_id: HashMap::new(),
-            completed_tool_result_by_assistant_id: HashMap::new(),
             visible_rows: Vec::new(),
         }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading_request_id.is_some()
     }
 
     pub fn visible_len(&self) -> usize {
@@ -122,9 +181,10 @@ impl TreeOverlay {
     }
 
     pub fn tool_name(&self, entry_id: &str) -> Option<&str> {
-        self.tool_names_by_entry_id
-            .get(entry_id)
-            .map(String::as_str)
+        self.rows
+            .iter()
+            .find(|row| row.entry_id == entry_id)
+            .and_then(|row| row.tool_name.as_deref())
     }
 
     pub fn selected_row(&self) -> Option<&SessionTreeRow> {
@@ -160,22 +220,9 @@ impl TreeOverlay {
 
     pub fn action_target(&self) -> Option<TreeActionTarget> {
         let row = self.selected_row()?;
-        if row.kind == SessionTreeRowKind::User {
-            Some(TreeActionTarget {
-                target: SessionLeafTarget::from_entry_id(row.parent_id.clone()),
-                restore_prompt: row.prompt_text.clone(),
-            })
-        } else {
-            let entry_id = self
-                .completed_tool_result_by_assistant_id
-                .get(&row.entry_id)
-                .cloned()
-                .unwrap_or_else(|| row.entry_id.clone());
-            Some(TreeActionTarget {
-                target: SessionLeafTarget::Entry(entry_id),
-                restore_prompt: None,
-            })
-        }
+        Some(TreeActionTarget {
+            selected_entry_id: row.entry_id.clone(),
+        })
     }
 
     pub fn select_previous(&mut self) {
@@ -321,118 +368,6 @@ impl TreeOverlay {
     }
 }
 
-fn tool_entry_maps(
-    transcript: &SessionTranscript,
-) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut names_by_entry_id = HashMap::new();
-    let mut result_by_call_id = HashMap::new();
-
-    for entry in &transcript.entries {
-        let Some(tool_result) = entry.message().and_then(Message::as_tool_result) else {
-            continue;
-        };
-        if tool_result.tool_name.is_empty() {
-            continue;
-        }
-        names_by_entry_id.insert(entry.id().to_string(), tool_result.tool_name.clone());
-        result_by_call_id.insert(tool_result.tool_call_id.as_str(), entry.id());
-    }
-
-    let mut completed_result_by_assistant_id = HashMap::new();
-    for entry in &transcript.entries {
-        let Some(message) = entry.message() else {
-            continue;
-        };
-        let is_empty_assistant =
-            matches!(message, Message::Assistant(_)) && message.display_text().trim().is_empty();
-        for block in message.content_blocks() {
-            let ContentBlock::ToolCall { id, name, .. } = block else {
-                continue;
-            };
-            if is_empty_assistant && !name.is_empty() {
-                names_by_entry_id.insert(entry.id().to_string(), name);
-            }
-            if let Some(result_entry_id) = result_by_call_id.get(id.as_str()) {
-                completed_result_by_assistant_id
-                    .insert(entry.id().to_string(), (*result_entry_id).to_string());
-            }
-        }
-    }
-
-    (names_by_entry_id, completed_result_by_assistant_id)
-}
-
-fn default_hidden_entry_ids(
-    transcript: &SessionTranscript,
-    rows: &[SessionTreeRow],
-) -> HashSet<String> {
-    let row_by_id = rows
-        .iter()
-        .map(|row| (row.entry_id.as_str(), row))
-        .collect::<HashMap<_, _>>();
-    transcript
-        .entries
-        .iter()
-        .filter_map(|entry| {
-            let row = row_by_id.get(entry.id())?;
-            assistant_hidden_by_default(entry, row).then(|| entry.id().to_string())
-        })
-        .collect()
-}
-
-fn default_folded_entry_ids(
-    rows: &[SessionTreeRow],
-    hidden_entry_ids: &HashSet<String>,
-) -> HashSet<String> {
-    let parent_by_id = rows
-        .iter()
-        .map(|row| (row.entry_id.as_str(), row.parent_id.as_deref()))
-        .collect::<HashMap<_, _>>();
-    let unhidden_indices = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| (!hidden_entry_ids.contains(&row.entry_id)).then_some(index))
-        .collect::<Vec<_>>();
-    let unhidden_parent_by_id = visible_parent_by_id(rows, &unhidden_indices, &parent_by_id);
-    let child_counts = foldable_child_counts_from_parent_map(&unhidden_parent_by_id);
-    rows.iter()
-        .filter(|row| !row.on_active_path)
-        .filter(|row| {
-            child_counts
-                .get(row.entry_id.as_str())
-                .copied()
-                .unwrap_or_default()
-                > 0
-        })
-        .map(|row| row.entry_id.clone())
-        .collect()
-}
-
-fn assistant_hidden_by_default(entry: &SessionEntry, row: &SessionTreeRow) -> bool {
-    if row.on_active_path {
-        return false;
-    }
-    let Some(message_value) = entry.message() else {
-        return false;
-    };
-    let Message::Assistant(message) = message_value else {
-        return false;
-    };
-    let has_text = !message_value.display_text().trim().is_empty();
-    let abnormal_stop = message
-        .stop_reason
-        .as_ref()
-        .is_some_and(|reason| !matches!(reason, StopReason::EndTurn | StopReason::ToolUse));
-    !has_text && !abnormal_stop && assistant_has_tool_call(message_value)
-}
-
-fn assistant_has_tool_call(message: &Message) -> bool {
-    message
-        .content_blocks()
-        .iter()
-        .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
-}
-
 fn nearest_visible_ancestor<'a>(
     row: &'a SessionTreeRow,
     visible_ids: &HashSet<&'a str>,
@@ -562,10 +497,24 @@ fn fold_marker(foldable_child_count: usize, is_folded: bool) -> char {
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{SessionBranchSummary, SessionEntry, SessionTranscript};
+    use cersei_memory::{
+        SessionBranchSummary, SessionEntry, SessionLeafTarget, SessionTranscript,
+        SessionTreeSnapshot,
+    };
     use cersei_types::{ContentBlock, Message, MessageContent, MessageMetadata, StopReason};
 
     use super::*;
+
+    fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
+        let snapshot = SessionTreeSnapshot::from_transcript(
+            "test-session".to_string(),
+            0,
+            transcript,
+            target.clone(),
+        )
+        .expect("test transcript should produce tree snapshot");
+        TreeOverlay::from_snapshot(&snapshot)
+    }
 
     fn test_transcript() -> SessionTranscript {
         SessionTranscript {
@@ -622,9 +571,9 @@ mod tests {
     }
 
     #[test]
-    fn selecting_user_row_targets_parent_and_restores_prompt_text() {
+    fn action_target_carries_selected_entry_id() {
         let transcript = test_transcript();
-        let mut tree = TreeOverlay::new(
+        let mut tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("assistant-1".to_string()),
         );
@@ -635,14 +584,13 @@ mod tests {
             .action_target()
             .expect("user row should select a target");
 
-        assert_eq!(target.target, SessionLeafTarget::Root);
-        assert_eq!(target.restore_prompt.as_deref(), Some("edit this prompt"));
+        assert_eq!(target.selected_entry_id, "user-1");
     }
 
     #[test]
     fn folding_hides_descendants_without_changing_selection_target() {
         let transcript = test_transcript();
-        let mut tree = TreeOverlay::new(
+        let mut tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("assistant-1".to_string()),
         );
@@ -660,7 +608,7 @@ mod tests {
     #[test]
     fn folding_hides_descendants_even_when_rows_are_not_contiguous() {
         let transcript = non_contiguous_descendant_transcript();
-        let mut tree = TreeOverlay::new(
+        let mut tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("grandchild-a".to_string()),
         );
@@ -677,7 +625,7 @@ mod tests {
     #[test]
     fn single_child_chain_stays_visually_flat() {
         let transcript = test_transcript();
-        let tree = TreeOverlay::new(
+        let tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("assistant-1".to_string()),
         );
@@ -692,7 +640,7 @@ mod tests {
     #[test]
     fn branch_points_indent_visible_children_only() {
         let transcript = non_contiguous_descendant_transcript();
-        let tree = TreeOverlay::new(
+        let tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("grandchild-a".to_string()),
         );
@@ -762,10 +710,10 @@ mod tests {
             ],
             path: None,
         };
-        let mut tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("summary".into()));
-        tree.selected = 1;
+        let mut tree = tree_from(&transcript, &SessionLeafTarget::Entry("summary".into()));
+        tree.selected = 2;
 
-        assert_eq!(tree.visible_prefix(1), "├⊞ ");
+        assert_eq!(tree.visible_prefix(2), "└⊞ ");
         assert!(tree.unfold_selected());
 
         let rows = (0..tree.visible_len())
@@ -782,14 +730,14 @@ mod tests {
             rows,
             [
                 ("root", "⊟ ".to_string(), 2),
-                ("branch-user", "├⊟ ".to_string(), 1),
-                ("branch-assistant", "│  ".to_string(), 0),
-                ("branch-user-2", "│  ".to_string(), 0),
-                ("summary", "└─ ".to_string(), 0),
+                ("summary", "├─ ".to_string(), 0),
+                ("branch-user", "└⊟ ".to_string(), 1),
+                ("branch-assistant", "   ".to_string(), 0),
+                ("branch-user-2", "   ".to_string(), 0),
             ]
         );
 
-        tree.selected = 2;
+        tree.selected = 3;
         assert!(!tree.fold_selected());
     }
 
@@ -831,7 +779,7 @@ mod tests {
             ],
             path: None,
         };
-        let mut tree = TreeOverlay::new(
+        let mut tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("active-assistant".to_string()),
         );
@@ -883,7 +831,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("tool".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("tool".to_string()));
 
         assert_eq!(tree.tool_name("tool"), Some("bash"));
     }
@@ -919,7 +867,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(
+        let tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("assistant-tool".to_string()),
         );
@@ -927,8 +875,8 @@ mod tests {
         assert_eq!(tree.selected_row().unwrap().entry_id, "assistant-tool");
         assert_eq!(tree.tool_name("assistant-tool"), Some("search_code"));
         assert_eq!(
-            tree.action_target().unwrap().target,
-            SessionLeafTarget::Entry("tool-result".to_string())
+            tree.action_target().unwrap().selected_entry_id,
+            "assistant-tool"
         );
     }
 
@@ -963,7 +911,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("active".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("active".to_string()));
         let visible_ids = (0..tree.visible_len())
             .map(|index| tree.visible_row(index).unwrap().entry_id.as_str())
             .collect::<Vec<_>>();
@@ -1007,12 +955,12 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("active".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("active".to_string()));
         let visible_ids = (0..tree.visible_len())
             .map(|index| tree.visible_row(index).unwrap().entry_id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(visible_ids, ["root", "assistant", "active"]);
+        assert_eq!(visible_ids, ["root", "active", "assistant"]);
     }
 
     #[test]
@@ -1040,7 +988,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("active".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("active".to_string()));
 
         assert_eq!(tree.visible_len(), 2);
         assert_eq!(tree.visible_row(1).unwrap().entry_id, "active");
@@ -1083,11 +1031,11 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("active".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("active".to_string()));
         let visible_ids = (0..tree.visible_len())
             .map(|index| tree.visible_row(index).unwrap().entry_id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(visible_ids, ["root", "assistant", "active"]);
+        assert_eq!(visible_ids, ["root", "active", "assistant"]);
     }
 }

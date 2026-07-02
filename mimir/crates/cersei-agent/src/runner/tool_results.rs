@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei_tools::{ToolPresentation, ToolResult};
-use cersei_types::{Message, ToolResultContent};
+use cersei_types::{Message, Result, ToolResultContent};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::emit_agent_event,
+    history,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
@@ -25,7 +26,7 @@ pub(super) async fn record_tool_results(
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
     results: Vec<ToolExecutionResult>,
-) {
+) -> Result<()> {
     let mut result_blocks = Vec::new();
     let transcript_group_id = transcript_group_id(agent);
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
@@ -86,7 +87,7 @@ pub(super) async fn record_tool_results(
         ));
     }
 
-    agent.conversation.messages.lock().extend(result_blocks);
+    history::append_messages_and_pending_file_contexts(agent, result_blocks).await
 }
 
 fn transcript_group_id(agent: &Agent) -> String {

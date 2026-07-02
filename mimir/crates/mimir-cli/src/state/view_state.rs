@@ -180,8 +180,6 @@ mod tests {
     use crate::commands::CommandPalette;
     use crate::plan::PlanDocument;
 
-    use cersei_memory::SessionLeafTarget;
-
     use crate::state::TreeActionTarget;
 
     use super::{
@@ -272,8 +270,7 @@ mod tests {
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();
         let tree_action = TreeActionChooser::new(TreeActionTarget {
-            target: SessionLeafTarget::Root,
-            restore_prompt: None,
+            selected_entry_id: "user-1".to_string(),
         });
 
         assert_eq!(

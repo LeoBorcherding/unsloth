@@ -50,6 +50,8 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
             pad_to_width(error.to_string(), area.width),
             Style::default().fg(ERROR).bg(MODAL_BG),
         ))]
+    } else if tree.is_loading() {
+        vec![empty_list_line("Loading session tree...", area.width)]
     } else if tree.visible_len() == 0 {
         vec![empty_list_line("No entries in this session", area.width)]
     } else {
@@ -63,7 +65,8 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
 
     render_selectable_list(
         lines,
-        (tree.error.is_none() && tree.visible_len() > 0).then_some(tree.selected),
+        (tree.error.is_none() && !tree.is_loading() && tree.visible_len() > 0)
+            .then_some(tree.selected),
         "",
         area,
         Style::default().fg(TEXT).bg(MODAL_BG),
@@ -82,7 +85,9 @@ fn render_tree_panel(area: Rect, buf: &mut Buffer) {
 }
 
 fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
-    let help = if tree.error.is_some() {
+    let help = if tree.is_loading() {
+        "loading"
+    } else if tree.error.is_some() {
         "esc close"
     } else {
         "up/down move · left/right fold · enter actions · esc close"
@@ -212,7 +217,7 @@ const fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot};
     use cersei_types::{ContentBlock, Message};
 
     use super::*;
@@ -222,6 +227,17 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect::<String>()
+    }
+
+    fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
+        let snapshot = SessionTreeSnapshot::from_transcript(
+            "test-session".to_string(),
+            0,
+            transcript,
+            target.clone(),
+        )
+        .expect("test transcript should produce tree snapshot");
+        TreeOverlay::from_snapshot(&snapshot)
     }
 
     #[test]
@@ -262,7 +278,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(
+        let tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("active-assistant".to_string()),
         );
@@ -295,7 +311,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("tool".to_string()));
+        let tree = tree_from(&transcript, &SessionLeafTarget::Entry("tool".to_string()));
 
         let text = line_text(&tree_row_line(
             &tree,
@@ -339,7 +355,7 @@ mod tests {
             ],
             path: None,
         };
-        let tree = TreeOverlay::new(
+        let tree = tree_from(
             &transcript,
             &SessionLeafTarget::Entry("assistant-tool".to_string()),
         );

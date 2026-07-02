@@ -1,9 +1,7 @@
 use std::time::Duration;
 
 use cersei_agent::events::StreamEvent;
-use cersei_memory::{
-    SessionCompaction, SessionCompactionDetails, SessionEntry, SessionLeafTarget, SessionTranscript,
-};
+use cersei_memory::{SessionCompaction, SessionCompactionDetails, SessionEntry, SessionTranscript};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ContentBlock, Message, MessageContent, MessageMetadata, ThinkingKind, ToolResultContent, Usage,
@@ -229,8 +227,7 @@ fn tree_action_cancel_restores_prompt_draft() {
     state.insert_str("draft prompt");
 
     state.start_tree_action(TreeActionTarget {
-        target: SessionLeafTarget::Root,
-        restore_prompt: None,
+        selected_entry_id: "user-1".to_string(),
     });
 
     assert_eq!(
@@ -252,8 +249,7 @@ fn tree_action_cancel_restores_prompt_draft() {
 fn tree_action_accepts_selected_fork_without_restoring_custom_prompt() {
     let mut state = AppState::new();
     state.start_tree_action(TreeActionTarget {
-        target: SessionLeafTarget::Entry("assistant-1".to_string()),
-        restore_prompt: None,
+        selected_entry_id: "assistant-1".to_string(),
     });
     state
         .pending_tree_action_mut()
@@ -267,18 +263,14 @@ fn tree_action_accepts_selected_fork_without_restoring_custom_prompt() {
 
     assert_eq!(state.selected_tree_action(), None);
     assert!(state.prompt.is_empty());
-    assert_eq!(
-        selection.target,
-        SessionLeafTarget::Entry("assistant-1".to_string())
-    );
+    assert_eq!(selection.selected_entry_id, "assistant-1");
 }
 
 #[test]
 fn tree_action_custom_summary_consumes_prompt_text() {
     let mut state = AppState::new();
     state.start_tree_action(TreeActionTarget {
-        target: SessionLeafTarget::Entry("assistant-1".to_string()),
-        restore_prompt: None,
+        selected_entry_id: "assistant-1".to_string(),
     });
     state
         .pending_tree_action_mut()

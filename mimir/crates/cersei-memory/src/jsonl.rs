@@ -1,8 +1,9 @@
 //! JSONL memory backend.
 
 use crate::session_tree::{
-    ProjectedMessage, SessionEntry, SessionFileContextRecord, SessionHeader, SessionLeafTarget,
-    SessionTranscript, TREE_SESSION_VERSION, parse_tree,
+    ProjectedMessage, SessionBranchSummary, SessionEntry, SessionFileContextRecord, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionTranscript,
+    SessionTreeSnapshot, TREE_SESSION_VERSION, parse_tree,
 };
 use crate::{
     Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
@@ -23,11 +24,22 @@ use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex};
 ///
 /// Each session is stored as a `.jsonl` file with a session header followed by
 /// append-only typed entries linked through `parentId`.
+#[derive(Clone)]
 pub struct JsonlMemory {
     dir: PathBuf,
     cwd: String,
-    persisted: Arc<Mutex<HashMap<String, PersistedSession>>>,
+    cached: Arc<Mutex<HashMap<String, CachedSession>>>,
     session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+}
+
+impl std::fmt::Debug for JsonlMemory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("JsonlMemory")
+            .field("dir", &self.dir)
+            .field("cwd", &self.cwd)
+            .finish_non_exhaustive()
+    }
 }
 
 impl JsonlMemory {
@@ -43,7 +55,7 @@ impl JsonlMemory {
         Self {
             dir: dir.into(),
             cwd,
-            persisted: Arc::new(Mutex::new(HashMap::new())),
+            cached: Arc::new(Mutex::new(HashMap::new())),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -57,7 +69,7 @@ impl JsonlMemory {
         Self {
             dir: dir.into(),
             cwd: cwd.as_ref().display().to_string(),
-            persisted: Arc::new(Mutex::new(HashMap::new())),
+            cached: Arc::new(Mutex::new(HashMap::new())),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -103,6 +115,110 @@ impl JsonlMemory {
         Ok(transcript)
     }
 
+    async fn ensure_cached(&self, session_id: &str) -> Result<()> {
+        if self.cached.lock().contains_key(session_id) {
+            return Ok(());
+        }
+
+        let transcript = self.load_tree(session_id).await?;
+        let active_leaf = transcript.active_leaf_target();
+        self.cached.lock().insert(
+            session_id.to_string(),
+            CachedSession {
+                transcript,
+                active_leaf,
+                generation: 0,
+            },
+        );
+        Ok(())
+    }
+
+    fn cached_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        self.cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.transcript.clone())
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))
+    }
+
+    fn cached_active_leaf(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        self.cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))
+    }
+
+    fn cached_generation(&self, session_id: &str) -> Result<u64> {
+        self.cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.generation)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))
+    }
+
+    fn cache_header(&self, session_id: &str, header: SessionHeader) {
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.transcript.header = Some(header);
+            if session.transcript.path.is_none() {
+                session.transcript.path = Some(self.session_path(session_id));
+            }
+        }
+    }
+
+    fn cache_entry(&self, session_id: &str, entry: SessionEntry) {
+        let active_leaf = entry
+            .active_leaf_target()
+            .unwrap_or_else(|| SessionLeafTarget::Entry(entry.id().to_string()));
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.transcript.entries.push(entry);
+            session.active_leaf = active_leaf;
+            session.generation = session.generation.saturating_add(1);
+        }
+    }
+
+    fn cache_active_leaf(&self, session_id: &str, active_leaf: SessionLeafTarget) {
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.active_leaf = active_leaf;
+        }
+    }
+
+    fn cached_projection(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        Ok(Arc::new(SessionProjectionSnapshot::from_transcript(
+            session_id.to_string(),
+            session.generation,
+            &session.transcript,
+            active_leaf,
+        )?))
+    }
+
+    fn normalize_cached_target(
+        &self,
+        session_id: &str,
+        target: &SessionLeafTarget,
+    ) -> Result<SessionLeafTarget> {
+        let transcript = self.cached_transcript(session_id)?;
+        normalize_target(&transcript, target)
+    }
+
+    fn new_header(&self, session_id: &str) -> SessionHeader {
+        SessionHeader {
+            entry_type: "session".to_string(),
+            version: TREE_SESSION_VERSION,
+            id: session_id.to_string(),
+            timestamp: timestamp(),
+            cwd: self.cwd.clone(),
+        }
+    }
+
     /// Loads the full tree-shaped transcript for a session.
     ///
     /// # Errors
@@ -111,7 +227,8 @@ impl JsonlMemory {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
-        self.load_tree(session_id).await
+        self.ensure_cached(session_id).await?;
+        self.cached_transcript(session_id)
     }
 
     /// Loads only the active root-to-leaf path for a session.
@@ -126,21 +243,17 @@ impl JsonlMemory {
     }
 
     async fn load_active_path_locked(&self, session_id: &str) -> Result<Vec<Message>> {
-        let loaded = self.load_tree(session_id).await?;
-        let active_leaf = self.persisted.lock().get(session_id).map_or_else(
-            || loaded.active_leaf_target(),
-            |session| session.active_leaf.clone(),
-        );
+        self.ensure_cached(session_id).await?;
+        let loaded = self.cached_transcript(session_id)?;
+        let active_leaf = self.cached_active_leaf(session_id)?;
         if matches!(active_leaf, SessionLeafTarget::Root) {
             return Ok(Vec::new());
         }
         let path = loaded.active_path_entries(&active_leaf)?;
         let messages = loaded.active_model_messages(&active_leaf)?;
-        self.persisted.lock().insert(
-            session_id.to_string(),
-            PersistedSession {
-                active_leaf: SessionLeafTarget::from_path(path.last().map(|entry| entry.id())),
-            },
+        self.cache_active_leaf(
+            session_id,
+            SessionLeafTarget::from_path(path.last().map(|entry| entry.id())),
         );
         Ok(messages)
     }
@@ -157,16 +270,8 @@ impl JsonlMemory {
     }
 
     async fn active_leaf_target_locked(&self, session_id: &str) -> Result<SessionLeafTarget> {
-        if let Some(target) = self
-            .persisted
-            .lock()
-            .get(session_id)
-            .map(|session| session.active_leaf.clone())
-        {
-            return Ok(target);
-        }
-
-        Ok(self.load_tree(session_id).await?.active_leaf_target())
+        self.ensure_cached(session_id).await?;
+        self.cached_active_leaf(session_id)
     }
 
     /// Sets the in-memory active leaf target for future active-path loads/stores.
@@ -189,17 +294,119 @@ impl JsonlMemory {
         session_id: &str,
         target: SessionLeafTarget,
     ) -> Result<()> {
-        let loaded = self.load_tree(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let loaded = self.cached_transcript(session_id)?;
         let active_path = loaded.active_path_entries(&target)?;
         let active_leaf = SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id()));
-        self.ensure_header(session_id, loaded.header.is_some())
+        if loaded.header.is_none() {
+            let header = self.new_header(session_id);
+            self.append_entry(session_id, &header).await?;
+            self.cache_header(session_id, header);
+        }
+        let entry = self
+            .append_stored_active_leaf(session_id, active_leaf.resolved_entry_id(&loaded))
             .await?;
-        self.append_stored_active_leaf(session_id, active_leaf.resolved_entry_id(&loaded))
-            .await?;
-        self.persisted
-            .lock()
-            .insert(session_id.to_string(), PersistedSession { active_leaf });
+        self.cache_entry(session_id, entry);
+        self.cache_active_leaf(session_id, active_leaf);
         Ok(())
+    }
+
+    /// Builds indexed tree rows for a live session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or the active target is invalid.
+    pub async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.ensure_cached(session_id).await?;
+        let active_leaf = self.normalize_cached_target(session_id, &active_leaf)?;
+        let transcript = self.cached_transcript(session_id)?;
+        let generation = self.cached_generation(session_id)?;
+        Ok(Arc::new(SessionTreeSnapshot::from_transcript(
+            session_id.to_string(),
+            generation,
+            &transcript,
+            active_leaf,
+        )?))
+    }
+
+    /// Builds the model-visible active projection for a live session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or projected.
+    pub async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.ensure_cached(session_id).await?;
+        let active_leaf = self.normalize_cached_target(session_id, &active_leaf)?;
+        self.cached_projection(session_id, active_leaf)
+    }
+
+    /// Moves the active leaf and returns the resulting live projection.
+    ///
+    /// # Errors
+    /// Returns an error if the target is invalid or persistence fails.
+    pub async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.ensure_cached(session_id).await?;
+        self.move_active_leaf_locked(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn move_active_leaf_locked(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        let loaded = self.cached_transcript(session_id)?;
+        let active_leaf = normalize_target(&loaded, &new_leaf)?;
+        let current_leaf = self.cached_active_leaf(session_id)?;
+        let summary = summary.filter(|summary| !summary.summary.trim().is_empty());
+        let changed = current_leaf != active_leaf || summary.is_some();
+        if changed {
+            if loaded.header.is_none() {
+                let header = self.new_header(session_id);
+                self.append_entry(session_id, &header).await?;
+                self.cache_header(session_id, header);
+            }
+            let parent_id = active_leaf.resolved_entry_id(&loaded);
+            let active_entry = self
+                .append_stored_active_leaf(session_id, parent_id.clone())
+                .await?;
+            self.cache_entry(session_id, active_entry);
+            self.cache_active_leaf(session_id, active_leaf.clone());
+
+            if let Some(summary) = summary {
+                let id = uuid::Uuid::new_v4().to_string();
+                let entry = SessionEntry::new_branch_summary(id, parent_id, timestamp(), summary);
+                self.append_entry(session_id, &entry).await?;
+                self.cache_entry(session_id, entry);
+            }
+        }
+        let active_leaf = self.cached_active_leaf(session_id)?;
+        let projection = self.cached_projection(session_id, active_leaf)?;
+        Ok(SessionMoveOutcome {
+            changed,
+            projection,
+        })
     }
 
     /// Creates a new session containing only a selected active path.
@@ -234,27 +441,39 @@ impl JsonlMemory {
                 "Source session '{source_session_id}' does not exist"
             )));
         }
-        if tokio::fs::try_exists(target_path).await?
-            || self.persisted.lock().contains_key(target_session_id)
+        if tokio::fs::try_exists(&target_path).await?
+            || self.cached.lock().contains_key(target_session_id)
         {
             return Err(CerseiError::Config(format!(
                 "Target session '{target_session_id}' already exists"
             )));
         }
 
-        let loaded = self.load_tree(source_session_id).await?;
+        self.ensure_cached(source_session_id).await?;
+        let loaded = self.cached_transcript(source_session_id)?;
         let active_path = loaded.active_path_entries(&target)?;
         let active_leaf = SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id()));
-        self.ensure_header(target_session_id, false).await?;
+        let header = self.new_header(target_session_id);
+        self.append_entry(target_session_id, &header).await?;
 
+        let mut target_entries = Vec::with_capacity(active_path.len());
         for entry in &active_path {
             let entry = (*entry).clone();
             self.append_entry(target_session_id, &entry).await?;
+            target_entries.push(entry);
         }
 
-        self.persisted.lock().insert(
+        self.cached.lock().insert(
             target_session_id.to_string(),
-            PersistedSession { active_leaf },
+            CachedSession {
+                transcript: SessionTranscript {
+                    header: Some(header),
+                    entries: target_entries,
+                    path: Some(target_path),
+                },
+                active_leaf,
+                generation: 1,
+            },
         );
         Ok(())
     }
@@ -287,41 +506,15 @@ impl JsonlMemory {
         Self::write_json_line(&mut file, entry).await
     }
 
-    async fn ensure_header(&self, session_id: &str, header_present: bool) -> Result<()> {
-        if header_present {
-            return Ok(());
-        }
-
-        let header = SessionHeader {
-            entry_type: "session".to_string(),
-            version: TREE_SESSION_VERSION,
-            id: session_id.to_string(),
-            timestamp: timestamp(),
-            cwd: self.cwd.clone(),
-        };
-        self.append_entry(session_id, &header).await
-    }
-
-    fn remember_active_leaf(&self, session_id: &str, parent_id: Option<String>) {
-        self.persisted.lock().insert(
-            session_id.to_string(),
-            PersistedSession {
-                active_leaf: SessionLeafTarget::from_owned(
-                    parent_id.filter(|id| !id.trim().is_empty()),
-                ),
-            },
-        );
-    }
-
     async fn append_stored_active_leaf(
         &self,
         session_id: &str,
         target_leaf_id: Option<String>,
-    ) -> Result<String> {
+    ) -> Result<SessionEntry> {
         let id = uuid::Uuid::new_v4().to_string();
         let entry = SessionEntry::new_active_leaf(id.clone(), timestamp(), target_leaf_id);
         self.append_entry(session_id, &entry).await?;
-        Ok(id)
+        Ok(entry)
     }
 
     /// Append typed entries to a session transcript.
@@ -347,26 +540,31 @@ impl JsonlMemory {
         parent: SessionAppendParent,
         items: &[SessionAppendItem],
     ) -> SessionAppendResult {
-        let loaded = self
-            .load_tree(session_id)
+        self.ensure_cached(session_id)
             .await
             .map_err(|source| append_error(0, Vec::new(), source))?;
-        let active_leaf = self.persisted.lock().get(session_id).map_or_else(
-            || loaded.active_leaf_target(),
-            |session| session.active_leaf.clone(),
-        );
-        let previous_active_leaf_id = active_leaf
-            .clone()
-            .entry_id_or_else(|| loaded.default_leaf_id());
-        let entries = build_append_entries(
-            &loaded,
-            active_leaf,
-            parent,
-            items,
-            || uuid::Uuid::new_v4().to_string(),
-            timestamp,
-        )
-        .map_err(|source| append_error(0, Vec::new(), source))?;
+        let (header_present, entries) = {
+            let cached = self.cached.lock();
+            let session = cached.get(session_id).ok_or_else(|| {
+                append_error(
+                    0,
+                    Vec::new(),
+                    CerseiError::Config(format!("Session '{session_id}' is not loaded")),
+                )
+            })?;
+            (
+                session.transcript.header.is_some(),
+                build_append_entries(
+                    &session.transcript,
+                    session.active_leaf.clone(),
+                    parent,
+                    items,
+                    || uuid::Uuid::new_v4().to_string(),
+                    timestamp,
+                )
+                .map_err(|source| append_error(0, Vec::new(), source))?,
+            )
+        };
         if entries.is_empty() {
             return Ok(SessionAppendOutcome::default());
         }
@@ -375,31 +573,23 @@ impl JsonlMemory {
             .open_append_file(session_id)
             .await
             .map_err(|source| append_error(0, Vec::new(), source))?;
-        if loaded.header.is_none() {
-            let header = SessionHeader {
-                entry_type: "session".to_string(),
-                version: TREE_SESSION_VERSION,
-                id: session_id.to_string(),
-                timestamp: timestamp(),
-                cwd: self.cwd.clone(),
-            };
+        if !header_present {
+            let header = self.new_header(session_id);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| append_error(0, Vec::new(), source))?;
+            self.cache_header(session_id, header);
         }
 
-        let mut active_leaf_id = previous_active_leaf_id;
         let mut entry_ids = Vec::with_capacity(entries.len());
         for entry in &entries {
             if let Err(source) = Self::write_json_line(&mut file, entry).await {
-                self.remember_active_leaf(session_id, active_leaf_id);
                 return Err(append_error(entry_ids.len(), entry_ids, source));
             }
-            active_leaf_id = Some(entry.id().to_string());
             entry_ids.push(entry.id().to_string());
+            self.cache_entry(session_id, entry.clone());
         }
 
-        self.remember_active_leaf(session_id, active_leaf_id);
         Ok(SessionAppendOutcome { entry_ids })
     }
 
@@ -428,26 +618,37 @@ impl JsonlMemory {
         messages: &[Message],
         file_contexts: &[SessionFileContextRecord],
     ) -> SessionCheckpointResult {
-        let loaded = self
-            .load_tree(session_id)
+        self.ensure_cached(session_id)
             .await
             .map_err(|source| checkpoint_error(0, 0, source))?;
-        let active_leaf_id = self
-            .persisted
-            .lock()
-            .get(session_id)
-            .map_or_else(
-                || loaded.active_leaf_target(),
-                |session| session.active_leaf.clone(),
+        let (header_present, active_leaf_id, existing_messages) = {
+            let cached = self.cached.lock();
+            let session = cached.get(session_id).ok_or_else(|| {
+                checkpoint_error(
+                    0,
+                    0,
+                    CerseiError::Config(format!("Session '{session_id}' is not loaded")),
+                )
+            })?;
+            let active_leaf_id = session
+                .active_leaf
+                .clone()
+                .entry_id_or_else(|| session.transcript.default_leaf_id());
+            let active_target = SessionLeafTarget::from_owned(active_leaf_id.clone());
+            session
+                .transcript
+                .active_path_entries(&active_target)
+                .map_err(|source| checkpoint_error(0, 0, source))?;
+            let existing_messages = session
+                .transcript
+                .active_projection(&active_target)
+                .map_err(|source| checkpoint_error(0, 0, source))?;
+            (
+                session.transcript.header.is_some(),
+                active_leaf_id,
+                existing_messages,
             )
-            .entry_id_or_else(|| loaded.default_leaf_id());
-        let active_target = SessionLeafTarget::from_owned(active_leaf_id.clone());
-        loaded
-            .active_path_entries(&active_target)
-            .map_err(|source| checkpoint_error(0, 0, source))?;
-        let existing_messages = loaded
-            .active_projection(&active_target)
-            .map_err(|source| checkpoint_error(0, 0, source))?;
+        };
         let common_len = common_prefix_len(&existing_messages, messages);
         if common_len < existing_messages.len() {
             return Err(checkpoint_error(
@@ -459,8 +660,7 @@ impl JsonlMemory {
             ));
         }
 
-        if loaded.header.is_some() && common_len == messages.len() && file_contexts.is_empty() {
-            self.remember_active_leaf(session_id, active_leaf_id);
+        if header_present && common_len == messages.len() && file_contexts.is_empty() {
             return Ok(SessionCheckpointOutcome::default());
         }
 
@@ -468,17 +668,12 @@ impl JsonlMemory {
             .open_append_file(session_id)
             .await
             .map_err(|source| checkpoint_error(0, 0, source))?;
-        if loaded.header.is_none() {
-            let header = SessionHeader {
-                entry_type: "session".to_string(),
-                version: TREE_SESSION_VERSION,
-                id: session_id.to_string(),
-                timestamp: timestamp(),
-                cwd: self.cwd.clone(),
-            };
+        if !header_present {
+            let header = self.new_header(session_id);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| checkpoint_error(0, 0, source))?;
+            self.cache_header(session_id, header);
         }
 
         let mut parent_id = active_leaf_id;
@@ -494,7 +689,6 @@ impl JsonlMemory {
                 message.clone(),
             );
             if let Err(source) = Self::write_json_line(&mut file, &entry).await {
-                self.remember_active_leaf(session_id, parent_id);
                 return Err(checkpoint_error(
                     appended_messages,
                     appended_file_contexts,
@@ -502,12 +696,12 @@ impl JsonlMemory {
                 ));
             }
             parent_id = Some(id);
+            self.cache_entry(session_id, entry);
             appended_messages = appended_messages.saturating_add(1);
         }
 
         for context in file_contexts {
             if let Err(source) = validate_file_context_record(context) {
-                self.remember_active_leaf(session_id, parent_id);
                 return Err(checkpoint_error(
                     appended_messages,
                     appended_file_contexts,
@@ -522,7 +716,6 @@ impl JsonlMemory {
                 context.clone(),
             );
             if let Err(source) = Self::write_json_line(&mut file, &entry).await {
-                self.remember_active_leaf(session_id, parent_id);
                 return Err(checkpoint_error(
                     appended_messages,
                     appended_file_contexts,
@@ -530,10 +723,10 @@ impl JsonlMemory {
                 ));
             }
             parent_id = Some(id);
+            self.cache_entry(session_id, entry);
             appended_file_contexts = appended_file_contexts.saturating_add(1);
         }
 
-        self.remember_active_leaf(session_id, parent_id);
         Ok(SessionCheckpointOutcome {
             appended_messages,
             appended_file_contexts,
@@ -581,6 +774,31 @@ impl Memory for JsonlMemory {
         JsonlMemory::load_transcript(self, session_id).await
     }
 
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>> {
+        JsonlMemory::tree_snapshot(self, session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        JsonlMemory::project_session(self, session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        JsonlMemory::move_active_leaf(self, session_id, new_leaf, summary).await
+    }
+
     async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
         // JSONL memory doesn't support semantic search
         Ok(Vec::new())
@@ -624,14 +842,26 @@ impl Memory for JsonlMemory {
         if path.exists() {
             tokio::fs::remove_file(&path).await?;
         }
-        self.persisted.lock().remove(session_id);
+        self.cached.lock().remove(session_id);
         Ok(())
     }
 }
 
 #[derive(Debug, Clone, Default)]
-struct PersistedSession {
+struct CachedSession {
+    transcript: SessionTranscript,
     active_leaf: SessionLeafTarget,
+    generation: u64,
+}
+
+fn normalize_target(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> Result<SessionLeafTarget> {
+    let path = transcript.active_path_entries(target)?;
+    Ok(SessionLeafTarget::from_path(
+        path.last().map(|entry| entry.id()),
+    ))
 }
 
 fn common_prefix_len(existing: &[ProjectedMessage], messages: &[Message]) -> usize {
@@ -1482,6 +1712,38 @@ mod tests {
                 .map(|context| context.path.as_str()),
             Some("/workspace/app/src/lib.rs")
         );
+    }
+
+    #[tokio::test]
+    async fn cached_append_does_not_reload_corrupted_live_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        write_test_message_entry(&memory, "session-a", Message::user("first"), None)
+            .await
+            .unwrap();
+        let cached = memory.load_transcript("session-a").await.unwrap();
+        assert_eq!(cached.entries.len(), 1);
+
+        let path = temp.path().join("session-a.jsonl");
+        let mut file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .await
+            .unwrap();
+        file.write_all(b"{not valid json\n").await.unwrap();
+
+        write_test_message_entry(&memory, "session-a", Message::assistant("second"), None)
+            .await
+            .expect("cached session appends should not reparse the live file");
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        let messages = transcript
+            .active_model_messages(&SessionLeafTarget::Default)
+            .unwrap();
+
+        assert_eq!(transcript.entries.len(), 2);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].display_text(), "second");
     }
 
     #[tokio::test]

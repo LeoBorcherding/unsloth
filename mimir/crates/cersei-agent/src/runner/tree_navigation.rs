@@ -1,13 +1,14 @@
 use cersei_memory::{
-    SessionAppendItem, SessionAppendParent, SessionBranchSummary, SessionLeafTarget,
+    SessionBranchSummary, SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
 };
-use cersei_types::{CerseiError, Message, Result, StopReason, Usage};
+use cersei_types::{CerseiError, Result};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, TreeNavigationRequest, TreeSummaryMode, compact, conversation,
-    events::{AgentControl, RunEvent, SessionEvent},
+    Agent, TreeNavigationRequest, TreeSummaryMode, compact,
+    events::{AgentControl, RunEvent, SessionEvent, TreeNavigationOutcome},
 };
 
 use super::{
@@ -32,11 +33,11 @@ pub(crate) async fn navigate_tree_streaming(
     mut control_rx: mpsc::Receiver<AgentControl>,
     graceful_cancel: CancellationToken,
     request: TreeNavigationRequest,
-) -> Result<AgentOutput> {
+) -> Result<TreeNavigationOutcome> {
     let run_cancel = cancel::install_active_run_cancel(agent)?;
     let _active_run = ActiveRunGuard::new(agent);
     match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
-        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
+        Some(cancel::CancellationKind::Graceful) => return Ok(TreeNavigationOutcome::Cancelled),
         Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
         None => {}
     }
@@ -49,24 +50,6 @@ pub(crate) async fn navigate_tree_streaming(
         ));
     };
 
-    let transcript = tokio::select! {
-        result = memory.load_transcript(session_id) => result?,
-        () = graceful_cancel.cancelled() => {
-            if cancel::hard_cancelled(agent, &run_cancel) {
-                return Err(CerseiError::Cancelled);
-            }
-            return Ok(cancelled_output(agent));
-        }
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    };
-    transcript.active_path_entries(&request.target)?;
-    match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
-        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
-        Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
-        None => {}
-    }
-
     let from_target = if let Some(target) = request.from.clone() {
         target
     } else {
@@ -76,37 +59,53 @@ pub(crate) async fn navigate_tree_streaming(
                 if cancel::hard_cancelled(agent, &run_cancel) {
                     return Err(CerseiError::Cancelled);
                 }
-                return Ok(cancelled_output(agent));
+                return Ok(TreeNavigationOutcome::Cancelled);
             }
             () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
             () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
         }
     };
+    let projection = tokio::select! {
+        result = memory.project_session(session_id, from_target.clone()) => result?,
+        () = graceful_cancel.cancelled() => {
+            if cancel::hard_cancelled(agent, &run_cancel) {
+                return Err(CerseiError::Cancelled);
+            }
+            return Ok(TreeNavigationOutcome::Cancelled);
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    };
+    let (target, editor_text) =
+        resolve_navigation_selection(&projection.transcript, &request.selected_entry_id)?;
+    projection.transcript.active_path_entries(&target)?;
     match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
-        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
+        Some(cancel::CancellationKind::Graceful) => return Ok(TreeNavigationOutcome::Cancelled),
         Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
         None => {}
     }
-    let from_leaf_id = from_target.resolved_entry_id(&transcript);
 
-    match request.summary {
+    let from_leaf_id = projection
+        .active_leaf
+        .resolved_entry_id(&projection.transcript);
+
+    let projection = match request.summary {
         TreeSummaryMode::None => {
             let result = set_projection_without_summary(
                 agent,
                 session_id,
-                &transcript,
-                &request.target,
+                &target,
                 &run_cancel,
                 &graceful_cancel,
             )
             .await;
             match result {
-                Ok(()) => {}
+                Ok(projection) => projection,
                 Err(CerseiError::Cancelled)
                     if graceful_cancel.is_cancelled()
                         && !cancel::hard_cancelled(agent, &run_cancel) =>
                 {
-                    return Ok(cancelled_output(agent));
+                    return Ok(TreeNavigationOutcome::Cancelled);
                 }
                 Err(error) => return Err(error),
             }
@@ -121,26 +120,29 @@ pub(crate) async fn navigate_tree_streaming(
                 run_cancel: &run_cancel,
                 graceful_cancel: &graceful_cancel,
                 session_id,
-                transcript: &transcript,
-                target: request.target.clone(),
+                transcript: &projection.transcript,
+                target,
                 from_leaf_id,
                 custom_instructions,
             })
             .await;
             match result {
-                Ok(()) => {}
+                Ok(projection) => projection,
                 Err(CerseiError::Cancelled)
                     if graceful_cancel.is_cancelled()
                         && !cancel::hard_cancelled(agent, &run_cancel) =>
                 {
-                    return Ok(cancelled_output(agent));
+                    return Ok(TreeNavigationOutcome::Cancelled);
                 }
                 Err(error) => return Err(error),
             }
         }
-    }
+    };
 
-    Ok(empty_output())
+    Ok(TreeNavigationOutcome::Succeeded {
+        projection,
+        editor_text,
+    })
 }
 
 struct SummaryNavigation<'a> {
@@ -150,14 +152,16 @@ struct SummaryNavigation<'a> {
     run_cancel: &'a tokio_util::sync::CancellationToken,
     graceful_cancel: &'a CancellationToken,
     session_id: &'a str,
-    transcript: &'a cersei_memory::SessionTranscript,
+    transcript: &'a SessionTranscript,
     target: SessionLeafTarget,
     from_leaf_id: Option<String>,
     custom_instructions: Option<String>,
 }
 
 #[allow(clippy::too_many_lines)]
-async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
+async fn navigate_with_summary(
+    input: SummaryNavigation<'_>,
+) -> Result<Arc<SessionProjectionSnapshot>> {
     let SummaryNavigation {
         agent,
         event_tx,
@@ -176,7 +180,6 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         return set_projection_without_summary(
             agent,
             session_id,
-            transcript,
             &target,
             run_cancel,
             graceful_cancel,
@@ -188,7 +191,6 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         return set_projection_without_summary(
             agent,
             session_id,
-            transcript,
             &target,
             run_cancel,
             graceful_cancel,
@@ -201,7 +203,6 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         return set_projection_without_summary(
             agent,
             session_id,
-            transcript,
             &target,
             run_cancel,
             graceful_cancel,
@@ -234,7 +235,6 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         return set_projection_without_summary(
             agent,
             session_id,
-            transcript,
             &target,
             run_cancel,
             graceful_cancel,
@@ -249,48 +249,44 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         message_count: result.message_count,
         custom_prompt: custom_instructions,
     };
-    let branch_summary_entries = [SessionAppendItem::BranchSummary(branch_summary)];
-    tokio::select! {
-        result = memory.append_entries(
+    let projection = tokio::select! {
+        result = memory.move_active_leaf(
             session_id,
-            SessionAppendParent::Target(target.clone()),
-            &branch_summary_entries,
-        ) => result.map_err(CerseiError::from)?,
+            target,
+            Some(branch_summary),
+        ) => result?.projection,
         () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
         () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
-    let messages = memory.load(session_id).await?;
-    replace_agent_messages(agent, &messages);
-    history::restore_persisted_mode_selection(agent).await?;
+    replace_agent_projection(agent, &projection).await?;
     emit_status(event_tx, "Tree branch selected").await;
-    Ok(())
+    Ok(projection)
 }
 
 async fn set_projection_without_summary(
     agent: &Agent,
     session_id: &str,
-    transcript: &cersei_memory::SessionTranscript,
     target: &SessionLeafTarget,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
-) -> Result<()> {
+) -> Result<Arc<SessionProjectionSnapshot>> {
     let Some(memory) = &agent.integrations.memory else {
-        return Ok(());
+        return Err(CerseiError::Config(
+            "Tree navigation requires ordered session memory".to_string(),
+        ));
     };
     if cancel::hard_cancelled(agent, run_cancel) || graceful_cancel.is_cancelled() {
         return Err(CerseiError::Cancelled);
     }
-    let messages = transcript.active_model_messages(target)?;
-    tokio::select! {
-        result = memory.set_active_leaf_target(session_id, target.clone()) => result?,
+    let projection = tokio::select! {
+        result = memory.move_active_leaf(session_id, target.clone(), None) => result?.projection,
         () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
         () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    }
-    replace_agent_messages(agent, &messages);
-    history::restore_persisted_mode_selection(agent).await?;
-    Ok(())
+    };
+    replace_agent_projection(agent, &projection).await?;
+    Ok(projection)
 }
 
 fn poll_navigation_cancellation(
@@ -310,11 +306,19 @@ fn poll_navigation_cancellation(
     }
 }
 
-fn replace_agent_messages(agent: &Agent, messages: &[Message]) {
-    *agent.conversation.messages.lock() = messages.to_vec();
+async fn replace_agent_projection(
+    agent: &Agent,
+    projection: &SessionProjectionSnapshot,
+) -> Result<()> {
+    agent
+        .conversation
+        .messages
+        .lock()
+        .clone_from(&projection.model_messages);
     *agent.conversation.cumulative_usage.lock() =
-        conversation::persisted_usage_from_messages(messages);
-    agent.restore_status_state(messages);
+        crate::conversation::persisted_usage_from_messages(&projection.model_messages);
+    agent.restore_status_state(&projection.model_messages);
+    history::restore_session_projection(agent, projection).await
 }
 
 fn format_branch_summary(result: &compact::BranchSummaryResult) -> String {
@@ -341,27 +345,26 @@ async fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str
         .await;
 }
 
-fn empty_output() -> AgentOutput {
-    AgentOutput {
-        message: Message::assistant(""),
-        usage: Usage::default(),
-        stop_reason: StopReason::EndTurn,
-        turns: 0,
-        tool_calls: Vec::new(),
+fn resolve_navigation_selection(
+    transcript: &SessionTranscript,
+    selected_entry_id: &str,
+) -> Result<(SessionLeafTarget, Option<String>)> {
+    let entry = transcript
+        .entries
+        .iter()
+        .find(|entry| entry.id() == selected_entry_id)
+        .ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Session tree selection references missing entry '{selected_entry_id}'"
+            ))
+        })?;
+    if let Some(editor_text) = entry.user_prompt_text() {
+        return Ok((
+            SessionLeafTarget::from_entry_id(entry.parent_id().map(ToString::to_string)),
+            Some(editor_text),
+        ));
     }
-}
-
-fn cancelled_output(agent: &Agent) -> AgentOutput {
-    let response = super::request::cancelled_response(
-        agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
-    );
-    AgentOutput {
-        message: response.message,
-        usage: response.usage,
-        stop_reason: StopReason::Cancelled,
-        turns: 0,
-        tool_calls: Vec::new(),
-    }
+    Ok((SessionLeafTarget::Entry(entry.id().to_string()), None))
 }
 
 #[cfg(test)]
@@ -370,7 +373,7 @@ mod tests {
     use async_trait::async_trait;
     use cersei_memory::{InMemory, Memory, SessionLeafTarget};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{StopReason, StreamEvent as ProviderStreamEvent};
+    use cersei_types::{Message, StopReason, StreamEvent as ProviderStreamEvent, Usage};
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
 
@@ -474,7 +477,8 @@ mod tests {
         while let Some(event) = stream.next().await {
             let done = matches!(
                 event,
-                SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error(_))
+                SessionEvent::Tree(crate::TreeEvent::NavigationFinished(_))
+                    | SessionEvent::Run(RunEvent::Error(_))
             );
             events.push(event);
             if done {
@@ -485,17 +489,34 @@ mod tests {
     }
 
     fn complete_succeeded(events: &[SessionEvent]) -> bool {
-        events
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Run(RunEvent::Complete(_))))
+        events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                    TreeNavigationOutcome::Succeeded { .. }
+                ))
+            )
+        })
     }
 
     fn complete_cancelled(events: &[SessionEvent]) -> bool {
         events.iter().any(|event| {
             matches!(
                 event,
-                SessionEvent::Run(RunEvent::Complete(output))
-                    if output.stop_reason == StopReason::Cancelled
+                SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                    TreeNavigationOutcome::Cancelled
+                ))
+            )
+        })
+    }
+
+    fn failed_cancelled(events: &[SessionEvent]) -> bool {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                    TreeNavigationOutcome::Failed(message)
+                )) if message == "Cancelled"
             )
         })
     }
@@ -521,13 +542,13 @@ mod tests {
         let graceful_cancel = CancellationToken::new();
         graceful_cancel.cancel();
 
-        let output = crate::runner::navigate_tree_streaming(
+        let outcome = crate::runner::navigate_tree_streaming(
             &agent,
             event_tx,
             control_rx,
             graceful_cancel,
             TreeNavigationRequest {
-                target: SessionLeafTarget::Default,
+                selected_entry_id: "ignored".to_string(),
                 from: None,
                 summary: TreeSummaryMode::None,
             },
@@ -535,10 +556,10 @@ mod tests {
         .await
         .expect("graceful cancel should complete successfully");
 
-        assert_eq!(output.stop_reason, StopReason::Cancelled);
+        assert!(matches!(outcome, TreeNavigationOutcome::Cancelled));
     }
 
-    async fn checkpoint_linear_session(memory: &InMemory) -> (String, String) {
+    async fn checkpoint_linear_session(memory: &InMemory) -> (String, String, String) {
         memory
             .checkpoint(
                 "tree-session",
@@ -555,14 +576,16 @@ mod tests {
         let transcript = memory.load_transcript("tree-session").await.unwrap();
         (
             transcript.entries[0].id().to_string(),
+            transcript.entries[1].id().to_string(),
             transcript.default_leaf_id().unwrap(),
         )
     }
 
     #[tokio::test]
-    async fn no_summary_navigation_sets_active_leaf_and_reloads_projection() {
+    async fn user_selection_restores_prompt_and_moves_to_parent() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
+        let (root_user_id, _root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
         agent.runtime.tool_runtime.restore_file_contexts(
             "tree-session",
@@ -576,21 +599,25 @@ mod tests {
         );
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: SessionLeafTarget::Entry(root_id.clone()),
+            selected_entry_id: root_user_id.clone(),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::None,
         }))
         .await;
 
         assert!(complete_succeeded(&events));
+        let editor_text = events.iter().find_map(|event| match event {
+            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                TreeNavigationOutcome::Succeeded { editor_text, .. },
+            )) => editor_text.as_deref(),
+            _ => None,
+        });
+        assert_eq!(editor_text, Some("root prompt"));
         assert_eq!(
             memory.active_leaf_target("tree-session").await.unwrap(),
-            SessionLeafTarget::Entry(root_id)
+            SessionLeafTarget::Root
         );
-        let loaded = memory.load("tree-session").await.unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].display_text(), "root prompt");
-        assert_eq!(agent.messages(), loaded);
+        assert!(agent.messages().is_empty());
         assert!(
             agent
                 .runtime
@@ -603,12 +630,13 @@ mod tests {
     #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
+        let (_root_user_id, root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
         let provider = SummaryProvider::new("branch facts from model");
         let agent = build_agent(memory.clone(), provider.clone());
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            target: SessionLeafTarget::Entry(root_id.clone()),
+            selected_entry_id: root_assistant_id.clone(),
             from: Some(SessionLeafTarget::Entry(source_leaf_id.clone())),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: Some("focus on file changes".to_string()),
@@ -632,8 +660,8 @@ mod tests {
         assert!(summary.summary.contains("[BRANCH_SUMMARY]"));
         assert!(summary.summary.contains("branch facts from model"));
         assert_eq!(summary.source_leaf_id, source_leaf_id);
-        assert_eq!(summary.target_leaf_id, Some(root_id.as_str()));
-        assert_eq!(summary.message_count, 3);
+        assert_eq!(summary.target_leaf_id, Some(root_assistant_id.as_str()));
+        assert_eq!(summary.message_count, 2);
         assert_eq!(summary.custom_prompt, Some("focus on file changes"));
         assert!(
             provider
@@ -641,13 +669,14 @@ mod tests {
                 .iter()
                 .any(|request| request.contains("focus on file changes"))
         );
-        assert_eq!(agent.messages().len(), 2);
+        assert_eq!(agent.messages().len(), 3);
     }
 
     #[tokio::test]
     async fn cancelled_summary_navigation_leaves_transcript_unchanged() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
+        let (_root_user_id, root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
@@ -655,7 +684,7 @@ mod tests {
             SummaryProvider::delayed("late summary", Arc::clone(&release)),
         );
         let mut stream = agent.navigate_tree_stream(TreeNavigationRequest {
-            target: SessionLeafTarget::Entry(root_id),
+            selected_entry_id: root_assistant_id,
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: None,
@@ -689,7 +718,8 @@ mod tests {
     #[tokio::test]
     async fn hard_cancelled_summary_navigation_errors_after_graceful_cancel() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
+        let (_root_user_id, root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
@@ -697,7 +727,7 @@ mod tests {
             SummaryProvider::delayed("late summary", Arc::clone(&release)),
         );
         let mut stream = agent.navigate_tree_stream(TreeNavigationRequest {
-            target: SessionLeafTarget::Entry(root_id),
+            selected_entry_id: root_assistant_id,
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: None,
@@ -714,9 +744,7 @@ mod tests {
         let mut events = vec![first];
         events.extend(collect_stream(stream).await);
 
-        assert!(events.iter().any(|event| {
-            matches!(event, SessionEvent::Run(RunEvent::Error(message)) if message == "Cancelled")
-        }));
+        assert!(failed_cancelled(&events));
         let after = memory.load_transcript("tree-session").await.unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(

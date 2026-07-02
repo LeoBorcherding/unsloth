@@ -23,7 +23,7 @@ use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
-use cersei_memory::SessionLeafTarget;
+use cersei_memory::{JsonlMemory, SessionLeafTarget};
 use ratatui::termina::event::KeyEventKind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -47,6 +47,7 @@ pub struct App {
     pub state: AppState,
     pub session: MimirSession,
     session_config: SessionConfig,
+    memory: JsonlMemory,
     config_store: ConfigStore,
     plan_store: PlanStore,
     plan_watcher: PlanArtifactWatcher,
@@ -59,7 +60,6 @@ pub struct App {
     mention_file_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
-    pending_tree_restore_prompt: Option<String>,
     pub events: EventHandler,
     cursor_blink_ticks: u8,
     streaming_status_ticks: u8,
@@ -131,12 +131,14 @@ impl App {
         session_config: SessionConfig,
         config_store: ConfigStore,
     ) -> Self {
+        let memory = JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
         Self {
             state: AppState::for_session(&session_config.id),
             session: MimirSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             plan_watcher: PlanArtifactWatcher::default(),
             session_config,
+            memory,
             config_store,
             connected_provider: None,
             connected_model_supports_thinking: false,
@@ -147,7 +149,6 @@ impl App {
             mention_file_search: None,
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
-            pending_tree_restore_prompt: None,
             events,
             cursor_blink_ticks: 0,
             streaming_status_ticks: 0,
@@ -251,6 +252,7 @@ impl App {
             mode,
             trace_recorder,
             true,
+            self.memory.clone(),
             self.session_active_leaf.clone(),
         )
         .await
@@ -311,16 +313,8 @@ impl App {
                         self.handle_event(event).await?;
                     }
                     StreamingAction::Agent { kind, event } => {
-                        let reload_compacted = successful_context_compaction(event.as_deref());
-                        let reload_tree = successful_tree_navigation(kind, event.as_deref());
                         self.handle_agent_event_for_stream(kind, event.map(|event| *event))
                             .await;
-                        if reload_compacted {
-                            self.reload_history_after_context_compaction().await?;
-                        }
-                        if reload_tree {
-                            self.reload_history_after_tree_navigation().await?;
-                        }
                         if !self.state.view.is_streaming {
                             self.flush_pending_agent_rebuild_if_idle()?;
                         }
@@ -449,13 +443,20 @@ impl App {
                     self.start_next_follow_up_if_idle();
                 }
             }
+            AppEvent::TreeSnapshotLoaded {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_tree_snapshot_loaded(request_id, &session_id, result);
+            }
             AppEvent::NewSession => {
                 self.disarm_quit();
                 self.start_new_session().await?;
             }
             AppEvent::OpenTree => {
                 self.disarm_quit();
-                self.open_tree().await?;
+                self.open_tree();
             }
             AppEvent::Cancel => {
                 self.disarm_quit();
@@ -544,30 +545,6 @@ impl App {
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
-}
-
-fn successful_context_compaction(event: Option<&cersei_agent::events::SessionEvent>) -> bool {
-    matches!(
-        event,
-        Some(cersei_agent::events::SessionEvent::Context(
-            cersei_agent::events::ContextEvent::CompactionCompleted(outcome)
-        )) if outcome.status == cersei_agent::ContextCompactionStatus::Succeeded
-    )
-}
-
-fn successful_tree_navigation(
-    stream_kind: Option<crate::session::ActiveStreamKind>,
-    event: Option<&cersei_agent::events::SessionEvent>,
-) -> bool {
-    matches!(
-        stream_kind,
-        Some(crate::session::ActiveStreamKind::TreeNavigation)
-    ) && matches!(
-        event,
-        Some(cersei_agent::events::SessionEvent::Run(
-            cersei_agent::events::RunEvent::Complete(_)
-        ))
-    )
 }
 
 #[cfg(test)]

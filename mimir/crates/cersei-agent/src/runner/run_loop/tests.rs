@@ -229,6 +229,33 @@ impl cersei_memory::Memory for CountingCheckpointMemory {
         self.inner.load_transcript(session_id).await
     }
 
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+        self.inner.tree_snapshot(session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+        self.inner.project_session(session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: cersei_memory::SessionLeafTarget,
+        summary: Option<cersei_memory::SessionBranchSummary>,
+    ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
+        self.inner
+            .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
     async fn search(
         &self,
         query: &str,
@@ -1100,7 +1127,7 @@ async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<
 }
 
 #[tokio::test]
-async fn end_turn_run_does_not_emit_duplicate_final_checkpoint() {
+async fn end_turn_run_does_not_checkpoint_live_history() {
     let memory = CountingCheckpointMemory::default();
     let checkpoint_calls = Arc::clone(&memory.checkpoint_calls);
     let agent = Arc::new(
@@ -1120,7 +1147,7 @@ async fn end_turn_run_does_not_emit_duplicate_final_checkpoint() {
         events.last(),
         Some(SessionEvent::Run(RunEvent::Complete(_)))
     ));
-    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1212,47 +1239,6 @@ async fn accepted_plan_intent_is_request_local_system_text() {
             .display_text()
             .contains("# Plan\nShip the typed plan protocol")
     }));
-}
-
-#[tokio::test]
-async fn mode_selection_restores_from_active_branch_transcript() {
-    let selection = crate::turn_mode::ModeSelection::code_task();
-    let transcript = cersei_memory::SessionTranscript {
-        header: None,
-        entries: vec![
-            cersei_memory::SessionEntry::new_message(
-                "01".to_string(),
-                None,
-                "2026-06-24T12:00:01.000Z".to_string(),
-                Message::user("hello"),
-            ),
-            cersei_memory::SessionEntry::new_mode_selection(
-                "selection-1".to_string(),
-                Some("01".to_string()),
-                "2026-06-24T12:00:02.000Z".to_string(),
-                selection,
-            ),
-        ],
-        path: None,
-    };
-    let agent = Agent::builder()
-        .provider(CapturingProvider::new([StopReason::EndTurn]))
-        .auto_compact(false)
-        .build_sync()
-        .expect("agent should build");
-
-    super::super::history::restore_mode_selection_from_transcript(
-        &agent,
-        &transcript,
-        &cersei_memory::SessionLeafTarget::Default,
-    )
-    .expect("selection should restore");
-
-    let restored = agent
-        .mode_selection()
-        .expect("selection should be remembered");
-    assert_eq!(restored, crate::turn_mode::ModeSelection::code_task());
-    assert_eq!(agent.mode(), SessionMode::Build);
 }
 
 #[tokio::test]

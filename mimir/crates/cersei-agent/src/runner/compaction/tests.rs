@@ -191,6 +191,33 @@ impl Memory for HangingAppendMemory {
         self.inner.load_transcript(session_id).await
     }
 
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+        self.inner.tree_snapshot(session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+        self.inner.project_session(session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<cersei_memory::SessionBranchSummary>,
+    ) -> Result<cersei_memory::SessionMoveOutcome> {
+        self.inner
+            .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {
         self.inner.search(query, limit).await
     }
@@ -365,6 +392,33 @@ impl Memory for FailingOrderedMemory {
 
     async fn load_transcript(&self, session_id: &str) -> cersei_types::Result<SessionTranscript> {
         self.inner.load_transcript(session_id).await
+    }
+
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+        self.inner.tree_snapshot(session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+        self.inner.project_session(session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<cersei_memory::SessionBranchSummary>,
+    ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
+        self.inner
+            .move_active_leaf(session_id, new_leaf, summary)
+            .await
     }
 
     async fn search(&self, query: &str, limit: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
@@ -1101,13 +1155,18 @@ async fn preflight_compaction_emits_llm_summary_events() {
 async fn preflight_compaction_appends_persisted_compaction_entry() {
     let memory = InMemory::new();
     let memory_handle = memory.clone();
+    let messages = compactable_messages(20);
+    memory
+        .checkpoint("persist-normal", &messages, &[])
+        .await
+        .expect("test setup should seed persisted history");
     let agent = Agent::builder()
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")
         .auto_compact_threshold(0.1)
         .memory(memory)
         .session_id("persist-normal")
-        .with_messages(compactable_messages(20))
+        .with_messages(messages)
         .build_sync()
         .expect("agent should build");
 
@@ -1178,14 +1237,27 @@ async fn repeated_compaction_persists_merged_file_operations() {
         .await
         .unwrap();
     let mut messages = memory.load(session_id).await.unwrap();
-    messages.push(Message::tool_result_with_details(
+    let new_tool_result = Message::tool_result_with_details(
         "new_read",
         cersei_tools::tool_names::READ_FILE,
         cersei_types::ToolResultContent::Text("new source lines ".repeat(2_000)),
         false,
         file_read_details("crates/new.rs", 10, 20),
-    ));
-    messages.push(Message::user("latest request"));
+    );
+    let new_user = Message::user("latest request");
+    memory
+        .append_entries(
+            session_id,
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(new_tool_result.clone()),
+                SessionAppendItem::Message(new_user.clone()),
+            ],
+        )
+        .await
+        .expect("test setup should persist latest turn");
+    messages.push(new_tool_result);
+    messages.push(new_user);
     let agent = Agent::builder()
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")
@@ -1231,13 +1303,20 @@ async fn repeated_compaction_persists_merged_file_operations() {
 async fn preflight_compaction_surfaces_ordered_persistence_failure() {
     let provider = CompactingProvider::summary(10_000);
     let captured = provider.clone();
+    let memory = FailingOrderedMemory::new();
+    let messages = compactable_messages(20);
+    memory
+        .inner
+        .checkpoint("failing-ordered", &messages, &[])
+        .await
+        .expect("test setup should seed persisted history");
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
         .auto_compact_threshold(0.1)
-        .memory(FailingOrderedMemory::new())
+        .memory(memory)
         .session_id("failing-ordered")
-        .with_messages(compactable_messages(20))
+        .with_messages(messages)
         .build_sync()
         .expect("agent should build");
 

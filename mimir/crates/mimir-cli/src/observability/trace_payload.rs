@@ -2,7 +2,8 @@ use cersei_agent::{
     AgentOutput,
     events::{
         ContextEvent, ContextSnapshot, LifecycleEvent, PlanEvent, RunEvent, SessionEvent,
-        StreamEvent, ToolEvent, ToolResultStats, TurnEvent, UsageEvent, WarningState,
+        StreamEvent, ToolEvent, ToolResultStats, TreeEvent, TreeNavigationOutcome, TurnEvent,
+        UsageEvent, WarningState,
     },
 };
 use serde_json::{Map, Value, json};
@@ -20,6 +21,7 @@ pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
         SessionEvent::Plan(event) => plan_event_payload(event),
         SessionEvent::Turn(event) => turn_event_payload(event),
         SessionEvent::Context(event) => context_event_payload(event),
+        SessionEvent::Tree(event) => tree_event_payload(event),
         SessionEvent::Usage(event) => usage_event_payload(event),
         SessionEvent::Lifecycle(event) => lifecycle_event_payload(event),
         SessionEvent::Run(event) => run_event_payload(event),
@@ -283,12 +285,51 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "summary": text_capture(&outcome.summary),
             }),
         ),
+        ContextEvent::Projection(projection) => (
+            "context_projection",
+            json!({
+                "session_id": projection.session_id,
+                "generation": projection.generation,
+                "active_leaf": format!("{:?}", projection.active_leaf),
+                "projected_entry_count": projection.projected_entries.len(),
+                "model_message_count": projection.model_messages.len(),
+                "assistant_turns": projection.transcript_counts.assistant_turns,
+                "tool_results": projection.transcript_counts.tool_results,
+            }),
+        ),
         ContextEvent::TokenWarning { pct_used, state } => (
             "token_warning",
             json!({
                 "pct_used": pct_used,
                 "state": warning_state(*state),
             }),
+        ),
+    }
+}
+
+fn tree_event_payload(event: &TreeEvent) -> (&'static str, Value) {
+    match event {
+        TreeEvent::NavigationFinished(outcome) => (
+            "tree_navigation_finished",
+            match outcome {
+                TreeNavigationOutcome::Succeeded {
+                    projection,
+                    editor_text,
+                } => json!({
+                    "status": "succeeded",
+                    "session_id": projection.session_id,
+                    "generation": projection.generation,
+                    "active_leaf": format!("{:?}", projection.active_leaf),
+                    "editor_text_restored": editor_text.is_some(),
+                }),
+                TreeNavigationOutcome::Cancelled => json!({
+                    "status": "cancelled",
+                }),
+                TreeNavigationOutcome::Failed(message) => json!({
+                    "status": "failed",
+                    "message": message,
+                }),
+            },
         ),
     }
 }

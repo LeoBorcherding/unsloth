@@ -466,10 +466,21 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot};
     use cersei_types::Message;
 
     use super::*;
+
+    fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
+        let snapshot = SessionTreeSnapshot::from_transcript(
+            "test-session".to_string(),
+            0,
+            transcript,
+            target.clone(),
+        )
+        .expect("test transcript should produce tree snapshot");
+        TreeOverlay::from_snapshot(&snapshot)
+    }
 
     #[test]
     fn command_menu_submits_plan_prompt_from_inline_filter() {
@@ -652,7 +663,7 @@ mod tests {
             )],
             path: None,
         };
-        let mut overlay = Overlay::Tree(Box::new(TreeOverlay::new(
+        let mut overlay = Overlay::Tree(Box::new(tree_from(
             &transcript,
             &SessionLeafTarget::Entry("entry".to_string()),
         )));
@@ -662,8 +673,7 @@ mod tests {
         assert_eq!(
             effect,
             OverlayEffect::BeginTreeAction(TreeActionTarget {
-                target: SessionLeafTarget::Root,
-                restore_prompt: Some("root prompt".to_string())
+                selected_entry_id: "entry".to_string()
             })
         );
     }

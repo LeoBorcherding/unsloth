@@ -184,6 +184,36 @@ pub(in crate::headless) fn event_record(
             "after_breakdown": outcome.after_breakdown,
             "summary_preview": preview(&outcome.summary),
         }),
+        EventOutcome::ContextProjection(projection) => json!({
+            "event": "context_projection",
+            "session_id": &projection.session_id,
+            "generation": projection.generation,
+            "active_leaf": format!("{:?}", projection.active_leaf),
+            "projected_entry_count": projection.projected_entries.len(),
+            "model_message_count": projection.model_messages.len(),
+        }),
+        EventOutcome::TreeNavigationFinished(outcome) => match outcome {
+            cersei_agent::events::TreeNavigationOutcome::Succeeded {
+                projection,
+                editor_text,
+            } => json!({
+                "event": "tree_navigation_finished",
+                "status": "succeeded",
+                "session_id": &projection.session_id,
+                "generation": projection.generation,
+                "active_leaf": format!("{:?}", projection.active_leaf),
+                "editor_text_restored": editor_text.is_some(),
+            }),
+            cersei_agent::events::TreeNavigationOutcome::Cancelled => json!({
+                "event": "tree_navigation_finished",
+                "status": "cancelled",
+            }),
+            cersei_agent::events::TreeNavigationOutcome::Failed(message) => json!({
+                "event": "tree_navigation_finished",
+                "status": "failed",
+                "message": message,
+            }),
+        },
         EventOutcome::RunStatus(status) => json!({
             "event": "status",
             "status": status,

@@ -5,10 +5,11 @@ use crate::{
     events::{LifecycleEvent, SessionEvent},
 };
 use cersei_memory::{
-    SessionFileContextRecord, SessionFileContextSource, SessionLeafTarget, SessionTranscript,
+    SessionAppendItem, SessionAppendParent, SessionFileContextRecord, SessionFileContextSource,
+    SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
 };
 use cersei_tools::{FileContextRecord, FileContextSource, ToolOutputProfile};
-use cersei_types::{Message, Result};
+use cersei_types::{CerseiError, Message, Result};
 use std::path::{Path, PathBuf};
 
 pub(super) async fn load_session_history(
@@ -100,55 +101,116 @@ pub(super) async fn emit_session_saved(
     Ok(())
 }
 
-pub(super) async fn checkpoint_session_history(agent: &Agent) -> Result<()> {
-    let messages = agent.conversation.messages.lock().clone();
-    checkpoint_session_snapshot(agent, &messages).await
+pub(super) async fn append_messages_with_outcome(
+    agent: &Agent,
+    messages: Vec<Message>,
+) -> MessageAppendResult {
+    append_messages_recorded(agent, messages, false).await
 }
 
-pub(super) async fn checkpoint_session_snapshot(agent: &Agent, messages: &[Message]) -> Result<()> {
-    checkpoint_with_pending_file_contexts(agent, messages, true).await
+pub(super) async fn append_messages_and_pending_file_contexts(
+    agent: &Agent,
+    messages: Vec<Message>,
+) -> Result<()> {
+    append_messages_recorded(agent, messages, true)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.source)
 }
 
-async fn checkpoint_pending_file_contexts(agent: &Agent) -> Result<()> {
-    let messages = agent.conversation.messages.lock().clone();
-    checkpoint_with_pending_file_contexts(agent, &messages, false).await
+async fn append_pending_file_contexts(agent: &Agent) -> Result<()> {
+    persist_messages_with_file_contexts(agent, &[], true)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.source)
 }
 
-async fn checkpoint_with_pending_file_contexts(
+pub(super) type MessageAppendResult = std::result::Result<usize, MessageAppendFailure>;
+
+#[derive(Debug)]
+pub(super) struct MessageAppendFailure {
+    pub appended_messages: usize,
+    pub source: CerseiError,
+}
+
+async fn append_messages_recorded(
+    agent: &Agent,
+    messages: Vec<Message>,
+    persist_file_contexts: bool,
+) -> MessageAppendResult {
+    match persist_messages_with_file_contexts(agent, &messages, persist_file_contexts).await {
+        Ok(appended_messages) => {
+            record_message_prefix(agent, messages, appended_messages);
+            Ok(appended_messages)
+        }
+        Err(error) => {
+            record_message_prefix(agent, messages, error.appended_messages);
+            Err(error)
+        }
+    }
+}
+
+fn record_message_prefix(agent: &Agent, messages: Vec<Message>, appended_messages: usize) {
+    agent
+        .conversation
+        .messages
+        .lock()
+        .extend(messages.into_iter().take(appended_messages));
+}
+
+async fn persist_messages_with_file_contexts(
     agent: &Agent,
     messages: &[Message],
-    persist_messages: bool,
-) -> Result<()> {
+    persist_file_contexts: bool,
+) -> MessageAppendResult {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(());
+        return Ok(messages.len());
     };
 
-    let records = agent
-        .runtime
-        .tool_runtime
-        .drain_file_context_records(session_id);
-    if records.is_empty() && !persist_messages {
-        return Ok(());
+    let records = if persist_file_contexts {
+        agent
+            .runtime
+            .tool_runtime
+            .drain_file_context_records(session_id)
+    } else {
+        Vec::new()
+    };
+    if records.is_empty() && messages.is_empty() {
+        return Ok(0);
     }
-    let file_contexts = records
-        .iter()
-        .cloned()
-        .map(session_file_context_record)
-        .collect::<Vec<_>>();
+
+    let message_count = messages.len();
+    let mut entries = Vec::with_capacity(message_count.saturating_add(records.len()));
+    entries.extend(messages.iter().cloned().map(SessionAppendItem::Message));
+    entries.extend(
+        records
+            .iter()
+            .cloned()
+            .map(session_file_context_record)
+            .map(SessionAppendItem::FileContext),
+    );
+
     match memory
-        .checkpoint(session_id, messages, &file_contexts)
+        .append_entries(session_id, SessionAppendParent::Active, &entries)
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(message_count),
         Err(error) => {
-            let suffix_start = error.appended_file_contexts.min(records.len());
+            let appended_messages = error.appended_entries.min(message_count);
+            let suffix_start = error
+                .appended_entries
+                .saturating_sub(message_count)
+                .min(records.len());
             agent
                 .runtime
                 .tool_runtime
                 .requeue_file_context_records(session_id, records[suffix_start..].to_vec());
-            Err(error.source)
+            Err(MessageAppendFailure {
+                appended_messages,
+                source: error.source,
+            })
         }
     }
 }
@@ -161,29 +223,28 @@ pub(super) async fn restore_persisted_mode_selection(agent: &Agent) -> Result<()
     };
 
     let target = memory.active_leaf_target(session_id).await?;
-    let transcript = memory.load_transcript(session_id).await?;
-    restore_mode_selection_from_transcript(agent, &transcript, &target)?;
-    restore_file_context_from_transcript(agent, &transcript, &target)?;
-    agent
-        .runtime
-        .tool_runtime
-        .refresh_file_context_staleness(session_id);
-    checkpoint_pending_file_contexts(agent).await?;
+    let projection = memory.project_session(session_id, target).await?;
+    restore_session_projection(agent, &projection).await?;
     Ok(())
 }
 
-pub(super) fn restore_mode_selection_from_transcript(
+pub(super) async fn restore_session_projection(
     agent: &Agent,
-    transcript: &cersei_memory::SessionTranscript,
-    target: &SessionLeafTarget,
+    projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
-    match transcript.active_mode_selection(target)? {
-        Some(selection) => {
-            agent.set_mode(selection.session_mode());
-            agent.remember_mode_selection(selection);
-        }
-        None => agent.clear_mode_selection(),
+    if let Some(selection) = projection.mode_selection.clone() {
+        agent.set_mode(selection.session_mode());
+        agent.remember_mode_selection(selection);
+    } else {
+        agent.set_mode(crate::SessionMode::Build);
+        agent.clear_mode_selection();
     }
+    restore_file_context_from_transcript(agent, &projection.transcript, &projection.active_leaf)?;
+    agent
+        .runtime
+        .tool_runtime
+        .refresh_file_context_staleness(agent.session_id());
+    append_pending_file_contexts(agent).await?;
     Ok(())
 }
 
@@ -272,17 +333,18 @@ mod tests {
     use async_trait::async_trait;
     use cersei_memory::{
         InMemory, Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult,
-        SessionCheckpointError, SessionCheckpointResult, SessionCompaction,
-        SessionCompactionDetails, SessionEntry, SessionTranscript,
+        SessionCheckpointResult, SessionCompaction, SessionCompactionDetails, SessionEntry,
+        SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{CerseiError, MemoryEntry, Message, SessionInfo};
     use std::{path::Path, sync::Arc};
 
     #[derive(Clone)]
-    struct PartialCheckpointMemory {
+    struct PartialAppendMemory {
         inner: InMemory,
-        fail_after_file_contexts: usize,
+        fail_after_entries: Option<usize>,
+        fail_after_file_contexts: Option<usize>,
     }
 
     struct NoopProvider;
@@ -306,34 +368,35 @@ mod tests {
         }
     }
 
-    impl PartialCheckpointMemory {
+    impl PartialAppendMemory {
         fn new(fail_after_file_contexts: usize) -> Self {
             Self {
                 inner: InMemory::new(),
-                fail_after_file_contexts,
+                fail_after_entries: None,
+                fail_after_file_contexts: Some(fail_after_file_contexts),
+            }
+        }
+
+        fn after_entries(fail_after_entries: usize) -> Self {
+            Self {
+                inner: InMemory::new(),
+                fail_after_entries: Some(fail_after_entries),
+                fail_after_file_contexts: None,
             }
         }
     }
 
     #[async_trait]
-    impl Memory for PartialCheckpointMemory {
+    impl Memory for PartialAppendMemory {
         async fn checkpoint(
             &self,
             session_id: &str,
             messages: &[Message],
             file_contexts: &[SessionFileContextRecord],
         ) -> SessionCheckpointResult {
-            let persisted_contexts =
-                &file_contexts[..self.fail_after_file_contexts.min(file_contexts.len())];
-            let outcome = self
-                .inner
-                .checkpoint(session_id, messages, persisted_contexts)
-                .await?;
-            Err(SessionCheckpointError {
-                appended_messages: outcome.appended_messages,
-                appended_file_contexts: outcome.appended_file_contexts,
-                source: CerseiError::Config("forced checkpoint failure".to_string()),
-            })
+            self.inner
+                .checkpoint(session_id, messages, file_contexts)
+                .await
         }
 
         async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
@@ -346,7 +409,32 @@ mod tests {
             parent: SessionAppendParent,
             entries: &[SessionAppendItem],
         ) -> SessionAppendResult {
-            self.inner.append_entries(session_id, parent, entries).await
+            let prefix_len = if let Some(fail_after_entries) = self.fail_after_entries {
+                fail_after_entries.min(entries.len())
+            } else {
+                let fail_after_file_contexts = self.fail_after_file_contexts.unwrap_or(0);
+                let mut persisted_file_contexts = 0usize;
+                let mut prefix_len = 0usize;
+                for (index, entry) in entries.iter().enumerate() {
+                    if matches!(entry, SessionAppendItem::FileContext(_)) {
+                        if persisted_file_contexts >= fail_after_file_contexts {
+                            break;
+                        }
+                        persisted_file_contexts = persisted_file_contexts.saturating_add(1);
+                    }
+                    prefix_len = index.saturating_add(1);
+                }
+                prefix_len
+            };
+            let outcome = self
+                .inner
+                .append_entries(session_id, parent, &entries[..prefix_len])
+                .await?;
+            Err(cersei_memory::SessionAppendError {
+                appended_entries: outcome.entry_ids.len(),
+                entry_ids: outcome.entry_ids,
+                source: CerseiError::Config("forced append failure".to_string()),
+            })
         }
 
         async fn active_leaf_target(
@@ -369,6 +457,33 @@ mod tests {
             session_id: &str,
         ) -> cersei_types::Result<SessionTranscript> {
             self.inner.load_transcript(session_id).await
+        }
+
+        async fn tree_snapshot(
+            &self,
+            session_id: &str,
+            active_leaf: SessionLeafTarget,
+        ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+            self.inner.tree_snapshot(session_id, active_leaf).await
+        }
+
+        async fn project_session(
+            &self,
+            session_id: &str,
+            active_leaf: SessionLeafTarget,
+        ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+            self.inner.project_session(session_id, active_leaf).await
+        }
+
+        async fn move_active_leaf(
+            &self,
+            session_id: &str,
+            new_leaf: SessionLeafTarget,
+            summary: Option<cersei_memory::SessionBranchSummary>,
+        ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
+            self.inner
+                .move_active_leaf(session_id, new_leaf, summary)
+                .await
         }
 
         async fn search(
@@ -399,8 +514,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checkpoint_failure_requeues_only_unpersisted_file_context_suffix() {
-        let memory = PartialCheckpointMemory::new(1);
+    async fn append_failure_requeues_only_unpersisted_file_context_suffix() {
+        let memory = PartialAppendMemory::new(1);
         let inner = memory.inner.clone();
         let agent = Arc::new(
             Agent::builder()
@@ -410,11 +525,6 @@ mod tests {
                 .build_sync()
                 .expect("agent should build"),
         );
-        agent
-            .conversation
-            .messages
-            .lock()
-            .push(Message::user("hello"));
         for path in ["first.rs", "second.rs", "third.rs"] {
             agent.runtime.tool_runtime.record_file_context_fingerprint(
                 "session-a",
@@ -424,11 +534,11 @@ mod tests {
             );
         }
 
-        let error = checkpoint_session_history(&agent)
+        let error = append_messages_and_pending_file_contexts(&agent, vec![Message::user("hello")])
             .await
-            .expect_err("checkpoint should fail after one file context");
+            .expect_err("append should fail after one file context");
 
-        assert!(error.to_string().contains("forced checkpoint failure"));
+        assert!(error.to_string().contains("forced append failure"));
         let pending = agent
             .runtime
             .tool_runtime
@@ -455,7 +565,80 @@ mod tests {
             .count();
 
         assert_eq!(pending_names, ["second.rs", "third.rs"]);
+        assert_eq!(
+            transcript
+                .active_model_messages(&SessionLeafTarget::Default)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(agent.conversation.messages.lock().len(), 1);
         assert_eq!(file_context_count, 1);
+    }
+
+    #[tokio::test]
+    async fn append_failure_records_only_persisted_message_prefix() {
+        let memory = PartialAppendMemory::after_entries(1);
+        let inner = memory.inner.clone();
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(NoopProvider)
+                .memory(memory)
+                .session_id("session-a")
+                .build_sync()
+                .expect("agent should build"),
+        );
+
+        let error = append_messages_and_pending_file_contexts(
+            &agent,
+            vec![Message::user("first"), Message::assistant("second")],
+        )
+        .await
+        .expect_err("append should fail after one message");
+
+        assert!(error.to_string().contains("forced append failure"));
+        let live_messages = agent.conversation.messages.lock().clone();
+        let persisted_messages = inner
+            .load("session-a")
+            .await
+            .expect("partial append should be inspectable");
+        assert_eq!(
+            live_messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["first"]
+        );
+        assert_eq!(
+            persisted_messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["first"]
+        );
+    }
+
+    #[tokio::test]
+    async fn projection_without_mode_selection_resets_runtime_mode() {
+        let memory = InMemory::new();
+        memory
+            .checkpoint("session-a", &[Message::user("hello")], &[])
+            .await
+            .expect("history should persist");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .memory(memory)
+            .session_id("session-a")
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        assert_eq!(agent.mode(), crate::SessionMode::Plan);
+
+        restore_persisted_mode_selection(&agent)
+            .await
+            .expect("projection should restore");
+
+        assert_eq!(agent.mode(), crate::SessionMode::Build);
     }
 
     #[test]

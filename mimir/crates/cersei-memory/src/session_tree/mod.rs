@@ -5,6 +5,7 @@ mod parse;
 mod projection;
 mod reducers;
 mod schema;
+mod snapshot;
 mod transcript;
 mod tree_rows;
 mod validate;
@@ -22,6 +23,9 @@ pub use schema::{
     SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
     SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
     SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+};
+pub use snapshot::{
+    SessionMoveOutcome, SessionProjectionSnapshot, SessionTranscriptCounts, SessionTreeSnapshot,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{SessionTreeRow, SessionTreeRowKind};

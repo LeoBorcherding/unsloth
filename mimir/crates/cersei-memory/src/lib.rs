@@ -34,8 +34,9 @@ pub use session_tree::{
     PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
     SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
     SessionFileContextRecord, SessionFileContextSource, SessionHeader, SessionLeafTarget,
-    SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle, SessionTranscript,
-    SessionTreeRow, SessionTreeRowKind,
+    SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
+    SessionRunLifecycle, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
+    SessionTreeRowKind, SessionTreeSnapshot,
 };
 #[doc(inline)]
 pub use stack::MemoryStack;
@@ -43,6 +44,7 @@ pub use stack::MemoryStack;
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, Result, SessionInfo};
 use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 
 /// Strip YAML frontmatter from content.
 #[must_use]
@@ -91,6 +93,28 @@ pub trait Memory: Send + Sync {
 
     /// Load typed session entries for a session.
     async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript>;
+
+    /// Build indexed tree rows from live session state.
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>>;
+
+    /// Project live session state into model-visible state.
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>>;
+
+    /// Move the active live session leaf and return its projection.
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome>;
 
     /// Search memories relevant to a query.
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>>;

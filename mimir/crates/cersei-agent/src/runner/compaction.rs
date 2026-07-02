@@ -1,14 +1,15 @@
 use cersei_memory::{
     PlanLifecycleStatus, ProjectedSessionEntry, PromptCommandStatus, RunLifecycleStatus,
     SessionAppendItem, SessionAppendParent, SessionCompaction, SessionCompactionDetails,
-    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
-    SessionTranscript,
+    SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
+    SessionRunLifecycle, SessionTranscript,
 };
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, Message, PromptIntent, Result, TaskIntent,
     text::truncate_middle_with_marker,
 };
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -257,6 +258,10 @@ async fn compact_for_pressure(
     }))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "preflight compaction keeps cancellation, persistence, and projection emission ordered"
+)]
 pub(super) async fn complete_preflight_compaction(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -332,9 +337,9 @@ pub(super) async fn complete_preflight_compaction(
         after_breakdown,
         summary: pending.summary.clone(),
     };
-    if succeeded {
+    let projection = if succeeded {
         let original_messages = pending.original_messages.clone();
-        tokio::select! {
+        let projection = tokio::select! {
             result = append_persisted_compaction(agent, &pending, &outcome) => result?,
             () = agent.runtime.cancel_token.cancelled() => {
                 restore_messages(agent, original_messages);
@@ -348,20 +353,31 @@ pub(super) async fn complete_preflight_compaction(
                 restore_messages(agent, original_messages);
                 return Err(CerseiError::Cancelled);
             }
-        }
+        };
         if let Some(session_id) = agent.conversation.session_id.as_deref() {
             agent
                 .runtime
                 .tool_runtime
                 .clear_session_file_state(session_id);
         }
-    }
+        projection
+    } else {
+        None
+    };
     emit_agent_event(
         agent,
         event_tx,
         SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)),
     )
     .await;
+    if let Some(projection) = projection {
+        emit_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::Context(ContextEvent::Projection(projection)),
+        )
+        .await;
+    }
     Ok(succeeded)
 }
 
@@ -638,17 +654,23 @@ async fn compact_context_for_agent(
         ));
     };
 
-    let transcript = memory.load_transcript(session_id).await?;
     let target = memory.active_leaf_target(session_id).await?;
-    let session_state = compaction_session_state(&transcript, &target, request_plan_guidance)?;
-    let projected = transcript.active_projected_entries(&target)?;
-    let mut context =
-        compact_context_from_projected_entries(&projected, kept_suffix_token_budget, session_state);
+    let projection = memory.project_session(session_id, target).await?;
+    let session_state = compaction_session_state(
+        &projection.transcript,
+        &projection.active_leaf,
+        request_plan_guidance,
+    )?;
+    let mut context = compact_context_from_projected_entries(
+        &projection.projected_entries,
+        kept_suffix_token_budget,
+        session_state,
+    );
     apply_active_message_boundary(
         &mut context,
         &messages,
         kept_suffix_token_budget,
-        &projected,
+        &projection.projected_entries,
     );
     Ok(context)
 }
@@ -993,13 +1015,12 @@ async fn append_persisted_compaction(
     agent: &Agent,
     pending: &PendingContextCompaction,
     outcome: &ContextCompactionOutcome,
-) -> Result<()> {
+) -> Result<Option<Arc<SessionProjectionSnapshot>>> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(());
+        return Ok(None);
     };
-    history::checkpoint_session_snapshot(agent, &pending.original_messages).await?;
 
     let details = SessionCompactionDetails {
         turn: Some(outcome.turn),
@@ -1029,9 +1050,9 @@ async fn append_persisted_compaction(
     let first_kept_entry_id = if pending.decision.first_kept_entry_id.is_some()
         || pending.decision.kept_start.is_some()
     {
-        let transcript = memory.load_transcript(session_id).await?;
         let target = memory.active_leaf_target(session_id).await?;
-        let projected = transcript.active_projected_entries(&target)?;
+        let projection = memory.project_session(session_id, target).await?;
+        let projected = &projection.projected_entries;
         if let Some(first_kept_entry_id) = &pending.decision.first_kept_entry_id {
             let valid = projected.iter().any(|entry| {
                 entry.entry_id() == first_kept_entry_id
@@ -1051,7 +1072,7 @@ async fn append_persisted_compaction(
                 .decision
                 .kept_start
                 .expect("checked kept_start is present");
-            projected_first_kept_entry_id(&projected, kept_start).ok_or_else(|| {
+            projected_first_kept_entry_id(projected, kept_start).ok_or_else(|| {
                 CerseiError::Config(format!(
                     "Compaction kept suffix start {kept_start} does not reference a projected message"
                 ))
@@ -1075,7 +1096,8 @@ async fn append_persisted_compaction(
         )
         .await
         .map_err(CerseiError::from)?;
-    Ok(())
+    let active_leaf = memory.active_leaf_target(session_id).await?;
+    Ok(Some(memory.project_session(session_id, active_leaf).await?))
 }
 
 fn compaction_failure_summary(reason: ContextCompactionReason) -> &'static str {

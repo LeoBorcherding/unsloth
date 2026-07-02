@@ -5,7 +5,7 @@ use cersei_agent::{
     events::{
         ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
         LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
-        ToolResultCompaction, TurnEvent, UsageEvent,
+        ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     },
     turn_mode::{ModeSelection, ModeSelectionOrigin},
 };
@@ -63,6 +63,8 @@ pub(crate) enum EventOutcome<'a> {
     ContextSnapshot(&'a ContextSnapshot),
     ContextCompactionStarted(&'a ContextCompactionStart),
     ContextCompactionCompleted(&'a ContextCompactionOutcome),
+    ContextProjection(&'a cersei_memory::SessionProjectionSnapshot),
+    TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
     RunStatus(&'a str),
@@ -80,6 +82,7 @@ impl<'a> EventOutcome<'a> {
             SessionEvent::Plan(event) => Self::from_plan(event),
             SessionEvent::Turn(event) => Self::from_turn(event),
             SessionEvent::Context(event) => Self::from_context(event),
+            SessionEvent::Tree(event) => Self::from_tree(event),
             SessionEvent::Usage(event) => Self::from_usage(event),
             SessionEvent::Lifecycle(event) => Self::Lifecycle(event),
             SessionEvent::Run(event) => Self::from_run(event),
@@ -237,7 +240,14 @@ impl<'a> EventOutcome<'a> {
             ContextEvent::Snapshot(snapshot) => Self::ContextSnapshot(snapshot),
             ContextEvent::CompactionStarted(start) => Self::ContextCompactionStarted(start),
             ContextEvent::CompactionCompleted(outcome) => Self::ContextCompactionCompleted(outcome),
+            ContextEvent::Projection(projection) => Self::ContextProjection(projection),
             ContextEvent::TokenWarning { .. } => Self::TokenWarning,
+        }
+    }
+
+    fn from_tree(event: &'a TreeEvent) -> Self {
+        match event {
+            TreeEvent::NavigationFinished(outcome) => Self::TreeNavigationFinished(outcome),
         }
     }
 
@@ -294,6 +304,8 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
+            | Self::ContextProjection(_)
+            | Self::TreeNavigationFinished(_)
             | Self::TokenWarning
             | Self::CumulativeUsage(_)
             | Self::RunStatus(_)
@@ -442,6 +454,8 @@ impl EventRunState {
             | EventOutcome::ContextSnapshot(_)
             | EventOutcome::ContextCompactionStarted(_)
             | EventOutcome::ContextCompactionCompleted(_)
+            | EventOutcome::ContextProjection(_)
+            | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
             | EventOutcome::RunStatus(_)
             | EventOutcome::Lifecycle(_) => {}
@@ -564,6 +578,7 @@ impl EventRunStats {
                 self.max_token_estimate = self.max_token_estimate.max(outcome.tokens_before);
                 self.record_turn(Some(outcome.turn));
             }
+            EventOutcome::ContextProjection(_) | EventOutcome::TreeNavigationFinished(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
