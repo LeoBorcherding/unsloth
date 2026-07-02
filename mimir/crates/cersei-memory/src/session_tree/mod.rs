@@ -18,6 +18,7 @@ pub(crate) const TREE_SESSION_VERSION: u8 = 5;
 pub use leaf::SessionLeafTarget;
 pub(crate) use parse::parse_tree;
 pub use projection::{ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry};
+pub(crate) use projection::{branch_messages_after_common_ancestor, project_entries};
 pub use schema::{
     PlanLifecycleStatus, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
     SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
@@ -25,7 +26,8 @@ pub use schema::{
     SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
 };
 pub use snapshot::{
-    SessionMoveOutcome, SessionProjectionSnapshot, SessionTranscriptCounts, SessionTreeSnapshot,
+    SessionDisplayItem, SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection,
+    SessionTranscriptCounts, SessionTreeSnapshot,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{SessionTreeRow, SessionTreeRowKind};

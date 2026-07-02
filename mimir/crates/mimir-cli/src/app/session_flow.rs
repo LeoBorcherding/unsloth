@@ -163,7 +163,6 @@ impl App {
             }
         };
         let mode = self.session_mode();
-        let active_leaf = self.session_active_leaf.clone();
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
         let sender = self.events.sender();
@@ -177,7 +176,6 @@ impl App {
                 trace_recorder,
                 true,
                 memory,
-                active_leaf,
             )
             .await
             .map(|agent| RebuiltAgent {
@@ -413,10 +411,14 @@ impl App {
         let memory = self.memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
-            let result = memory
-                .load_transcript(&session_config.id)
-                .await
-                .map_err(|error| error.to_string());
+            let result = async {
+                let active_leaf = memory.active_leaf_target(&session_config.id).await?;
+                memory
+                    .project_session(&session_config.id, active_leaf)
+                    .await
+            }
+            .await
+            .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionResumed {
                 request_id,
                 session,
@@ -430,7 +432,7 @@ impl App {
         &mut self,
         request_id: u64,
         session: SessionListItem,
-        result: Result<cersei_memory::SessionTranscript, String>,
+        result: Result<Arc<SessionProjectionSnapshot>, String>,
     ) -> color_eyre::Result<()> {
         if !matches!(
             self.pending_session_resume.as_ref(),
@@ -440,8 +442,8 @@ impl App {
             return Ok(());
         }
 
-        let transcript = match result {
-            Ok(transcript) => transcript,
+        let projection = match result {
+            Ok(projection) => projection,
             Err(error) => {
                 self.pending_session_resume = None;
                 self.state
@@ -454,20 +456,14 @@ impl App {
         self.pending_session_resume = None;
         self.session_config.id.clone_from(&session.id);
         self.state.plan.start_session(&self.session_config.id);
-        let active_leaf = transcript.active_leaf_target();
-        let messages = self
-            .state
-            .replace_history_transcript_target(&transcript, &active_leaf)?;
-        self.session_active_leaf = active_leaf;
-        self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
-        self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
+        self.apply_session_projection(&projection)?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
             self.session_config
                 .model
                 .apply_configured_context_window(provider.configured_context_window_tokens());
             let agent = self.build_agent_for_connection(&provider).await?;
-            agent.restore_status_state(&messages);
+            agent.restore_status_state(&projection.model_messages);
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();
             self.sync_runtime_plan_artifact();
@@ -561,12 +557,12 @@ impl App {
 
         let source_session_id = self.session_config.id.clone();
         let target_session_id = cersei_memory::new_session_id();
-        let source_projection = self
+        let resolved = self
             .memory
-            .project_session(&source_session_id, self.session_active_leaf.clone())
+            .resolve_session_selection(&source_session_id, &selection.selected_entry_id)
             .await?;
-        let (target_leaf, editor_text) =
-            resolve_tree_selection(&source_projection.transcript, &selection.selected_entry_id)?;
+        let target_leaf = resolved.target_leaf.clone();
+        let editor_text = resolved.editor_text;
         self.memory
             .create_branched_session(&source_session_id, &target_session_id, target_leaf.clone())
             .await?;
@@ -610,15 +606,10 @@ impl App {
         if projection.session_id != self.session_config.id {
             return Ok(());
         }
-        self.state
-            .replace_history_transcript_target(&projection.transcript, &projection.active_leaf)?;
-        self.state.stats.replace_transcript_counts(
-            projection.transcript_counts.assistant_turns,
-            projection.transcript_counts.tool_results,
-        );
+        self.state.replace_history_projection(projection);
         self.session_active_leaf = projection.active_leaf.clone();
-        self.restore_plan_for_session(&projection.transcript, &projection.active_leaf)?;
-        self.restore_pending_follow_ups(&projection.transcript, &projection.active_leaf)?;
+        self.restore_plan_for_session(projection.plan_lifecycle.clone())?;
+        self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         let session_mode = projection
             .mode_selection
             .as_ref()
@@ -639,12 +630,11 @@ impl App {
 
     pub(super) fn restore_pending_follow_ups(
         &mut self,
-        transcript: &cersei_memory::SessionTranscript,
-        target: &SessionLeafTarget,
-    ) -> color_eyre::Result<()> {
-        let follow_ups: Vec<_> = transcript
-            .pending_prompt_commands(target)?
-            .into_iter()
+        commands: &[cersei_memory::SessionPromptCommand],
+    ) {
+        let follow_ups: Vec<_> = commands
+            .iter()
+            .cloned()
             .map(|command| {
                 QueuedFollowUp::restored(
                     self.session_config.id.clone(),
@@ -655,7 +645,6 @@ impl App {
             })
             .collect();
         self.session.set_pending_follow_ups(follow_ups);
-        Ok(())
     }
 
     fn hydrate_restored_follow_up(&self, input: cersei_agent::RunInput) -> cersei_agent::RunInput {
@@ -675,26 +664,4 @@ impl App {
             input
         }
     }
-}
-
-fn resolve_tree_selection(
-    transcript: &cersei_memory::SessionTranscript,
-    selected_entry_id: &str,
-) -> color_eyre::Result<(SessionLeafTarget, Option<String>)> {
-    let entry = transcript
-        .entries
-        .iter()
-        .find(|entry| entry.id() == selected_entry_id)
-        .ok_or_else(|| {
-            color_eyre::eyre::eyre!(
-                "Session tree selection references missing entry '{selected_entry_id}'"
-            )
-        })?;
-    if let Some(editor_text) = entry.user_prompt_text() {
-        return Ok((
-            SessionLeafTarget::from_entry_id(entry.parent_id().map(ToString::to_string)),
-            Some(editor_text),
-        ));
-    }
-    Ok((SessionLeafTarget::Entry(entry.id().to_string()), None))
 }

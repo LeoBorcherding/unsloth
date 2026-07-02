@@ -49,7 +49,7 @@ pub enum AppEvent {
     SessionResumed {
         request_id: u64,
         session: SessionListItem,
-        result: Box<Result<cersei_memory::SessionTranscript, String>>,
+        result: Box<Result<Arc<cersei_memory::SessionProjectionSnapshot>, String>>,
     },
     LoginModelsFetched {
         request_id: u64,

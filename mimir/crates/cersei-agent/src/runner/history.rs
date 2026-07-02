@@ -6,7 +6,7 @@ use crate::{
 };
 use cersei_memory::{
     SessionAppendItem, SessionAppendParent, SessionFileContextRecord, SessionFileContextSource,
-    SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
+    SessionProjectionSnapshot,
 };
 use cersei_tools::{FileContextRecord, FileContextSource, ToolOutputProfile};
 use cersei_types::{CerseiError, Message, Result};
@@ -239,27 +239,20 @@ pub(super) async fn restore_session_projection(
         agent.set_mode(crate::SessionMode::Build);
         agent.clear_mode_selection();
     }
-    restore_file_context_from_transcript(agent, &projection.transcript, &projection.active_leaf)?;
-    agent
-        .runtime
-        .tool_runtime
-        .refresh_file_context_staleness(agent.session_id());
-    append_pending_file_contexts(agent).await?;
-    Ok(())
-}
-
-pub(super) fn restore_file_context_from_transcript(
-    agent: &Agent,
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
-) -> Result<()> {
-    let records = active_file_context_records(transcript, target)?
-        .into_iter()
+    let records = projection
+        .file_context_records
+        .iter()
+        .cloned()
         .map(runtime_file_context_record);
     agent
         .runtime
         .tool_runtime
         .restore_file_contexts(agent.session_id(), records);
+    agent
+        .runtime
+        .tool_runtime
+        .refresh_file_context_staleness(agent.session_id());
+    append_pending_file_contexts(agent).await?;
     Ok(())
 }
 
@@ -281,32 +274,6 @@ pub(super) fn runtime_file_context_record(record: SessionFileContextRecord) -> F
         observed_at: record.observed_at,
         requires_reread: record.requires_reread,
     }
-}
-
-fn active_file_context_records(
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
-) -> Result<Vec<SessionFileContextRecord>> {
-    let path = transcript.active_path_entries(target)?;
-    let mut records = Vec::new();
-    let mut replay_start = 0usize;
-    if let Some((index, compaction)) = path
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, entry)| entry.compaction().map(|compaction| (index, compaction)))
-        && let Some(details) = compaction.details
-    {
-        records.extend(details.file_context.iter().cloned());
-        replay_start = index.saturating_add(1);
-    }
-
-    for entry in &path[replay_start..] {
-        if let Some(context) = entry.file_context() {
-            records.push(context.clone());
-        }
-    }
-    Ok(records)
 }
 
 fn session_file_context_source(source: FileContextSource) -> SessionFileContextSource {
@@ -334,7 +301,7 @@ mod tests {
     use cersei_memory::{
         InMemory, Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult,
         SessionCheckpointResult, SessionCompaction, SessionCompactionDetails, SessionEntry,
-        SessionTranscript,
+        SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{CerseiError, MemoryEntry, Message, SessionInfo};
@@ -452,13 +419,6 @@ mod tests {
             self.inner.set_active_leaf_target(session_id, target).await
         }
 
-        async fn load_transcript(
-            &self,
-            session_id: &str,
-        ) -> cersei_types::Result<SessionTranscript> {
-            self.inner.load_transcript(session_id).await
-        }
-
         async fn tree_snapshot(
             &self,
             session_id: &str,
@@ -483,6 +443,27 @@ mod tests {
         ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
             self.inner
                 .move_active_leaf(session_id, new_leaf, summary)
+                .await
+        }
+
+        async fn resolve_session_selection(
+            &self,
+            session_id: &str,
+            selected_entry_id: &str,
+        ) -> cersei_types::Result<cersei_memory::SessionSelection> {
+            self.inner
+                .resolve_session_selection(session_id, selected_entry_id)
+                .await
+        }
+
+        async fn abandoned_branch_messages(
+            &self,
+            session_id: &str,
+            from_leaf_id: &str,
+            to_target: SessionLeafTarget,
+        ) -> cersei_types::Result<Vec<Message>> {
+            self.inner
+                .abandoned_branch_messages(session_id, from_leaf_id, to_target)
                 .await
         }
 
@@ -556,7 +537,6 @@ mod tests {
             .collect::<Vec<_>>();
         let transcript = inner
             .load_transcript("session-a")
-            .await
             .expect("partial checkpoint should be inspectable");
         let file_context_count = transcript
             .entries
@@ -691,14 +671,17 @@ mod tests {
             path: None,
         };
 
-        let records = active_file_context_records(
+        let projection = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            0,
             &transcript,
-            &SessionLeafTarget::Entry("later-context".to_string()),
+            SessionLeafTarget::Entry("later-context".to_string()),
         )
-        .expect("file context should rebuild");
+        .expect("file context should rebuild from projection");
 
         assert_eq!(
-            records
+            projection
+                .file_context_records
                 .iter()
                 .map(|record| (record.path.as_str(), record.source))
                 .collect::<Vec<_>>(),

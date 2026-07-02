@@ -124,7 +124,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         Some(trace_recorder.clone()),
         false,
         cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd),
-        cersei_memory::SessionLeafTarget::Default,
     )
     .await?;
 

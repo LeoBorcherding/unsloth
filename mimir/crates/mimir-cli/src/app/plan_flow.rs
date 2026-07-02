@@ -250,10 +250,9 @@ impl App {
 
     pub(super) fn restore_plan_for_session(
         &mut self,
-        transcript: &cersei_memory::SessionTranscript,
-        target: &cersei_memory::SessionLeafTarget,
+        lifecycle: Option<cersei_memory::SessionPlanLifecycle>,
     ) -> color_eyre::Result<()> {
-        let Some(lifecycle) = transcript.active_plan_lifecycle(target)? else {
+        let Some(lifecycle) = lifecycle else {
             self.clear_current_plan();
             return Ok(());
         };

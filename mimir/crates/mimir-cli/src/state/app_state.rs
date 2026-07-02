@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
+use cersei_memory::SessionProjectionSnapshot;
+#[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionTranscript};
 use cersei_types::Message;
 
@@ -221,6 +223,7 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
+    #[cfg(test)]
     pub fn replace_history_transcript(
         &mut self,
         transcript: &SessionTranscript,
@@ -228,6 +231,7 @@ impl AppState {
         self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
     }
 
+    #[cfg(test)]
     pub fn replace_history_transcript_at(
         &mut self,
         transcript: &SessionTranscript,
@@ -239,6 +243,7 @@ impl AppState {
         )
     }
 
+    #[cfg(test)]
     pub fn replace_history_transcript_target(
         &mut self,
         transcript: &SessionTranscript,
@@ -257,6 +262,20 @@ impl AppState {
         self.view.finish_stream("Ready");
         self.scroll_to_bottom();
         Ok(messages)
+    }
+
+    pub fn replace_history_projection(&mut self, projection: &SessionProjectionSnapshot) {
+        self.transcript
+            .replace_history_display_items(&projection.session_id, &projection.display_items);
+        self.status = StatusState::from_messages(&projection.model_messages);
+        let usage = cersei_agent::persisted_usage_from_messages(&projection.model_messages);
+        self.stats.update_cumulative_usage_from_usage(&usage);
+        self.stats.replace_transcript_counts(
+            projection.transcript_counts.assistant_turns,
+            projection.transcript_counts.tool_results,
+        );
+        self.view.finish_stream("Ready");
+        self.scroll_to_bottom();
     }
 
     pub fn begin_tree_navigation(&mut self) {

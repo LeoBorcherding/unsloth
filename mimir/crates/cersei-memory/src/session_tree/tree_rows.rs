@@ -83,56 +83,63 @@ impl SessionTranscript {
     /// Returns an error if the selected active path is invalid.
     pub fn tree_rows(&self, target: &SessionLeafTarget) -> Result<Vec<SessionTreeRow>> {
         let active_path = self.active_path_entries(target)?;
-        let active_leaf_id = active_path
-            .iter()
-            .rev()
-            .find(|entry| SessionTreeRowKind::from_entry(entry).is_some())
-            .map(|entry| entry.id());
-        let active_ids = active_path
-            .iter()
-            .map(|entry| entry.id().to_string())
-            .collect::<HashSet<_>>();
-        let tool_names_by_entry_id = tool_names_by_entry_id(&self.entries);
-        let visible_links = visible_tree_links(&self.entries);
-        let mut rows = Vec::new();
-
-        for entry in self.entries.iter().filter(|entry| entry.is_branch_entry()) {
-            let Some(kind) = SessionTreeRowKind::from_entry(entry) else {
-                continue;
-            };
-            let parent_id = visible_links.parent_ids.get(entry.id()).cloned().flatten();
-            let on_active_path = active_ids.contains(entry.id());
-            let prompt_text = entry.user_prompt_text();
-            rows.push(SessionTreeRow {
-                entry_id: entry.id().to_string(),
-                parent_id: parent_id.clone(),
-                depth: visible_links
-                    .depths
-                    .get(entry.id())
-                    .copied()
-                    .unwrap_or_default(),
-                kind,
-                action_target: action_target(kind, entry, parent_id.clone()),
-                on_active_path,
-                is_active_leaf: active_leaf_id == Some(entry.id()),
-                child_count: visible_links
-                    .child_counts
-                    .get(entry.id())
-                    .copied()
-                    .unwrap_or_default(),
-                timestamp: entry.timestamp().to_string(),
-                snippet: entry.snippet(),
-                prompt_text,
-                tool_name: tool_names_by_entry_id.get(entry.id()).cloned(),
-                hidden_by_default: assistant_hidden_by_default(entry, on_active_path),
-                folded_by_default: false,
-            });
-        }
-
-        rows = active_branch_first_rows(&rows);
-        mark_default_folded_rows(&mut rows);
-        Ok(rows)
+        Ok(tree_rows_from_entries(&self.entries, &active_path))
     }
+}
+
+pub(crate) fn tree_rows_from_entries(
+    entries: &[SessionEntry],
+    active_path: &[&SessionEntry],
+) -> Vec<SessionTreeRow> {
+    let active_leaf_id = active_path
+        .iter()
+        .rev()
+        .find(|entry| SessionTreeRowKind::from_entry(entry).is_some())
+        .map(|entry| entry.id());
+    let active_ids = active_path
+        .iter()
+        .map(|entry| entry.id().to_string())
+        .collect::<HashSet<_>>();
+    let tool_names_by_entry_id = tool_names_by_entry_id(entries);
+    let visible_links = visible_tree_links(entries);
+    let mut rows = Vec::new();
+
+    for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
+        let Some(kind) = SessionTreeRowKind::from_entry(entry) else {
+            continue;
+        };
+        let parent_id = visible_links.parent_ids.get(entry.id()).cloned().flatten();
+        let on_active_path = active_ids.contains(entry.id());
+        let prompt_text = entry.user_prompt_text();
+        rows.push(SessionTreeRow {
+            entry_id: entry.id().to_string(),
+            parent_id: parent_id.clone(),
+            depth: visible_links
+                .depths
+                .get(entry.id())
+                .copied()
+                .unwrap_or_default(),
+            kind,
+            action_target: action_target(kind, entry, parent_id.clone()),
+            on_active_path,
+            is_active_leaf: active_leaf_id == Some(entry.id()),
+            child_count: visible_links
+                .child_counts
+                .get(entry.id())
+                .copied()
+                .unwrap_or_default(),
+            timestamp: entry.timestamp().to_string(),
+            snippet: entry.snippet(),
+            prompt_text,
+            tool_name: tool_names_by_entry_id.get(entry.id()).cloned(),
+            hidden_by_default: assistant_hidden_by_default(entry, on_active_path),
+            folded_by_default: false,
+        });
+    }
+
+    rows = active_branch_first_rows(&rows);
+    mark_default_folded_rows(&mut rows);
+    rows
 }
 
 struct VisibleTreeLinks {

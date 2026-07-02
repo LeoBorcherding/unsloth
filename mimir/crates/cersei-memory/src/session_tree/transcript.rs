@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::leaf::SessionLeafTarget;
-use super::projection::{ProjectedMessage, ProjectedSessionEntry, project_entries};
+use super::projection::{
+    ProjectedMessage, ProjectedSessionEntry, branch_messages_after_common_ancestor, project_entries,
+};
 use super::schema::{SessionEntry, SessionHeader};
 
 /// A tree-shaped session transcript.
@@ -174,17 +176,9 @@ impl SessionTranscript {
         from_leaf_id: &str,
         to_target: &SessionLeafTarget,
     ) -> Result<Vec<Message>> {
-        let from_projection =
-            self.active_projection(&SessionLeafTarget::Entry(from_leaf_id.to_string()))?;
-        let to_projection = self.active_projection(to_target)?;
-        let common_len = from_projection
-            .iter()
-            .zip(to_projection.iter())
-            .take_while(|(left, right)| left.entry_id == right.entry_id)
-            .count();
-        Ok(from_projection[common_len..]
-            .iter()
-            .map(|entry| entry.message.clone())
-            .collect())
+        let from_path =
+            self.active_path_entries(&SessionLeafTarget::Entry(from_leaf_id.to_string()))?;
+        let to_path = self.active_path_entries(to_target)?;
+        Ok(branch_messages_after_common_ancestor(&from_path, &to_path))
     }
 }

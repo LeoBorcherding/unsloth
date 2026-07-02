@@ -1,6 +1,6 @@
 use super::*;
 use crate::plan::PlanDocument;
-use crate::session::{ActiveStreamKind, QueuedFollowUp, load_sessions};
+use crate::session::{ActiveStreamKind, QueuedFollowUp};
 use crate::state::PlanActionChooser;
 use cersei_agent::events::{
     ContextCompactionOutcome, ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
@@ -107,6 +107,15 @@ fn empty_agent_output() -> cersei_agent::AgentOutput {
         turns: 0,
         tool_calls: Vec::new(),
     }
+}
+
+async fn open_sessions_and_wait(app: &mut App) {
+    app.open_sessions();
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("sessions event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
 }
 
 fn compacted_context_outcome() -> ContextCompactionOutcome {
@@ -234,13 +243,6 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         cersei_memory::Memory::set_active_leaf_target(&self.inner, session_id, target).await
     }
 
-    async fn load_transcript(
-        &self,
-        session_id: &str,
-    ) -> cersei_types::Result<cersei_memory::SessionTranscript> {
-        cersei_memory::Memory::load_transcript(&self.inner, session_id).await
-    }
-
     async fn tree_snapshot(
         &self,
         session_id: &str,
@@ -264,6 +266,30 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         summary: Option<cersei_memory::SessionBranchSummary>,
     ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
         cersei_memory::Memory::move_active_leaf(&self.inner, session_id, new_leaf, summary).await
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionSelection> {
+        cersei_memory::Memory::resolve_session_selection(&self.inner, session_id, selected_entry_id)
+            .await
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Vec<Message>> {
+        cersei_memory::Memory::abandoned_branch_messages(
+            &self.inner,
+            session_id,
+            from_leaf_id,
+            to_target,
+        )
+        .await
     }
 
     async fn search(
@@ -331,17 +357,13 @@ fn restore_plan_for_document(
     status: cersei_memory::PlanLifecycleStatus,
 ) -> color_eyre::Result<()> {
     let transcript = transcript_with_plan_lifecycle(document, status);
-    app.restore_plan_for_session(
-        &transcript,
-        &cersei_memory::SessionLeafTarget::Entry("plan".to_string()),
-    )
+    let lifecycle = transcript
+        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))?;
+    app.restore_plan_for_session(lifecycle)
 }
 
 fn restore_without_plan_lifecycle(app: &mut App) -> color_eyre::Result<()> {
-    app.restore_plan_for_session(
-        &cersei_memory::SessionTranscript::default(),
-        &cersei_memory::SessionLeafTarget::Default,
-    )
+    app.restore_plan_for_session(None)
 }
 
 fn open_plan_review(app: &mut App) {
@@ -1663,7 +1685,8 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
     .await
     .expect("plan lifecycle should store");
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, "session-a")
+    let transcript = memory
+        .load_transcript("session-a")
         .await
         .expect("transcript should load");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -2637,11 +2660,12 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
         path: None,
     };
 
-    app.restore_pending_follow_ups(
-        &transcript,
-        &cersei_memory::SessionLeafTarget::Entry("prompt-entry".to_string()),
-    )
-    .expect("queued follow-up should restore");
+    let commands = transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Entry(
+            "prompt-entry".to_string(),
+        ))
+        .expect("queued follow-up should restore");
+    app.restore_pending_follow_ups(&commands);
 
     let restored = app
         .session
@@ -2688,8 +2712,8 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     app.cancel_pending_follow_ups().await;
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
-        .await
+    let transcript = memory
+        .load_transcript(&session_id)
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -2718,8 +2742,8 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
-        .await
+    let transcript = memory
+        .load_transcript(&session_id)
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -2742,14 +2766,13 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
     assert_eq!(app.session.pending_follow_up_count(), 0);
     assert_eq!(app.session.late_cancelled_follow_up_count(), 1);
 
-    let replacement_transcript = cersei_memory::Memory::load_transcript(&memory, "replacement")
-        .await
+    let replacement_transcript = memory
+        .load_transcript("replacement")
         .expect("empty replacement transcript should load");
-    app.restore_pending_follow_ups(
-        &replacement_transcript,
-        &cersei_memory::SessionLeafTarget::Default,
-    )
-    .expect("queue restore should replace active pending follow-ups");
+    let commands = replacement_transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .expect("queue restore should replace active pending follow-ups");
+    app.restore_pending_follow_ups(&commands);
 
     assert_eq!(app.session.pending_follow_up_count(), 0);
     assert_eq!(app.session.late_cancelled_follow_up_count(), 1);
@@ -2760,8 +2783,8 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
-        .await
+    let transcript = memory
+        .load_transcript(&session_id)
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -2809,8 +2832,8 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
     app.handle_event(event).await.unwrap();
     assert_eq!(app.session.pending_follow_up_count(), 1);
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
-        .await
+    let transcript = memory
+        .load_transcript(&session_id)
         .expect("transcript should load");
     assert_eq!(
         transcript
@@ -2827,9 +2850,10 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
         .state
         .replace_history_transcript(&transcript)
         .expect("transcript should project");
-    resumed
-        .restore_pending_follow_ups(&transcript, &cersei_memory::SessionLeafTarget::Default)
+    let commands = transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
         .expect("queued follow-up should restore");
+    resumed.restore_pending_follow_ups(&commands);
     attach_noop_agent_with_memory(&mut resumed, memory);
 
     assert_eq!(resumed.session.pending_follow_up_count(), 1);
@@ -2887,8 +2911,8 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         empty_agent_output(),
     )))));
 
-    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
-        .await
+    let transcript = memory
+        .load_transcript(&session_id)
         .expect("transcript should load");
     assert!(
         transcript
@@ -3774,7 +3798,7 @@ async fn large_paste_displays_placeholder_and_submits_full_text() {
 }
 
 #[tokio::test]
-async fn enter_on_session_resumes_full_transcript() {
+async fn enter_on_session_resumes_active_branch_projection() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
@@ -3833,10 +3857,7 @@ async fn enter_on_session_resumes_full_transcript() {
     .expect("session file should be written");
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let sessions = load_sessions(&app.session_config.dir).await;
-    app.open_sessions();
-    let request_id = app.pending_sessions_request.expect("sessions request");
-    app.handle_sessions_loaded(request_id, sessions.map_err(|error| error.to_string()));
+    open_sessions_and_wait(&mut app).await;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -3926,10 +3947,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         .expect("active leaf should persist");
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let sessions = load_sessions(&app.session_config.dir).await;
-    app.open_sessions();
-    let request_id = app.pending_sessions_request.expect("sessions request");
-    app.handle_sessions_loaded(request_id, sessions.map_err(|error| error.to_string()));
+    open_sessions_and_wait(&mut app).await;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await

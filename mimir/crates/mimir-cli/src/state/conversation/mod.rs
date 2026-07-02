@@ -4,9 +4,10 @@ use std::time::Duration;
 use cersei_agent::ContextCompactionStatus;
 use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei_memory::{
-    PlanLifecycleStatus, SessionCompaction, SessionEntry, SessionLeafTarget, SessionPlanLifecycle,
-    SessionTranscript,
+    PlanLifecycleStatus, SessionCompaction, SessionDisplayItem, SessionPlanLifecycle,
 };
+#[cfg(test)]
+use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
@@ -425,18 +426,31 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) fn turns_from_transcript(
     transcript: &SessionTranscript,
 ) -> cersei_types::Result<Vec<Turn>> {
     turns_from_transcript_target(transcript, &SessionLeafTarget::Default)
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_transcript_target(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
 ) -> cersei_types::Result<Vec<Turn>> {
     let items = display_transcript_items(transcript, target)?;
     Ok(turns_from_transcript_items(&items))
+}
+
+pub(crate) fn turns_from_display_items(
+    session_id: &str,
+    items: &[SessionDisplayItem],
+) -> Vec<Turn> {
+    let items = items
+        .iter()
+        .filter_map(|item| transcript_item_from_display_item(session_id, item))
+        .collect::<Vec<_>>();
+    turns_from_transcript_items(&items)
 }
 
 #[derive(Debug, Clone)]
@@ -447,6 +461,7 @@ enum TranscriptItem {
     BranchSummary(String),
 }
 
+#[cfg(test)]
 fn display_transcript_items(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
@@ -467,6 +482,7 @@ fn display_transcript_items(
         .collect())
 }
 
+#[cfg(test)]
 fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
     let Some((
         compaction_index,
@@ -491,6 +507,7 @@ fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 fn transcript_item_from_entry(
     entry: &SessionEntry,
     session_id: Option<&str>,
@@ -522,6 +539,24 @@ fn transcript_item_from_entry(
         | SessionEntry::PromptCommand { .. }
         | SessionEntry::RunLifecycle { .. }
         | SessionEntry::ActiveLeaf { .. } => None,
+    }
+}
+
+fn transcript_item_from_display_item(
+    session_id: &str,
+    item: &SessionDisplayItem,
+) -> Option<TranscriptItem> {
+    match item {
+        SessionDisplayItem::Message(message) => Some(TranscriptItem::Message(message.clone())),
+        SessionDisplayItem::PlanLifecycle(lifecycle) => {
+            plan_ready_preview_from_lifecycle(session_id, lifecycle).map(TranscriptItem::PlanReady)
+        }
+        SessionDisplayItem::Compaction(compaction) => Some(TranscriptItem::Compaction(
+            compaction_outcome(compaction.as_ref()),
+        )),
+        SessionDisplayItem::BranchSummary(summary) => {
+            Some(TranscriptItem::BranchSummary(summary.clone()))
+        }
     }
 }
 

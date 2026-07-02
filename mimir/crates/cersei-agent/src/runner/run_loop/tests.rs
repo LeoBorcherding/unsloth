@@ -222,13 +222,6 @@ impl cersei_memory::Memory for CountingCheckpointMemory {
         self.inner.set_active_leaf_target(session_id, target).await
     }
 
-    async fn load_transcript(
-        &self,
-        session_id: &str,
-    ) -> cersei_types::Result<cersei_memory::SessionTranscript> {
-        self.inner.load_transcript(session_id).await
-    }
-
     async fn tree_snapshot(
         &self,
         session_id: &str,
@@ -253,6 +246,27 @@ impl cersei_memory::Memory for CountingCheckpointMemory {
     ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
         self.inner
             .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionSelection> {
+        self.inner
+            .resolve_session_selection(session_id, selected_entry_id)
+            .await
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Vec<Message>> {
+        self.inner
+            .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
     }
 

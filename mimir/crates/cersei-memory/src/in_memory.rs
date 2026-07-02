@@ -3,8 +3,8 @@
 use crate::{
     Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
     SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionTranscript,
-    SessionTreeSnapshot,
+    SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection,
+    SessionTranscript, SessionTreeSnapshot,
     append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
@@ -35,7 +35,10 @@ impl InMemory {
     ///
     /// # Errors
     /// Returns an error if an entry is invalid or the checkpoint can only partially persist.
-    #[allow(clippy::unused_async)]
+    #[expect(
+        clippy::unused_async,
+        reason = "in-memory backend mirrors the async Memory API used by production backends"
+    )]
     pub async fn checkpoint(
         &self,
         session_id: &str,
@@ -147,6 +150,19 @@ impl InMemory {
             .cloned()
             .unwrap_or_else(|| SessionLeafTarget::from_owned(transcript.default_leaf_id()))
     }
+
+    /// Load the full in-memory transcript for tests/debug readback.
+    ///
+    /// # Errors
+    /// This backend stores already-validated entries and currently cannot fail.
+    pub fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        Ok(self
+            .store
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default())
+    }
 }
 
 impl Default for InMemory {
@@ -253,21 +269,12 @@ impl Memory for InMemory {
         Ok(())
     }
 
-    async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
-        Ok(self
-            .store
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default())
-    }
-
     async fn tree_snapshot(
         &self,
         session_id: &str,
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionTreeSnapshot>> {
-        let transcript = self.load_transcript(session_id).await?;
+        let transcript = self.load_transcript(session_id)?;
         let active_leaf = normalize_target(&transcript, &active_leaf)?;
         Ok(Arc::new(SessionTreeSnapshot::from_transcript(
             session_id.to_string(),
@@ -282,7 +289,7 @@ impl Memory for InMemory {
         session_id: &str,
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionProjectionSnapshot>> {
-        let transcript = self.load_transcript(session_id).await?;
+        let transcript = self.load_transcript(session_id)?;
         let active_leaf = normalize_target(&transcript, &active_leaf)?;
         Ok(Arc::new(SessionProjectionSnapshot::from_transcript(
             session_id.to_string(),
@@ -343,6 +350,51 @@ impl Memory for InMemory {
             changed,
             projection,
         })
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<SessionSelection> {
+        let store = self.store.lock();
+        let transcript = store
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' does not exist")))?;
+        let entry = transcript
+            .entries
+            .iter()
+            .find(|entry| entry.id() == selected_entry_id)
+            .ok_or_else(|| {
+                CerseiError::Config(format!(
+                    "Session tree selection references missing entry '{selected_entry_id}'"
+                ))
+            })?;
+        if let Some(editor_text) = entry.user_prompt_text() {
+            return Ok(SessionSelection {
+                target_leaf: SessionLeafTarget::from_entry_id(
+                    entry.parent_id().map(ToString::to_string),
+                ),
+                editor_text: Some(editor_text),
+            });
+        }
+        Ok(SessionSelection {
+            target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
+            editor_text: None,
+        })
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> Result<Vec<Message>> {
+        let store = self.store.lock();
+        let transcript = store
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' does not exist")))?;
+        transcript.abandoned_branch_messages(from_leaf_id, &to_target)
     }
 
     async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
@@ -479,7 +531,7 @@ mod tests {
             .unwrap();
 
         let projected = memory.load("session-a").await.unwrap();
-        let transcript = memory.load_transcript("session-a").await.unwrap();
+        let transcript = memory.load_transcript("session-a").unwrap();
 
         assert_eq!(
             projected

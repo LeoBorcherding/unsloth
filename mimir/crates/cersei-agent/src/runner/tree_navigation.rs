@@ -1,6 +1,4 @@
-use cersei_memory::{
-    SessionBranchSummary, SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
-};
+use cersei_memory::{SessionBranchSummary, SessionLeafTarget, SessionProjectionSnapshot};
 use cersei_types::{CerseiError, Result};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -76,18 +74,29 @@ pub(crate) async fn navigate_tree_streaming(
         () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
-    let (target, editor_text) =
-        resolve_navigation_selection(&projection.transcript, &request.selected_entry_id)?;
-    projection.transcript.active_path_entries(&target)?;
+    let selection = tokio::select! {
+        result = memory.resolve_session_selection(session_id, &request.selected_entry_id) => result?,
+        () = graceful_cancel.cancelled() => {
+            if cancel::hard_cancelled(agent, &run_cancel) {
+                return Err(CerseiError::Cancelled);
+            }
+            return Ok(TreeNavigationOutcome::Cancelled);
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    };
+    let target = selection.target_leaf;
+    let editor_text = selection.editor_text;
     match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
         Some(cancel::CancellationKind::Graceful) => return Ok(TreeNavigationOutcome::Cancelled),
         Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
         None => {}
     }
 
-    let from_leaf_id = projection
-        .active_leaf
-        .resolved_entry_id(&projection.transcript);
+    let from_leaf_id = match &projection.active_leaf {
+        SessionLeafTarget::Entry(id) => Some(id.clone()),
+        SessionLeafTarget::Default | SessionLeafTarget::Root => None,
+    };
 
     let projection = match request.summary {
         TreeSummaryMode::None => {
@@ -120,7 +129,6 @@ pub(crate) async fn navigate_tree_streaming(
                 run_cancel: &run_cancel,
                 graceful_cancel: &graceful_cancel,
                 session_id,
-                transcript: &projection.transcript,
                 target,
                 from_leaf_id,
                 custom_instructions,
@@ -152,13 +160,15 @@ struct SummaryNavigation<'a> {
     run_cancel: &'a tokio_util::sync::CancellationToken,
     graceful_cancel: &'a CancellationToken,
     session_id: &'a str,
-    transcript: &'a SessionTranscript,
     target: SessionLeafTarget,
     from_leaf_id: Option<String>,
     custom_instructions: Option<String>,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "navigation keeps cancellation, optional summarization, and projection commit in one ordered flow"
+)]
 async fn navigate_with_summary(
     input: SummaryNavigation<'_>,
 ) -> Result<Arc<SessionProjectionSnapshot>> {
@@ -169,7 +179,6 @@ async fn navigate_with_summary(
         run_cancel,
         graceful_cancel,
         session_id,
-        transcript,
         target,
         from_leaf_id,
         custom_instructions,
@@ -186,7 +195,10 @@ async fn navigate_with_summary(
         )
         .await;
     };
-    let target_leaf_id = target.resolved_entry_id(transcript);
+    let target_leaf_id = match &target {
+        SessionLeafTarget::Entry(id) => Some(id.clone()),
+        SessionLeafTarget::Default | SessionLeafTarget::Root => None,
+    };
     if Some(from_leaf_id) == target_leaf_id.as_deref() {
         return set_projection_without_summary(
             agent,
@@ -198,7 +210,9 @@ async fn navigate_with_summary(
         .await;
     }
 
-    let abandoned = transcript.abandoned_branch_messages(from_leaf_id, &target)?;
+    let abandoned = memory
+        .abandoned_branch_messages(session_id, from_leaf_id, target.clone())
+        .await?;
     if abandoned.is_empty() {
         return set_projection_without_summary(
             agent,
@@ -343,28 +357,6 @@ async fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str
     let _ = event_tx
         .send(SessionEvent::Run(RunEvent::Status(status.to_string())))
         .await;
-}
-
-fn resolve_navigation_selection(
-    transcript: &SessionTranscript,
-    selected_entry_id: &str,
-) -> Result<(SessionLeafTarget, Option<String>)> {
-    let entry = transcript
-        .entries
-        .iter()
-        .find(|entry| entry.id() == selected_entry_id)
-        .ok_or_else(|| {
-            CerseiError::Config(format!(
-                "Session tree selection references missing entry '{selected_entry_id}'"
-            ))
-        })?;
-    if let Some(editor_text) = entry.user_prompt_text() {
-        return Ok((
-            SessionLeafTarget::from_entry_id(entry.parent_id().map(ToString::to_string)),
-            Some(editor_text),
-        ));
-    }
-    Ok((SessionLeafTarget::Entry(entry.id().to_string()), None))
 }
 
 #[cfg(test)]
@@ -573,7 +565,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let transcript = memory.load_transcript("tree-session").await.unwrap();
+        let transcript = memory.load_transcript("tree-session").unwrap();
         (
             transcript.entries[0].id().to_string(),
             transcript.entries[1].id().to_string(),
@@ -645,7 +637,7 @@ mod tests {
         .await;
 
         assert!(complete_succeeded(&events));
-        let transcript = memory.load_transcript("tree-session").await.unwrap();
+        let transcript = memory.load_transcript("tree-session").unwrap();
         assert!(
             transcript
                 .entries
@@ -677,7 +669,7 @@ mod tests {
         let memory = InMemory::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
-        let before = memory.load_transcript("tree-session").await.unwrap();
+        let before = memory.load_transcript("tree-session").unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
             memory.clone(),
@@ -705,7 +697,7 @@ mod tests {
         events.extend(collect_stream(stream).await);
 
         assert!(complete_cancelled(&events));
-        let after = memory.load_transcript("tree-session").await.unwrap();
+        let after = memory.load_transcript("tree-session").unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(
             after
@@ -720,7 +712,7 @@ mod tests {
         let memory = InMemory::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
-        let before = memory.load_transcript("tree-session").await.unwrap();
+        let before = memory.load_transcript("tree-session").unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
             memory.clone(),
@@ -745,7 +737,7 @@ mod tests {
         events.extend(collect_stream(stream).await);
 
         assert!(failed_cancelled(&events));
-        let after = memory.load_transcript("tree-session").await.unwrap();
+        let after = memory.load_transcript("tree-session").unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(
             after

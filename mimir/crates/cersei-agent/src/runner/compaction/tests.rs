@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use cersei_memory::{
     InMemory, Memory, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointResult,
-    SessionCompaction, SessionFileContextRecord, SessionLeafTarget, SessionTranscript,
+    SessionCompaction, SessionFileContextRecord, SessionLeafTarget,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
@@ -187,10 +187,6 @@ impl Memory for HangingAppendMemory {
         self.inner.set_active_leaf_target(session_id, target).await
     }
 
-    async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
-        self.inner.load_transcript(session_id).await
-    }
-
     async fn tree_snapshot(
         &self,
         session_id: &str,
@@ -215,6 +211,27 @@ impl Memory for HangingAppendMemory {
     ) -> Result<cersei_memory::SessionMoveOutcome> {
         self.inner
             .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<cersei_memory::SessionSelection> {
+        self.inner
+            .resolve_session_selection(session_id, selected_entry_id)
+            .await
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> Result<Vec<Message>> {
+        self.inner
+            .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
     }
 
@@ -390,10 +407,6 @@ impl Memory for FailingOrderedMemory {
         self.inner.set_active_leaf_target(session_id, target).await
     }
 
-    async fn load_transcript(&self, session_id: &str) -> cersei_types::Result<SessionTranscript> {
-        self.inner.load_transcript(session_id).await
-    }
-
     async fn tree_snapshot(
         &self,
         session_id: &str,
@@ -418,6 +431,27 @@ impl Memory for FailingOrderedMemory {
     ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
         self.inner
             .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionSelection> {
+        self.inner
+            .resolve_session_selection(session_id, selected_entry_id)
+            .await
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> cersei_types::Result<Vec<Message>> {
+        self.inner
+            .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
     }
 
@@ -686,7 +720,6 @@ async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
     let completed = completed_compaction(&events);
     let transcript = memory_handle
         .load_transcript("manual-load")
-        .await
         .expect("transcript should load");
     let compaction_count = transcript
         .entries
@@ -749,7 +782,6 @@ async fn manual_compaction_cancel_during_summary_does_not_persist_compaction() {
 
     let transcript = memory_handle
         .load_transcript("manual-cancel")
-        .await
         .expect("transcript should load");
     let compaction_count = transcript
         .entries
@@ -999,7 +1031,6 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
     let completed = completed_compaction(&events);
     let transcript = memory_handle
         .load_transcript(session_id)
-        .await
         .expect("transcript should load");
     let latest = transcript
         .entries
@@ -1174,7 +1205,6 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
     let completed = completed_compaction(&events);
     let transcript = memory_handle
         .load_transcript("persist-normal")
-        .await
         .expect("typed transcript should be persisted");
     let persisted = transcript
         .entries
@@ -1213,7 +1243,6 @@ async fn repeated_compaction_persists_merged_file_operations() {
         .unwrap();
     let kept_id = memory
         .load_transcript(session_id)
-        .await
         .unwrap()
         .entries
         .last()
@@ -1272,7 +1301,6 @@ async fn repeated_compaction_persists_merged_file_operations() {
     let completed = completed_compaction(&events);
     let transcript = memory_handle
         .load_transcript(session_id)
-        .await
         .expect("typed transcript should be persisted");
     let persisted = transcript
         .entries
@@ -1682,7 +1710,6 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
         .expect("completion outcome should emit");
     let transcript = memory_handle
         .load_transcript("no-reduction")
-        .await
         .expect("typed transcript should load");
     let compaction_count = transcript
         .entries

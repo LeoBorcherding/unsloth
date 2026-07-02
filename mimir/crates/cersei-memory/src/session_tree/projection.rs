@@ -57,7 +57,7 @@ pub struct ProjectedCompaction {
     pub compaction: SessionCompaction,
 }
 
-pub(super) fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>> {
+pub(crate) fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>> {
     let mut projected = Vec::new();
     let Some((compaction_index, compaction_entry)) = path
         .iter()
@@ -131,6 +131,36 @@ pub(super) fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSes
     }
 
     Ok(projected)
+}
+
+pub(crate) fn branch_messages_after_common_ancestor(
+    from_path: &[&SessionEntry],
+    to_path: &[&SessionEntry],
+) -> Vec<Message> {
+    let common_len = from_path
+        .iter()
+        .zip(to_path.iter())
+        .take_while(|(left, right)| left.id() == right.id())
+        .count();
+    from_path[common_len..]
+        .iter()
+        .filter_map(|entry| branch_summary_message(entry))
+        .collect()
+}
+
+fn branch_summary_message(entry: &SessionEntry) -> Option<Message> {
+    match entry {
+        SessionEntry::Message { message, .. } => Some(message.clone()),
+        SessionEntry::BranchSummary { summary, .. } | SessionEntry::Compaction { summary, .. } => {
+            Some(Message::user(summary.clone()))
+        }
+        SessionEntry::FileContext { .. }
+        | SessionEntry::ModeSelection { .. }
+        | SessionEntry::PromptCommand { .. }
+        | SessionEntry::RunLifecycle { .. }
+        | SessionEntry::PlanLifecycle { .. }
+        | SessionEntry::ActiveLeaf { .. } => None,
+    }
 }
 
 fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &SessionEntry) {

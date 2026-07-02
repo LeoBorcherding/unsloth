@@ -32,11 +32,11 @@ pub use paths::{
 pub use session_tree::{
     PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
     PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
-    SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
-    SessionFileContextRecord, SessionFileContextSource, SessionHeader, SessionLeafTarget,
-    SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
-    SessionRunLifecycle, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
-    SessionTreeRowKind, SessionTreeSnapshot,
+    SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionDisplayItem,
+    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
+    SessionPromptCommand, SessionRunLifecycle, SessionSelection, SessionTranscript,
+    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot,
 };
 #[doc(inline)]
 pub use stack::MemoryStack;
@@ -91,9 +91,6 @@ pub trait Memory: Send + Sync {
         target: SessionLeafTarget,
     ) -> Result<()>;
 
-    /// Load typed session entries for a session.
-    async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript>;
-
     /// Build indexed tree rows from live session state.
     async fn tree_snapshot(
         &self,
@@ -115,6 +112,21 @@ pub trait Memory: Send + Sync {
         new_leaf: SessionLeafTarget,
         summary: Option<SessionBranchSummary>,
     ) -> Result<SessionMoveOutcome>;
+
+    /// Resolve a tree selection into a leaf target and optional editor text.
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<SessionSelection>;
+
+    /// Return model messages from the branch segment being abandoned.
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> Result<Vec<Message>>;
 
     /// Search memories relevant to a query.
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>>;

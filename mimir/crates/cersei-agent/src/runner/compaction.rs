@@ -2,7 +2,7 @@ use cersei_memory::{
     PlanLifecycleStatus, ProjectedSessionEntry, PromptCommandStatus, RunLifecycleStatus,
     SessionAppendItem, SessionAppendParent, SessionCompaction, SessionCompactionDetails,
     SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
-    SessionRunLifecycle, SessionTranscript,
+    SessionRunLifecycle,
 };
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
@@ -656,11 +656,7 @@ async fn compact_context_for_agent(
 
     let target = memory.active_leaf_target(session_id).await?;
     let projection = memory.project_session(session_id, target).await?;
-    let session_state = compaction_session_state(
-        &projection.transcript,
-        &projection.active_leaf,
-        request_plan_guidance,
-    )?;
+    let session_state = compaction_session_state(&projection, request_plan_guidance);
     let mut context = compact_context_from_projected_entries(
         &projection.projected_entries,
         kept_suffix_token_budget,
@@ -796,32 +792,31 @@ where
 }
 
 fn compaction_session_state(
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
+    projection: &SessionProjectionSnapshot,
     request_plan_guidance: Option<&str>,
-) -> Result<Option<compact::CompactionSessionState>> {
+) -> Option<compact::CompactionSessionState> {
     let state = compact::CompactionSessionState {
-        active_leaf: Some(
-            target
-                .resolved_entry_id(transcript)
-                .unwrap_or_else(|| "root".to_string()),
-        ),
-        plan: transcript
-            .latest_plan_lifecycle(target)?
+        active_leaf: Some(active_leaf_label(&projection.active_leaf)),
+        plan: projection
+            .latest_plan_lifecycle
             .as_ref()
             .map(compaction_plan_state),
-        pending_prompt_commands: transcript
-            .pending_prompt_commands(target)?
+        pending_prompt_commands: projection
+            .pending_prompt_commands
             .iter()
             .map(compaction_prompt_command_state)
             .collect(),
-        run: transcript
-            .current_run_lifecycle(target)?
-            .as_ref()
-            .map(compaction_run_state),
+        run: projection.run_lifecycle.as_ref().map(compaction_run_state),
         request_plan_guidance: request_plan_guidance.map(ToString::to_string),
     };
-    Ok((!state.is_empty()).then_some(state))
+    (!state.is_empty()).then_some(state)
+}
+
+fn active_leaf_label(target: &SessionLeafTarget) -> String {
+    match target {
+        SessionLeafTarget::Entry(id) => id.clone(),
+        SessionLeafTarget::Default | SessionLeafTarget::Root => "root".to_string(),
+    }
 }
 
 fn compaction_plan_state(lifecycle: &SessionPlanLifecycle) -> compact::CompactionPlanState {

@@ -8,7 +8,7 @@ use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use cersei_agent::SessionMode;
-use cersei_memory::{JsonlMemory, SessionLeafTarget};
+use cersei_memory::JsonlMemory;
 use cersei_provider::ProviderCapabilities;
 use cersei_tools::permissions::AllowAll;
 
@@ -16,10 +16,6 @@ use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
 
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "agent construction wires explicit session and runtime dependencies without a wrapper layer"
-)]
 pub async fn build_agent(
     connection: &Connection,
     classifier_connection: Option<&Connection>,
@@ -28,7 +24,6 @@ pub async fn build_agent(
     trace_recorder: Option<AgentTraceRecorder>,
     interactive: bool,
     memory: JsonlMemory,
-    active_leaf: SessionLeafTarget,
 ) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection, session)?;
     let classifier_router = classifier_connection
@@ -40,11 +35,6 @@ pub async fn build_agent(
         .transpose()?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);
-    if !matches!(active_leaf, SessionLeafTarget::Default) {
-        memory
-            .set_active_leaf_target(&session.id, active_leaf)
-            .await?;
-    }
     let tool_runtime = cersei_tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive);
     let guideline_context = cersei_memory::MemoryStack::new(&session.cwd).build_context();

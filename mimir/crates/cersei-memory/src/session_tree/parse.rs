@@ -3,7 +3,7 @@
 use cersei_types::{CerseiError, Result};
 
 use super::TREE_SESSION_VERSION;
-use super::schema::SessionHeader;
+use super::schema::{SessionEntry, SessionHeader};
 use super::transcript::SessionTranscript;
 use super::validate::validate_canonical_transcript;
 
@@ -18,47 +18,16 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
         .filter(|(_, line)| !line.trim().is_empty())
     {
         non_empty_line_count += 1;
-        let value: serde_json::Value = serde_json::from_str(line)?;
-        match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("session") => {
-                if header.is_some() {
-                    return Err(CerseiError::Config(format!(
-                        "Session transcript line {} has a duplicate session header",
-                        line_number.saturating_add(1)
-                    )));
-                }
-                if non_empty_line_count != 1 {
-                    return Err(CerseiError::Config(format!(
-                        "Session transcript line {} has a session header after entries",
-                        line_number.saturating_add(1)
-                    )));
-                }
-                header = Some(serde_json::from_value(value)?);
-            }
-            Some(
-                "message" | "compaction" | "file_context" | "branch_summary" | "mode_selection"
-                | "prompt_command" | "run_lifecycle" | "plan_lifecycle" | "active_leaf",
-            ) => {
-                if header.is_none() {
-                    return Err(CerseiError::Config(format!(
-                        "Session transcript line {} has an entry before the session header",
-                        line_number.saturating_add(1)
-                    )));
-                }
-                entries.push(serde_json::from_value(value)?);
-            }
-            Some(entry_type) => {
+        if non_empty_line_count == 1 {
+            header = Some(parse_header_line(line, line_number.saturating_add(1))?);
+        } else {
+            if header.is_none() {
                 return Err(CerseiError::Config(format!(
-                    "Session transcript line {} has unsupported entry type '{entry_type}'",
+                    "Session transcript line {} has an entry before the session header",
                     line_number.saturating_add(1)
                 )));
             }
-            None => {
-                return Err(CerseiError::Config(format!(
-                    "Session transcript line {} is missing a typed entry kind",
-                    line_number.saturating_add(1)
-                )));
-            }
+            entries.push(parse_entry_line(line, line_number.saturating_add(1))?);
         }
     }
 
@@ -96,4 +65,65 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
     };
     validate_canonical_transcript(&transcript)?;
     Ok(transcript)
+}
+
+fn parse_header_line(line: &str, line_number: usize) -> Result<SessionHeader> {
+    let header = match serde_json::from_str::<SessionHeader>(line) {
+        Ok(header) => header,
+        Err(source) => {
+            return Err(header_parse_error(line, line_number, &source));
+        }
+    };
+    if header.entry_type != "session" {
+        return Err(CerseiError::Config(format!(
+            "Session transcript line {line_number} has an invalid session header"
+        )));
+    }
+    Ok(header)
+}
+
+fn header_parse_error(line: &str, line_number: usize, source: &serde_json::Error) -> CerseiError {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return CerseiError::Config(format!(
+            "Session transcript line {line_number} is not valid JSON: {source}"
+        ));
+    };
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("session") => CerseiError::Config(format!(
+            "Session transcript line {line_number} has an invalid session header: {source}"
+        )),
+        Some(_) => CerseiError::Config(format!(
+            "Session transcript line {line_number} has an entry before the session header"
+        )),
+        None => CerseiError::Config(format!(
+            "Session transcript line {line_number} is missing a typed entry kind"
+        )),
+    }
+}
+
+fn parse_entry_line(line: &str, line_number: usize) -> Result<SessionEntry> {
+    match serde_json::from_str::<SessionEntry>(line) {
+        Ok(entry) => Ok(entry),
+        Err(source) => Err(entry_parse_error(line, line_number, &source)),
+    }
+}
+
+fn entry_parse_error(line: &str, line_number: usize, source: &serde_json::Error) -> CerseiError {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return CerseiError::Config(format!(
+            "Session transcript line {line_number} is not valid JSON: {source}"
+        ));
+    };
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("session") => CerseiError::Config(format!(
+            "Session transcript line {line_number} has a duplicate session header"
+        )),
+        Some(entry_type) => CerseiError::Config(format!(
+            "Session transcript line {line_number} has unsupported or invalid entry type \
+             '{entry_type}': {source}"
+        )),
+        None => CerseiError::Config(format!(
+            "Session transcript line {line_number} is missing a typed entry kind"
+        )),
+    }
 }

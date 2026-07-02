@@ -261,7 +261,6 @@ impl App {
             trace_recorder,
             true,
             self.memory.clone(),
-            self.session_active_leaf.clone(),
         )
         .await
     }

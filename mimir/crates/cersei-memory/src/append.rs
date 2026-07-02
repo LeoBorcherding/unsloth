@@ -94,27 +94,23 @@ pub(crate) fn append_error(
     }
 }
 
-pub(crate) fn build_append_entries(
-    transcript: &SessionTranscript,
+pub(crate) fn build_append_entries<S>(
+    session: &S,
     active_leaf: SessionLeafTarget,
     parent: SessionAppendParent,
     items: &[SessionAppendItem],
     mut next_id: impl FnMut() -> String,
     mut timestamp: impl FnMut() -> String,
-) -> Result<Vec<SessionEntry>> {
+) -> Result<Vec<SessionEntry>>
+where
+    S: SessionAppendContext + ?Sized,
+{
     let mut parent_id = match parent {
-        SessionAppendParent::Active => {
-            active_leaf.entry_id_or_else(|| transcript.default_leaf_id())
-        }
-        SessionAppendParent::Target(target) => target.resolved_entry_id(transcript),
+        SessionAppendParent::Active => active_leaf.entry_id_or_else(|| session.default_leaf_id()),
+        SessionAppendParent::Target(target) => session.resolved_entry_id(&target),
     };
-    let initial_path =
-        transcript.active_path_entries(&SessionLeafTarget::from_owned(parent_id.clone()))?;
-    let mut compaction_boundaries = initial_path
-        .iter()
-        .filter(|entry| entry.can_start_compaction_suffix())
-        .map(|entry| entry.id().to_string())
-        .collect::<HashSet<_>>();
+    let mut compaction_boundaries =
+        session.compaction_boundary_ids(&SessionLeafTarget::from_owned(parent_id.clone()))?;
     let mut appended_branch_ids = HashSet::with_capacity(items.len());
     let mut entries = Vec::with_capacity(items.len());
 
@@ -122,7 +118,7 @@ pub(crate) fn build_append_entries(
         let id = next_id();
         let entry = append_item_entry(id.clone(), parent_id.clone(), timestamp(), item);
         validate_append_entry(
-            transcript,
+            session,
             &appended_branch_ids,
             &compaction_boundaries,
             &entry,
@@ -136,6 +132,38 @@ pub(crate) fn build_append_entries(
     }
 
     Ok(entries)
+}
+
+pub(crate) trait SessionAppendContext {
+    fn default_leaf_id(&self) -> Option<String>;
+
+    fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String>;
+
+    fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>>;
+
+    fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()>;
+}
+
+impl SessionAppendContext for SessionTranscript {
+    fn default_leaf_id(&self) -> Option<String> {
+        Self::default_leaf_id(self)
+    }
+
+    fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
+        target.resolved_entry_id(self)
+    }
+
+    fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(Self::active_path_entries(self, target)?
+            .into_iter()
+            .filter(|entry| entry.can_start_compaction_suffix())
+            .map(|entry| entry.id().to_string())
+            .collect())
+    }
+
+    fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
+        Self::active_path_entries(self, target).map(|_| ())
+    }
 }
 
 fn append_item_entry(
@@ -172,12 +200,15 @@ fn append_item_entry(
     }
 }
 
-fn validate_append_entry(
-    transcript: &SessionTranscript,
+fn validate_append_entry<S>(
+    session: &S,
     appended_branch_ids: &HashSet<String>,
     compaction_boundaries: &HashSet<String>,
     entry: &SessionEntry,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: SessionAppendContext + ?Sized,
+{
     if let Some(compaction) = entry.compaction() {
         validate_append_compaction(entry.id(), compaction_boundaries, compaction)?;
     }
@@ -185,7 +216,7 @@ fn validate_append_entry(
         validate_file_context(entry.id(), context)?;
     }
     if let Some(summary) = entry.branch_summary() {
-        validate_append_branch_summary(transcript, appended_branch_ids, entry.id(), summary)?;
+        validate_append_branch_summary(session, appended_branch_ids, entry.id(), summary)?;
     }
     if let Some(selection) = entry.mode_selection()
         && let Err(message) = selection.validate()
@@ -234,36 +265,41 @@ fn validate_append_compaction(
     Ok(())
 }
 
-fn validate_append_branch_summary(
-    transcript: &SessionTranscript,
+fn validate_append_branch_summary<S>(
+    session: &S,
     appended_branch_ids: &HashSet<String>,
     id: &str,
     summary: SessionBranchSummaryRef<'_>,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: SessionAppendContext + ?Sized,
+{
     validate_branch_summary(id, summary)?;
     validate_append_leaf_target(
-        transcript,
+        session,
         appended_branch_ids,
         &SessionLeafTarget::entry(summary.source_leaf_id),
     )?;
     validate_append_leaf_target(
-        transcript,
+        session,
         appended_branch_ids,
         &SessionLeafTarget::from_owned(summary.target_leaf_id.map(ToString::to_string)),
     )
 }
 
-fn validate_append_leaf_target(
-    transcript: &SessionTranscript,
+fn validate_append_leaf_target<S>(
+    session: &S,
     appended_branch_ids: &HashSet<String>,
     target: &SessionLeafTarget,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: SessionAppendContext + ?Sized,
+{
     let SessionLeafTarget::Entry(id) = target else {
         return Ok(());
     };
     if appended_branch_ids.contains(id.trim()) {
         return Ok(());
     }
-    transcript.active_path_entries(target)?;
-    Ok(())
+    session.validate_leaf_target(target)
 }

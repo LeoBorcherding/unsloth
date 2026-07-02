@@ -11,7 +11,7 @@ use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta};
 use crate::{
     JsonlMemory, Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
-    SessionBranchSummary, SessionCompaction, SessionLeafTarget, SessionTranscript,
+    SessionBranchSummary, SessionCompaction, SessionLeafTarget, SessionSelection,
     session_dir_for_cwd,
 };
 use cersei_types::{CerseiError, Message, Result, SessionInfo};
@@ -228,14 +228,6 @@ impl MemoryStack {
         self.session_memory.load(session_id).await
     }
 
-    /// Load a full tree-shaped session transcript.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read or parsed.
-    pub async fn load_session_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
-        self.session_memory.load_transcript(session_id).await
-    }
-
     /// Return the active leaf for a session.
     ///
     /// # Errors
@@ -270,6 +262,20 @@ impl MemoryStack {
     ) -> Result<()> {
         self.session_memory
             .create_branched_session(source_session_id, target_session_id, target)
+            .await
+    }
+
+    /// Resolve a tree selection into a leaf target and optional editor text.
+    ///
+    /// # Errors
+    /// Returns an error if the selected entry is missing.
+    pub async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<SessionSelection> {
+        self.session_memory
+            .resolve_session_selection(session_id, selected_entry_id)
             .await
     }
 

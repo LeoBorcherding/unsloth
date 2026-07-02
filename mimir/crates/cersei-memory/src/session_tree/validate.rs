@@ -1,7 +1,7 @@
 //! Canonical session transcript validation.
 
 use cersei_types::{CerseiError, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::leaf::SessionLeafTarget;
 use super::schema::{
@@ -14,6 +14,7 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
     let mut seen = HashSet::new();
     let mut seen_compaction_boundaries = HashSet::new();
     let mut seen_branch_entries = HashSet::new();
+    let mut parent_by_id = HashMap::new();
 
     for entry in &transcript.entries {
         let id = entry.id().trim();
@@ -25,11 +26,24 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
             &mut seen_branch_entries,
         )?;
         validate_parent(entry, id, &seen_branch_entries)?;
+        if entry.is_branch_entry() {
+            parent_by_id.insert(
+                id.to_string(),
+                entry.parent_id().map(str::trim).map(ToString::to_string),
+            );
+        }
         if let Some(summary) = entry.branch_summary() {
             validate_branch_summary(id, summary)?;
         }
         if let Some(compaction) = entry.compaction() {
-            validate_compaction(id, compaction, &seen, &seen_compaction_boundaries)?;
+            validate_compaction(
+                id,
+                entry.parent_id().map(str::trim),
+                compaction,
+                &seen,
+                &seen_compaction_boundaries,
+                &parent_by_id,
+            )?;
         }
         if let Some(context) = entry.file_context() {
             validate_file_context(id, context)?;
@@ -52,9 +66,6 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
         }
         if let Some(active_leaf) = entry.active_leaf_target() {
             validate_active_leaf(id, &active_leaf, &seen_branch_entries)?;
-        }
-        if entry.is_branch_entry() {
-            transcript.active_projected_entries(&SessionLeafTarget::Entry(id.to_string()))?;
         }
     }
 
@@ -267,9 +278,11 @@ fn validate_active_leaf(
 
 fn validate_compaction(
     id: &str,
+    parent_id: Option<&str>,
     compaction: SessionCompactionRef<'_>,
     seen: &HashSet<String>,
     seen_compaction_boundaries: &HashSet<String>,
+    parent_by_id: &HashMap<String, Option<String>>,
 ) -> Result<()> {
     if compaction.summary.trim().is_empty() {
         return Err(CerseiError::Config(format!(
@@ -296,5 +309,26 @@ fn validate_compaction(
              reference a message or branch summary entry"
         )));
     }
+    if !is_ancestor(first_kept_entry_id, parent_id, parent_by_id) {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' is not on the \
+             compacted branch"
+        )));
+    }
     Ok(())
+}
+
+fn is_ancestor(
+    ancestor_id: &str,
+    parent_id: Option<&str>,
+    parent_by_id: &HashMap<String, Option<String>>,
+) -> bool {
+    let mut current = parent_id;
+    while let Some(id) = current {
+        if id == ancestor_id {
+            return true;
+        }
+        current = parent_by_id.get(id).and_then(Option::as_deref);
+    }
+    false
 }

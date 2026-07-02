@@ -476,7 +476,7 @@ impl SessionEntry {
         }
     }
 
-    pub(super) fn is_branch_entry(&self) -> bool {
+    pub(crate) fn is_branch_entry(&self) -> bool {
         matches!(
             self,
             Self::Message { .. }

@@ -1,15 +1,18 @@
 use std::{collections::HashMap, time::Duration};
 
 use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
+#[cfg(test)]
 use cersei_memory::SessionLeafTarget;
 use cersei_tools::{ToolDisplayKind, ToolPresentation};
 use cersei_types::{Message, ThinkingKind};
 
+#[cfg(test)]
+use super::conversation::turns_from_transcript_target;
 use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
-        find_tool_by_id_mut, find_tool_mut, turns_from_messages, turns_from_transcript_target,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items, turns_from_messages,
     },
     scroll::TranscriptScroll,
 };
@@ -507,6 +510,7 @@ impl TranscriptState {
         self.reset_scrolls_to_bottom();
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_history_transcript_target(
         &mut self,
         transcript: &cersei_memory::SessionTranscript,
@@ -521,6 +525,21 @@ impl TranscriptState {
         self.close_expansion();
         self.reset_scrolls_to_bottom();
         Ok(())
+    }
+
+    pub(crate) fn replace_history_display_items(
+        &mut self,
+        session_id: &str,
+        items: &[cersei_memory::SessionDisplayItem],
+    ) {
+        self.turns = turns_from_display_items(session_id, items);
+        self.progressing.clear();
+        self.optimistic_user_turns.clear();
+        self.active_requests.clear();
+        self.mark_transcript_changed();
+        self.mark_progressing_changed();
+        self.close_expansion();
+        self.reset_scrolls_to_bottom();
     }
 
     pub(crate) const fn mark_transcript_changed(&mut self) {
