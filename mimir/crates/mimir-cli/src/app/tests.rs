@@ -1538,7 +1538,7 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::WorkDuration(_)
-            | crate::state::TurnPart::Bash(_)
+            | crate::state::TurnPart::Shell(_)
             | crate::state::TurnPart::Compaction(_)
             | crate::state::TurnPart::BranchSummary(_) => None,
         })
@@ -1683,7 +1683,7 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::WorkDuration(_)
-            | crate::state::TurnPart::Bash(_)
+            | crate::state::TurnPart::Shell(_)
             | crate::state::TurnPart::Compaction(_)
             | crate::state::TurnPart::BranchSummary(_) => None,
         })
@@ -3216,14 +3216,14 @@ fn plan_prompt_without_agent_does_not_mark_submit_pending() {
 }
 
 #[tokio::test]
-async fn empty_bang_enters_bash_and_empty_enter_returns_to_chat() {
+async fn empty_bang_enters_shell_and_empty_enter_returns_to_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -3234,7 +3234,63 @@ async fn empty_bang_enters_bash_and_empty_enter_returns_to_chat() {
 }
 
 #[tokio::test]
-async fn bash_mode_returns_to_previous_plan_mode() {
+async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "shell-cancel-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+    let command = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 >NUL"
+    } else {
+        "sleep 5"
+    };
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.state.insert_str(command);
+    tokio::time::timeout(
+        Duration::from_millis(200),
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+    )
+    .await
+    .expect("shell submit should not block the event loop")
+    .unwrap();
+
+    assert!(app.pending_shell_command.is_some());
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Running Shell");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Cancel) => {}
+        event => panic!("expected cancel app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    assert!(app.state.view.is_cancelling_stream());
+
+    let event = tokio::time::timeout(Duration::from_secs(3), app.events.next())
+        .await
+        .expect("cancelled shell should finish promptly")
+        .unwrap();
+    match event {
+        Event::App(AppEvent::ShellCommandFinished { request_id, result }) => {
+            app.handle_app_event(AppEvent::ShellCommandFinished { request_id, result })
+                .await
+                .unwrap();
+        }
+        event => panic!("expected shell completion app event, got {event:?}"),
+    }
+
+    assert!(app.pending_shell_command.is_none());
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Shell cancelled");
+}
+
+#[tokio::test]
+async fn shell_mode_returns_to_previous_plan_mode() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
@@ -3244,7 +3300,7 @@ async fn bash_mode_returns_to_previous_plan_mode() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -3254,7 +3310,7 @@ async fn bash_mode_returns_to_previous_plan_mode() {
 }
 
 #[tokio::test]
-async fn empty_escape_or_backspace_exits_bash_and_plan_modes() {
+async fn empty_escape_or_backspace_exits_shell_and_plan_modes() {
     for key in [KeyCode::Escape, KeyCode::Backspace] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
 
@@ -3358,13 +3414,13 @@ async fn inline_init_command_submits_expanded_prompt() {
 }
 
 #[tokio::test]
-async fn inline_init_command_from_bash_mode_returns_to_chat() {
+async fn inline_init_command_from_shell_mode_returns_to_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Shell);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
         .await

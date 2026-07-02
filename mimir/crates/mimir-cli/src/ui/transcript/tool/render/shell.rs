@@ -34,7 +34,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
         ToolStatus::Preparing | ToolStatus::Running => "Running",
         ToolStatus::Done | ToolStatus::Error => "Ran",
     };
-    let mut source_lines = highlighted_bash_lines(command).into_iter();
+    let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {
         return Vec::new();
     };
@@ -149,7 +149,7 @@ fn shell_command_display_lines(
     width: u16,
     label: Option<&'static str>,
 ) -> Vec<Line<'static>> {
-    let mut source_lines = highlighted_bash_lines(command).into_iter();
+    let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(mut first) = source_lines.next() else {
         return Vec::new();
     };
@@ -174,8 +174,8 @@ fn shell_command_display_lines(
     lines
 }
 
-fn highlighted_bash_lines(command: &str) -> Vec<Line<'static>> {
-    let lines = highlight::highlight_code_to_styled_spans(command, "bash").map_or_else(
+fn highlighted_shell_lines(command: &str) -> Vec<Line<'static>> {
+    let lines = highlight::highlight_code_to_styled_spans(command, "shell").map_or_else(
         || {
             command
                 .lines()

@@ -32,4 +32,8 @@ pub mod fs;
 pub mod git;
 pub mod http;
 pub mod process;
+
+pub mod process_control;
 pub mod search;
+
+pub mod shell;

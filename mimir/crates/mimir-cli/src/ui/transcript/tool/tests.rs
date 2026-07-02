@@ -434,10 +434,10 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
 
 #[test]
 fn duplicate_model_compaction_notes_are_deduped() {
-    let mut tool = tool_with_kind("bash", ToolDisplayKind::Shell, "run", Some("short"));
+    let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("short"));
     let compaction = ToolResultCompaction::new(
         ToolResultCompactionStage::OutputCap,
-        "bash",
+        "shell",
         12_000,
         1_200,
         "generic-char-cap",
@@ -461,11 +461,11 @@ fn duplicate_model_compaction_notes_are_deduped() {
 
 #[test]
 fn full_output_shows_model_compaction_note() {
-    let mut tool = tool_with_kind("bash", ToolDisplayKind::Shell, "run", Some("short"));
+    let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("short"));
     tool.add_model_compaction(
         ToolResultCompaction::new(
             ToolResultCompactionStage::OutputCap,
-            "bash",
+            "shell",
             12_000,
             1_200,
             "generic-char-cap",
@@ -490,11 +490,11 @@ fn full_output_shows_model_compaction_note() {
 fn full_output_keeps_artifact_compaction_note_compact() {
     let artifact_path =
         "artifacts/tool-output/ab/abcdef0123456789abcdef0123456789abcdef0123456789.txt";
-    let mut tool = tool_with_kind("bash", ToolDisplayKind::Shell, "run", Some("short"));
+    let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("short"));
     tool.add_model_compaction(
         ToolResultCompaction::new(
             ToolResultCompactionStage::OutputCap,
-            "bash",
+            "shell",
             120_000,
             1_200,
             "llm-summary",
@@ -1112,9 +1112,9 @@ fn replace_symbol_lead_is_plural_for_multi_file_change() {
 }
 
 #[test]
-fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
+fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
     let tool = tool_with_kind(
-        "bash",
+        "shell",
         ToolDisplayKind::Shell,
         "printf",
         Some("+ not a diff"),
@@ -1129,9 +1129,9 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
 }
 
 #[test]
-fn bash_exploration_done_shows_activity_without_body() {
+fn shell_exploration_done_shows_activity_without_body() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "ls crates",
         Some("cersei\nmimir-cli"),
@@ -1152,7 +1152,7 @@ fn bash_exploration_done_shows_activity_without_body() {
 #[test]
 fn grouped_exploration_summarizes_shell_activity() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "ls crates",
         Some("cersei\nmimir-cli"),
@@ -1167,9 +1167,9 @@ fn grouped_exploration_summarizes_shell_activity() {
 }
 
 #[test]
-fn bash_find_piped_to_head_renders_exploration_summary() {
+fn shell_find_piped_to_head_renders_exploration_summary() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
         Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
@@ -1184,10 +1184,10 @@ fn bash_find_piped_to_head_renders_exploration_summary() {
 }
 
 #[test]
-fn bash_exploration_running_shows_activity() {
+fn shell_exploration_running_shows_activity() {
     let tool = ToolCall::running(
         "tool-1",
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         &json!({ "command": "rg ToolInput crates/mimir-cli/src" }),
         RuntimeToolPresentation::new(ToolDisplayKind::Shell),
     );
@@ -1207,9 +1207,9 @@ fn bash_exploration_running_shows_activity() {
 }
 
 #[test]
-fn bash_exploration_error_hides_output() {
+fn shell_exploration_error_hides_output() {
     let mut tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "rg missing src",
         Some("command failed"),
@@ -1225,9 +1225,9 @@ fn bash_exploration_error_hides_output() {
 }
 
 #[test]
-fn bash_exploration_full_mode_adds_detail() {
+fn shell_exploration_full_mode_adds_detail() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "cat Cargo.toml",
         Some("[workspace]\nmembers = []"),
@@ -1250,9 +1250,9 @@ fn bash_exploration_full_mode_adds_detail() {
 }
 
 #[test]
-fn non_exploring_bash_preserves_command_and_output() {
+fn non_exploring_shell_preserves_command_and_output() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "cargo build",
         Some("Finished dev profile"),
@@ -1272,10 +1272,10 @@ fn non_exploring_bash_preserves_command_and_output() {
 }
 
 #[test]
-fn non_exploring_bash_wraps_long_command_under_header() {
+fn non_exploring_shell_wraps_long_command_under_header() {
     let command = "if [ -f .firecrawl/agents-md-guidelines.json ]; then rm .firecrawl/agents-md-guidelines.json; fi";
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         command,
         Some("-- final status --\nM AGENTS.md"),
@@ -1296,9 +1296,9 @@ fn non_exploring_bash_wraps_long_command_under_header() {
 }
 
 #[test]
-fn non_exploring_bash_preserves_multiline_command() {
+fn non_exploring_shell_preserves_multiline_command() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "printf one\nprintf two",
         Some("done"),
@@ -1315,11 +1315,11 @@ fn non_exploring_bash_preserves_multiline_command() {
 }
 
 #[test]
-fn non_bash_shell_does_not_use_bash_exploration() {
+fn powershell_style_command_uses_generic_shell_rendering() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::POWERSHELL,
+        cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
-        "ls crates",
+        "Get-ChildItem crates",
         Some("listing"),
     );
 
@@ -1328,7 +1328,7 @@ fn non_bash_shell_does_not_use_bash_exploration() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● powershell: ls crates");
+    assert_eq!(rendered[0], "● Ran Get-ChildItem crates");
     assert_eq!(rendered[1], "│ └ listing");
 }
 
@@ -1357,7 +1357,12 @@ fn shell_preview_uses_tighter_line_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool_with_kind("bash", ToolDisplayKind::Shell, "cargo build", Some(&output));
+    let tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "cargo build",
+        Some(&output),
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -1435,7 +1440,12 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool_with_kind("bash", ToolDisplayKind::Shell, "cargo build", Some(&output));
+    let tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "cargo build",
+        Some(&output),
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()
@@ -1744,7 +1754,7 @@ fn fetch_url_full_output_keeps_body() {
 #[test]
 fn truncated_tool_preview_gets_footer_line() {
     let tool = tool_with_kind(
-        "bash",
+        "shell",
         ToolDisplayKind::Shell,
         "",
         Some(&"x".repeat(PREVIEW_MAX_CHARS + 1)),
@@ -1765,7 +1775,7 @@ fn truncated_tool_preview_gets_footer_line() {
 #[test]
 fn full_output_gets_clipped_footer_at_guardrail() {
     let tool = tool_with_kind(
-        "bash",
+        "shell",
         ToolDisplayKind::Shell,
         "",
         Some(&"x".repeat(FULL_MAX_CHARS + 1)),

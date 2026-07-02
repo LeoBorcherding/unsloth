@@ -1260,7 +1260,7 @@ mod tests {
         let artifact_pointer = "Full raw tool output artifact: `artifacts/tool-output/ab/hash.txt` (sha256 `hash`, 123 bytes).";
         let messages = vec![Message::tool_result(
             "call-1",
-            "bash",
+            "shell",
             format!(
                 "{}\n{artifact_pointer}",
                 "head line\nmiddle line\n".repeat(TOOL_RESULT_SUMMARY_CHAR_LIMIT)

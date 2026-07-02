@@ -25,7 +25,7 @@ pub(crate) use conversation::PlanPreviewSection;
 #[cfg(test)]
 pub(crate) use conversation::ThinkingPart;
 pub use conversation::{
-    BashTranscript, PlanReadyPreview, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
+    PlanReadyPreview, ShellTranscript, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
     ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};

@@ -299,7 +299,7 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
 }
 
 #[test]
-fn plan_mode_trace_available_tools_include_shell_tools() {
+fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     let toolset = mimir_toolset(&session, true);
@@ -307,13 +307,7 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
     assert!(
         toolset
             .installed_tool_names
-            .contains(&cersei_tools::tool_names::BASH.to_string())
-    );
-    assert_eq!(
-        toolset
-            .installed_tool_names
-            .contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
-        cfg!(windows)
+            .contains(&cersei_tools::tool_names::SHELL.to_string())
     );
 
     let available_tools = model_visible_tool_names(cersei_agent::SessionMode::Plan, &toolset.tools);
@@ -322,11 +316,7 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
     assert!(!available_tools.contains(&"submit_plan".to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::BASH.to_string()));
-    assert_eq!(
-        available_tools.contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
-        cfg!(windows)
-    );
+    assert!(available_tools.contains(&cersei_tools::tool_names::SHELL.to_string()));
 }
 
 #[test]
@@ -401,8 +391,7 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::GLOB,
         cersei_tools::tool_names::GREP,
         cersei_tools::tool_names::CODE_SEARCH,
-        cersei_tools::tool_names::BASH,
-        cersei_tools::tool_names::POWERSHELL,
+        cersei_tools::tool_names::SHELL,
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,
         cersei_tools::tool_names::UPDATE_STATUS,

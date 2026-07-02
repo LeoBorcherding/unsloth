@@ -432,7 +432,7 @@ fn turn_lines_preserves_text_tool_text_order() {
             TurnPart::Text("before".to_string()),
             TurnPart::Tool(finished_tool(
                 "tool-1",
-                "bash",
+                "shell",
                 &serde_json::json!({ "command": "echo ok" }),
                 "ok",
             )),
@@ -461,7 +461,7 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert!(before < tool);
     assert!(tool < after);
     assert!(rendered[before].starts_with("● before"));
-    assert!(rendered[tool].starts_with("● bash"));
+    assert!(rendered[tool].starts_with("● shell"));
     assert!(rendered[after].starts_with("● after"));
     assert_eq!(rendered[tool - 1], "│");
     assert_eq!(rendered[tool + 2], "│");
@@ -474,13 +474,13 @@ fn turn_lines_preserve_consecutive_tool_order() {
         parts: vec![
             TurnPart::Tool(finished_tool(
                 "tool-1",
-                "bash",
+                "shell",
                 &serde_json::json!({ "command": "one" }),
                 "ok",
             )),
             TurnPart::Tool(finished_tool(
                 "tool-2",
-                "bash",
+                "shell",
                 &serde_json::json!({ "command": "two" }),
                 "ok",
             )),
@@ -962,7 +962,7 @@ fn committed_assistant_turns_share_rail_until_user_turn() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(finished_tool(
             "tool-1",
-            "bash",
+            "shell",
             &serde_json::json!({ "command": "find . -name '*.rs'" }),
             "src/main.rs",
         ))],
@@ -1010,7 +1010,7 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(finished_tool(
             "tool-1",
-            "bash",
+            "shell",
             &serde_json::json!({ "command": "find . -name '*.rs'" }),
             "src/main.rs",
         ))],
@@ -1062,13 +1062,13 @@ async fn progressing_lines_preserve_tool_call_location() {
     stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "ok",
         false,
         cersei_tools::ToolPresentation::default(),
@@ -1106,13 +1106,13 @@ async fn optimistic_user_turn_renders_after_live_progress() {
     stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "ok",
         false,
         cersei_tools::ToolPresentation::default(),
@@ -1197,13 +1197,13 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
     app.state.push_user("run it");
     app.state.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "printf" }),
         cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         &output,
         false,
         cersei_tools::ToolPresentation::default(),

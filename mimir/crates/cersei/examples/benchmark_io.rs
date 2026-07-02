@@ -9,7 +9,7 @@
 //! 3. `replace_symbol`           — whole-symbol source replacement
 //! 4. `search_paths_by_glob`     — find *.rs files
 //! 5. `search_contents_by_grep`  — search for a pattern
-//! 6. bash                     — execute a shell command
+//! 6. shell                    — execute a shell command
 //!
 //! ```bash
 //! cargo run --example benchmark_io --release
@@ -238,10 +238,10 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 6. bash ──────────────────────────────────────────────────────────
+    // ── 6. shell ──────────────────────────────────────────────────────────
     let r = bench_tool(
-        "bash",
-        find_tool(cersei::tools::tool_names::BASH),
+        "shell",
+        find_tool(cersei::tools::tool_names::SHELL),
         serde_json::json!({ "command": "echo hello" }),
         &ctx,
         ITERATIONS,

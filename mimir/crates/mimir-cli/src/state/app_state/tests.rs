@@ -20,7 +20,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => panic!("expected tool part"),
     }
@@ -137,7 +137,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
         index: 0,
         block_type: "tool_use".to_string(),
         id: Some("tool-1".to_string()),
-        name: Some("bash".to_string()),
+        name: Some("shell".to_string()),
         presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
         provider_data: serde_json::Value::Null,
     });
@@ -155,7 +155,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
 
     state.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::new(ToolDisplayKind::Shell),
     ));
@@ -299,13 +299,13 @@ fn progressing_parts_preserve_text_tool_text_order() {
     stream_text(&mut state, 0, "before");
     state.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     state.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "ok",
         false,
         ToolPresentation::default(),
@@ -578,7 +578,7 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
             },
             ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
-                name: "bash".to_string(),
+                name: "shell".to_string(),
                 arguments: serde_json::json!({ "command": "echo ok" }),
                 provider_data: serde_json::Value::Null,
             },
@@ -586,7 +586,7 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
                 text: "after".to_string(),
             },
         ]),
-        Message::tool_result("tool-1", "bash", "ok", false),
+        Message::tool_result("tool-1", "shell", "ok", false),
     ]);
 
     assert_eq!(state.transcript.turns.len(), 1);

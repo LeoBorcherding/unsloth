@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::tool_primitives::process_control;
 
 use crate::file_context::{FileContextRecord, FileContextSource};
 use crate::{
@@ -14,6 +16,7 @@ use crate::{
 pub struct ShellState {
     pub cwd: Option<PathBuf>,
     pub env_vars: HashMap<String, String>,
+    pub removed_env_vars: HashSet<String>,
 }
 
 /// Owned state shared by tools in one agent runtime.
@@ -25,6 +28,8 @@ pub struct ToolRuntimeState {
     crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
     background_processes: Arc<dashmap::DashMap<String, Vec<BackgroundProcess>>>,
+
+    active_shell_processes: Arc<dashmap::DashMap<String, Vec<ActiveShellProcess>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
@@ -38,6 +43,14 @@ pub struct BackgroundProcess {
     pub cwd: String,
     pub command: String,
     pub log_path: PathBuf,
+}
+
+/// Foreground shell process currently owned by this runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveShellProcess {
+    pub pid: u32,
+    pub cwd: String,
+    pub command: String,
 }
 
 #[derive(Clone, Default)]
@@ -425,6 +438,50 @@ impl ToolRuntimeState {
             .push(process);
     }
 
+    /// Stops tracking a background process after it exits normally.
+    pub fn untrack_background_process(&self, session_id: &str, pid: u32) {
+        let Some(mut processes) = self.background_processes.get_mut(session_id) else {
+            return;
+        };
+        processes.retain(|process| process.pid != pid);
+        let empty = processes.is_empty();
+        drop(processes);
+        if empty {
+            self.background_processes.remove(session_id);
+        }
+    }
+
+    /// Tracks an active foreground shell process for cancellation cleanup.
+    pub fn track_active_shell_process(&self, session_id: &str, process: ActiveShellProcess) {
+        self.active_shell_processes
+            .entry(session_id.to_string())
+            .or_default()
+            .push(process);
+    }
+
+    /// Stops tracking a foreground shell process after normal completion.
+    pub fn untrack_active_shell_process(&self, session_id: &str, pid: u32) {
+        let Some(mut processes) = self.active_shell_processes.get_mut(session_id) else {
+            return;
+        };
+        processes.retain(|process| process.pid != pid);
+        let empty = processes.is_empty();
+        drop(processes);
+        if empty {
+            self.active_shell_processes.remove(session_id);
+        }
+    }
+
+    /// Terminates active foreground shell processes for a session.
+    pub async fn cancel_active_shell_executions(&self, session_id: &str) {
+        let Some((_, processes)) = self.active_shell_processes.remove(session_id) else {
+            return;
+        };
+        for process in processes {
+            process_control::terminate_process_tree(process.pid).await;
+        }
+    }
+
     /// Returns background processes started by this runtime.
     #[must_use]
     pub fn background_processes(&self, session_id: &str) -> Vec<BackgroundProcess> {
@@ -437,27 +494,24 @@ impl ToolRuntimeState {
     /// Clears shell state for a session.
     pub fn clear_session_shell_state(&self, session_id: &str) {
         self.shell_state.remove(session_id);
+
+        if let Some((_, processes)) = self.active_shell_processes.remove(session_id) {
+            cleanup_active_shell_processes(&processes);
+        }
         if let Some((_, processes)) = self.background_processes.remove(session_id) {
             cleanup_background_processes(&processes);
         }
     }
 }
 
-fn cleanup_background_processes(processes: &[BackgroundProcess]) {
-    #[cfg(unix)]
-    {
-        for process in processes {
-            let Ok(pid) = i32::try_from(process.pid) else {
-                continue;
-            };
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-        }
+fn cleanup_active_shell_processes(processes: &[ActiveShellProcess]) {
+    for process in processes {
+        process_control::terminate_process_tree_blocking(process.pid);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = processes;
+}
+
+fn cleanup_background_processes(processes: &[BackgroundProcess]) {
+    for process in processes {
+        process_control::terminate_process_tree_blocking(process.pid);
     }
 }

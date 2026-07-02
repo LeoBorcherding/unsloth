@@ -27,6 +27,8 @@ mod tool_runtime_tests;
 mod tool_state;
 mod tree_navigation;
 
+use cersei_types::Result;
+
 use crate::{Agent, ToolCallRecord};
 
 pub use run_loop::{run_agent, run_agent_streaming};
@@ -38,6 +40,13 @@ pub(crate) async fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
     tool_input: serde_json::Value,
-) -> ToolCallRecord {
-    tool_pipeline::execute_tool_once(agent, tool_name, tool_input).await
+) -> Result<ToolCallRecord> {
+    let run_cancel = cancel::install_active_run_cancel(agent)?;
+    let _active_run = cancel::ActiveRunGuard::new(agent);
+    let tool_cancel = cancel::combined_cancellation(
+        agent.runtime.cancel_token.clone(),
+        run_cancel,
+        tokio_util::sync::CancellationToken::new(),
+    );
+    Ok(tool_pipeline::execute_tool_once(agent, tool_name, tool_input, tool_cancel).await)
 }

@@ -93,7 +93,7 @@ pub(crate) enum PromptInputAction {
     ClearInput,
     EditText(TextEdit),
     End,
-    EnterBashMode,
+    EnterShellMode,
     Home,
     InsertNewline,
     Interrupt,
@@ -377,7 +377,7 @@ fn transcript_expansion_action(key_event: KeyEvent) -> UiAction {
 fn prompt_action(key_event: KeyEvent) -> UiAction {
     let action = match (key_event.modifiers, key_event.code) {
         (_, KeyCode::Char('/')) => PromptInputAction::OpenCommandMenu,
-        (_, KeyCode::Char('!')) => PromptInputAction::EnterBashMode,
+        (_, KeyCode::Char('!')) => PromptInputAction::EnterShellMode,
         (modifiers, KeyCode::Char('c' | 'C')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::Interrupt
         }

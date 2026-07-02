@@ -63,7 +63,7 @@ impl App {
 
     pub(super) fn show_help(&mut self) {
         self.state.view.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / command menu · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! bash mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
+        self.state.push_system("Shortcuts: / command menu · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! shell mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
 

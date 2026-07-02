@@ -113,8 +113,8 @@ fn supports_headingless_plan_body() {
 #[test]
 fn slug_uses_prompt_words() {
     assert_eq!(
-        slug_for_prompt("Build Plan Mode + Bash Mode!"),
-        "build-plan-mode-bash-mode"
+        slug_for_prompt("Build Plan Mode + Shell Mode!"),
+        "build-plan-mode-shell-mode"
     );
     assert_eq!(slug_for_prompt("!!!"), "plan");
 }

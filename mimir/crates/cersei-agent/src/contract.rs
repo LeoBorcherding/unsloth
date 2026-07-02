@@ -673,10 +673,10 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     }
     if tools
         .iter()
-        .any(|tool| tool.name == cersei_tools::tool_names::BASH)
+        .any(|tool| tool.name == cersei_tools::tool_names::SHELL)
     {
         text.push_str(
-            "\n- bash follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.\n- Do not combine special tool work or MCP operations inside terminal commands.",
+            "\n- shell follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.\n- Do not combine special tool work or MCP operations inside terminal commands.",
         );
     }
     text

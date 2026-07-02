@@ -105,7 +105,7 @@ mod tests {
             },
             ContentBlock::ToolCall {
                 id: "call_1".to_string(),
-                name: "Bash".to_string(),
+                name: "shell".to_string(),
                 arguments: json!({ "command": "ls" }),
                 provider_data: Value::Null,
             },
@@ -202,7 +202,7 @@ mod tests {
     fn tool_result_serializes_with_required_link_fields() {
         let message = Message::tool_result_with_details(
             "call_1",
-            "Bash",
+            "shell",
             ToolResultContent::Text("file1\nfile2".to_string()),
             false,
             json!({ "exitCode": 0 }),
@@ -212,7 +212,7 @@ mod tests {
 
         assert_eq!(value["role"], "toolResult");
         assert_eq!(value["toolCallId"], "call_1");
-        assert_eq!(value["toolName"], "Bash");
+        assert_eq!(value["toolName"], "shell");
         assert_eq!(value["isError"], false);
         assert_eq!(value["details"]["exitCode"], 0);
     }

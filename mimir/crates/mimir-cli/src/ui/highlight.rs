@@ -157,7 +157,7 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "ts" | "mts" | "cts" | "tsx" => "typescript",
         "rs" => "rust",
         "py" => "python",
-        "sh" | "zsh" | "shell" => "bash",
+        "sh" | "zsh" | "shell" => "shell",
         "yml" => "yaml",
         other => other,
     };

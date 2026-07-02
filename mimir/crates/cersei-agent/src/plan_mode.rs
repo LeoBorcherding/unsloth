@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn plan_contract_filters_visible_tools_by_mode() {
-        let bash = cersei_tools::bash::BashTool;
+        let shell = cersei_tools::shell::ShellTool;
         let status_update = cersei_tools::status_update::StatusUpdateTool;
 
         assert!(PlanWorker::tool_visible(
@@ -208,7 +208,7 @@ mod tests {
             &TestDefaultOnlyTool,
             false
         ));
-        assert!(PlanWorker::tool_visible(SessionMode::Plan, &bash, false));
+        assert!(PlanWorker::tool_visible(SessionMode::Plan, &shell, false));
         assert!(!PlanWorker::tool_visible(
             SessionMode::Plan,
             &TestWriteTool,
@@ -250,7 +250,7 @@ mod tests {
         assert!(
             PlanWorker::model_tool_denial(
                 &ctx,
-                &permission_request_for(cersei_tools::tool_names::BASH, PermissionLevel::Execute),
+                &permission_request_for(cersei_tools::tool_names::SHELL, PermissionLevel::Execute),
             )
             .is_none()
         );

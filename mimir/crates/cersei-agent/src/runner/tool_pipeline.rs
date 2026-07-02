@@ -61,8 +61,9 @@ pub(super) async fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
     tool_input: serde_json::Value,
+    cancel_token: tokio_util::sync::CancellationToken,
 ) -> ToolCallRecord {
-    let state = ToolExecutionState::new(agent, agent.runtime.cancel_token.clone());
+    let state = ToolExecutionState::new(agent, cancel_token);
     let blocks = vec![(
         format!("user-{}", uuid::Uuid::new_v4()),
         tool_name,

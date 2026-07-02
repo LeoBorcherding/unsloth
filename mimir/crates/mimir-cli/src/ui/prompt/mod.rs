@@ -33,7 +33,7 @@ use super::theme::{APP_BG, TEXT, prompt_style};
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
 const USER_REQUEST_PLACEHOLDER: &str = "Reply and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
-const BASH_PLACEHOLDER: &str = "Type your command...";
+const SHELL_PLACEHOLDER: &str = "Type your command...";
 const PROMPT_BORDER_SYMBOL: &str = "▌";
 const PROMPT_BORDER_WIDTH: u16 = 1;
 const PROMPT_LEFT_PADDING: u16 = 1;

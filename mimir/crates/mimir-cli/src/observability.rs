@@ -214,8 +214,7 @@ mod tests {
             &[
                 cersei_tools::tool_names::READ_FILE.to_string(),
                 cersei_tools::tool_names::GREP.to_string(),
-                cersei_tools::tool_names::BASH.to_string(),
-                cersei_tools::tool_names::POWERSHELL.to_string(),
+                cersei_tools::tool_names::SHELL.to_string(),
             ],
             &[cersei_tools::tool_names::READ_FILE.to_string()],
         );
@@ -358,7 +357,7 @@ mod tests {
                 .as_array()
                 .expect("active tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei_tools::tool_names::BASH)
+                .any(|tool| tool == cersei_tools::tool_names::SHELL)
         );
         assert!(
             records[1]["payload"]["available_tools"]
@@ -372,10 +371,7 @@ mod tests {
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .all(|tool| {
-                    tool != cersei_tools::tool_names::BASH
-                        && tool != cersei_tools::tool_names::POWERSHELL
-                })
+                .all(|tool| tool != cersei_tools::tool_names::SHELL)
         );
         assert_eq!(records[2]["event"], "tool_start");
         assert_eq!(

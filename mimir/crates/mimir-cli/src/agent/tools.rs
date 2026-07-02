@@ -19,8 +19,7 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         Box::new(cersei_tools::glob_tool::GlobTool),
         Box::new(cersei_tools::grep_tool::GrepTool),
         Box::new(cersei_tools::code_search::CodeSearchTool::new()),
-        Box::new(cersei_tools::bash::BashTool),
-        Box::new(cersei_tools::powershell::PowerShellTool),
+        Box::new(cersei_tools::shell::ShellTool),
         Box::new(cersei_tools::web_fetch::WebFetchTool),
         Box::new(cersei_tools::web_search::WebSearchTool::with_provider(
             session.web_search_provider,

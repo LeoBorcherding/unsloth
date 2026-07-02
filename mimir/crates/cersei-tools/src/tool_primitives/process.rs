@@ -6,9 +6,19 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
+
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+use crate::ToolRuntimeState;
+use crate::runtime_state::ActiveShellProcess;
+use crate::tool_primitives::process_control;
+use crate::tool_primitives::shell::{DetectedShell, default_shell};
+
+// Shells can exit while grandchildren keep stdout/stderr pipes open. Keep this short so
+// foreground commands return promptly, then terminate the process tree and abort stuck readers.
+const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
 /// Result of executing a command.
 #[derive(Debug, Clone)]
@@ -19,14 +29,25 @@ pub struct ExecOutput {
     pub timed_out: bool,
 }
 
+/// Registration data for shell-runtime-owned cancellation cleanup.
+#[derive(Clone)]
+pub struct ActiveProcessRegistration {
+    pub runtime: ToolRuntimeState,
+    pub session_id: String,
+    pub command: String,
+    pub cwd: PathBuf,
+}
+
 /// Options for command execution.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExecOptions {
     pub cwd: Option<PathBuf>,
     pub env: HashMap<String, String>,
+    pub env_remove: Vec<String>,
     pub timeout: Option<Duration>,
-    pub shell: Shell,
+    pub shell: DetectedShell,
     pub cancel_token: CancellationToken,
+    pub active_process: Option<ActiveProcessRegistration>,
 }
 
 impl Default for ExecOptions {
@@ -34,22 +55,13 @@ impl Default for ExecOptions {
         Self {
             cwd: None,
             env: HashMap::new(),
+            env_remove: Vec::new(),
             timeout: Some(Duration::from_secs(120)),
-            shell: Shell::Sh,
+            shell: default_shell(),
             cancel_token: CancellationToken::new(),
+            active_process: None,
         }
     }
-}
-
-/// Which shell to use for command execution.
-#[derive(Debug, Clone)]
-pub enum Shell {
-    Sh,
-    Bash,
-    Zsh,
-    PowerShell,
-    Cmd,
-    Custom { program: String, args: Vec<String> },
 }
 
 /// A line of output from a streaming command.
@@ -61,22 +73,9 @@ pub enum OutputLine {
 
 /// Execute a command through a shell. Returns when the command completes or times out.
 pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::io::Error> {
-    let (program, args) = shell_args(&opts.shell, command);
-
-    let mut cmd = tokio::process::Command::new(&program);
-    cmd.args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    if let Some(cwd) = &opts.cwd {
-        cmd.current_dir(cwd);
-    }
-
-    for (k, v) in &opts.env {
-        cmd.env(k, v);
-    }
-
+    let mut cmd = command_for_shell(command, &opts);
     let mut child = cmd.spawn()?;
+    let pid = register_active_process(&opts, child.id());
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -100,28 +99,41 @@ pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::i
 
     let mut timed_out = false;
     let mut cancelled = false;
-    let status = tokio::select! {
+    let status_result = tokio::select! {
         result = child.wait() => result,
         () = tokio::time::sleep(timeout) => {
             timed_out = true;
-            let _ = child.kill().await;
+            if let Some(pid) = pid {
+                process_control::terminate_process_tree(pid).await;
+            } else {
+                let _ = child.kill().await;
+            }
             child.wait().await
         }
         () = cancel_token.cancelled() => {
             cancelled = true;
-            let _ = child.kill().await;
+            if let Some(pid) = pid {
+                process_control::terminate_process_tree(pid).await;
+            } else {
+                let _ = child.kill().await;
+            }
             child.wait().await
         }
-    }?;
+    };
+    unregister_active_process(&opts, pid);
 
-    let stdout = stdout_task.await.unwrap_or_default();
-    let mut stderr = String::from_utf8_lossy(&stderr_task.await.unwrap_or_default()).to_string();
+    let (stdout, stderr, output_stalled) =
+        collect_output_tasks(stdout_task, stderr_task, pid).await;
+    let mut stderr = String::from_utf8_lossy(&stderr).to_string();
     if timed_out && stderr.is_empty() {
         stderr = format!("Command timed out after {}s", timeout.as_secs());
+    } else if output_stalled && stderr.is_empty() {
+        stderr = "Command output stream stayed open after shell exit; terminated lingering child processes".to_string();
     } else if cancelled && stderr.is_empty() {
         stderr = "Command cancelled".to_string();
     }
 
+    let status = status_result?;
     Ok(ExecOutput {
         stdout: String::from_utf8_lossy(&stdout).to_string(),
         stderr,
@@ -144,22 +156,9 @@ pub fn exec_streaming(
     ),
     std::io::Error,
 > {
-    let (program, args) = shell_args(&opts.shell, command);
-
-    let mut cmd = tokio::process::Command::new(&program);
-    cmd.args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    if let Some(cwd) = &opts.cwd {
-        cmd.current_dir(cwd);
-    }
-
-    for (k, v) in &opts.env {
-        cmd.env(k, v);
-    }
-
+    let mut cmd = command_for_shell(command, &opts);
     let mut child = cmd.spawn()?;
+    let pid = register_active_process(&opts, child.id());
     let (tx, rx) = mpsc::channel(256);
 
     let stdout = child.stdout.take();
@@ -202,30 +201,44 @@ pub fn exec_streaming(
             result = child.wait() => result,
             () = tokio::time::sleep(timeout) => {
                 timed_out = true;
-                let _ = child.kill().await;
+                if let Some(pid) = pid {
+                    process_control::terminate_process_tree(pid).await;
+                } else {
+                    let _ = child.kill().await;
+                }
                 child.wait().await
             }
             () = cancel_token.cancelled() => {
                 cancelled = true;
-                let _ = child.kill().await;
+                if let Some(pid) = pid {
+                    process_control::terminate_process_tree(pid).await;
+                } else {
+                    let _ = child.kill().await;
+                }
                 child.wait().await
             }
         };
 
-        let full_stdout = stdout_task.await.unwrap_or_default();
-        let full_stderr = stderr_task.await.unwrap_or_default();
+        unregister_active_process(&opts, pid);
+        let (full_stdout, mut full_stderr, output_stalled) =
+            collect_output_tasks(stdout_task, stderr_task, pid).await;
 
         match status {
-            Ok(status) => ExecOutput {
-                stdout: full_stdout,
-                stderr: if cancelled && full_stderr.is_empty() {
-                    "Command cancelled".to_string()
-                } else {
-                    full_stderr
-                },
-                exit_code: status.code().unwrap_or(-1),
-                timed_out,
-            },
+            Ok(status) => {
+                if output_stalled && full_stderr.is_empty() {
+                    full_stderr = "Command output stream stayed open after shell exit; terminated lingering child processes".to_string();
+                }
+                ExecOutput {
+                    stdout: full_stdout,
+                    stderr: if cancelled && full_stderr.is_empty() {
+                        "Command cancelled".to_string()
+                    } else {
+                        full_stderr
+                    },
+                    exit_code: status.code().unwrap_or(-1),
+                    timed_out,
+                }
+            }
             _ => ExecOutput {
                 stdout: full_stdout,
                 stderr: full_stderr,
@@ -237,28 +250,80 @@ pub fn exec_streaming(
 
     Ok((rx, handle))
 }
-
-fn shell_args(shell: &Shell, command: &str) -> (String, Vec<String>) {
-    match shell {
-        Shell::Sh => ("sh".into(), vec!["-c".into(), command.into()]),
-        Shell::Bash => ("bash".into(), vec!["-c".into(), command.into()]),
-        Shell::Zsh => ("zsh".into(), vec!["-c".into(), command.into()]),
-        Shell::PowerShell => (
-            "pwsh".into(),
-            vec![
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                command.into(),
-            ],
-        ),
-        Shell::Cmd => ("cmd".into(), vec!["/C".into(), command.into()]),
-        Shell::Custom { program, args } => {
-            let mut a = args.clone();
-            a.push(command.into());
-            (program.clone(), a)
-        }
+async fn collect_output_tasks<T: Default>(
+    stdout_task: tokio::task::JoinHandle<T>,
+    stderr_task: tokio::task::JoinHandle<T>,
+    pid: Option<u32>,
+) -> (T, T, bool) {
+    let mut output_stalled = false;
+    if !stdout_task.is_finished() || !stderr_task.is_finished() {
+        tokio::time::sleep(OUTPUT_DRAIN_GRACE).await;
     }
+    if !stdout_task.is_finished() || !stderr_task.is_finished() {
+        output_stalled = true;
+        if let Some(pid) = pid {
+            process_control::terminate_process_tree(pid).await;
+        }
+        tokio::time::sleep(OUTPUT_DRAIN_GRACE).await;
+    }
+    if !stdout_task.is_finished() {
+        stdout_task.abort();
+    }
+    if !stderr_task.is_finished() {
+        stderr_task.abort();
+    }
+    (
+        stdout_task.await.unwrap_or_default(),
+        stderr_task.await.unwrap_or_default(),
+        output_stalled,
+    )
+}
+
+fn command_for_shell(command: &str, opts: &ExecOptions) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(&opts.shell.path);
+    cmd.args(opts.shell.command_args(command))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    process_control::configure_shell_command(&mut cmd);
+
+    if let Some(cwd) = &opts.cwd {
+        cmd.current_dir(cwd);
+    }
+
+    for key in &opts.env_remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &opts.env {
+        cmd.env(key, value);
+    }
+
+    cmd
+}
+
+fn register_active_process(opts: &ExecOptions, pid: Option<u32>) -> Option<u32> {
+    let pid = pid?;
+    if let Some(registration) = &opts.active_process {
+        registration.runtime.track_active_shell_process(
+            &registration.session_id,
+            ActiveShellProcess {
+                pid,
+                cwd: registration.cwd.display().to_string(),
+                command: registration.command.clone(),
+            },
+        );
+    }
+    Some(pid)
+}
+
+fn unregister_active_process(opts: &ExecOptions, pid: Option<u32>) {
+    let (Some(registration), Some(pid)) = (&opts.active_process, pid) else {
+        return;
+    };
+    registration
+        .runtime
+        .untrack_active_shell_process(&registration.session_id, pid);
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
@@ -266,10 +331,23 @@ fn shell_args(shell: &Shell, command: &str) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_primitives::shell::{DetectedShell, ShellKind};
+
+    fn sh_shell() -> DetectedShell {
+        DetectedShell::new(ShellKind::Sh, "sh")
+    }
 
     #[tokio::test]
     async fn test_exec_echo() {
-        let out = exec("echo hello", ExecOptions::default()).await.unwrap();
+        let out = exec(
+            "echo hello",
+            ExecOptions {
+                shell: sh_shell(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.trim() == "hello");
         assert!(!out.timed_out);
@@ -277,7 +355,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_exec_exit_code() {
-        let out = exec("exit 42", ExecOptions::default()).await.unwrap();
+        let out = exec(
+            "exit 42",
+            ExecOptions {
+                shell: sh_shell(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(out.exit_code, 42);
     }
 
@@ -287,6 +373,7 @@ mod tests {
             "pwd",
             ExecOptions {
                 cwd: Some("/tmp".into()),
+                shell: sh_shell(),
                 ..Default::default()
             },
         )
@@ -303,6 +390,7 @@ mod tests {
             "echo $MY_VAR",
             ExecOptions {
                 env,
+                shell: sh_shell(),
                 ..Default::default()
             },
         )
@@ -317,11 +405,57 @@ mod tests {
             "sleep 10",
             ExecOptions {
                 timeout: Some(Duration::from_millis(100)),
+                shell: sh_shell(),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
         assert!(out.timed_out);
+    }
+
+    #[tokio::test]
+    async fn exec_does_not_hang_when_background_child_inherits_output() {
+        let out = tokio::time::timeout(
+            Duration::from_secs(1),
+            exec(
+                "(sleep 5) & echo done",
+                ExecOptions {
+                    shell: sh_shell(),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .expect("exec should not wait for background child pipes")
+        .unwrap();
+
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("done"));
+        assert!(out.stderr.contains("output stream stayed open"));
+    }
+
+    #[tokio::test]
+    async fn active_process_is_removed_after_completion() {
+        let runtime = ToolRuntimeState::new();
+        let session_id = "active-process-test";
+        let out = exec(
+            "echo done",
+            ExecOptions {
+                shell: sh_shell(),
+                active_process: Some(ActiveProcessRegistration {
+                    runtime: runtime.clone(),
+                    session_id: session_id.to_string(),
+                    command: "echo done".to_string(),
+                    cwd: std::env::temp_dir(),
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.exit_code, 0);
+        runtime.cancel_active_shell_executions(session_id).await;
     }
 }

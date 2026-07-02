@@ -398,6 +398,9 @@ impl MimirSession {
     }
 
     pub fn cancel(&mut self) {
+        if let Some(agent) = &self.agent {
+            agent.cancel();
+        }
         if let Some(stream) = &self.stream {
             stream.cancel();
             self.cancelling_stream = true;

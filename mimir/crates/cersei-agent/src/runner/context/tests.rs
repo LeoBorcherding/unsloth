@@ -307,8 +307,8 @@ fn anchored_grep_retrievals_are_visible_for_anchor_tracking() {
 #[test]
 fn corrupt_history_is_repaired_before_provider_request() {
     let messages = vec![
-        Message::tool_result("orphan", "bash", "orphaned", false),
-        tool_call_message("missing", "bash"),
+        Message::tool_result("orphan", "shell", "orphaned", false),
+        tool_call_message("missing", "shell"),
     ];
 
     let (framed, _outcome) = frame(messages);

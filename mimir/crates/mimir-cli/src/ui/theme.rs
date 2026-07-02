@@ -27,7 +27,7 @@ pub(super) const DIFF_ADDITION_BG: Color = Color::Rgb(0x24, 0x40, 0x45);
 pub(super) const DIFF_DELETION_BG: Color = Color::Rgb(0x3A, 0x2C, 0x3F);
 
 const PROMPT_MARKER: Color = ACCENT;
-const BASH_PROMPT_MARKER: Color = WARNING;
+const SHELL_PROMPT_MARKER: Color = WARNING;
 const USER_MARKER: Color = SUCCESS;
 const ASSISTANT_MARKER: Color = INFO_HIGHLIGHT;
 const SYSTEM_MARKER: Color = WARNING;
@@ -45,9 +45,9 @@ pub(super) fn prompt_marker_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-pub(super) fn bash_prompt_marker_style() -> Style {
+pub(super) fn shell_prompt_marker_style() -> Style {
     Style::default()
-        .fg(BASH_PROMPT_MARKER)
+        .fg(SHELL_PROMPT_MARKER)
         .add_modifier(Modifier::BOLD)
 }
 
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(prompt_style().fg, Some(TEXT));
         assert_eq!(prompt_style().bg, Some(PROMPT_BG));
         assert_eq!(prompt_marker_style().fg, Some(ACCENT));
-        assert_eq!(bash_prompt_marker_style().fg, Some(WARNING));
+        assert_eq!(shell_prompt_marker_style().fg, Some(WARNING));
         assert_eq!(input_border_style().fg, Some(BORDER));
         assert_eq!(user_marker_style().fg, Some(SUCCESS));
         assert_eq!(assistant_marker_style().fg, Some(INFO_HIGHLIGHT));

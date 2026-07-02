@@ -28,7 +28,7 @@ const COMMAND_HINTS: [CommandHint; 4] = [
     },
     CommandHint {
         symbol: "!",
-        description: "bash command",
+        description: "shell command",
     },
     CommandHint {
         symbol: "?",

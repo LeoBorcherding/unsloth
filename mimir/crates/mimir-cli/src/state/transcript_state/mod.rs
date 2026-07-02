@@ -6,7 +6,7 @@ use cersei_tools::{ToolDisplayKind, ToolPresentation};
 use cersei_types::{Message, ThinkingKind};
 
 use super::{
-    BashTranscript, PlanReadyPreview, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
         find_tool_by_id_mut, find_tool_mut, turns_from_messages, turns_from_transcript_target,
@@ -343,7 +343,7 @@ impl TranscriptState {
         self.push_turn(TurnRole::System, vec![TurnPart::Text(content.into())]);
     }
 
-    pub(crate) fn push_bash(
+    pub(crate) fn push_shell(
         &mut self,
         command: impl Into<String>,
         output: impl Into<String>,
@@ -352,7 +352,7 @@ impl TranscriptState {
     ) {
         self.push_turn(
             TurnRole::User,
-            vec![TurnPart::Bash(BashTranscript {
+            vec![TurnPart::Shell(ShellTranscript {
                 command: command.into(),
                 output: output.into(),
                 is_error,
@@ -599,7 +599,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         TurnPart::Tool(_) | TurnPart::PlanReady(_) => true,
         TurnPart::Thinking(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => false,
     })
@@ -1004,7 +1004,7 @@ impl ProgressingTranscript {
                 TurnPart::Tool(tool) => tool.status != ToolStatus::Preparing,
                 TurnPart::PlanReady(_)
                 | TurnPart::WorkDuration(_)
-                | TurnPart::Bash(_)
+                | TurnPart::Shell(_)
                 | TurnPart::Compaction(_)
                 | TurnPart::BranchSummary(_) => true,
             })

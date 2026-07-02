@@ -3,13 +3,13 @@ pub enum InputMode {
     #[default]
     Chat,
     Plan,
-    Bash,
+    Shell,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputModeState {
     mode: InputMode,
-    bash_return_mode: Option<InputMode>,
+    shell_return_mode: Option<InputMode>,
 }
 
 impl InputModeState {
@@ -17,7 +17,7 @@ impl InputModeState {
     pub const fn new() -> Self {
         Self {
             mode: InputMode::Chat,
-            bash_return_mode: None,
+            shell_return_mode: None,
         }
     }
 
@@ -27,8 +27,8 @@ impl InputModeState {
     }
 
     #[must_use]
-    pub const fn is_bash(&self) -> bool {
-        matches!(self.mode, InputMode::Bash)
+    pub const fn is_shell(&self) -> bool {
+        matches!(self.mode, InputMode::Shell)
     }
 
     #[must_use]
@@ -38,8 +38,8 @@ impl InputModeState {
 
     pub fn set(&mut self, mode: InputMode) {
         self.mode = mode;
-        if !matches!(mode, InputMode::Bash) {
-            self.bash_return_mode = None;
+        if !matches!(mode, InputMode::Shell) {
+            self.shell_return_mode = None;
         }
     }
 
@@ -55,21 +55,21 @@ impl InputModeState {
     }
 
     #[must_use]
-    pub fn enter_bash(&mut self) -> bool {
-        if self.is_bash() {
+    pub fn enter_shell(&mut self) -> bool {
+        if self.is_shell() {
             return false;
         }
-        self.bash_return_mode = Some(self.mode);
-        self.mode = InputMode::Bash;
+        self.shell_return_mode = Some(self.mode);
+        self.mode = InputMode::Shell;
         true
     }
 
     #[must_use]
-    pub fn exit_bash(&mut self) -> bool {
-        if !self.is_bash() {
+    pub fn exit_shell(&mut self) -> bool {
+        if !self.is_shell() {
             return false;
         }
-        self.mode = self.bash_return_mode.take().unwrap_or(InputMode::Chat);
+        self.mode = self.shell_return_mode.take().unwrap_or(InputMode::Chat);
         true
     }
 }
@@ -89,25 +89,25 @@ mod tests {
     }
 
     #[test]
-    fn bash_mode_returns_to_previous_mode() {
+    fn shell_mode_returns_to_previous_mode() {
         let mut state = InputModeState::new();
         state.set(InputMode::Plan);
 
-        assert!(state.enter_bash());
-        assert_eq!(state.mode(), InputMode::Bash);
-        assert!(state.exit_bash());
+        assert!(state.enter_shell());
+        assert_eq!(state.mode(), InputMode::Shell);
+        assert!(state.exit_shell());
         assert_eq!(state.mode(), InputMode::Plan);
     }
 
     #[test]
-    fn direct_non_bash_set_clears_bash_return_mode() {
+    fn direct_non_shell_set_clears_shell_return_mode() {
         let mut state = InputModeState::new();
         state.set(InputMode::Plan);
-        assert!(state.enter_bash());
+        assert!(state.enter_shell());
 
         state.set(InputMode::Chat);
 
-        assert!(!state.exit_bash());
+        assert!(!state.exit_shell());
         assert_eq!(state.mode(), InputMode::Chat);
     }
 }

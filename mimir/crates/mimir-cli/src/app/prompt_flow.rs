@@ -461,7 +461,7 @@ impl App {
     pub(super) fn submit_init_prompt(&mut self, focus: &str) {
         if self.state.is_plan_mode() {
             self.toggle_plan_mode();
-        } else if self.state.is_bash_mode() {
+        } else if self.state.is_shell_mode() {
             self.set_input_mode(InputMode::Chat);
         }
         self.start_agent_input(init_run_input(focus));
@@ -477,7 +477,7 @@ impl App {
                 self.state.plan.begin_planning();
                 self.state.set_status("Plan Mode");
             }
-            InputMode::Chat | InputMode::Bash => {
+            InputMode::Chat | InputMode::Shell => {
                 self.state.plan.finish_planning();
                 self.state.set_status("Chat Mode");
             }
@@ -490,7 +490,7 @@ impl App {
         match mode {
             InputMode::Chat => self.state.set_status("Chat Mode"),
             InputMode::Plan => self.state.set_status("Plan Mode"),
-            InputMode::Bash => self.state.set_status("Bash Mode"),
+            InputMode::Shell => self.state.set_status("Shell Mode"),
         }
     }
 

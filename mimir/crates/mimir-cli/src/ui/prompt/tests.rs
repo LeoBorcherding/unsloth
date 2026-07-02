@@ -204,15 +204,15 @@ async fn prompt_marker_has_left_padding() {
 }
 
 #[tokio::test]
-async fn bash_prompt_marker_uses_warning() {
+async fn shell_prompt_marker_uses_warning() {
     let mut app = App::new();
-    app.state.set_input_mode(InputMode::Bash);
+    app.state.set_input_mode(InputMode::Shell);
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
     render_prompt_area(&app, area, &mut buffer);
 
-    assert_eq!(buffer[(2, 1)].symbol(), "B");
+    assert_eq!(buffer[(2, 1)].symbol(), "S");
     assert_eq!(buffer[(2, 1)].fg, super::super::theme::WARNING);
 }
 
@@ -229,14 +229,14 @@ async fn prompt_border_uses_mode_color() {
     assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::ACCENT);
     assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
 
-    let mut bash_app = App::new();
-    bash_app.state.set_input_mode(InputMode::Bash);
-    let mut bash_buffer = Buffer::empty(area);
-    render_prompt_area(&bash_app, area, &mut bash_buffer);
+    let mut shell_app = App::new();
+    shell_app.state.set_input_mode(InputMode::Shell);
+    let mut shell_buffer = Buffer::empty(area);
+    render_prompt_area(&shell_app, area, &mut shell_buffer);
 
-    assert_eq!(bash_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(bash_buffer[(0, 1)].fg, super::super::theme::WARNING);
-    assert_eq!(bash_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    assert_eq!(shell_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(shell_buffer[(0, 1)].fg, super::super::theme::WARNING);
+    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
 }
 
 #[tokio::test]
@@ -258,9 +258,9 @@ async fn plan_prompt_marker_stays_on_first_text_row() {
 }
 
 #[tokio::test]
-async fn bash_prompt_wrapped_rows_do_not_keep_marker_gutter() {
+async fn shell_prompt_wrapped_rows_do_not_keep_marker_gutter() {
     let mut app = App::new();
-    app.state.set_input_mode(InputMode::Bash);
+    app.state.set_input_mode(InputMode::Shell);
     app.state.prompt.replace_text("one two three four five six");
     let area = Rect::new(0, 0, 17, 5);
     let mut buffer = Buffer::empty(area);
@@ -269,7 +269,7 @@ async fn bash_prompt_wrapped_rows_do_not_keep_marker_gutter() {
 
     let first_row = row_text(&buffer, area, 1);
     let next_row = row_text(&buffer, area, 2);
-    assert!(first_row.contains("Bash ! one"));
+    assert!(first_row.contains("Shell ! one"));
     assert_eq!(char_index(&next_row, "two"), Some(2));
 }
 

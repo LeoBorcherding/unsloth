@@ -34,7 +34,7 @@ pub enum TurnPart {
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
     WorkDuration(Duration),
-    Bash(BashTranscript),
+    Shell(ShellTranscript),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
 }
@@ -70,7 +70,7 @@ pub enum TurnRole {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BashTranscript {
+pub struct ShellTranscript {
     pub command: String,
     pub output: String,
     pub is_error: bool,
@@ -185,7 +185,7 @@ impl Turn {
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
                 | TurnPart::WorkDuration(_)
-                | TurnPart::Bash(_)
+                | TurnPart::Shell(_)
                 | TurnPart::Compaction(_)
                 | TurnPart::BranchSummary(_) => None,
             })
@@ -645,7 +645,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
-            | TurnPart::Bash(_)
+            | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
         )
@@ -670,7 +670,7 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str, kind: Th
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
-            | TurnPart::Bash(_)
+            | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
         )
@@ -734,7 +734,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => false,
     })
@@ -750,7 +750,7 @@ fn find_tool_index_rev(
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => false,
     })
@@ -764,7 +764,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
-            | TurnPart::Bash(_)
+            | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
         )

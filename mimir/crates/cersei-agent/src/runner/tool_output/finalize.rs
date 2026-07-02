@@ -497,9 +497,14 @@ mod tests {
         let capped = CompactedToolText::unchanged(&raw[..20_000]);
         let result = ToolResult::success(raw.clone());
 
-        let finalized =
-            finalize_model_visible_tool_result(&agent, "tool-1", tool_names::BASH, &result, capped)
-                .await;
+        let finalized = finalize_model_visible_tool_result(
+            &agent,
+            "tool-1",
+            tool_names::SHELL,
+            &result,
+            capped,
+        )
+        .await;
 
         let artifact = finalized
             .raw_output_artifact
@@ -535,9 +540,14 @@ mod tests {
         let capped = CompactedToolText::unchanged(&raw[..20_000]);
         let result = ToolResult::success(raw);
 
-        let _ =
-            finalize_model_visible_tool_result(&agent, "tool-1", tool_names::BASH, &result, capped)
-                .await;
+        let _ = finalize_model_visible_tool_result(
+            &agent,
+            "tool-1",
+            tool_names::SHELL,
+            &result,
+            capped,
+        )
+        .await;
 
         let request_text = captured.requests()[0].messages[0].display_text();
         assert!(request_text.contains("head-marker"));
@@ -554,9 +564,14 @@ mod tests {
         let capped = CompactedToolText::unchanged(&raw[..20_000]);
         let result = ToolResult::success(raw);
 
-        let finalized =
-            finalize_model_visible_tool_result(&agent, "tool-1", tool_names::BASH, &result, capped)
-                .await;
+        let finalized = finalize_model_visible_tool_result(
+            &agent,
+            "tool-1",
+            tool_names::SHELL,
+            &result,
+            capped,
+        )
+        .await;
 
         let artifact = finalized
             .raw_output_artifact
@@ -578,9 +593,14 @@ mod tests {
         let capped = CompactedToolText::unchanged(&content);
         let result = ToolResult::success(content.clone());
 
-        let finalized =
-            finalize_model_visible_tool_result(&agent, "tool-1", tool_names::BASH, &result, capped)
-                .await;
+        let finalized = finalize_model_visible_tool_result(
+            &agent,
+            "tool-1",
+            tool_names::SHELL,
+            &result,
+            capped,
+        )
+        .await;
 
         assert_eq!(finalized.content, content);
         assert!(finalized.raw_output_artifact.is_none());

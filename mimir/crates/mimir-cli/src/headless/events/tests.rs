@@ -98,7 +98,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             duration: Duration::from_millis(12),
         }),
         SessionEvent::Tool(ToolEvent::Finished {
-            name: "bash".to_string(),
+            name: "shell".to_string(),
             id: "tool-b".to_string(),
             result: "not allowed".to_string(),
             is_error: true,

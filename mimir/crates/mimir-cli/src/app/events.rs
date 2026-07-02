@@ -22,6 +22,10 @@ pub enum Event {
 #[derive(Debug)]
 pub enum AppEvent {
     SubmitInput(SubmittedPrompt),
+    ShellCommandFinished {
+        request_id: u64,
+        result: Box<Result<cersei_agent::ToolCallRecord, String>>,
+    },
     PlanArtifactChanged {
         generation: u64,
         path: PathBuf,

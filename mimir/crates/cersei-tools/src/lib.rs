@@ -19,7 +19,6 @@
 
 pub mod anchor_edit;
 pub mod ask_user;
-pub mod bash;
 pub mod code_search;
 pub mod config_tool;
 mod context;
@@ -37,13 +36,13 @@ pub mod notebook_edit;
 mod output;
 mod path_guidance;
 pub mod permissions;
-pub mod powershell;
 mod registry;
 pub mod remote_trigger;
 pub mod replace_symbol;
 mod result;
 mod runtime_state;
 pub mod send_message;
+pub mod shell;
 pub mod skill_tool;
 pub mod skills;
 pub mod sleep;
@@ -80,7 +79,9 @@ pub use registry::{
 #[doc(inline)]
 pub use result::{ToolResult, ToolRetryPolicy};
 #[doc(inline)]
-pub use runtime_state::{BackgroundProcess, PlanFileArtifact, ShellState, ToolRuntimeState};
+pub use runtime_state::{
+    ActiveShellProcess, BackgroundProcess, PlanFileArtifact, ShellState, ToolRuntimeState,
+};
 #[doc(inline)]
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,

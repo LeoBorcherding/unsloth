@@ -22,9 +22,14 @@ impl App {
             self.state.set_status("Resuming session...");
             return;
         }
+        if self.pending_shell_command.is_some() {
+            self.state.set_status("Shell is running");
+            return;
+        }
+
         if let Some(prompt) = self.state.submit_input() {
-            if self.state.is_bash_mode() {
-                self.run_user_bash(prompt.text()).await;
+            if self.state.is_shell_mode() {
+                self.run_user_shell(prompt.text());
             } else if self.session.answer_user_question(prompt.text()) {
                 self.state.push_user(prompt.text());
                 self.state.set_status("Sent response");
@@ -34,8 +39,8 @@ impl App {
             } else {
                 self.events.send(AppEvent::SubmitInput(prompt));
             }
-        } else if self.state.is_bash_mode() {
-            self.run_user_bash("").await;
+        } else if self.state.is_shell_mode() {
+            self.run_user_shell("");
         }
     }
 
@@ -47,15 +52,15 @@ impl App {
                 self.disarm_quit();
                 self.open_command_menu();
             }
-            Effect::EnterBashMode => {
+            Effect::EnterShellMode => {
                 self.disarm_quit();
-                self.state.enter_bash_mode();
-                self.state.set_status("Bash Mode");
+                self.state.enter_shell_mode();
+                self.state.set_status("Shell Mode");
             }
             Effect::ExitInputMode => {
                 self.disarm_quit();
-                if self.state.is_bash_mode() {
-                    self.state.exit_bash_mode();
+                if self.state.is_shell_mode() {
+                    self.state.exit_shell_mode();
                     self.set_input_mode(self.state.input_mode());
                 } else if self.state.is_plan_mode() {
                     self.toggle_plan_mode();
@@ -140,7 +145,7 @@ impl App {
                 self.state.apply_prompt_edit(TextEdit::plain_char('/'));
                 self.refresh_mention_picker();
             }
-            PromptInputAction::EnterBashMode => {
+            PromptInputAction::EnterShellMode => {
                 self.state.apply_prompt_edit(TextEdit::plain_char('!'));
                 self.refresh_mention_picker();
             }
@@ -207,7 +212,7 @@ impl App {
     }
 
     fn refresh_mention_picker(&mut self) {
-        if self.state.is_bash_mode() {
+        if self.state.is_shell_mode() {
             self.state.mentions.close();
             self.mention_file_search = None;
             return;
@@ -257,7 +262,7 @@ impl App {
     fn handle_prompt_backtab(&mut self) {
         if !self.state.view.is_streaming {
             self.disarm_quit();
-            if self.state.is_bash_mode() {
+            if self.state.is_shell_mode() {
                 self.set_input_mode(InputMode::Chat);
                 self.state.clear_input();
             } else {
@@ -309,8 +314,8 @@ impl DispatchState {
         matches!(self.text, PromptText::Present)
     }
 
-    const fn is_bash_mode(self) -> bool {
-        matches!(self.mode, InputMode::Bash)
+    const fn is_shell_mode(self) -> bool {
+        matches!(self.mode, InputMode::Shell)
     }
 
     const fn is_idle(self) -> bool {
@@ -364,7 +369,7 @@ enum Effect {
     CancelStream,
     ClearInput,
     DisarmQuit,
-    EnterBashMode,
+    EnterShellMode,
     ExitInputMode,
     HistoryNext,
     HistoryPrevious,
@@ -382,7 +387,7 @@ enum Effect {
 fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
     match action {
         PromptInputAction::OpenCommandMenu => command_menu_effect(state),
-        PromptInputAction::EnterBashMode => bash_mode_effect(state),
+        PromptInputAction::EnterShellMode => shell_mode_effect(state),
         PromptInputAction::Interrupt if state.prompt_has_text() => Effect::ClearInput,
 
         PromptInputAction::Back | PromptInputAction::Interrupt
@@ -431,12 +436,12 @@ fn command_menu_effect(state: DispatchState) -> Effect {
     }
 }
 
-fn bash_mode_effect(state: DispatchState) -> Effect {
+fn shell_mode_effect(state: DispatchState) -> Effect {
     if !state.is_idle() {
         return Effect::Ignore;
     }
-    if state.prompt_is_empty() && !state.is_bash_mode() {
-        Effect::EnterBashMode
+    if state.prompt_is_empty() && !state.is_shell_mode() {
+        Effect::EnterShellMode
     } else {
         Effect::ApplyEdit(TextEdit::plain_char('!'))
     }
@@ -504,13 +509,13 @@ mod tests {
     }
 
     #[test]
-    fn bash_mode_enters_only_from_empty_non_bash_prompt() {
+    fn shell_mode_enters_only_from_empty_non_shell_prompt() {
         assert_eq!(
-            prompt_effect(idle_empty(), PromptInputAction::EnterBashMode),
-            Effect::EnterBashMode
+            prompt_effect(idle_empty(), PromptInputAction::EnterShellMode),
+            Effect::EnterShellMode
         );
         assert_eq!(
-            prompt_effect(idle_with_text(), PromptInputAction::EnterBashMode),
+            prompt_effect(idle_with_text(), PromptInputAction::EnterShellMode),
             Effect::ApplyEdit(TextEdit::plain_char('!'))
         );
         assert_eq!(
@@ -519,14 +524,14 @@ mod tests {
                     Activity::Idle,
                     PromptText::Empty,
                     HistoryAccess::Unavailable,
-                    InputMode::Bash,
+                    InputMode::Shell,
                 ),
-                PromptInputAction::EnterBashMode,
+                PromptInputAction::EnterShellMode,
             ),
             Effect::ApplyEdit(TextEdit::plain_char('!'))
         );
         assert_eq!(
-            prompt_effect(streaming_empty(), PromptInputAction::EnterBashMode),
+            prompt_effect(streaming_empty(), PromptInputAction::EnterShellMode),
             Effect::Ignore
         );
     }
@@ -561,8 +566,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_back_and_backspace_exit_bash_or_plan_mode() {
-        for mode in [InputMode::Bash, InputMode::Plan] {
+    fn empty_back_and_backspace_exit_shell_or_plan_mode() {
+        for mode in [InputMode::Shell, InputMode::Plan] {
             let state = state(
                 Activity::Idle,
                 PromptText::Empty,

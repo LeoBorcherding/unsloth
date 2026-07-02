@@ -326,7 +326,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "bash",
+                "shell",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),
@@ -336,7 +336,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "bash",
+                "shell",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),
@@ -346,7 +346,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "bash",
+                "shell",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),

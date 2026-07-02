@@ -8,7 +8,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
@@ -25,7 +25,7 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
             },
             ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
-                name: "bash".to_string(),
+                name: "shell".to_string(),
                 arguments: serde_json::json!({ "command": "echo ok" }),
                 provider_data: serde_json::Value::Null,
             },
@@ -33,7 +33,7 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
                 text: "after".to_string(),
             },
         ]),
-        Message::tool_result("tool-1", "bash", "ok", false),
+        Message::tool_result("tool-1", "shell", "ok", false),
     ]);
 
     assert_eq!(turns.len(), 1);
@@ -106,13 +106,13 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "tool-1".to_string(),
-            name: cersei_tools::tool_names::BASH.to_string(),
+            name: cersei_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "printf lots" }),
             provider_data: serde_json::Value::Null,
         }]),
         Message::tool_result_with_details(
             "tool-1",
-            cersei_tools::tool_names::BASH,
+            cersei_tools::tool_names::SHELL,
             ToolResultContent::Text("compact summary\nartifact path is stale".to_string()),
             false,
             serde_json::json!({
@@ -201,13 +201,13 @@ fn turns_from_messages_restores_generic_output_profile() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "shell-1".to_string(),
-            name: cersei_tools::tool_names::BASH.to_string(),
+            name: cersei_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "echo ok" }),
             provider_data: serde_json::Value::Null,
         }]),
         Message::tool_result_with_details(
             "shell-1",
-            cersei_tools::tool_names::BASH,
+            cersei_tools::tool_names::SHELL,
             ToolResultContent::Text("ok".to_string()),
             false,
             details,

@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::ops::Range;
 
-use crate::state::{BashTranscript, PlanReadyPreview, ToolCall};
+use crate::state::{PlanReadyPreview, ShellTranscript, ToolCall};
 
 use super::super::{
     markdown,
@@ -23,8 +23,8 @@ const THINKING_CLOSED_PREFIX: &str = "+ ";
 const THINKING_OPEN_PREFIX: &str = "- ";
 const THINKING_CONTINUATION_PREFIX: &str = "│ ";
 const THINKING_RESERVED_COLS: u16 = 2;
-const BASH_OUTPUT_PREFIX: &str = "  │ ";
-const BASH_OUTPUT_RESERVED_COLS: u16 = 4;
+const SHELL_OUTPUT_PREFIX: &str = "  │ ";
+const SHELL_OUTPUT_RESERVED_COLS: u16 = 4;
 
 #[derive(Clone, Copy)]
 pub(super) enum ThinkingState {
@@ -53,8 +53,8 @@ pub(super) enum TranscriptCell<'a> {
     PlanReady {
         preview: &'a PlanReadyPreview,
     },
-    Bash {
-        transcript: &'a BashTranscript,
+    Shell {
+        transcript: &'a ShellTranscript,
     },
     Thinking {
         content: &'a str,
@@ -76,7 +76,7 @@ impl TranscriptCell<'_> {
             Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
-            Self::Bash { transcript } => bash_transcript_lines(transcript, width),
+            Self::Shell { transcript } => shell_transcript_lines(transcript, width),
             Self::Thinking {
                 content,
                 state,
@@ -295,11 +295,11 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn bash_transcript_lines(transcript: &BashTranscript, width: u16) -> Vec<Line<'static>> {
+fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<'static>> {
     let status = if transcript.is_error { "error" } else { "done" };
     let mut header = vec![
         Span::styled(USER_MARKER, theme::user_marker_style()),
-        Span::styled("Bash ! ", theme::tool_name_style()),
+        Span::styled("Shell ! ", theme::tool_name_style()),
         Span::styled(transcript.command.clone(), theme::inline_code_style()),
         Span::styled(format!(" · {status}"), theme::muted_style()),
     ];
@@ -481,7 +481,7 @@ fn block_body_lines<F>(content: &str, width: u16, style_for_line: F) -> Vec<Line
 where
     F: Fn(&str) -> ratatui::style::Style,
 {
-    let Some(content_width) = usable_content_width(width, BASH_OUTPUT_RESERVED_COLS) else {
+    let Some(content_width) = usable_content_width(width, SHELL_OUTPUT_RESERVED_COLS) else {
         return Vec::new();
     };
 
@@ -490,7 +490,7 @@ where
         let normalized = normalize_tool_output_line(source_line);
         if normalized.is_empty() {
             lines.push(Line::from(Span::styled(
-                BASH_OUTPUT_PREFIX,
+                SHELL_OUTPUT_PREFIX,
                 theme::block_border_style(),
             )));
             continue;
@@ -506,7 +506,7 @@ where
         );
         for wrapped_line in wrapped {
             lines.push(prefixed_line(
-                Span::styled(BASH_OUTPUT_PREFIX, theme::block_border_style()),
+                Span::styled(SHELL_OUTPUT_PREFIX, theme::block_border_style()),
                 wrapped_line,
             ));
         }

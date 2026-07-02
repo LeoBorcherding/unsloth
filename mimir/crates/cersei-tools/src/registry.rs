@@ -1,7 +1,7 @@
 use crate::{
-    Tool, anchor_edit, ask_user, bash, code_search, config_tool, cron, file_read, file_write,
-    glob_tool, grep_tool, intermediate_answer, notebook_edit, powershell, remote_trigger,
-    replace_symbol, send_message, sleep, status_update, submit, synthetic_output, tasks, web_fetch,
+    Tool, anchor_edit, ask_user, code_search, config_tool, cron, file_read, file_write, glob_tool,
+    grep_tool, intermediate_answer, notebook_edit, remote_trigger, replace_symbol, send_message,
+    shell as shell_tool, sleep, status_update, submit, synthetic_output, tasks, web_fetch,
     web_search, worktree,
 };
 
@@ -53,13 +53,10 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Shell tools: `bash`, and Windows-only `powershell`.
+/// Shell tools: one platform-aware `shell` tool.
 #[must_use]
 pub fn shell() -> Vec<Box<dyn Tool>> {
-    vec![
-        Box::new(bash::BashTool),
-        Box::new(powershell::PowerShellTool),
-    ]
+    vec![Box::new(shell_tool::ShellTool)]
 }
 
 /// Web tools: `fetch_url`, `web_search`.

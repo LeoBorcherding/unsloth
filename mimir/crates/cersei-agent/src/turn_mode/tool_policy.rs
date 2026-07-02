@@ -144,7 +144,7 @@ mod tests {
             ));
             assert!(model_visible_tool(
                 &selection,
-                &NamedTool::write(tool_names::BASH),
+                &NamedTool::write(tool_names::SHELL),
                 false
             ));
         }

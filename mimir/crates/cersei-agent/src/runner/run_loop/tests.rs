@@ -1837,7 +1837,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
             ),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "middle_shell".to_string(),
-                name: cersei_tools::tool_names::BASH.to_string(),
+                name: cersei_tools::tool_names::SHELL.to_string(),
                 arguments: serde_json::json!({
                     "command": "echo middle"
                 }),
@@ -1845,7 +1845,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
             }]),
             cersei_types::Message::tool_result(
                 "middle_shell",
-                cersei_tools::tool_names::BASH,
+                cersei_tools::tool_names::SHELL,
                 "middle output",
                 false,
             ),
@@ -1948,7 +1948,7 @@ async fn request_frame_preserves_persisted_history_content() {
         ),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "middle_shell".to_string(),
-            name: cersei_tools::tool_names::BASH.to_string(),
+            name: cersei_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({
                 "command": "echo middle"
             }),
@@ -1956,7 +1956,7 @@ async fn request_frame_preserves_persisted_history_content() {
         }]),
         cersei_types::Message::tool_result(
             "middle_shell",
-            cersei_tools::tool_names::BASH,
+            cersei_tools::tool_names::SHELL,
             "middle output",
             false,
         ),
@@ -2280,8 +2280,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(cersei_tools::file_write::FileWriteTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
         .tool(cersei_tools::replace_symbol::ReplaceSymbolTool)
-        .tool(cersei_tools::bash::BashTool)
-        .tool(cersei_tools::powershell::PowerShellTool)
+        .tool(cersei_tools::shell::ShellTool)
         .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit::SubmitTool)
         .tool(cersei_tools::intermediate_answer::IntermediateAnswerTool)
@@ -2314,11 +2313,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(default_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
-    assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
-    assert_eq!(
-        default_tools.contains(&cersei_tools::tool_names::POWERSHELL),
-        cfg!(windows)
-    );
+    assert!(default_tools.contains(&cersei_tools::tool_names::SHELL));
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT));
     assert!(!default_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER));
@@ -2335,11 +2330,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(!plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT));
     assert!(plan_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER));
-    assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
-    assert_eq!(
-        plan_tools.contains(&cersei_tools::tool_names::POWERSHELL),
-        cfg!(windows)
-    );
+    assert!(plan_tools.contains(&cersei_tools::tool_names::SHELL));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));

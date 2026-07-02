@@ -89,7 +89,7 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn push_bash_transcript(
+    pub fn push_shell_transcript(
         &mut self,
         command: impl Into<String>,
         output: impl Into<String>,
@@ -97,7 +97,7 @@ impl AppState {
         duration_ms: Option<u64>,
     ) {
         self.transcript
-            .push_bash(command, output, is_error, duration_ms);
+            .push_shell(command, output, is_error, duration_ms);
         self.scroll_to_bottom();
         self.view.dirty = true;
     }
@@ -342,8 +342,8 @@ impl AppState {
         )
     }
 
-    pub const fn is_bash_mode(&self) -> bool {
-        self.input.is_bash()
+    pub const fn is_shell_mode(&self) -> bool {
+        self.input.is_shell()
     }
 
     pub const fn is_plan_mode(&self) -> bool {
@@ -361,14 +361,14 @@ impl AppState {
         mode
     }
 
-    pub fn enter_bash_mode(&mut self) {
-        if self.input.enter_bash() {
+    pub fn enter_shell_mode(&mut self) {
+        if self.input.enter_shell() {
             self.clear_input();
         }
     }
 
-    pub fn exit_bash_mode(&mut self) {
-        if self.input.exit_bash() {
+    pub fn exit_shell_mode(&mut self) {
+        if self.input.exit_shell() {
             self.clear_input();
         }
     }

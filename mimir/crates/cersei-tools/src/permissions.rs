@@ -275,7 +275,7 @@ mod tests {
             }]
         ));
 
-        let shell_targets = crate::bash::BashTool
+        let shell_targets = crate::shell::ShellTool
             .permission_targets(&serde_json::json!({ "command": "cargo test" }), &ctx);
         assert!(matches!(
             shell_targets.as_slice(),

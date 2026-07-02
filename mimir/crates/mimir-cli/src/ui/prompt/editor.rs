@@ -15,14 +15,14 @@ use crate::{
 };
 
 use super::{
-    BASH_PLACEHOLDER, PLAN_PLACEHOLDER, PROMPT_BORDER_SYMBOL, PROMPT_BORDER_WIDTH,
-    PROMPT_LEFT_PADDING, PROMPT_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
+    PLAN_PLACEHOLDER, PROMPT_BORDER_SYMBOL, PROMPT_BORDER_WIDTH, PROMPT_LEFT_PADDING,
+    PROMPT_PLACEHOLDER, SHELL_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
 };
 use crate::ui::{
     text::wrap::{WrapOptions, adaptive_wrap_line},
     theme::{
-        ACCENT, INFO, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
-        input_border_style, prompt_marker_style, prompt_style,
+        ACCENT, INFO, PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style, input_border_style,
+        prompt_marker_style, prompt_style, shell_prompt_marker_style,
     },
 };
 
@@ -64,14 +64,14 @@ pub(super) fn render_prompt_marker(
 
 pub(super) fn prompt_marker_style_for(mode: InputMode) -> Style {
     match mode {
-        InputMode::Bash => bash_prompt_marker_style(),
+        InputMode::Shell => shell_prompt_marker_style(),
         InputMode::Chat | InputMode::Plan => prompt_marker_style(),
     }
 }
 
 fn prompt_border_style_for(mode: InputMode) -> Style {
     match mode {
-        InputMode::Bash => bash_prompt_marker_style(),
+        InputMode::Shell => shell_prompt_marker_style(),
         InputMode::Plan => prompt_marker_style(),
         InputMode::Chat => input_border_style(),
     }
@@ -368,7 +368,7 @@ fn byte_index_for_char(text: &str, col: usize) -> usize {
 }
 
 pub(super) fn prompt_uses_inline_marker(input_mode: InputMode) -> bool {
-    matches!(input_mode, InputMode::Plan | InputMode::Bash)
+    matches!(input_mode, InputMode::Plan | InputMode::Shell)
 }
 
 pub(super) fn render_empty_prompt(
@@ -396,7 +396,7 @@ pub(super) const fn prompt_marker(mode: InputMode) -> &'static str {
     match mode {
         InputMode::Chat => "> ",
         InputMode::Plan => "Plan > ",
-        InputMode::Bash => "Bash ! ",
+        InputMode::Shell => "Shell ! ",
     }
 }
 
@@ -418,7 +418,7 @@ pub(super) fn prompt_placeholder(
     match mode {
         InputMode::Chat => Cow::Borrowed(PROMPT_PLACEHOLDER),
         InputMode::Plan => Cow::Borrowed(PLAN_PLACEHOLDER),
-        InputMode::Bash => Cow::Borrowed(BASH_PLACEHOLDER),
+        InputMode::Shell => Cow::Borrowed(SHELL_PLACEHOLDER),
     }
 }
 

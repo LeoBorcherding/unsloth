@@ -16,14 +16,51 @@ impl ShellActivity {
 }
 
 pub(super) fn shell_activity(tool: &ToolCall, kind: ToolDisplayKind) -> Option<ShellActivity> {
-    if kind != ToolDisplayKind::Shell || !is_bash_tool_name(&tool.name) {
+    if kind != ToolDisplayKind::Shell || !is_shell_tool_name(&tool.name) {
         return None;
     }
-    activity_from_command(tool.input.command.as_deref()?)
+    let command = tool.input.command.as_deref()?;
+    if looks_non_posix_shell_command(command) {
+        return None;
+    }
+    activity_from_command(command)
 }
 
-pub(super) fn is_bash_tool_name(name: &str) -> bool {
-    name == cersei_tools::tool_names::BASH
+pub(super) fn is_shell_tool_name(name: &str) -> bool {
+    name == cersei_tools::tool_names::SHELL
+}
+
+const WINDOWS_COMMAND_NAMES: &[&str] = &[
+    "assoc", "attrib", "copy", "del", "dir", "erase", "fc", "findstr", "ftype", "md", "mkdir",
+    "move", "rd", "ren", "rename", "rmdir", "robocopy", "setx", "type", "where", "xcopy",
+];
+
+fn looks_non_posix_shell_command(command: &str) -> bool {
+    let trimmed = command.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    let first = lower
+        .split_whitespace()
+        .next()
+        .map(|token| token.trim_matches(|ch| ch == '"' || ch == '\''));
+    first.is_some_and(|command| {
+        WINDOWS_COMMAND_NAMES.contains(&command)
+            || command.ends_with(".exe")
+            || command.ends_with(".cmd")
+            || command.ends_with(".bat")
+    }) || lower.starts_with("get-")
+        || lower.starts_with("set-")
+        || lower.starts_with("write-")
+        || lower.starts_with("new-")
+        || lower.starts_with("remove-")
+        || lower.starts_with("start-")
+        || lower.contains("%cd%")
+        || lower.contains("%path%")
+        || lower.contains("%userprofile%")
+        || lower.contains("$env:")
+        || lower.contains("-literalpath")
+        || lower.contains("%errorlevel%")
+        || lower.contains("cmd /c")
+        || lower.contains("powershell")
 }
 
 fn activity_from_command(command: &str) -> Option<ShellActivity> {
@@ -884,7 +921,7 @@ fn normalize_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolActivity, activity_from_command};
+    use super::{ToolActivity, activity_from_command, looks_non_posix_shell_command};
 
     fn summaries(command: &str) -> Option<Vec<String>> {
         activity_from_command(command).map(|activity| {
@@ -917,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_unwraps_bash_lc() {
+    fn shell_activity_unwraps_shell_lc() {
         assert_eq!(
             summaries("bash -lc 'ls crates && rg ToolInput crates/mimir-cli/src'"),
             Some(vec![
@@ -925,6 +962,23 @@ mod tests {
                 "Search ToolInput in crates/mimir-cli/src".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn windows_shell_commands_skip_posix_activity_parsing() {
+        for command in [
+            "dir crates",
+            "type Cargo.toml",
+            "where cargo",
+            "cmd /c dir",
+            "python.exe -V",
+            "echo %USERPROFILE%",
+        ] {
+            assert!(
+                looks_non_posix_shell_command(command),
+                "{command} should render as generic shell"
+            );
+        }
     }
 
     #[test]

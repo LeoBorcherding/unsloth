@@ -23,7 +23,7 @@ use render::{
     tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
     tool_truncation_line,
 };
-use shell_activity::is_bash_tool_name;
+use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub(super) fn tool_lines(
     } else {
         tool.status
     };
-    let shell_command_in_header = standalone_bash_command(tool, kind, view.grouping);
+    let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
     } else {
@@ -159,14 +159,14 @@ fn append_grouped_shell_command_detail(
     }
 }
 
-fn standalone_bash_command(
+fn standalone_shell_command(
     tool: &ToolCall,
     kind: cersei_tools::ToolDisplayKind,
     grouping: ToolGrouping,
 ) -> Option<&str> {
     if grouping == ToolGrouping::Standalone
         && kind == cersei_tools::ToolDisplayKind::Shell
-        && is_bash_tool_name(&tool.name)
+        && is_shell_tool_name(&tool.name)
     {
         return tool
             .input

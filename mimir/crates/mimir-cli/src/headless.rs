@@ -805,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_dump_visibility_hides_unavailable_powershell() {
+    fn contract_dump_visibility_exposes_unified_shell() {
         let tempdir = tempfile::tempdir().unwrap();
         let args = ContractDumpArgs {
             mode: SessionMode::Build,
@@ -822,9 +822,11 @@ mod tests {
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
-        assert_eq!(
-            visible_names.contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
-            cfg!(windows)
+        assert!(visible_names.contains(&cersei_tools::tool_names::SHELL.to_string()));
+        assert!(
+            !visible_names
+                .iter()
+                .any(|name| name == "bash" || name == "powershell")
         );
     }
 

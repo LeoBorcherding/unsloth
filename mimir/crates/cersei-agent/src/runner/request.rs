@@ -1072,7 +1072,7 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::WEB_FETCH));
         assert!(has_tool(&request, cersei_tools::tool_names::READ_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::BASH));
+        assert!(has_tool(&request, cersei_tools::tool_names::SHELL));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("### TOOL USAGE RULES"));
@@ -1095,7 +1095,7 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(has_tool(&request, cersei_tools::tool_names::BASH));
+        assert!(has_tool(&request, cersei_tools::tool_names::SHELL));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("[RUN_VERIFY]"));

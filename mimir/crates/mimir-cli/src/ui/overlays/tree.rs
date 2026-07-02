@@ -306,7 +306,7 @@ mod tests {
                     "tool".to_string(),
                     Some("user".to_string()),
                     "2026-06-24T12:00:01.000Z".to_string(),
-                    Message::tool_result("call-1", "bash", "ok", false),
+                    Message::tool_result("call-1", "shell", "ok", false),
                 ),
             ],
             path: None,
@@ -320,7 +320,7 @@ mod tests {
             48,
         ));
 
-        assert!(text.contains("[bash]: ok"));
+        assert!(text.contains("[shell]: ok"));
         assert!(!text.contains("[tool]"));
     }
 

@@ -338,7 +338,7 @@ mod tests {
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
-            | TurnPart::Bash(_)
+            | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");

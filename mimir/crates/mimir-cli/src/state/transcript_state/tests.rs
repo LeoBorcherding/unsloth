@@ -14,7 +14,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
+        | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
@@ -63,13 +63,13 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
     stream_text(&mut transcript, 0, "before");
     transcript.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "ok",
         false,
         ToolPresentation::default(),
@@ -100,7 +100,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
-            name: Some("bash".to_string()),
+            name: Some("shell".to_string()),
             presentation: Some(presentation.clone()),
             provider_data: serde_json::Value::Null,
         })
@@ -122,12 +122,12 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Preparing);
     assert_eq!(tool.id, "tool-1");
-    assert_eq!(tool.name, "bash");
+    assert_eq!(tool.name, "shell");
     assert_eq!(tool.input.command.as_deref(), Some("echo ok"));
 
     assert!(transcript.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         presentation,
     )));
@@ -138,7 +138,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 
     assert!(transcript.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "ok",
         false,
         ToolPresentation::default(),
@@ -204,7 +204,7 @@ fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns(
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
-            name: Some("bash".to_string()),
+            name: Some("shell".to_string()),
             presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
             provider_data: serde_json::Value::Null,
         })
@@ -366,20 +366,20 @@ fn duplicate_tool_finish_by_id_is_ignored() {
 
     transcript.start_tool(started(
         "tool-1",
-        "bash",
+        "shell",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "first",
         false,
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "bash",
+        "shell",
         "second",
         true,
         ToolPresentation::default(),

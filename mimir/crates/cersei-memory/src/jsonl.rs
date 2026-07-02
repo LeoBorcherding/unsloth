@@ -2040,7 +2040,7 @@ mod tests {
             "source",
             Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
-                name: "bash".to_string(),
+                name: "shell".to_string(),
                 arguments: json!({ "command": "printf lots" }),
                 provider_data: serde_json::Value::Null,
             }]),
@@ -2059,7 +2059,7 @@ mod tests {
             "source",
             Message::tool_result_with_details(
                 "tool-1",
-                "bash",
+                "shell",
                 cersei_types::ToolResultContent::Text("summary plus pointer".to_string()),
                 false,
                 json!({ "raw_output_artifact": artifact.clone() }),

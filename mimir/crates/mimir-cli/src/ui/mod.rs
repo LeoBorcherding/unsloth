@@ -424,7 +424,7 @@ mod tests {
         assert!(!text.contains("model:"));
         assert!(text.contains("/ available commands"));
         assert!(text.contains("@ search for a file or a folder"));
-        assert!(text.contains("! bash command"));
+        assert!(text.contains("! shell command"));
         assert!(text.contains("? show help"));
         assert!(text.contains("Type a prompt and press Enter"));
         assert!(!text.contains("abhinand"));
@@ -475,7 +475,7 @@ mod tests {
         assert!(text.contains("dir:"));
         assert!(text.contains("/ available commands"));
         assert!(text.contains("@ search for a file or a folder"));
-        assert!(text.contains("! bash command"));
+        assert!(text.contains("! shell command"));
         assert!(text.contains("? show help"));
     }
 

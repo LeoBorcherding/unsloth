@@ -146,23 +146,23 @@ mod tests {
         }
     }
 
-    fn bash_request(ctx: &ToolContext, id: &str, command: &str) -> PermissionRequest {
-        let bash = cersei_tools::bash::BashTool;
+    fn shell_request(ctx: &ToolContext, id: &str, command: &str) -> PermissionRequest {
+        let shell = cersei_tools::shell::ShellTool;
         permission_request(
             id,
-            &bash,
-            cersei_tools::tool_names::BASH,
+            &shell,
+            cersei_tools::tool_names::SHELL,
             serde_json::json!({ "command": command }),
             ctx,
         )
     }
 
     #[test]
-    fn bash_permission_request_uses_tool_permission_level() {
+    fn shell_permission_request_uses_tool_permission_level() {
         let ctx = plan_mode_ctx();
-        let inspect = bash_request(&ctx, "inspect", "pwd");
-        let write = bash_request(&ctx, "write", "printf hi > out.txt");
-        let cleanup = bash_request(&ctx, "cleanup", "rm -rf /tmp/mimir-test");
+        let inspect = shell_request(&ctx, "inspect", "pwd");
+        let write = shell_request(&ctx, "write", "printf hi > out.txt");
+        let cleanup = shell_request(&ctx, "cleanup", "rm -rf /tmp/mimir-test");
 
         assert_eq!(inspect.permission_level, PermissionLevel::Execute);
         assert_eq!(write.permission_level, PermissionLevel::Execute);
@@ -196,18 +196,18 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_allows_bash_model_requests() {
+    fn plan_mode_allows_shell_model_requests() {
         let ctx = plan_mode_ctx();
-        let bash = cersei_tools::bash::BashTool;
+        let shell = cersei_tools::shell::ShellTool;
         let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan);
 
         assert!(
-            availability_denial(&selection, &bash, ToolInvocationOrigin::Model, &ctx,).is_none()
+            availability_denial(&selection, &shell, ToolInvocationOrigin::Model, &ctx,).is_none()
         );
         assert!(
-            availability_denial(&selection, &bash, ToolInvocationOrigin::User, &ctx,).is_none()
+            availability_denial(&selection, &shell, ToolInvocationOrigin::User, &ctx,).is_none()
         );
-        assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_none());
+        assert!(plan_mode_denial(&ctx, &shell_request(&ctx, "test", "cargo test")).is_none());
     }
 
     #[test]

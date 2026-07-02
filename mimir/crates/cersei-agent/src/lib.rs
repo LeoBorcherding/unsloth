@@ -87,6 +87,16 @@ pub struct Agent {
     conversation: ConversationState,
 }
 
+impl Drop for Agent {
+    fn drop(&mut self) {
+        if let Some(session_id) = self.conversation.session_id.as_deref() {
+            self.runtime
+                .tool_runtime
+                .clear_session_shell_state(session_id);
+        }
+    }
+}
+
 struct ModelSettings {
     model: Option<String>,
     max_turns: Option<u32>,
@@ -511,7 +521,7 @@ impl Agent {
             return Err(CerseiError::AlreadyRunning);
         }
 
-        Ok(runner::execute_tool_once(self, tool_name.into(), input).await)
+        runner::execute_tool_once(self, tool_name.into(), input).await
     }
 
     /// Get cumulative usage/cost.

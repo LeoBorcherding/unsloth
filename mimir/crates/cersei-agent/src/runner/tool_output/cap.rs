@@ -369,7 +369,7 @@ mod tests {
             let capped = cap_tool_result(
                 &agent,
                 "tool-1",
-                cersei_tools::tool_names::BASH,
+                cersei_tools::tool_names::SHELL,
                 &serde_json::json!({ "command": "unknown-command" }),
                 &result,
             );
@@ -483,7 +483,7 @@ mod tests {
 
         let capped = cap_profiled_text(
             "tool-1",
-            cersei_tools::tool_names::BASH,
+            cersei_tools::tool_names::SHELL,
             &ToolOutputProfile::Generic,
             &content,
             4_096,

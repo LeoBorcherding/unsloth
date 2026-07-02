@@ -215,6 +215,11 @@ async fn execute_with_cancel(
 ) -> ToolResult {
     tokio::select! {
         result = tool.execute(input, ctx) => result,
-        () = ctx.cancel_token.cancelled() => ToolResult::error("Tool execution cancelled"),
+        () = ctx.cancel_token.cancelled() => {
+            ctx.tool_runtime
+                .cancel_active_shell_executions(&ctx.session_id)
+                .await;
+            ToolResult::error("Tool execution cancelled")
+        }
     }
 }

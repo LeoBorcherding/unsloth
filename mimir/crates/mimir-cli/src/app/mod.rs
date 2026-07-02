@@ -1,5 +1,4 @@
 mod agent_event;
-mod bash_flow;
 pub mod events;
 mod input;
 mod model_flow;
@@ -7,6 +6,7 @@ mod plan_flow;
 mod plan_watcher;
 mod prompt_flow;
 mod session_flow;
+mod shell_flow;
 #[cfg(test)]
 mod tests;
 mod ui_action;
@@ -68,6 +68,7 @@ pub struct App {
     pending_sessions_request: Option<u64>,
     pending_agent_rebuild: Option<AgentRebuildState>,
     pending_session_resume: Option<PendingSessionResume>,
+    pending_shell_command: Option<PendingShellCommand>,
 
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
 }
@@ -77,6 +78,12 @@ enum AgentRebuildState {
     Scheduled(u64),
     Running(u64),
     Ready(Box<Result<RebuiltAgent, String>>),
+}
+
+#[derive(Debug)]
+struct PendingShellCommand {
+    request_id: u64,
+    command: String,
 }
 
 #[derive(Debug)]
@@ -157,6 +164,7 @@ impl App {
             pending_sessions_request: None,
             pending_agent_rebuild: None,
             pending_session_resume: None,
+            pending_shell_command: None,
 
             pending_chatgpt_oauth: None,
         }
@@ -384,6 +392,10 @@ impl App {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
                 self.submit_prompt(prompt);
+            }
+            AppEvent::ShellCommandFinished { request_id, result } => {
+                self.handle_shell_command_finished(request_id, *result)
+                    .await;
             }
             AppEvent::PlanArtifactChanged { generation, path } => {
                 self.handle_plan_artifact_changed(generation, &path);
