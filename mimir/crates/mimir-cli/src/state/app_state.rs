@@ -522,14 +522,6 @@ impl AppState {
         self.transcript.is_sticky_bottom()
     }
 
-    pub const fn toggle_cursor(&mut self) {
-        self.view.cursor_visible = !self.view.cursor_visible;
-        self.view.dirty = true;
-    }
-    pub fn show_cursor(&mut self) {
-        self.view.show_cursor();
-    }
-
     pub const fn mark_clean(&mut self) {
         self.view.dirty = false;
     }

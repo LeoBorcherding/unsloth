@@ -14,13 +14,13 @@ use super::{
 };
 
 pub(super) fn render_prompt_input(app: &App, area: Rect, buf: &mut Buffer) {
-    render_prompt_input_with_cursor(app, area, app.state.view.cursor_visible, buf);
+    render_prompt_input_with_cursor(app, area, true, buf);
 }
 
 pub(super) fn render_prompt_input_with_cursor(
     app: &App,
     area: Rect,
-    cursor_blink_visible: bool,
+    cursor_enabled: bool,
     buf: &mut Buffer,
 ) {
     let input_mode = app.state.input_mode();
@@ -54,11 +54,11 @@ pub(super) fn render_prompt_input_with_cursor(
 
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
     if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
-        render_text_editor(&commands.filter, editor_area, cursor_blink_visible, buf);
+        render_text_editor(&commands.filter, editor_area, cursor_enabled, buf);
         return;
     }
 
-    let cursor_visible = cursor_blink_visible && !app.state.view.overlay.is_open();
+    let cursor_visible = cursor_enabled && !app.state.view.overlay.is_open();
     if app.state.prompt.is_empty() {
         render_empty_prompt(
             editor_area,

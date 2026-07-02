@@ -54,8 +54,7 @@ pub(super) fn render_plan_review_area(
 
     let prompt_y = area.y.saturating_add(chooser_height);
     if prompt_y < area.bottom() {
-        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt
-            && app.state.view.cursor_visible;
+        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt;
         render_prompt_input_with_cursor(
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
@@ -81,8 +80,7 @@ pub(super) fn render_plan_view_control_area(app: &App, area: Rect, buf: &mut Buf
 
     let prompt_y = area.y.saturating_add(chooser_height);
     if prompt_y < area.bottom() {
-        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt
-            && app.state.view.cursor_visible;
+        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt;
         render_prompt_input_with_cursor(
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),

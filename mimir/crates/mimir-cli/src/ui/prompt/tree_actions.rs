@@ -45,7 +45,7 @@ pub(super) fn render_tree_action_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_prompt_input_with_cursor(
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
-            app.state.view.cursor_visible,
+            true,
             buf,
         );
     }

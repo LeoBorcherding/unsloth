@@ -1,7 +1,7 @@
 use std::{borrow::Cow, ops::Range};
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -140,11 +140,7 @@ fn render_prompt_lines(
         include_marker,
         cursor_visible,
     );
-    let cursor_line = if cursor_visible {
-        lines.iter().position(line_contains_cursor)
-    } else {
-        prompt_cursor_line(composer, area.width, input_mode, include_marker)
-    };
+    let cursor_line = prompt_cursor_line(composer, area.width, input_mode, include_marker);
     let first_visible = first_visible_prompt_line(lines.len(), cursor_line, area.height);
     Paragraph::new(
         lines
@@ -190,7 +186,18 @@ fn prompt_lines(
             cursor_col,
             &style_ranges,
         );
-        lines.extend(adaptive_wrap_line(&line, &options));
+        let mut wrapped = adaptive_wrap_line(&line, &options);
+        if cursor_col.is_some() && !wrapped.iter().any(line_contains_cursor) {
+            let cursor = Span::styled(" ".to_string(), cursor_style());
+            if let Some(line) = wrapped.last_mut()
+                && line_width(line) < usize::from(content_width.max(1))
+            {
+                line.spans.push(cursor);
+            } else {
+                wrapped.push(Line::from(cursor));
+            }
+        }
+        lines.extend(wrapped);
         line_start = line_start.saturating_add(text.len()).saturating_add(1);
     }
 
@@ -228,6 +235,13 @@ fn first_visible_prompt_line(
 fn line_contains_cursor(line: &Line<'_>) -> bool {
     let cursor_style = cursor_style();
     line.spans.iter().any(|span| span.style == cursor_style)
+}
+
+fn line_width(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| usize::from(span.content.as_ref().cell_width()))
+        .sum()
 }
 
 fn prompt_style_ranges_for_line(

@@ -173,7 +173,7 @@ fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
                 &app.state.view.overlay,
                 prepared.areas.root,
                 prepared.areas.input,
-                app.state.view.cursor_visible,
+                true,
                 buf,
             );
         }
@@ -235,13 +235,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
     render_mention_picker(&app.state.mentions, areas.root, areas.input, buf);
-    render_overlay(
-        &app.state.view.overlay,
-        areas.root,
-        areas.input,
-        app.state.view.cursor_visible,
-        buf,
-    );
+    render_overlay(&app.state.view.overlay, areas.root, areas.input, true, buf);
 }
 
 fn render_optional_work_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {

@@ -86,13 +86,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     if let Some(request) = app.state.transcript.active_user_request()
         && user_request_action_chooser_is_visible(app)
     {
-        render_user_request_action_chooser(
-            request,
-            &app.state.prompt,
-            app.state.view.cursor_visible,
-            area,
-            buf,
-        );
+        render_user_request_action_chooser(request, &app.state.prompt, true, area, buf);
         return;
     }
 

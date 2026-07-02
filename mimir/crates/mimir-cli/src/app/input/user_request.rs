@@ -12,28 +12,22 @@ impl App {
             UserRequestInputAction::Back => self.handle_user_request_back(),
             UserRequestInputAction::EditText(edit) => {
                 self.edit_user_request_notes(edit);
-                self.note_text_input_activity();
             }
             UserRequestInputAction::InsertNewline => {
                 self.show_user_request_notes();
                 self.state.insert_prompt_newline();
-
-                self.note_text_input_activity();
             }
             UserRequestInputAction::Interrupt if !self.state.input_is_empty() => {
                 self.state.clear_input();
-                self.note_text_input_activity();
             }
             UserRequestInputAction::Interrupt => self.events.send(AppEvent::Cancel),
             UserRequestInputAction::Next => {
                 self.state.transcript.select_next_user_request_option();
-                self.note_text_input_activity();
 
                 self.state.request_redraw();
             }
             UserRequestInputAction::Previous => {
                 self.state.transcript.select_previous_user_request_option();
-                self.note_text_input_activity();
 
                 self.state.request_redraw();
             }
@@ -52,7 +46,6 @@ impl App {
                     .is_some_and(crate::state::ActiveRequest::notes_visible) =>
             {
                 self.edit_user_request_notes(TextEdit::plain_char(' '));
-                self.note_text_input_activity();
             }
             UserRequestInputAction::ToggleHighlighted => {
                 self.state

@@ -59,6 +59,10 @@ fn prompt_or_cursor_background_fills(buffer: &Buffer) -> bool {
     })
 }
 
+fn row_has_cursor_background(buffer: &Buffer, area: Rect, row: u16) -> bool {
+    (area.x..area.right()).any(|column| buffer[(column, row)].bg == super::super::theme::ACCENT)
+}
+
 #[tokio::test]
 async fn prompt_area_uses_prompt_background() {
     let app = App::new();
@@ -88,6 +92,31 @@ async fn prompt_textarea_cursor_uses_accent_background() {
             .iter()
             .any(|cell| cell.bg == super::super::theme::ACCENT)
     );
+}
+
+#[tokio::test]
+async fn prompt_cursor_stays_visible_on_second_text_row() {
+    let mut app = App::new();
+    app.state.insert_paste("first\nsecond");
+    let area = Rect::new(0, 0, 40, 4);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_text(&buffer, area, 2).contains("second"));
+    assert!(row_has_cursor_background(&buffer, area, 2));
+}
+
+#[tokio::test]
+async fn prompt_cursor_survives_wrapped_trailing_position() {
+    let mut app = App::new();
+    app.state.insert_str("one two three four five six");
+    let area = Rect::new(0, 0, 17, 5);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!((2..area.bottom()).any(|row| row_has_cursor_background(&buffer, area, row)));
 }
 
 #[tokio::test]

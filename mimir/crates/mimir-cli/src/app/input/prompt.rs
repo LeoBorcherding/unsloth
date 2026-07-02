@@ -8,15 +8,15 @@ use super::super::events::AppEvent;
 use super::super::ui_action::PromptInputAction;
 
 impl App {
-    pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
+    pub(super) fn handle_prompt_action(&mut self, action: PromptInputAction) {
         if self.handle_mention_action(action) {
             return;
         }
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
-        self.apply_prompt_effect(effect).await;
+        self.apply_prompt_effect(effect);
     }
 
-    async fn submit_current_input(&mut self) {
+    fn submit_current_input(&mut self) {
         self.disarm_quit();
         if self.pending_session_resume.is_some() {
             self.state.set_status("Resuming session...");
@@ -44,7 +44,7 @@ impl App {
         }
     }
 
-    async fn apply_prompt_effect(&mut self, effect: Effect) {
+    fn apply_prompt_effect(&mut self, effect: Effect) {
         match effect {
             Effect::Ignore => {}
             Effect::DisarmQuit => self.disarm_quit(),
@@ -74,8 +74,6 @@ impl App {
             Effect::ClearInput => {
                 self.disarm_quit();
                 self.state.clear_input();
-
-                self.note_text_input_activity();
             }
             Effect::OpenLatestTranscript => {
                 self.disarm_quit();
@@ -86,21 +84,15 @@ impl App {
                 self.disarm_quit();
                 self.state.insert_prompt_newline();
                 self.state.mentions.close();
-
-                self.note_text_input_activity();
             }
-            Effect::Submit => self.submit_current_input().await,
+            Effect::Submit => self.submit_current_input(),
             Effect::HistoryPrevious => {
                 self.disarm_quit();
                 self.state.history_previous();
-
-                self.note_text_input_activity();
             }
             Effect::HistoryNext => {
                 self.disarm_quit();
                 self.state.history_next();
-
-                self.note_text_input_activity();
             }
             Effect::ScrollUp(rows) => {
                 self.disarm_quit();
@@ -122,8 +114,6 @@ impl App {
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
-
-                self.note_text_input_activity();
                 self.refresh_mention_picker();
             }
         }
@@ -178,7 +168,6 @@ impl App {
         }
         self.disarm_quit();
 
-        self.note_text_input_activity();
         self.state.request_redraw();
         true
     }

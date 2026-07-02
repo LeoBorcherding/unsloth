@@ -30,13 +30,12 @@ pub(crate) enum InputSurface {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "TUI view state keeps independent render, cursor, and lifecycle flags"
+    reason = "TUI view state keeps independent render and lifecycle flags"
 )]
 pub struct ViewState {
     pub overlay: Overlay,
     pub is_streaming: bool,
     pub status: String,
-    pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
     pub messages_area: Option<Rect>,
@@ -52,7 +51,6 @@ impl Default for ViewState {
             overlay: Overlay::None,
             is_streaming: false,
             status: "Ready".to_string(),
-            cursor_visible: true,
             should_quit: false,
             dirty: true,
             messages_area: None,
@@ -65,11 +63,6 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-    pub(crate) fn show_cursor(&mut self) {
-        self.cursor_visible = true;
-        self.dirty = true;
-    }
-
     pub(crate) fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
         self.dirty = true;

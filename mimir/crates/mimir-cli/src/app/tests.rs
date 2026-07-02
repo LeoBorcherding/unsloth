@@ -3691,49 +3691,6 @@ fn mouse_wheel_does_not_scroll_behind_overlay() {
 }
 
 #[test]
-fn tick_toggles_cursor_after_blink_interval() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    for _ in 0..CURSOR_BLINK_TICKS.saturating_sub(1) {
-        app.tick();
-    }
-    assert!(app.state.view.cursor_visible);
-
-    app.tick();
-
-    assert!(!app.state.view.cursor_visible);
-}
-
-#[tokio::test]
-async fn prompt_navigation_restores_cursor_and_delays_blink() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.insert_str("abc");
-    app.state.view.cursor_visible = false;
-    app.cursor_blink_ticks = CURSOR_BLINK_TICKS.saturating_sub(1);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(app.state.view.cursor_visible);
-    app.tick();
-    assert!(app.state.view.cursor_visible);
-}
-
-#[test]
-fn paste_restores_cursor_and_delays_blink() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.view.cursor_visible = false;
-    app.cursor_blink_ticks = CURSOR_BLINK_TICKS.saturating_sub(1);
-
-    app.handle_paste("pasted text");
-
-    assert!(app.state.view.cursor_visible);
-    app.tick();
-    assert!(app.state.view.cursor_visible);
-}
-
-#[test]
 fn streaming_tick_requests_redraw_for_working_status() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();

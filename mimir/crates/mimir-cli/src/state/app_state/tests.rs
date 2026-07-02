@@ -354,17 +354,6 @@ fn submit_input_trims_and_records_history() {
 }
 
 #[test]
-fn toggle_cursor_marks_state_dirty() {
-    let mut state = AppState::new();
-    state.view.dirty = false;
-
-    state.toggle_cursor();
-
-    assert!(!state.view.cursor_visible);
-    assert!(state.view.dirty);
-}
-
-#[test]
 fn request_redraw_marks_state_dirty() {
     let mut state = AppState::new();
     state.mark_clean();

@@ -33,8 +33,6 @@ use tokio_util::sync::CancellationToken;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
-// The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
-const CURSOR_BLINK_TICKS: u8 = 15;
 // Keep the working footer timer/animation smooth without redrawing every event-loop tick.
 const STREAMING_STATUS_TICKS: u8 = 2;
 const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(33);
@@ -61,7 +59,6 @@ pub struct App {
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     pub events: EventHandler,
-    cursor_blink_ticks: u8,
     streaming_status_ticks: u8,
     quit_armed: bool,
     next_background_request_id: u64,
@@ -157,7 +154,6 @@ impl App {
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             events,
-            cursor_blink_ticks: 0,
             streaming_status_ticks: 0,
             quit_armed: false,
             next_background_request_id: 0,
@@ -504,13 +500,8 @@ impl App {
     }
 
     pub fn tick(&mut self) {
-        self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
         self.refresh_git_branch_if_due();
         self.tick_streaming_status();
-        if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
-            self.cursor_blink_ticks = 0;
-            self.state.toggle_cursor();
-        }
         if let Some(search) = &self.mention_file_search
             && let Some(snapshot) = search.drain_latest()
         {
