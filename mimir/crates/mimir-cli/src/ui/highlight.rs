@@ -157,7 +157,7 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "ts" | "mts" | "cts" | "tsx" => "typescript",
         "rs" => "rust",
         "py" => "python",
-        "sh" | "zsh" | "shell" => "shell",
+        "sh" | "zsh" | "shell" => "bash",
         "yml" => "yaml",
         other => other,
     };
@@ -226,6 +226,15 @@ mod tests {
     fn highlights_known_language() {
         let lines = highlight_code_to_lines("fn main() {}", "rust");
         assert!(!lines.is_empty());
+    }
+
+    #[test]
+    fn shell_alias_uses_bash_syntax() {
+        let code = "if [ -f Cargo.toml ]; then\nprintf ok\nfi";
+        let shell = highlight_code_to_styled_spans(code, "shell").unwrap();
+        let bash = highlight_code_to_styled_spans(code, "bash").unwrap();
+
+        assert_eq!(shell, bash);
     }
 
     #[test]

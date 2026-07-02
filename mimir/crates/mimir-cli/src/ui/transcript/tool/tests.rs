@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
 
-use super::super::super::theme;
+use super::super::super::{highlight, theme};
 use super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
 use super::{ToolOutputMode, grouped_exploration_lines, tool_lines};
 
@@ -25,6 +25,17 @@ fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
         .iter()
         .find(|span| span.content.as_ref() == text)
         .and_then(|span| span.style.fg)
+}
+
+fn highlighted_span_fg(code: &str, lang: &str, text: &str) -> Option<ratatui::style::Color> {
+    highlight::highlight_code_to_styled_spans(code, lang)
+        .and_then(|lines| lines.into_iter().next())
+        .and_then(|spans| {
+            spans
+                .into_iter()
+                .find(|span| span.content.as_ref() == text)
+                .and_then(|span| span.style.fg)
+        })
 }
 
 fn is_tool_body_row(line: &str) -> bool {
@@ -1312,6 +1323,31 @@ fn non_exploring_shell_preserves_multiline_command() {
     assert_eq!(rendered[0], "● Ran printf one");
     assert!(rendered.iter().any(|line| line == "│ printf two"));
     assert!(rendered.iter().any(|line| line == "│ └ done"));
+}
+
+#[test]
+fn non_exploring_shell_highlights_multiline_command() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "if [ -f Cargo.toml ]; then\nprintf two",
+        Some("done"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let second_command = lines
+        .iter()
+        .find(|line| line_text(line).contains("printf two"))
+        .expect("multiline command should render continuation line");
+
+    assert_eq!(
+        span_fg(&lines[0], "if"),
+        highlighted_span_fg("if [ -f Cargo.toml ]; then", "bash", "if")
+    );
+    assert_eq!(
+        span_fg(second_command, "printf"),
+        highlighted_span_fg("printf two", "bash", "printf")
+    );
 }
 
 #[test]

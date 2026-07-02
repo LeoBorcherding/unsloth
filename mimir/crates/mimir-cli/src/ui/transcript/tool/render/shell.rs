@@ -175,7 +175,7 @@ fn shell_command_display_lines(
 }
 
 fn highlighted_shell_lines(command: &str) -> Vec<Line<'static>> {
-    let lines = highlight::highlight_code_to_styled_spans(command, "shell").map_or_else(
+    let lines = highlight::highlight_code_to_styled_spans(command, "bash").map_or_else(
         || {
             command
                 .lines()
