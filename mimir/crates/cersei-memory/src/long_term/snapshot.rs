@@ -1,5 +1,15 @@
-use super::*;
 use std::fmt::Write as _;
+
+use cersei_types::Result;
+use rusqlite::{Connection, params};
+
+use super::{
+    CONSOLIDATION_CONTEXT_CAP_BYTES, RENDERER_VERSION, SNAPSHOT_CAP_BYTES,
+    types::{
+        MemoryFact, MemoryLesson, MemoryScope, MemorySnapshot, ProjectIdentity, SnapshotRequest,
+    },
+    util::{collect_rows, db_error, memory_fact_from_row, memory_lesson_from_row},
+};
 
 pub(super) fn visible_facts(
     connection: &Connection,

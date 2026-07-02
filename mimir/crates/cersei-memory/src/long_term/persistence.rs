@@ -1,4 +1,10 @@
-use super::*;
+use cersei_types::Result;
+use rusqlite::{Connection, params};
+
+use super::{
+    types::MemoryScope,
+    util::{collect_rows, content_hash, db_error, scope_from_str},
+};
 
 pub(super) fn refresh_fact_fts(
     connection: &Connection,

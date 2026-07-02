@@ -1,4 +1,10 @@
-use super::*;
+use cersei_types::Result;
+use rusqlite::{Connection, params};
+
+use super::{
+    types::{MemorySearchHit, MemorySearchKind, ProjectIdentity},
+    util::{collect_rows, db_error, origin_from_str, scope_from_str},
+};
 
 pub(super) fn search_fts(
     connection: &Connection,

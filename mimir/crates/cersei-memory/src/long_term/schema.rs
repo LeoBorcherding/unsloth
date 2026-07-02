@@ -1,5 +1,9 @@
-use super::*;
 use std::time::Duration;
+
+use cersei_types::Result;
+use rusqlite::Connection;
+
+use super::util::db_error;
 
 pub(super) fn configure_connection(connection: &Connection) -> Result<()> {
     connection

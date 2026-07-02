@@ -1,4 +1,11 @@
-use super::*;
+use cersei_types::{CerseiError, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{
+    MAX_FACT_VALUE_BYTES, MAX_LESSON_BYTES,
+    types::{ExtractedLesson, MemoryScope, ProjectIdentity, RememberFact},
+    util::{db_error, timestamp},
+};
 
 pub(super) fn normalize_fact_request(mut request: RememberFact) -> Result<RememberFact> {
     request.key = request.key.trim().to_lowercase();

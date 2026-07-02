@@ -1,6 +1,9 @@
+use cersei_types::{CerseiError, Result};
+
 use super::{
-    CerseiError, ConsolidationExtraction, ExtractedFact, ExtractedLesson, Result, normalize_lesson,
-    strip_json_fence, validate_confidence, validate_fact_value, validate_key,
+    types::{ConsolidationExtraction, ExtractedFact, ExtractedLesson},
+    util::strip_json_fence,
+    validation::{normalize_lesson, validate_confidence, validate_fact_value, validate_key},
 };
 
 /// Parses a strict consolidation extraction document.
