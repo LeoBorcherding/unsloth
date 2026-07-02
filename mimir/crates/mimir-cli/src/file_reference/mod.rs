@@ -12,7 +12,10 @@ use std::{
 
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, unbounded};
-use nucleo::{Config, Nucleo};
+use nucleo::{
+    Config, Matcher, Nucleo, Utf32Str,
+    pattern::{AtomKind, CaseMatching, Normalization, Pattern},
+};
 
 use cersei_agent::RunReferenceKind;
 use cersei_tools::skills::SkillMeta;
@@ -373,17 +376,50 @@ fn path_kind(path: &Path) -> RunReferenceKind {
 }
 
 fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta> {
-    let query = query.trim().to_lowercase();
-    let mut matches = skills
+    let query = query.trim();
+    if query.is_empty() {
+        let mut skills = skills;
+        skills.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        return skills;
+    }
+
+    let pattern = Pattern::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut utf32_buf = Vec::new();
+    let mut scored_skills = skills
         .into_iter()
-        .filter(|skill| {
-            query.is_empty()
-                || skill.name.to_lowercase().contains(&query)
-                || skill.description.to_lowercase().contains(&query)
+        .filter_map(|skill| {
+            skill_match_score(&skill, &pattern, &mut matcher, &mut utf32_buf)
+                .map(|score| (skill, score))
         })
         .collect::<Vec<_>>();
-    matches.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-    matches
+    scored_skills.sort_unstable_by(|(left, left_score), (right, right_score)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    scored_skills.into_iter().map(|(skill, _)| skill).collect()
+}
+
+fn skill_match_score(
+    skill: &SkillMeta,
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+    utf32_buf: &mut Vec<char>,
+) -> Option<u32> {
+    let name_score = pattern.score(Utf32Str::new(&skill.name, utf32_buf), matcher);
+    let description_score = pattern.score(Utf32Str::new(&skill.description, utf32_buf), matcher);
+    match (name_score, description_score) {
+        (Some(name), Some(description)) => Some(name.max(description)),
+        (Some(name), None) => Some(name),
+        (None, Some(description)) => Some(description),
+        (None, None) => None,
+    }
 }
 
 fn skill_mention_match(skill: SkillMeta) -> MentionMatch {

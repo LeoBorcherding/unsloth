@@ -8,6 +8,15 @@ use tempfile::tempdir;
 use super::*;
 use cersei_tools::skills::SkillMeta;
 
+fn skill(name: &str, description: &str) -> SkillMeta {
+    SkillMeta {
+        name: name.to_string(),
+        description: description.to_string(),
+        path: None,
+        bundled: false,
+    }
+}
+
 #[test]
 fn picker_ignores_stale_snapshots() {
     let mut picker = MentionPicker::default();
@@ -104,12 +113,7 @@ fn picker_groups_skills_before_files_in_all_mode() {
     let mut picker = MentionPicker::default();
     picker.open_or_update_with_skills(
         ReferenceToken::new(0, 1, String::new()),
-        vec![SkillMeta {
-            name: "deploy".to_string(),
-            description: "Deploy application".to_string(),
-            path: None,
-            bundled: false,
-        }],
+        vec![skill("deploy", "Deploy application")],
     );
     picker.update_snapshot(FileReferenceSnapshot {
         query: String::new(),
@@ -146,6 +150,40 @@ fn picker_groups_skills_before_files_in_all_mode() {
             .iter()
             .all(|row| matches!(row.selection, MentionSelection::Skill(_)))
     );
+}
+
+#[test]
+fn picker_fuzzy_matches_skill_names() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_skills(
+        ReferenceToken::new(0, 4, "dpy".to_string()),
+        vec![
+            skill("deploy", "Deploy application"),
+            skill("review", "Review code"),
+        ],
+    );
+
+    let rows = picker.mention_rows();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].display_name, "deploy");
+}
+
+#[test]
+fn picker_ranks_stronger_skill_name_matches_first() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_skills(
+        ReferenceToken::new(0, 4, "dpy".to_string()),
+        vec![
+            skill("review", "Deploy production safely"),
+            skill("deploy", "Deploy application"),
+        ],
+    );
+
+    let rows = picker.mention_rows();
+
+    assert_eq!(rows[0].display_name, "deploy");
+    assert_eq!(rows[1].display_name, "review");
 }
 
 #[test]
