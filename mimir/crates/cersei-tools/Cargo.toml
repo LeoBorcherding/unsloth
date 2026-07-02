@@ -25,7 +25,6 @@ once_cell = { workspace = true }
 regex = { workspace = true }
 glob = { workspace = true }
 walkdir = { workspace = true }
-notify = { workspace = true }
 which = { workspace = true }
 nix = { workspace = true }
 tempfile = { workspace = true }

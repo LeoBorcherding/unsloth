@@ -1,13 +1,11 @@
 //! Session-scoped file context tracking.
 
-use notify::event::{AccessKind, AccessMode};
-use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// A persisted observation about one file in session context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,10 +36,8 @@ pub struct FileContextStore {
 #[derive(Default)]
 struct FileContextStoreInner {
     contexts: dashmap::DashMap<String, FileContextRecord>,
-    keys_by_path: dashmap::DashMap<PathBuf, HashSet<String>>,
     pending: parking_lot::Mutex<HashMap<String, Vec<FileContextRecord>>>,
     mimir_writes: parking_lot::Mutex<HashMap<String, usize>>,
-    watchers: parking_lot::Mutex<HashMap<PathBuf, notify::RecommendedWatcher>>,
 }
 
 /// Guard that marks one session file write as Mimir-owned for watcher events.
@@ -123,9 +119,7 @@ impl FileContextStore {
             .map(|entry| entry.key().clone())
             .collect::<Vec<_>>();
         for key in keys {
-            if let Some((_, record)) = self.inner.contexts.remove(&key) {
-                self.inner.remove_path_index(&record.path, &key);
-            }
+            self.inner.contexts.remove(&key);
         }
         self.inner.pending.lock().remove(session_id);
 
@@ -225,98 +219,11 @@ impl FileContextStore {
                 .or_default()
                 .push(record.clone());
         }
-        self.inner.ensure_watching(&record.path);
-        self.inner
-            .keys_by_path
-            .entry(record.path.clone())
-            .or_default()
-            .insert(key.clone());
         self.inner.contexts.insert(key, record);
     }
 }
 
 impl FileContextStoreInner {
-    fn ensure_watching(self: &Arc<Self>, path: &Path) {
-        let Some(parent) = path.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        let mut watchers = self.watchers.lock();
-        if watchers.contains_key(&parent) {
-            return;
-        }
-
-        let weak = Arc::downgrade(self);
-        let mut watcher =
-            match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                if let Some(inner) = Weak::upgrade(&weak) {
-                    inner.handle_notify_result(result);
-                }
-            }) {
-                Ok(watcher) => watcher,
-                Err(error) => {
-                    tracing::warn!(
-                        file.directory = %parent.display(),
-                        error.message = %error,
-                        "failed to create file context watcher"
-                    );
-                    return;
-                }
-            };
-        if let Err(error) = watcher.watch(&parent, RecursiveMode::NonRecursive) {
-            tracing::warn!(
-                file.directory = %parent.display(),
-                error.message = %error,
-                "failed to watch file context directory"
-            );
-            return;
-        }
-        watchers.insert(parent, watcher);
-    }
-
-    fn handle_notify_result(&self, result: notify::Result<notify::Event>) {
-        match result {
-            Ok(event) if is_file_context_change(event.kind) => self.handle_event(&event),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(
-                    error.message = %error,
-                    "file context watcher event failed"
-                );
-            }
-        }
-    }
-
-    fn handle_event(&self, event: &notify::Event) {
-        let keys = event
-            .paths
-            .iter()
-            .flat_map(|path| self.keys_for_event_path(path))
-            .collect::<HashSet<_>>();
-        for key in keys {
-            self.mark_stale_if_changed(&key);
-        }
-    }
-
-    fn keys_for_event_path(&self, path: &Path) -> Vec<String> {
-        let path = canonical_runtime_path(path);
-        self.keys_by_path
-            .get(&path)
-            .map(|keys| keys.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn remove_path_index(&self, path: &Path, key: &str) {
-        let remove_path = if let Some(mut keys) = self.keys_by_path.get_mut(path) {
-            keys.remove(key);
-            keys.is_empty()
-        } else {
-            false
-        };
-        if remove_path {
-            self.keys_by_path.remove(path);
-        }
-    }
-
     fn mark_stale_if_changed(&self, key: &str) {
         let Some(mut tracked) = self.contexts.get_mut(key) else {
             return;
@@ -413,23 +320,9 @@ fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn is_file_context_change(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Any
-            | EventKind::Other
-            | EventKind::Create(_)
-            | EventKind::Modify(_)
-            | EventKind::Remove(_)
-            | EventKind::Access(AccessKind::Close(AccessMode::Write))
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn records_latest_context_by_session_and_path() {
@@ -539,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn watcher_marks_external_edit_stale() {
+    fn refresh_queues_pending_external_edit() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let file = temp.path().join("a.txt");
         std::fs::write(&file, "one").expect("fixture should be written");
@@ -549,24 +442,7 @@ mod tests {
         let _ = store.drain_pending("s1");
         std::fs::write(&file, "two").expect("external edit should be written");
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-
-        // Keep the test deterministic on filesystems that coalesce or drop notify events.
-        loop {
-            store.refresh_stale_files("s1");
-            let snapshot = store.snapshot("s1");
-            if snapshot
-                .first()
-                .is_some_and(|record| record.requires_reread)
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "watcher did not mark tracked file stale"
-            );
-            thread::sleep(Duration::from_millis(25));
-        }
+        store.refresh_stale_files("s1");
 
         let pending = store.drain_pending("s1");
         assert_eq!(pending.len(), 1);
