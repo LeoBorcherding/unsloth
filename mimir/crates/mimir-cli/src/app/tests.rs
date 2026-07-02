@@ -260,10 +260,13 @@ fn compacted_context_outcome() -> ContextCompactionOutcome {
 }
 
 fn attach_noop_agent(app: &mut App) {
-    attach_noop_agent_with_memory(app, cersei_memory::InMemory::new());
+    attach_noop_agent_with_memory(app, cersei_memory::InMemorySessionStore::new());
 }
 
-fn attach_noop_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memory + 'static) {
+fn attach_noop_agent_with_memory(
+    app: &mut App,
+    memory: impl cersei_memory::SessionStore + 'static,
+) {
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
         .memory(memory)
@@ -276,7 +279,10 @@ fn attach_noop_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memo
     app.sync_agent_mode();
 }
 
-fn attach_pending_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memory + 'static) {
+fn attach_pending_agent_with_memory(
+    app: &mut App,
+    memory: impl cersei_memory::SessionStore + 'static,
+) {
     let agent = cersei_agent::Agent::builder()
         .provider(PendingProvider)
         .memory(memory)
@@ -290,32 +296,33 @@ fn attach_pending_agent_with_memory(app: &mut App, memory: impl cersei_memory::M
 }
 
 struct LifecycleStatusFailMemory {
-    inner: cersei_memory::InMemory,
+    inner: cersei_memory::InMemorySessionStore,
     fail_status: cersei_memory::PlanLifecycleStatus,
 }
 
 impl LifecycleStatusFailMemory {
     fn new(fail_status: cersei_memory::PlanLifecycleStatus) -> Self {
         Self {
-            inner: cersei_memory::InMemory::new(),
+            inner: cersei_memory::InMemorySessionStore::new(),
             fail_status,
         }
     }
 }
 
 #[async_trait::async_trait]
-impl cersei_memory::Memory for LifecycleStatusFailMemory {
+impl cersei_memory::SessionStore for LifecycleStatusFailMemory {
     async fn checkpoint(
         &self,
         session_id: &str,
         messages: &[Message],
         file_contexts: &[cersei_memory::SessionFileContextRecord],
     ) -> cersei_memory::SessionCheckpointResult {
-        cersei_memory::Memory::checkpoint(&self.inner, session_id, messages, file_contexts).await
+        cersei_memory::SessionStore::checkpoint(&self.inner, session_id, messages, file_contexts)
+            .await
     }
 
     async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
-        cersei_memory::Memory::load(&self.inner, session_id).await
+        cersei_memory::SessionStore::load(&self.inner, session_id).await
     }
 
     async fn append_entries(
@@ -339,13 +346,13 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
                 ),
             });
         }
-        cersei_memory::Memory::append_entries(&self.inner, session_id, parent, entries).await
+        cersei_memory::SessionStore::append_entries(&self.inner, session_id, parent, entries).await
     }
     async fn active_leaf_target(
         &self,
         session_id: &str,
     ) -> cersei_types::Result<cersei_memory::SessionLeafTarget> {
-        cersei_memory::Memory::active_leaf_target(&self.inner, session_id).await
+        cersei_memory::SessionStore::active_leaf_target(&self.inner, session_id).await
     }
 
     async fn set_active_leaf_target(
@@ -353,7 +360,7 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         session_id: &str,
         target: cersei_memory::SessionLeafTarget,
     ) -> cersei_types::Result<()> {
-        cersei_memory::Memory::set_active_leaf_target(&self.inner, session_id, target).await
+        cersei_memory::SessionStore::set_active_leaf_target(&self.inner, session_id, target).await
     }
 
     async fn tree_snapshot(
@@ -361,7 +368,7 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         session_id: &str,
         active_leaf: cersei_memory::SessionLeafTarget,
     ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
-        cersei_memory::Memory::tree_snapshot(&self.inner, session_id, active_leaf).await
+        cersei_memory::SessionStore::tree_snapshot(&self.inner, session_id, active_leaf).await
     }
 
     async fn project_session(
@@ -369,7 +376,7 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         session_id: &str,
         active_leaf: cersei_memory::SessionLeafTarget,
     ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
-        cersei_memory::Memory::project_session(&self.inner, session_id, active_leaf).await
+        cersei_memory::SessionStore::project_session(&self.inner, session_id, active_leaf).await
     }
 
     async fn move_active_leaf(
@@ -378,7 +385,8 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         new_leaf: cersei_memory::SessionLeafTarget,
         summary: Option<cersei_memory::SessionBranchSummary>,
     ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
-        cersei_memory::Memory::move_active_leaf(&self.inner, session_id, new_leaf, summary).await
+        cersei_memory::SessionStore::move_active_leaf(&self.inner, session_id, new_leaf, summary)
+            .await
     }
 
     async fn resolve_session_selection(
@@ -386,8 +394,12 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         session_id: &str,
         selected_entry_id: &str,
     ) -> cersei_types::Result<cersei_memory::SessionSelection> {
-        cersei_memory::Memory::resolve_session_selection(&self.inner, session_id, selected_entry_id)
-            .await
+        cersei_memory::SessionStore::resolve_session_selection(
+            &self.inner,
+            session_id,
+            selected_entry_id,
+        )
+        .await
     }
 
     async fn abandoned_branch_messages(
@@ -396,7 +408,7 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         from_leaf_id: &str,
         to_target: cersei_memory::SessionLeafTarget,
     ) -> cersei_types::Result<Vec<Message>> {
-        cersei_memory::Memory::abandoned_branch_messages(
+        cersei_memory::SessionStore::abandoned_branch_messages(
             &self.inner,
             session_id,
             from_leaf_id,
@@ -405,20 +417,12 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         .await
     }
 
-    async fn search(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> cersei_types::Result<Vec<cersei_types::MemoryEntry>> {
-        cersei_memory::Memory::search(&self.inner, query, limit).await
-    }
-
     async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
-        cersei_memory::Memory::sessions(&self.inner).await
+        cersei_memory::SessionStore::sessions(&self.inner).await
     }
 
     async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
-        cersei_memory::Memory::delete(&self.inner, session_id).await
+        cersei_memory::SessionStore::delete(&self.inner, session_id).await
     }
 }
 
@@ -641,11 +645,16 @@ async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
     }
 }
 
-#[test]
-fn slash_quit_exits_immediately() {
+#[tokio::test]
+async fn slash_quit_exits_after_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.submit_prompt(prompt_submission("/quit"));
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::Quit).await.unwrap();
 
     assert!(app.state.view.should_quit);
 }
@@ -1369,6 +1378,10 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     app.state.push_user("old prompt");
     app.state.insert_str("draft prompt");
     app.state.view.overlay = Overlay::Commands(Box::default());
+    app.pending_session_resume = Some(PendingSessionResume {
+        request_id: 7,
+        target_session_id: "stale-session".to_string(),
+    });
 
     app.handle_event(Event::App(AppEvent::NewSession))
         .await
@@ -1387,6 +1400,7 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.prompt.is_empty());
     assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.pending_session_resume.is_none());
     assert_eq!(app.state.view.status, "New session · connect a model");
 }
 
@@ -1770,15 +1784,20 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
-        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let document = crate::plan::PlanStore::for_cwd(&session_config.cwd)
         .save_submitted("session-a", &submitted_plan("Structured plan"))
         .expect("submitted plan should save");
 
-    cersei_memory::Memory::checkpoint(&memory, "session-a", &[Message::user("make a plan")], &[])
-        .await
-        .expect("session should checkpoint");
-    cersei_memory::Memory::append_entries(
+    cersei_memory::SessionStore::checkpoint(
+        &memory,
+        "session-a",
+        &[Message::user("make a plan")],
+        &[],
+    )
+    .await
+    .expect("session should checkpoint");
+    cersei_memory::SessionStore::append_entries(
         &memory,
         "session-a",
         cersei_memory::SessionAppendParent::Active,
@@ -2629,7 +2648,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
 
 #[tokio::test]
 async fn realtime_follow_up_waits_for_persistence_before_starting() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -2663,7 +2682,7 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
 
 #[tokio::test]
 async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -2761,7 +2780,7 @@ async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() 
 
 #[tokio::test]
 async fn late_follow_up_persistence_waits_during_session_resume() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -2900,7 +2919,7 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
 
 #[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -2935,7 +2954,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
 
 #[tokio::test]
 async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -2966,7 +2985,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
 
 #[tokio::test]
 async fn late_follow_up_cancel_survives_pending_queue_restore() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -3007,7 +3026,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
 
 #[tokio::test]
 async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -3102,7 +3121,7 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
 
 #[tokio::test]
 async fn completed_plan_implementation_clears_active_plan_lifecycle() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4102,8 +4121,8 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
-        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    let root = cersei_memory::Memory::append_entries(
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let root = cersei_memory::SessionStore::append_entries(
         &memory,
         "session-a",
         cersei_memory::SessionAppendParent::Active,
@@ -4115,7 +4134,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     .expect("root should append")
     .entry_ids[0]
         .clone();
-    let old_leaf = cersei_memory::Memory::append_entries(
+    let old_leaf = cersei_memory::SessionStore::append_entries(
         &memory,
         "session-a",
         cersei_memory::SessionAppendParent::Active,
@@ -4127,7 +4146,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     .expect("old branch should append")
     .entry_ids[0]
         .clone();
-    cersei_memory::Memory::append_entries(
+    cersei_memory::SessionStore::append_entries(
         &memory,
         "session-a",
         cersei_memory::SessionAppendParent::Target(cersei_memory::SessionLeafTarget::Entry(root)),
@@ -4254,8 +4273,8 @@ async fn fork_tree_session_starts_new_plan_session() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    cersei_memory::Memory::checkpoint(
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    cersei_memory::SessionStore::checkpoint(
         &memory,
         &session_config.id,
         &[
@@ -4328,7 +4347,7 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         Message::user("kept prompt"),
         Message::assistant("kept answer"),
     ];
-    cersei_memory::Memory::checkpoint(&memory, &app.session_config.id, &messages, &[])
+    cersei_memory::SessionStore::checkpoint(&memory, &app.session_config.id, &messages, &[])
         .await
         .expect("messages should seed JSONL history");
     let transcript = memory
@@ -4434,9 +4453,14 @@ async fn projection_without_mode_selection_resets_plan_input_mode() {
     let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let memory = app.memory.clone();
-    cersei_memory::Memory::checkpoint(&memory, &app.session_config.id, &[Message::user("hi")], &[])
-        .await
-        .expect("history should persist");
+    cersei_memory::SessionStore::checkpoint(
+        &memory,
+        &app.session_config.id,
+        &[Message::user("hi")],
+        &[],
+    )
+    .await
+    .expect("history should persist");
     let projection = memory
         .project_session(
             &app.session_config.id,

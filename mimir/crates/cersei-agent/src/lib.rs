@@ -1,7 +1,6 @@
 //! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
 //! realtime event streaming, and broadcast channels.
 
-pub mod auto_dream;
 mod builder;
 pub mod compact;
 pub mod context_analyzer;
@@ -30,8 +29,8 @@ pub use run_input::{
 
 use cersei_hooks::Hook;
 use cersei_memory::{
-    Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionLeafTarget,
-    SessionPlanLifecycle, SessionPromptCommand,
+    MimirMemory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionLeafTarget,
+    SessionPlanLifecycle, SessionPromptCommand, SessionStore,
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
@@ -109,6 +108,8 @@ struct ModelSettings {
 struct PromptSettings {
     system_prompt: Option<String>,
     append_system_prompt: Option<String>,
+
+    memory_snapshot: Option<String>,
 }
 
 struct RuntimeSettings {
@@ -125,11 +126,15 @@ struct RuntimeSettings {
     mode_selection: parking_lot::Mutex<Option<ModeSelection>>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
+    project_trusted: bool,
+
     cache_environment: Vec<(String, String)>,
 }
 
 struct AgentIntegrations {
-    memory: Option<Arc<dyn Memory>>,
+    memory: Option<Arc<dyn SessionStore>>,
+
+    mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     event_handler: Option<SessionEventHandler>,

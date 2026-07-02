@@ -363,7 +363,7 @@ async fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_memory::{InMemory, Memory, SessionLeafTarget};
+    use cersei_memory::{InMemorySessionStore, SessionLeafTarget, SessionStore};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{Message, StopReason, StreamEvent as ProviderStreamEvent, Usage};
     use std::sync::{Arc, Mutex};
@@ -513,7 +513,7 @@ mod tests {
         })
     }
 
-    fn build_agent(memory: InMemory, provider: SummaryProvider) -> Arc<Agent> {
+    fn build_agent(memory: InMemorySessionStore, provider: SummaryProvider) -> Arc<Agent> {
         Arc::new(
             Agent::builder()
                 .provider(provider)
@@ -528,7 +528,7 @@ mod tests {
 
     #[tokio::test]
     async fn immediate_cancelled_navigation_completes_cancelled() {
-        let agent = build_agent(InMemory::new(), SummaryProvider::new("unused"));
+        let agent = build_agent(InMemorySessionStore::new(), SummaryProvider::new("unused"));
         let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
         let (_control_tx, control_rx) = tokio::sync::mpsc::channel(1);
         let graceful_cancel = CancellationToken::new();
@@ -551,7 +551,7 @@ mod tests {
         assert!(matches!(outcome, TreeNavigationOutcome::Cancelled));
     }
 
-    async fn checkpoint_linear_session(memory: &InMemory) -> (String, String, String) {
+    async fn checkpoint_linear_session(memory: &InMemorySessionStore) -> (String, String, String) {
         memory
             .checkpoint(
                 "tree-session",
@@ -575,7 +575,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_selection_restores_prompt_and_moves_to_parent() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         let (root_user_id, _root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
@@ -621,7 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let provider = SummaryProvider::new("branch facts from model");
@@ -666,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_summary_navigation_leaves_transcript_unchanged() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").unwrap();
@@ -709,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn hard_cancelled_summary_navigation_errors_after_graceful_cancel() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").unwrap();

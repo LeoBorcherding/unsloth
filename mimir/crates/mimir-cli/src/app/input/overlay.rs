@@ -51,6 +51,11 @@ impl App {
                     Vec::new(),
                 ));
             }
+
+            OverlayEffect::SubmitRawPrompt(prompt) => {
+                self.state.view.overlay = Overlay::None;
+                self.submit_prompt(SubmittedPrompt::new(prompt, Vec::new(), Vec::new()));
+            }
             OverlayEffect::TogglePlanMode => {
                 self.state.view.overlay = Overlay::None;
                 self.toggle_plan_mode();

@@ -400,6 +400,7 @@ impl RenderState {
             Event::SoftBreak | Event::HardBreak => self.handle_break(),
             Event::Text(text) => self.handle_text(&text),
             Event::Code(code) => self.push_inline_code(&code),
+            Event::Html(html) | Event::InlineHtml(html) => self.handle_text(&html),
             _ => {}
         }
     }

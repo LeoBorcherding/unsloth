@@ -10,6 +10,8 @@ pub enum CommandId {
     Init,
     Plan,
     Compact,
+
+    Memory,
     Quit,
     Help,
 }
@@ -56,6 +58,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Plan,
         name: "/plan",
         description: "Toggle Plan Mode",
+    },
+    CommandItem {
+        id: CommandId::Memory,
+        name: "/memory",
+        description: "[stats|search|remember|forget|consolidate] Manage durable memory",
     },
     CommandItem {
         id: CommandId::Compact,
@@ -182,7 +189,7 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init | CommandId::Plan | CommandId::Compact
+        CommandId::Init | CommandId::Plan | CommandId::Compact | CommandId::Memory
     )
 }
 
@@ -268,6 +275,19 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Compact);
+    }
+
+    #[test]
+    fn memory_command_advertises_subcommands() {
+        let commands = filtered_commands("memory");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Memory);
+        assert!(
+            commands[0]
+                .description
+                .contains("[stats|search|remember|forget|consolidate]")
+        );
     }
 
     #[test]

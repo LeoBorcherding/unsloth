@@ -299,17 +299,17 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cersei_memory::{
-        InMemory, Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult,
+        InMemorySessionStore, SessionAppendItem, SessionAppendParent, SessionAppendResult,
         SessionCheckpointResult, SessionCompaction, SessionCompactionDetails, SessionEntry,
-        SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
+        SessionLeafTarget, SessionProjectionSnapshot, SessionStore, SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{CerseiError, MemoryEntry, Message, SessionInfo};
+    use cersei_types::{CerseiError, Message, SessionInfo};
     use std::{path::Path, sync::Arc};
 
     #[derive(Clone)]
     struct PartialAppendMemory {
-        inner: InMemory,
+        inner: InMemorySessionStore,
         fail_after_entries: Option<usize>,
         fail_after_file_contexts: Option<usize>,
     }
@@ -338,7 +338,7 @@ mod tests {
     impl PartialAppendMemory {
         fn new(fail_after_file_contexts: usize) -> Self {
             Self {
-                inner: InMemory::new(),
+                inner: InMemorySessionStore::new(),
                 fail_after_entries: None,
                 fail_after_file_contexts: Some(fail_after_file_contexts),
             }
@@ -346,7 +346,7 @@ mod tests {
 
         fn after_entries(fail_after_entries: usize) -> Self {
             Self {
-                inner: InMemory::new(),
+                inner: InMemorySessionStore::new(),
                 fail_after_entries: Some(fail_after_entries),
                 fail_after_file_contexts: None,
             }
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Memory for PartialAppendMemory {
+    impl SessionStore for PartialAppendMemory {
         async fn checkpoint(
             &self,
             session_id: &str,
@@ -465,14 +465,6 @@ mod tests {
             self.inner
                 .abandoned_branch_messages(session_id, from_leaf_id, to_target)
                 .await
-        }
-
-        async fn search(
-            &self,
-            query: &str,
-            limit: usize,
-        ) -> cersei_types::Result<Vec<MemoryEntry>> {
-            self.inner.search(query, limit).await
         }
 
         async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
@@ -600,7 +592,7 @@ mod tests {
 
     #[tokio::test]
     async fn projection_without_mode_selection_resets_runtime_mode() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         memory
             .checkpoint("session-a", &[Message::user("hello")], &[])
             .await

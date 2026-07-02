@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cersei_mcp::McpServerConfig;
-use cersei_memory::{InMemory, Memory};
+use cersei_memory::{InMemorySessionStore, SessionStore};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{CerseiError, Message};
 
@@ -75,7 +75,7 @@ async fn attached_mcp_manager_does_not_add_raw_mcp_tools() {
 
 #[tokio::test]
 async fn append_message_preserves_loaded_history_shape() {
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     memory
         .checkpoint(
             "session-a",

@@ -33,6 +33,8 @@ pub(crate) enum OverlayEffect {
     ToggleModelVisibility(ModelChoice),
     SubmitInitPrompt(String),
     SubmitModePrompt(String),
+
+    SubmitRawPrompt(String),
     TogglePlanMode,
     SetModelSettings(ModelSettings),
     SetWebSearchProvider(WebSearchProvider),
@@ -132,6 +134,9 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     if let Some(instructions) = slash_command_tail(&text, "/compact") {
         return Some(OverlayEffect::CompactContext(non_empty_tail(instructions)));
     }
+    if slash_command_tail(&text, "/memory").is_some() {
+        return Some(OverlayEffect::SubmitRawPrompt(text));
+    }
     slash_command_tail(&text, "/init")
         .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
 }
@@ -141,7 +146,7 @@ fn non_empty_tail(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
+fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Settings) => OverlayEffect::OpenSettings,
@@ -151,6 +156,8 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Compact) => OverlayEffect::CompactContext(None),
+
+        Some(CommandId::Memory) => OverlayEffect::SubmitRawPrompt("/memory".to_string()),
         Some(CommandId::Quit) => OverlayEffect::Quit,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,

@@ -1,6 +1,6 @@
 use cersei_memory::{
-    PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendParent,
-    SessionPromptCommand, SessionRunLifecycle,
+    PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
+    SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
 };
 use cersei_provider::CompletionResponse;
 use cersei_types::{CerseiError, Result, Role, StopReason, Usage};
@@ -180,7 +180,7 @@ impl RunLifecycleScope {
         let status = run_lifecycle_status(result);
         let mut prompt = self.prompt.clone();
         prompt.status = prompt_command_terminal_status(result);
-        append_session_entries(
+        let outcome = append_session_entries(
             agent,
             vec![
                 SessionAppendItem::RunLifecycle(run_lifecycle_record(
@@ -192,21 +192,27 @@ impl RunLifecycleScope {
             ],
         )
         .await?;
+        if status == RunLifecycleStatus::Completed {
+            crate::session_memory::mark_run_completion_dirty(agent, &outcome).await;
+        }
         Ok(())
     }
 }
 
-async fn append_session_entries(agent: &Agent, entries: Vec<SessionAppendItem>) -> Result<()> {
+async fn append_session_entries(
+    agent: &Agent,
+    entries: Vec<SessionAppendItem>,
+) -> Result<SessionAppendOutcome> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(());
+        return Ok(SessionAppendOutcome::default());
     };
-    memory
+    let outcome = memory
         .append_entries(session_id, SessionAppendParent::Active, &entries)
         .await
         .map_err(CerseiError::from)?;
-    Ok(())
+    Ok(outcome)
 }
 
 fn run_lifecycle_record(

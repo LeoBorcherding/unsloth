@@ -14,6 +14,8 @@ pub const NOTEBOOK_EDIT: &str = "edit_notebook";
 pub const SHELL: &str = "shell";
 pub const WEB_FETCH: &str = "fetch_url";
 pub const WEB_SEARCH: &str = "web_search";
+
+pub const MEMORY_SEARCH: &str = "search_memory";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const SUBMIT: &str = "submit";
 pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";

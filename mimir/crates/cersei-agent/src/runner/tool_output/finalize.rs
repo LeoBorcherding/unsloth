@@ -161,6 +161,7 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "replace_symbol"
             | "search_code"
             | "search_contents_by_grep"
+            | "search_memory"
             | "search_paths_by_glob"
             | "submit"
             | "update_status"

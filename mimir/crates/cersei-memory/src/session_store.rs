@@ -1,0 +1,132 @@
+//! Session transcript persistence contracts.
+
+use std::{
+    fmt::{Display, Formatter},
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use cersei_types::{CerseiError, Message, Result, SessionInfo};
+
+use crate::{
+    SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionBranchSummary,
+    SessionFileContextRecord, SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot,
+    SessionSelection, SessionTreeSnapshot,
+};
+
+/// Backend for storing and retrieving Mimir session transcripts.
+#[async_trait]
+pub trait SessionStore: Send + Sync {
+    /// Checkpoint conversation messages and file-context records for a session.
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult;
+
+    /// Load conversation history for a session.
+    async fn load(&self, session_id: &str) -> Result<Vec<Message>>;
+
+    /// Append typed entries to a session.
+    async fn append_entries(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult;
+
+    /// Return the active session leaf target.
+    async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget>;
+
+    /// Set the active session leaf target.
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()>;
+
+    /// Build indexed tree rows from live session state.
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>>;
+
+    /// Project live session state into model-visible state.
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>>;
+
+    /// Move the active live session leaf and return its projection.
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome>;
+
+    /// Resolve a tree selection into a leaf target and optional editor text.
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<SessionSelection>;
+
+    /// Return model messages from the branch segment being abandoned.
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> Result<Vec<Message>>;
+
+    /// List available sessions.
+    async fn sessions(&self) -> Result<Vec<SessionInfo>>;
+
+    /// Delete a session.
+    async fn delete(&self, session_id: &str) -> Result<()>;
+}
+
+/// Result returned by a session checkpoint.
+pub type SessionCheckpointResult =
+    std::result::Result<SessionCheckpointOutcome, SessionCheckpointError>;
+
+/// Counts persisted by a session checkpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionCheckpointOutcome {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+}
+
+/// Error returned when a session checkpoint partially fails.
+#[derive(Debug)]
+pub struct SessionCheckpointError {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+    pub source: CerseiError,
+}
+
+impl Display for SessionCheckpointError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "session checkpoint failed after appending {} messages and {} file contexts: {}",
+            self.appended_messages, self.appended_file_contexts, self.source
+        )
+    }
+}
+
+impl std::error::Error for SessionCheckpointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl From<SessionCheckpointError> for CerseiError {
+    fn from(error: SessionCheckpointError) -> Self {
+        error.source
+    }
+}

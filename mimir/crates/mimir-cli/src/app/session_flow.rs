@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use cersei_agent::TreeNavigationRequest;
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
@@ -17,6 +17,7 @@ use super::{
 };
 
 const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+const MEMORY_WORKER_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
@@ -165,6 +166,8 @@ impl App {
         let mode = self.session_mode();
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
+
+        let mimir_memory = self.mimir_memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let supports_thinking = connection.model_supports_thinking();
@@ -176,6 +179,7 @@ impl App {
                 trace_recorder,
                 true,
                 memory,
+                mimir_memory,
             )
             .await
             .map(|agent| RebuiltAgent {
@@ -252,9 +256,99 @@ impl App {
         self.pending_agent_rebuild = None;
     }
 
+    pub(super) async fn drain_memory_for_lifecycle(&mut self) {
+        if self.session.is_streaming() {
+            return;
+        }
+        let Some(agent) = self.session.agent() else {
+            return;
+        };
+        match cersei_agent::session_memory::enqueue_consolidation(
+            &agent,
+            cersei_memory::ConsolidationSource::SessionDrain,
+            3,
+        )
+        .await
+        {
+            Ok(record) if !record.job_id.is_empty() => {
+                match cersei_agent::session_memory::process_consolidation_job(
+                    &agent,
+                    &record.job_id,
+                )
+                .await
+                {
+                    Ok(true) => self.state.set_status("Memory consolidated"),
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.state
+                            .push_system(format!("Memory consolidation drain error: {error}"));
+                        self.state.set_status("Memory error");
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.state
+                    .push_system(format!("Memory consolidation drain error: {error}"));
+                self.state.set_status("Memory error");
+            }
+        }
+    }
+
+    pub(super) async fn handoff_memory_for_quit(&mut self) {
+        if self.session.is_streaming() {
+            return;
+        }
+        let Some(agent) = self.session.agent() else {
+            return;
+        };
+        let Some(connection) = self.connected_provider.as_ref() else {
+            return;
+        };
+        let provider_id = connection.provider_id().to_string();
+        let model = connection.model().to_string();
+
+        let record = match cersei_agent::session_memory::enqueue_consolidation(
+            &agent,
+            cersei_memory::ConsolidationSource::SessionDrain,
+            3,
+        )
+        .await
+        {
+            Ok(record) if !record.job_id.is_empty() => record,
+            Ok(_) => return,
+            Err(error) => {
+                self.state
+                    .push_system(format!("Memory consolidation handoff error: {error}"));
+                self.state.set_status("Memory error");
+                return;
+            }
+        };
+
+        let request_id = self.next_background_request_id();
+        let args = crate::headless::MemoryWorkerArgs {
+            session_id: self.session_config.id.clone(),
+            cwd: self.session_config.cwd.clone(),
+            project_trusted: self.session_config.project_trusted,
+            job_id: record.job_id,
+            ack_file: crate::headless::memory_worker_ack_file(&self.session_config.id, request_id),
+            provider_id,
+            model,
+        };
+        if let Err(error) =
+            crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT).await
+        {
+            self.state
+                .push_system(format!("Memory consolidation handoff error: {error}"));
+            self.state.set_status("Memory error");
+        }
+    }
+
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
+        self.drain_memory_for_lifecycle().await;
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
+        self.pending_session_resume = None;
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = cersei_memory::new_session_id();
@@ -393,6 +487,7 @@ impl App {
         &mut self,
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
+        self.drain_memory_for_lifecycle().await;
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
@@ -550,6 +645,7 @@ impl App {
         &mut self,
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
+        self.drain_memory_for_lifecycle().await;
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
@@ -573,6 +669,21 @@ impl App {
             .memory
             .project_session(&self.session_config.id, SessionLeafTarget::Default)
             .await?;
+        let projected_entry_ids = projection
+            .projected_entries
+            .iter()
+            .map(|entry| entry.entry_id().to_string())
+            .collect::<Vec<_>>();
+        let active_leaf_id = match &projection.active_leaf {
+            SessionLeafTarget::Entry(id) => Some(id.as_str()),
+            SessionLeafTarget::Default | SessionLeafTarget::Root => None,
+        };
+        self.mimir_memory.inherit_consolidation_state(
+            &source_session_id,
+            &self.session_config.id,
+            &projected_entry_ids,
+            active_leaf_id,
+        )?;
         self.apply_session_projection(&projection)?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {

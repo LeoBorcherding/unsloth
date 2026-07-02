@@ -1,4 +1,4 @@
-//! JSONL memory backend.
+//! JSONL session store.
 
 use crate::session_tree::{
     ProjectedMessage, PromptCommandStatus, SessionBranchSummary, SessionEntry,
@@ -7,13 +7,13 @@ use crate::session_tree::{
     TREE_SESSION_VERSION, branch_messages_after_common_ancestor, parse_tree,
 };
 use crate::{
-    Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
-    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
+    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult, SessionStore,
     append::{SessionAppendContext, append_error, build_append_entries},
     is_valid_session_id,
 };
 use async_trait::async_trait;
-use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
+use cersei_types::{CerseiError, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -25,29 +25,29 @@ use tokio::{
     sync::Mutex as AsyncMutex,
 };
 
-/// File-based memory backend using tree-shaped JSONL.
+/// File-based session store using tree-shaped JSONL.
 ///
 /// Each session is stored as a `.jsonl` file with a session header followed by
 /// append-only typed entries linked through `parentId`.
 #[derive(Clone)]
-pub struct JsonlMemory {
+pub struct JsonlSessionStore {
     dir: PathBuf,
     cwd: String,
     cached: Arc<Mutex<HashMap<String, CachedSession>>>,
     session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
-impl std::fmt::Debug for JsonlMemory {
+impl std::fmt::Debug for JsonlSessionStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("JsonlMemory")
+            .debug_struct("JsonlSessionStore")
             .field("dir", &self.dir)
             .field("cwd", &self.cwd)
             .finish_non_exhaustive()
     }
 }
 
-impl JsonlMemory {
+impl JsonlSessionStore {
     /// Creates JSONL memory rooted at `dir`.
     ///
     /// The current process directory is recorded in new session headers.
@@ -878,14 +878,14 @@ impl JsonlMemory {
 }
 
 #[async_trait]
-impl Memory for JsonlMemory {
+impl SessionStore for JsonlSessionStore {
     async fn checkpoint(
         &self,
         session_id: &str,
         messages: &[Message],
         file_contexts: &[SessionFileContextRecord],
     ) -> SessionCheckpointResult {
-        JsonlMemory::checkpoint(self, session_id, messages, file_contexts).await
+        JsonlSessionStore::checkpoint(self, session_id, messages, file_contexts).await
     }
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
@@ -898,11 +898,11 @@ impl Memory for JsonlMemory {
         parent: SessionAppendParent,
         entries: &[SessionAppendItem],
     ) -> SessionAppendResult {
-        JsonlMemory::append_entries(self, session_id, parent, entries).await
+        JsonlSessionStore::append_entries(self, session_id, parent, entries).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
-        JsonlMemory::active_leaf_target(self, session_id).await
+        JsonlSessionStore::active_leaf_target(self, session_id).await
     }
 
     async fn set_active_leaf_target(
@@ -910,7 +910,7 @@ impl Memory for JsonlMemory {
         session_id: &str,
         target: SessionLeafTarget,
     ) -> Result<()> {
-        JsonlMemory::set_active_leaf_target(self, session_id, target).await
+        JsonlSessionStore::set_active_leaf_target(self, session_id, target).await
     }
 
     async fn tree_snapshot(
@@ -918,7 +918,7 @@ impl Memory for JsonlMemory {
         session_id: &str,
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionTreeSnapshot>> {
-        JsonlMemory::tree_snapshot(self, session_id, active_leaf).await
+        JsonlSessionStore::tree_snapshot(self, session_id, active_leaf).await
     }
 
     async fn project_session(
@@ -926,7 +926,7 @@ impl Memory for JsonlMemory {
         session_id: &str,
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionProjectionSnapshot>> {
-        JsonlMemory::project_session(self, session_id, active_leaf).await
+        JsonlSessionStore::project_session(self, session_id, active_leaf).await
     }
 
     async fn move_active_leaf(
@@ -935,7 +935,7 @@ impl Memory for JsonlMemory {
         new_leaf: SessionLeafTarget,
         summary: Option<SessionBranchSummary>,
     ) -> Result<SessionMoveOutcome> {
-        JsonlMemory::move_active_leaf(self, session_id, new_leaf, summary).await
+        JsonlSessionStore::move_active_leaf(self, session_id, new_leaf, summary).await
     }
 
     async fn resolve_session_selection(
@@ -943,7 +943,7 @@ impl Memory for JsonlMemory {
         session_id: &str,
         selected_entry_id: &str,
     ) -> Result<SessionSelection> {
-        JsonlMemory::resolve_session_selection(self, session_id, selected_entry_id).await
+        JsonlSessionStore::resolve_session_selection(self, session_id, selected_entry_id).await
     }
 
     async fn abandoned_branch_messages(
@@ -952,12 +952,8 @@ impl Memory for JsonlMemory {
         from_leaf_id: &str,
         to_target: SessionLeafTarget,
     ) -> Result<Vec<Message>> {
-        JsonlMemory::abandoned_branch_messages(self, session_id, from_leaf_id, to_target).await
-    }
-
-    async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
-        // JSONL memory doesn't support semantic search
-        Ok(Vec::new())
+        JsonlSessionStore::abandoned_branch_messages(self, session_id, from_leaf_id, to_target)
+            .await
     }
 
     async fn sessions(&self) -> Result<Vec<SessionInfo>> {
@@ -2646,7 +2642,7 @@ mod tests {
     }
 
     async fn write_test_message_entry(
-        memory: &JsonlMemory,
+        memory: &JsonlSessionStore,
         session_id: &str,
         message: Message,
         parent_id: Option<&str>,
@@ -2662,7 +2658,7 @@ mod tests {
     }
 
     async fn write_test_compaction_entry(
-        memory: &JsonlMemory,
+        memory: &JsonlSessionStore,
         session_id: &str,
         compaction: SessionCompaction,
         parent_id: Option<&str>,
@@ -2682,7 +2678,7 @@ mod tests {
     }
 
     async fn write_large_tool_compaction_cycle(
-        memory: &JsonlMemory,
+        memory: &JsonlSessionStore,
         parent: &str,
         index: usize,
         large_output: &str,
@@ -2736,7 +2732,7 @@ mod tests {
     }
 
     async fn write_test_branch_summary_entry(
-        memory: &JsonlMemory,
+        memory: &JsonlSessionStore,
         session_id: &str,
         summary: SessionBranchSummary,
         parent: SessionLeafTarget,
@@ -2753,7 +2749,7 @@ mod tests {
     }
 
     async fn write_test_mode_selection_entry(
-        memory: &JsonlMemory,
+        memory: &JsonlSessionStore,
         session_id: &str,
         selection: ModeSelection,
     ) -> Result<String> {
@@ -2773,7 +2769,7 @@ mod tests {
         let path = temp.path().join("session-a.jsonl");
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = write_test_message_entry(&memory, "session-a", Message::user("new"), None)
             .await
             .expect_err("append should reject noncanonical JSONL");
@@ -2808,7 +2804,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_creates_tree_jsonl() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint(
@@ -2842,7 +2838,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_appends_only_new_messages() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint("session-a", &[Message::user("hello")], &[])
@@ -2869,7 +2865,7 @@ mod tests {
     #[tokio::test]
     async fn mode_selection_persists_on_active_branch_without_model_message() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let selection = ModeSelection::code_task();
 
         memory
@@ -2919,7 +2915,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_writes_messages_and_file_contexts_on_active_chain() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let outcome = memory
             .checkpoint(
@@ -2985,7 +2981,7 @@ mod tests {
     #[tokio::test]
     async fn append_entries_writes_mixed_batch_on_one_active_chain() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let outcome = memory
             .append_entries(
@@ -3041,7 +3037,7 @@ mod tests {
     #[tokio::test]
     async fn cached_append_does_not_reload_corrupted_live_file() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("first"), None)
             .await
@@ -3080,7 +3076,7 @@ mod tests {
         const BOUNDED_TREE_SNIPPET_CHARS: usize = 10_000;
 
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let large_output = "x".repeat(LARGE_OUTPUT_CHARS);
 
         let mut parent =
@@ -3145,7 +3141,7 @@ mod tests {
         const BOUNDED_DISPLAY_CHARS: usize = 10_000;
 
         let temp = tempfile::tempdir().unwrap();
-        let writer = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let large_output = "x".repeat(LARGE_OUTPUT_CHARS);
 
         let mut parent =
@@ -3158,7 +3154,7 @@ mod tests {
                 .unwrap();
         }
 
-        let cold = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let active_leaf = cold.active_leaf_target("session-a").await.unwrap();
         assert!(!cold.cached.lock().contains_key("session-a"));
 
@@ -3184,7 +3180,7 @@ mod tests {
     #[tokio::test]
     async fn append_entries_validation_failure_writes_nothing() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let error = memory
             .append_entries(
@@ -3213,7 +3209,8 @@ mod tests {
     #[tokio::test]
     async fn concurrent_append_entries_share_one_active_chain() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = std::sync::Arc::new(JsonlMemory::with_cwd(temp.path(), "/workspace/app"));
+        let memory =
+            std::sync::Arc::new(JsonlSessionStore::with_cwd(temp.path(), "/workspace/app"));
         let first_memory = std::sync::Arc::clone(&memory);
         let second_memory = std::sync::Arc::clone(&memory);
 
@@ -3259,7 +3256,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_rejects_active_projection_rewrite() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint(
@@ -3327,7 +3324,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let messages = memory.load("session-a").await.unwrap();
 
         assert_eq!(messages.len(), 2);
@@ -3381,7 +3378,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         memory
             .set_active_leaf_target(
                 "session-a",
@@ -3400,7 +3397,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_writes_selected_path_only() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
@@ -3465,7 +3462,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_preserves_tool_output_artifact_metadata() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "source", Message::user("run command"), None)
             .await
@@ -3523,7 +3520,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_preserves_compaction_entry() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "source", Message::user("old request"), None)
             .await
@@ -3579,7 +3576,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_preserves_summary_with_external_source_metadata() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
@@ -3634,7 +3631,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_rejects_existing_target_session() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
@@ -3657,7 +3654,7 @@ mod tests {
     #[tokio::test]
     async fn create_branched_session_rejects_missing_source() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let error = memory
             .create_branched_session("missing", "target", SessionLeafTarget::Default)
@@ -3671,7 +3668,7 @@ mod tests {
     #[tokio::test]
     async fn append_with_invalid_parent_does_not_create_header_only_session() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let error = write_test_message_entry(
             &memory,
@@ -3689,7 +3686,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_session_id_is_rejected_before_disk_access() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let error = write_test_message_entry(&memory, "../outside", Message::user("bad"), None)
             .await
@@ -3702,7 +3699,7 @@ mod tests {
     #[tokio::test]
     async fn missing_active_leaf_returns_error() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
@@ -3754,7 +3751,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .set_active_leaf_target("session-a", SessionLeafTarget::Entry("a".to_string()))
             .await
@@ -3766,7 +3763,7 @@ mod tests {
     #[tokio::test]
     async fn delete_clears_cached_active_leaf() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
@@ -3793,7 +3790,7 @@ mod tests {
     #[tokio::test]
     async fn active_leaf_selection_persists_across_memory_reload() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
@@ -3806,7 +3803,7 @@ mod tests {
             .await
             .unwrap();
 
-        let reloaded = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         assert_eq!(
             reloaded.active_leaf_target("session-a").await.unwrap(),
@@ -3827,7 +3824,7 @@ mod tests {
     #[tokio::test]
     async fn setting_same_active_leaf_is_noop() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
@@ -3858,7 +3855,7 @@ mod tests {
     #[tokio::test]
     async fn active_leaf_selection_advances_to_appended_descendant_on_reload() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint(
@@ -3889,7 +3886,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reloaded = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let messages = reloaded.load("session-a").await.unwrap();
 
         assert_eq!(
@@ -3916,7 +3913,7 @@ mod tests {
     #[tokio::test]
     async fn load_transcript_exposes_entry_metadata() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint(
@@ -3944,7 +3941,7 @@ mod tests {
     #[tokio::test]
     async fn append_message_links_to_existing_leaf() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let user_id = write_test_message_entry(&memory, "session-a", Message::user("hello"), None)
             .await
@@ -3971,7 +3968,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_keeps_entry_ids_outside_messages() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint("session-a", &[Message::user("hello")], &[])
@@ -3994,7 +3991,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_entry_projects_active_messages() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4057,7 +4054,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_after_compaction_attaches_to_compaction_leaf() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4114,7 +4111,7 @@ mod tests {
     #[tokio::test]
     async fn summary_only_compaction_projects_summary_then_later_messages() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4164,7 +4161,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_after_summary_only_compaction_attaches_to_compaction_leaf() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4213,7 +4210,7 @@ mod tests {
     #[tokio::test]
     async fn repeated_compaction_replaces_previous_checkpoint_projection() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let first_kept =
             write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
@@ -4272,7 +4269,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_first_kept_entry_can_be_assistant_message() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4314,7 +4311,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_first_kept_entry_can_be_branch_summary() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root =
             write_test_message_entry(&memory, "session-a", Message::user("root request"), None)
@@ -4371,7 +4368,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_first_kept_entry_rejects_compaction_entry() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let kept =
             write_test_message_entry(&memory, "session-a", Message::user("kept request"), None)
@@ -4415,7 +4412,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_first_kept_entry_must_be_on_active_branch() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
@@ -4457,7 +4454,7 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_rejects_rewrite_inside_compacted_projection() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
@@ -4541,7 +4538,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let messages = memory.load("session-a").await.unwrap();
 
         assert_eq!(
@@ -4564,7 +4561,7 @@ mod tests {
         .await
         .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .load("session-a")
             .await
@@ -4589,7 +4586,7 @@ mod tests {
         let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .checkpoint("session-a", &[Message::user("new")], &[])
             .await
@@ -4606,7 +4603,7 @@ mod tests {
         let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .checkpoint("session-a", &[], &[])
             .await
@@ -4648,7 +4645,7 @@ mod tests {
         ]);
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .checkpoint("session-a", &[], &[])
             .await
@@ -4674,7 +4671,7 @@ mod tests {
         ]);
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .create_branched_session("source", "target", SessionLeafTarget::Default)
             .await
@@ -4763,7 +4760,7 @@ mod tests {
         ]);
         tokio::fs::write(&path, &raw).await.unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
             .create_branched_session("source", "target", SessionLeafTarget::Default)
             .await
@@ -4777,7 +4774,7 @@ mod tests {
     #[tokio::test]
     async fn sessions_counts_message_entries() {
         let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         memory
             .checkpoint(
@@ -4855,7 +4852,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let sessions = memory.sessions().await.unwrap();
 
         assert_eq!(sessions.len(), 1);
@@ -4917,7 +4914,7 @@ mod tests {
             .await
             .unwrap();
 
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let sessions = memory.sessions().await.unwrap();
 
         assert_eq!(sessions.len(), 1);

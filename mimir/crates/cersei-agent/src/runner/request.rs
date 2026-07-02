@@ -523,6 +523,8 @@ fn contract_options_for_turn(
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         subordinate_guidelines: subordinate_guidelines(agent),
+
+        memory_snapshot: agent.prompts.memory_snapshot.clone(),
         status_update: status_update(agent, session_id),
         plan_context: plan_prompt_context(agent, session_id),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
@@ -1244,7 +1246,7 @@ mod tests {
         let sessions = temp.path().join("sessions");
         let file = temp.path().join("sample.txt");
         std::fs::write(&file, "old\n").expect("fixture should be written");
-        let memory = cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path());
+        let memory = cersei_memory::JsonlSessionStore::with_cwd(&sessions, temp.path());
         memory
             .checkpoint(
                 "session-a",
@@ -1264,7 +1266,10 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::file_read::ReadFileTool)
-            .memory(cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path()))
+            .memory(cersei_memory::JsonlSessionStore::with_cwd(
+                &sessions,
+                temp.path(),
+            ))
             .session_id("session-a")
             .working_dir(temp.path())
             .auto_compact(false)
@@ -1277,7 +1282,7 @@ mod tests {
 
         let request = request_for(&agent);
         let system = request.system.as_deref().unwrap_or_default();
-        let reloaded = cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path())
+        let reloaded = cersei_memory::JsonlSessionStore::with_cwd(&sessions, temp.path())
             .load_transcript("session-a")
             .await
             .expect("transcript should load");

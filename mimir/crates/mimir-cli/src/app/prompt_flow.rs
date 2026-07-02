@@ -440,12 +440,17 @@ impl App {
             return true;
         }
         if trimmed == "/quit" {
-            self.state.quit();
+            self.events.send(AppEvent::Quit);
             return true;
         }
 
         if let Some(focus) = slash_command_tail(trimmed, "/init") {
             self.submit_init_prompt(focus);
+            return true;
+        }
+
+        if let Some(command) = slash_command_tail(trimmed, "/memory") {
+            self.handle_memory_command(command);
             return true;
         }
 
@@ -464,6 +469,180 @@ impl App {
             ));
         }
         true
+    }
+
+    fn handle_memory_command(&mut self, command: &str) {
+        let command = command.trim();
+        if command.is_empty() || command == "stats" {
+            match self.mimir_memory.stats() {
+                Ok(stats) => self.state.push_system(format!(
+                    "Memory: {} facts · {} lessons · {} tombstones · {} pending consolidations",
+                    stats.facts, stats.lessons, stats.tombstones, stats.pending_jobs
+                )),
+                Err(error) => self
+                    .state
+                    .push_system(format!("Memory stats error: {error}")),
+            }
+            self.state.set_status("Memory stats");
+            return;
+        }
+
+        let (verb, tail) = command
+            .split_once(char::is_whitespace)
+            .map_or((command, ""), |(verb, tail)| (verb, tail.trim()));
+        match verb {
+            "search" => self.search_memory_command(tail),
+            "remember" => self.remember_memory_command(tail),
+            "forget" => self.forget_memory_command(tail),
+            "consolidate" => self.consolidate_memory_command(),
+            _ => self.state.push_system(
+                "Usage: /memory [stats] | /memory search <query> | /memory remember [project] <text> | /memory forget <key-or-id> | /memory consolidate",
+            ),
+        }
+    }
+
+    fn search_memory_command(&mut self, query: &str) {
+        if query.trim().is_empty() {
+            self.state.push_system("Usage: /memory search <query>");
+            return;
+        }
+        let project = cersei_memory::ProjectIdentity::for_cwd(&self.session_config.cwd);
+        match self.mimir_memory.search(
+            query,
+            10,
+            Some(&project),
+            self.session_config.project_trusted,
+        ) {
+            Ok(hits) if hits.is_empty() => self.state.push_system("No matching memory found."),
+            Ok(hits) => {
+                let mut text = String::from("Memory search results:");
+                for hit in hits {
+                    let _ = write!(text, "\n{}: {}", hit.title, hit.content);
+                }
+                self.state.push_system(text);
+            }
+            Err(error) => self
+                .state
+                .push_system(format!("Memory search error: {error}")),
+        }
+        self.state.set_status("Memory search");
+    }
+
+    fn remember_memory_command(&mut self, tail: &str) {
+        let (scope, value) = tail
+            .strip_prefix("project ")
+            .map_or((cersei_memory::MemoryScope::Global, tail.trim()), |value| {
+                (cersei_memory::MemoryScope::Project, value.trim())
+            });
+        if value.is_empty() {
+            self.state
+                .push_system("Usage: /memory remember [project] <text>");
+            return;
+        }
+        let project = (scope == cersei_memory::MemoryScope::Project)
+            .then(|| cersei_memory::ProjectIdentity::for_cwd(&self.session_config.cwd));
+        let key = format!(
+            "user.note.{}",
+            chrono::Utc::now().timestamp_millis().unsigned_abs()
+        );
+        match self
+            .mimir_memory
+            .remember_fact(cersei_memory::RememberFact::user(
+                key,
+                value,
+                scope,
+                project,
+                Some(self.session_config.id.clone()),
+            )) {
+            Ok(cersei_memory::MemoryWriteOutcome::Created { .. })
+            | Ok(cersei_memory::MemoryWriteOutcome::Updated { .. }) => {
+                self.state.push_system("Memory saved for future sessions.");
+                self.state.set_status("Memory saved");
+            }
+            Ok(cersei_memory::MemoryWriteOutcome::Rejected { reason }) => {
+                self.state
+                    .push_system(format!("Memory not saved: {reason}"));
+                self.state.set_status("Memory rejected");
+            }
+            Err(error) => {
+                self.state
+                    .push_system(format!("Memory save error: {error}"));
+                self.state.set_status("Memory error");
+            }
+        }
+    }
+
+    fn forget_memory_command(&mut self, target: &str) {
+        if target.trim().is_empty() {
+            self.state.push_system("Usage: /memory forget <key-or-id>");
+            return;
+        }
+        match self.mimir_memory.forget(cersei_memory::ForgetMemory {
+            target: target.trim().to_string(),
+            scope: None,
+            project: None,
+            reason: Some("user command".to_string()),
+            authoring_session_id: Some(self.session_config.id.clone()),
+        }) {
+            Ok(count) => {
+                self.state.push_system(format!(
+                    "Memory forget recorded ({count} matching live rows)."
+                ));
+                self.state.set_status("Memory forgotten");
+            }
+            Err(error) => {
+                self.state
+                    .push_system(format!("Memory forget error: {error}"));
+                self.state.set_status("Memory error");
+            }
+        }
+    }
+
+    fn consolidate_memory_command(&mut self) {
+        let Some(agent) = self.session.agent() else {
+            self.state
+                .push_system("No agent is connected yet. Type / and choose /model.");
+            self.state.set_status("No agent attached");
+            return;
+        };
+        let request_id = self.next_background_request_id();
+        let sender = self.events.sender();
+        self.state.set_status("Memory consolidating...");
+        tokio::spawn(async move {
+            let result = async {
+                let mut record = cersei_agent::session_memory::enqueue_consolidation(
+                    &agent,
+                    cersei_memory::ConsolidationSource::Manual,
+                    2,
+                )
+                .await?;
+                if !record.job_id.is_empty()
+                    && cersei_agent::session_memory::process_consolidation_job(
+                        &agent,
+                        &record.job_id,
+                    )
+                    .await?
+                {
+                    record.status = "completed".to_string();
+                }
+                Ok::<_, cersei_types::CerseiError>(record)
+            }
+            .await
+            .map(|record| match record.status.as_str() {
+                "completed" => "Memory consolidation completed.".to_string(),
+                "skipped_low_activity" => {
+                    "Memory consolidation skipped: fewer than 2 new user messages since the last high-water.".to_string()
+                }
+                "skipped_untrusted" => {
+                    "Memory consolidation skipped because this project is untrusted. Use /memory remember for explicit writes.".to_string()
+                }
+                status => format!("Memory consolidation skipped: {status}."),
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::MemoryConsolidationDrained { request_id, result },
+            ));
+        });
     }
 
     pub(super) fn submit_init_prompt(&mut self, focus: &str) {

@@ -147,6 +147,20 @@ fn adjacent_paragraph_lines_do_not_get_extra_spacing() {
 }
 
 #[test]
+fn html_like_placeholders_render_as_text() {
+    let lines = render_markdown(
+        "Usage: /memory search <query> | /memory remember [project] <text>",
+        80,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        ["Usage: /memory search <query> | /memory remember [project] <text>"]
+    );
+}
+
+#[test]
 fn ordered_list_markers_are_preserved() {
     let lines = render_markdown("1. EditFile\n2. ReplaceSymbol", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();

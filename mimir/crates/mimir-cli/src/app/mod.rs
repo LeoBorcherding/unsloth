@@ -24,7 +24,7 @@ use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
 use cersei_memory::{
-    JsonlMemory, SessionLeafTarget,
+    JsonlSessionStore, MimirMemory, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
 };
 use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers};
@@ -157,7 +157,9 @@ pub struct App {
     pub session: MimirSession,
     session_config: SessionConfig,
     startup_splash: StartupSplashInfo,
-    memory: JsonlMemory,
+    memory: JsonlSessionStore,
+
+    mimir_memory: MimirMemory,
     config_store: ConfigStore,
     plan_store: PlanStore,
     plan_watcher: PlanArtifactWatcher,
@@ -254,7 +256,10 @@ impl App {
         session_config: SessionConfig,
         config_store: ConfigStore,
     ) -> Self {
-        let memory = JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+
+        let mimir_memory = MimirMemory::for_agent_dir(config_store.agent_dir())
+            .expect("Mimir memory database should open");
         let startup_splash = startup_splash_info(&session_config);
         Self {
             state: AppState::for_session(&session_config.id),
@@ -264,6 +269,8 @@ impl App {
             session_config,
             startup_splash,
             memory,
+
+            mimir_memory,
             config_store,
             connected_provider: None,
             connected_model_supports_thinking: false,
@@ -379,6 +386,7 @@ impl App {
             trace_recorder,
             true,
             self.memory.clone(),
+            self.mimir_memory.clone(),
         )
         .await
     }
@@ -570,6 +578,21 @@ impl App {
                     self.start_next_follow_up_if_idle();
                 }
             }
+
+            AppEvent::MemoryConsolidationDrained {
+                request_id: _,
+                result,
+            } => match result {
+                Ok(message) => {
+                    self.state.push_system(message);
+                    self.state.set_status("Memory consolidated");
+                }
+                Err(error) => {
+                    self.state
+                        .push_system(format!("Memory consolidation error: {error}"));
+                    self.state.set_status("Memory error");
+                }
+            },
             AppEvent::TreeSnapshotLoaded {
                 request_id,
                 session_id,
@@ -598,7 +621,10 @@ impl App {
                 }
                 self.flush_pending_agent_rebuild_if_idle()?;
             }
-            AppEvent::Quit => self.state.quit(),
+            AppEvent::Quit => {
+                self.handoff_memory_for_quit().await;
+                self.state.quit();
+            }
         }
         Ok(())
     }

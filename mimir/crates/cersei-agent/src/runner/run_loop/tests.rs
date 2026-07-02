@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_memory::Memory as _;
+use cersei_memory::SessionStore as _;
 use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
@@ -176,12 +176,12 @@ struct FailingProvider {
 
 #[derive(Clone, Default)]
 struct CountingCheckpointMemory {
-    inner: cersei_memory::InMemory,
+    inner: cersei_memory::InMemorySessionStore,
     checkpoint_calls: Arc<AtomicUsize>,
 }
 
 #[async_trait]
-impl cersei_memory::Memory for CountingCheckpointMemory {
+impl cersei_memory::SessionStore for CountingCheckpointMemory {
     async fn checkpoint(
         &self,
         session_id: &str,
@@ -268,14 +268,6 @@ impl cersei_memory::Memory for CountingCheckpointMemory {
         self.inner
             .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
-    }
-
-    async fn search(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> cersei_types::Result<Vec<cersei_types::MemoryEntry>> {
-        self.inner.search(query, limit).await
     }
 
     async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
@@ -1257,7 +1249,7 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 
 #[tokio::test]
 async fn mode_selection_only_session_history_restore_remembers_mode_selection() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let selection = crate::turn_mode::ModeSelection::code_task();
     memory
         .append_entries(
@@ -1288,7 +1280,7 @@ async fn mode_selection_only_session_history_restore_remembers_mode_selection() 
 
 #[tokio::test]
 async fn default_build_selection_overrides_incompatible_persisted_plan_selection() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     memory
         .append_entries(
             "persisted-plan-session",
@@ -1321,7 +1313,7 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
 
 #[tokio::test]
 async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
         crate::turn_mode::BuildSubmode::Chat,
     ));
@@ -1373,7 +1365,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
 
 #[tokio::test]
 async fn continuation_reuses_persisted_mode_selection_without_router() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     memory
         .checkpoint(
             "continue-chat-session",
@@ -1833,12 +1825,12 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         .provider(provider)
         .auto_compact(false)
         .with_messages(vec![
-            cersei_types::Message::user("inspect auto_dream.rs"),
+            cersei_types::Message::user("inspect session_memory.rs"),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "old_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "paths": ["src/auto_dream.rs"],
+                    "paths": ["src/session_memory.rs"],
                     "start_line": 1
                 }),
                 provider_data: serde_json::Value::Null,
@@ -1867,7 +1859,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 id: "latest_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "paths": ["src/auto_dream.rs"],
+                    "paths": ["src/session_memory.rs"],
                     "start_line": 225
                 }),
                 provider_data: serde_json::Value::Null,
@@ -1940,16 +1932,16 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
 async fn request_frame_preserves_persisted_history_content() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let old_source = "old source lines ".repeat(2_500);
     let latest_source = "latest source lines ".repeat(100);
     let persisted = vec![
-        cersei_types::Message::user("inspect auto_dream.rs"),
+        cersei_types::Message::user("inspect session_memory.rs"),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "old_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "paths": ["src/auto_dream.rs"],
+                "paths": ["src/session_memory.rs"],
                 "start_line": 1
             }),
             provider_data: serde_json::Value::Null,
@@ -1978,7 +1970,7 @@ async fn request_frame_preserves_persisted_history_content() {
             id: "latest_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "paths": ["src/auto_dream.rs"],
+                "paths": ["src/session_memory.rs"],
                 "start_line": 225
             }),
             provider_data: serde_json::Value::Null,
@@ -1990,7 +1982,7 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
     ];
-    cersei_memory::Memory::checkpoint(&memory, "session-a", &persisted, &[])
+    cersei_memory::SessionStore::checkpoint(&memory, "session-a", &persisted, &[])
         .await
         .expect("initial history should checkpoint");
 
@@ -2027,7 +2019,7 @@ async fn request_frame_preserves_persisted_history_content() {
             .contains(&old_source)
     );
 
-    let stored = cersei_memory::Memory::load(&memory, "session-a")
+    let stored = cersei_memory::SessionStore::load(&memory, "session-a")
         .await
         .expect("history should load after run");
     let old_stored_result = stored
@@ -2159,7 +2151,7 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
 
 #[tokio::test]
 async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
@@ -2188,7 +2180,7 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
     assert_eq!(captured.requests().len(), 1);
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-retry-wait")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-retry-wait")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 2);
@@ -2410,7 +2402,7 @@ async fn explicit_max_turns_caps_run() {
 
 #[tokio::test]
 async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = StaticTextProvider::new("I am still drafting the plan.");
     let captured = provider.clone();
     let agent = Agent::builder()
@@ -2429,7 +2421,7 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
         .expect("plan-mode run should complete");
 
     assert_eq!(captured.requests().len(), 1);
-    let stored = cersei_memory::Memory::load(&memory, "plan-retry-session")
+    let stored = cersei_memory::SessionStore::load(&memory, "plan-retry-session")
         .await
         .expect("history should load after run");
     assert_eq!(stored.len(), 2);
@@ -2468,7 +2460,7 @@ async fn submit_tool_result_emits_plan_submitted() {
 
 #[tokio::test]
 async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     memory
         .checkpoint(
             "plan-session",
@@ -2579,7 +2571,7 @@ async fn cancellation_during_slow_tool_returns_promptly() {
 
 #[tokio::test]
 async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = PendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2619,7 +2611,7 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
         .expect("runner task should not panic");
     assert!(matches!(joined, Err(CerseiError::Cancelled)));
 
-    let stored = cersei_memory::Memory::load(&memory, "plan-session")
+    let stored = cersei_memory::SessionStore::load(&memory, "plan-session")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 1);
@@ -2632,7 +2624,7 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
 
 #[tokio::test]
 async fn cancellation_after_tool_result_preserves_completed_tool_history() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = FastToolThenPendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2665,7 +2657,7 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
         .expect("runner task should not panic");
     assert!(matches!(joined, Err(CerseiError::Cancelled)));
 
-    let stored = cersei_memory::Memory::load(&memory, "tool-session")
+    let stored = cersei_memory::SessionStore::load(&memory, "tool-session")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored[0].display_text(), "use the fast tool");
@@ -2686,7 +2678,7 @@ fn assert_cancelled_assistant(message: &Message, expected_text: &str) {
 
 #[tokio::test]
 async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let router_provider = PendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2713,7 +2705,7 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-router")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-router")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 2);
@@ -2723,7 +2715,7 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
 
 #[tokio::test]
 async fn stream_cancel_during_preflight_compaction_does_not_apply_compaction() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = PendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2756,7 +2748,7 @@ async fn stream_cancel_during_preflight_compaction_does_not_apply_compaction() {
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
     assert_eq!(output.stop_reason, StopReason::Cancelled);
 
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-preflight")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-preflight")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 2);
@@ -2766,7 +2758,7 @@ async fn stream_cancel_during_preflight_compaction_does_not_apply_compaction() {
 
 #[tokio::test]
 async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = PendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2791,7 +2783,7 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-empty")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-empty")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 2);
@@ -2801,7 +2793,7 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
 
 #[tokio::test]
 async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = OpenPendingStreamProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2826,7 +2818,7 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
     stream.cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-open-pending")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-open-pending")
         .await
         .expect("history should load after cancel");
     let Message::Assistant(assistant) = &stored[1] else {
@@ -2838,7 +2830,7 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
 
 #[tokio::test]
 async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = PartialPendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2865,7 +2857,7 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
     assert_eq!(output.text(), "partial answer");
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-partial")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-partial")
         .await
         .expect("history should load after cancel");
     assert_eq!(stored.len(), 2);
@@ -2875,7 +2867,7 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
 
 #[tokio::test]
 async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let tool = ControlledTool::default();
     let agent = Arc::new(
         Agent::builder()
@@ -2897,7 +2889,7 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
     stream.cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-tool-before-next-turn")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-tool-before-next-turn")
         .await
         .expect("history should load after cancel");
 
@@ -2997,7 +2989,7 @@ async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
 
 #[tokio::test]
 async fn stream_cancel_after_tool_result_preserves_tool_history() {
-    let memory = cersei_memory::InMemory::new();
+    let memory = cersei_memory::InMemorySessionStore::new();
     let provider = FastToolThenPendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
@@ -3019,7 +3011,7 @@ async fn stream_cancel_after_tool_result_preserves_tool_history() {
     stream.cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
-    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-tool")
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-cancel-tool")
         .await
         .expect("history should load after cancel");
 

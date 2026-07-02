@@ -30,7 +30,6 @@ const PROMPT_MARKER: Color = ACCENT;
 const SHELL_PROMPT_MARKER: Color = WARNING;
 const USER_MARKER: Color = SUCCESS;
 const ASSISTANT_MARKER: Color = INFO_HIGHLIGHT;
-const SYSTEM_MARKER: Color = WARNING;
 const HEADING: Color = INFO_HIGHLIGHT;
 const INLINE_CODE: Color = ACCENT;
 const QUOTE: Color = MUTED_TEXT;
@@ -79,9 +78,7 @@ pub(super) fn assistant_marker_style() -> Style {
 }
 
 pub(super) fn system_marker_style() -> Style {
-    Style::default()
-        .fg(SYSTEM_MARKER)
-        .add_modifier(Modifier::BOLD)
+    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn muted_style() -> Style {
@@ -212,7 +209,7 @@ mod tests {
         assert_eq!(input_border_style().fg, Some(BORDER));
         assert_eq!(user_marker_style().fg, Some(SUCCESS));
         assert_eq!(assistant_marker_style().fg, Some(INFO_HIGHLIGHT));
-        assert_eq!(system_marker_style().fg, Some(WARNING));
+        assert_eq!(system_marker_style().fg, Some(ACCENT));
         assert_eq!(inline_code_style().fg, Some(ACCENT));
         assert_eq!(tool_name_style().fg, Some(ACCENT));
         assert_eq!(tool_lead_style().fg, Some(TOOL_LEAD));

@@ -1527,11 +1527,11 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         "search_contents_by_grep",
         ToolDisplayKind::FileContentSearch,
         json!({
-            "pattern": "AutoDream",
+            "pattern": "SearchIndex",
             "path": "crates",
             "glob": "*.rs"
         }),
-        Some("crates/x.rs:10:AutoDream"),
+        Some("crates/x.rs:10:SearchIndex"),
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -1539,7 +1539,7 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Found \"AutoDream\" in crates · *.rs");
+    assert_eq!(rendered[0], "● Found \"SearchIndex\" in crates · *.rs");
 }
 
 #[test]

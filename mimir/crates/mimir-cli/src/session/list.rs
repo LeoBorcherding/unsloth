@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use cersei_memory::Memory;
+use cersei_memory::SessionStore;
 use chrono::{DateTime, Utc};
 
 pub type SessionListItem = cersei_types::SessionInfo;
 
 pub async fn load_sessions(dir: &Path) -> color_eyre::Result<Vec<SessionListItem>> {
-    let memory = cersei_memory::JsonlMemory::new(dir);
+    let memory = cersei_memory::JsonlSessionStore::new(dir);
     Ok(memory.sessions().await?)
 }
 

@@ -1,12 +1,12 @@
 use super::*;
 use async_trait::async_trait;
 use cersei_memory::{
-    InMemory, Memory, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
+    InMemorySessionStore, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointResult,
-    SessionCompaction, SessionFileContextRecord, SessionLeafTarget,
+    SessionCompaction, SessionFileContextRecord, SessionLeafTarget, SessionStore,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
+use cersei_types::{SessionInfo, StopReason, StreamEvent, Usage};
 use std::{
     future::pending,
     path::Path,
@@ -36,7 +36,7 @@ struct PendingCompactingProvider {
 
 #[derive(Clone)]
 struct HangingAppendMemory {
-    inner: InMemory,
+    inner: InMemorySessionStore,
     append_calls: Arc<AtomicUsize>,
 }
 
@@ -109,7 +109,7 @@ async fn wait_for_hanging_append(memory: &HangingAppendMemory) {
 impl HangingAppendMemory {
     fn new() -> Self {
         Self {
-            inner: InMemory::new(),
+            inner: InMemorySessionStore::new(),
             append_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -143,7 +143,7 @@ async fn manual_compaction_with_hanging_append(
 }
 
 #[async_trait]
-impl Memory for HangingAppendMemory {
+impl SessionStore for HangingAppendMemory {
     async fn checkpoint(
         &self,
         session_id: &str,
@@ -233,10 +233,6 @@ impl Memory for HangingAppendMemory {
         self.inner
             .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
-    }
-
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {
-        self.inner.search(query, limit).await
     }
 
     async fn sessions(&self) -> Result<Vec<SessionInfo>> {
@@ -343,19 +339,19 @@ impl Provider for PendingCompactingProvider {
 
 #[derive(Clone)]
 struct FailingOrderedMemory {
-    inner: InMemory,
+    inner: InMemorySessionStore,
 }
 
 impl FailingOrderedMemory {
     fn new() -> Self {
         Self {
-            inner: InMemory::new(),
+            inner: InMemorySessionStore::new(),
         }
     }
 }
 
 #[async_trait]
-impl Memory for FailingOrderedMemory {
+impl SessionStore for FailingOrderedMemory {
     async fn checkpoint(
         &self,
         session_id: &str,
@@ -453,10 +449,6 @@ impl Memory for FailingOrderedMemory {
         self.inner
             .abandoned_branch_messages(session_id, from_leaf_id, to_target)
             .await
-    }
-
-    async fn search(&self, query: &str, limit: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
-        self.inner.search(query, limit).await
     }
 
     async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
@@ -696,7 +688,7 @@ async fn manual_compaction_passes_custom_instructions_to_summary() {
 
 #[tokio::test]
 async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     memory
         .checkpoint("manual-load", &compactable_messages(20), &[])
@@ -740,7 +732,7 @@ async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
 
 #[tokio::test]
 async fn manual_compaction_cancel_during_summary_does_not_persist_compaction() {
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     memory
         .checkpoint("manual-cancel", &compactable_messages(20), &[])
@@ -979,7 +971,7 @@ async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
 #[tokio::test]
 async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
     let session_id = "manual-summary-only";
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     memory
         .checkpoint(
@@ -1055,7 +1047,7 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
 #[tokio::test]
 async fn repeated_manual_compaction_skips_when_nothing_changed() {
     let session_id = "manual-nothing-new";
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     memory
         .checkpoint(
             session_id,
@@ -1184,7 +1176,7 @@ async fn preflight_compaction_emits_llm_summary_events() {
 
 #[tokio::test]
 async fn preflight_compaction_appends_persisted_compaction_entry() {
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     let messages = compactable_messages(20);
     memory
@@ -1227,7 +1219,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
 
 #[tokio::test]
 async fn repeated_compaction_persists_merged_file_operations() {
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     let session_id = "persist-repeated-ledger";
     memory
@@ -1645,7 +1637,7 @@ fn compaction_status_reports_no_reduction_as_ineffective() {
 #[tokio::test]
 async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
     let original_messages = compactable_messages(3);
-    let memory = InMemory::new();
+    let memory = InMemorySessionStore::new();
     let memory_handle = memory.clone();
     memory
         .checkpoint("no-reduction", &original_messages, &[])

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use cersei_hooks::Hook;
 use cersei_mcp::McpServerConfig;
-use cersei_memory::Memory;
+use cersei_memory::{MimirMemory, SessionStore};
 use cersei_provider::Provider;
 use cersei_tools::permissions::{AllowAll, PermissionPolicy};
 use cersei_tools::{Tool, ToolContext, ToolResult};
@@ -40,11 +40,15 @@ struct BuilderRuntimeSettings {
     auto_compact_threshold: f64,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
+
+    project_trusted: bool,
     cache_environment: Vec<(String, String)>,
 }
 
 struct BuilderIntegrations {
-    memory: Option<Arc<dyn Memory>>,
+    memory: Option<Arc<dyn SessionStore>>,
+
+    mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     mcp_servers: Vec<McpServerConfig>,
@@ -85,10 +89,14 @@ impl Default for AgentBuilder {
                 auto_compact_threshold: 0.90,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
+                project_trusted: true,
+
                 cache_environment: Vec::new(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
+
+                mimir_memory: None,
                 hooks: Vec::new(),
                 mcp_manager: None,
                 mcp_servers: Vec::new(),
@@ -145,6 +153,16 @@ impl AgentBuilder {
     #[must_use]
     pub fn append_system_prompt(mut self, s: impl Into<String>) -> Self {
         self.prompts.append_system_prompt = Some(s.into());
+        self
+    }
+
+    /// Attach the fixed long-term memory snapshot for this session.
+    #[must_use]
+    pub fn memory_snapshot(mut self, snapshot: impl Into<String>) -> Self {
+        let snapshot = snapshot.into();
+        if !snapshot.trim().is_empty() {
+            self.prompts.memory_snapshot = Some(snapshot);
+        }
         self
     }
 
@@ -222,8 +240,22 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn memory(mut self, m: impl Memory + 'static) -> Self {
+    pub fn memory(mut self, m: impl SessionStore + 'static) -> Self {
         self.integrations.memory = Some(Arc::new(m));
+        self
+    }
+
+    /// Attach the runtime-owned long-term Mimir memory store.
+    #[must_use]
+    pub fn mimir_memory(mut self, memory: MimirMemory) -> Self {
+        self.integrations.mimir_memory = Some(memory);
+        self
+    }
+
+    /// Records whether the current project is trusted for automatic learning.
+    #[must_use]
+    pub fn project_trusted(mut self, trusted: bool) -> Self {
+        self.runtime.project_trusted = trusted;
         self
     }
 
@@ -421,10 +453,14 @@ impl AgentBuilder {
                 mode_selection: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
+
+                project_trusted: self.runtime.project_trusted,
                 cache_environment: self.runtime.cache_environment,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
+
+                mimir_memory: self.integrations.mimir_memory,
                 hooks: self.integrations.hooks,
                 mcp_manager,
                 event_handler: self.integrations.event_handler,

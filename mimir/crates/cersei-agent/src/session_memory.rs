@@ -1,321 +1,673 @@
-//! Session memory extraction: extract key facts from conversations.
+//! Session-memory orchestration for fixed snapshots and consolidation.
 //!
-//! After enough conversation activity (≥20 messages, ≥3 tool calls since
-//! last extraction), the extractor calls the LLM to identify reusable facts
-//! and persists them to the memory directory.
+//! This module coordinates dirty marking after completed runs and lifecycle-driven
+//! best-effort consolidation drains.
 
-use cersei_types::{Message, Role};
-use serde::{Deserialize, Serialize};
-use std::fmt::Write as _;
-use std::path::Path;
-use std::str::FromStr;
+use std::{collections::HashSet, fmt::Write as _, time::Duration};
 
-// ─── Constants ───────────────────────────────────────────────────────────────
+use cersei_memory::{
+    ConsolidationJobInput, ConsolidationSource, PendingConsolidationJob, ProjectIdentity,
+    ProjectedSessionEntry, SessionAppendOutcome, SessionLeafTarget, SessionStore,
+};
+use cersei_provider::CompletionRequest;
+use cersei_types::{Message, Result, Role};
 
-const MIN_MESSAGES_TO_EXTRACT: usize = 20;
-const MIN_TOOL_CALLS_BETWEEN_EXTRACTIONS: usize = 3;
+use crate::Agent;
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+const CONSOLIDATION_TIMEOUT: Duration = Duration::from_secs(45);
+const CONSOLIDATION_MAX_ENTRIES: usize = 40;
+const CONSOLIDATION_MAX_INPUT_BYTES: usize = 24 * 1024;
+const CONSOLIDATION_MAX_OUTPUT_TOKENS: u32 = 1_200;
 
-/// Categories of extracted memories.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MemoryCategory {
-    UserPreference,
-    ProjectFact,
-    CodePattern,
-    Decision,
-    Constraint,
+const CONSOLIDATION_MAX_ENTRY_BYTES: usize = 1_200;
+
+pub(crate) async fn mark_run_completion_dirty(agent: &Agent, outcome: &SessionAppendOutcome) {
+    if let Err(error) = try_mark_run_completion_dirty(agent, outcome).await {
+        tracing::warn!(
+            name: "memory.consolidation.mark_dirty_failed",
+            error = %error,
+            "memory consolidation dirty marking failed: {error}",
+        );
+    }
+}
+async fn try_mark_run_completion_dirty(
+    agent: &Agent,
+    outcome: &SessionAppendOutcome,
+) -> Result<()> {
+    if outcome.entry_ids.is_empty() {
+        return Ok(());
+    }
+    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
+        return Ok(());
+    };
+    let Some(session_store) = &agent.integrations.memory else {
+        return Ok(());
+    };
+    let Some(session_id) = agent.conversation.session_id.as_deref() else {
+        return Ok(());
+    };
+
+    let active_leaf = session_store.active_leaf_target(session_id).await?;
+    let projection = session_store
+        .project_session(session_id, active_leaf.clone())
+        .await?;
+    let projected_entry_ids = projected_entry_ids(&projection.projected_entries);
+    mimir_memory.mark_consolidation_dirty(
+        session_id,
+        active_leaf_id(&projection.active_leaf).as_deref(),
+        &projected_entry_ids,
+    )?;
+    Ok(())
+}
+pub async fn enqueue_consolidation(
+    agent: &Agent,
+    source: ConsolidationSource,
+    min_new_user_messages: usize,
+) -> Result<cersei_memory::ConsolidationJobRecord> {
+    enqueue_current_projection(agent, source, min_new_user_messages).await
 }
 
-impl MemoryCategory {
-    #[must_use]
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::UserPreference => "preference",
-            Self::ProjectFact => "project",
-            Self::CodePattern => "pattern",
-            Self::Decision => "decision",
-            Self::Constraint => "constraint",
+pub async fn process_consolidation_job(agent: &Agent, job_id: &str) -> Result<bool> {
+    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
+        return Ok(false);
+    };
+    let Some(job) = mimir_memory.claim_consolidation_job(job_id)? else {
+        return Ok(false);
+    };
+    process_claimed_consolidation_job(agent, &job).await?;
+    Ok(true)
+}
+
+pub async fn process_claimed_consolidation_job(
+    agent: &Agent,
+    job: &PendingConsolidationJob,
+) -> Result<()> {
+    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
+        return Err(cersei_types::CerseiError::Config(
+            "Mimir memory is not attached".to_string(),
+        ));
+    };
+    let Some(session_store) = &agent.integrations.memory else {
+        let error = cersei_types::CerseiError::Config("Session store is not attached".to_string());
+        let _ = mimir_memory.fail_consolidation(&job.job_id, &error.to_string());
+        return Err(error);
+    };
+
+    match process_claimed_consolidation(agent, session_store.as_ref(), mimir_memory, job).await {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = mimir_memory.fail_consolidation(&job.job_id, &error.to_string());
+            Err(error)
         }
     }
 }
+async fn enqueue_current_projection(
+    agent: &Agent,
+    source: ConsolidationSource,
+    min_new_user_messages: usize,
+) -> Result<cersei_memory::ConsolidationJobRecord> {
+    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
+        return Ok(empty_record("skipped_no_memory"));
+    };
+    let Some(session_store) = &agent.integrations.memory else {
+        return Ok(empty_record("skipped_no_session_store"));
+    };
+    let Some(session_id) = agent.conversation.session_id.as_deref() else {
+        return Ok(empty_record("skipped_no_session"));
+    };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParseMemoryCategoryError;
+    let active_leaf = session_store.active_leaf_target(session_id).await?;
+    let projection = session_store
+        .project_session(session_id, active_leaf.clone())
+        .await?;
+    let projected_entry_ids = projected_entry_ids(&projection.projected_entries);
+    if projected_entry_ids.is_empty() {
+        return Ok(empty_record("skipped_empty_projection"));
+    }
+    let user_message_entry_ids = user_message_entry_ids(&projection.projected_entries);
+    let request_id = format!("{:?}-{}", source, projected_entry_ids.len());
+    let project = ProjectIdentity::for_cwd(&agent.runtime.working_dir);
+    mimir_memory.enqueue_consolidation(ConsolidationJobInput {
+        session_id: session_id.to_string(),
+        project: Some(project),
+        project_trusted: agent.runtime.project_trusted,
+        active_leaf_id: active_leaf_id(&projection.active_leaf),
+        projected_entry_ids,
+        user_message_entry_ids,
+        min_new_user_messages,
+        request_id,
+        source,
+    })
+}
 
-impl FromStr for MemoryCategory {
-    type Err = ParseMemoryCategoryError;
+async fn process_claimed_consolidation(
+    agent: &Agent,
+    session_store: &dyn SessionStore,
+    mimir_memory: &cersei_memory::MimirMemory,
+    job: &PendingConsolidationJob,
+) -> Result<()> {
+    let active_leaf = job
+        .active_leaf_id
+        .as_ref()
+        .map_or(SessionLeafTarget::Default, |id| {
+            SessionLeafTarget::Entry(id.clone())
+        });
+    let projection = session_store
+        .project_session(&job.session_id, active_leaf)
+        .await?;
+    let current_memory =
+        mimir_memory.consolidation_context(job.project.as_ref(), job.trusted_project)?;
+    let input = render_consolidation_input(job, &projection.projected_entries, &current_memory);
+    if input.trim().is_empty() {
+        mimir_memory.complete_consolidation(job, 0)?;
+        return Ok(());
+    }
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        match s.trim().to_lowercase().as_str() {
-            "preference" | "userpreference" | "user_preference" => Ok(Self::UserPreference),
-            "project" | "projectfact" | "project_fact" => Ok(Self::ProjectFact),
-            "pattern" | "codepattern" | "code_pattern" => Ok(Self::CodePattern),
-            "decision" => Ok(Self::Decision),
-            "constraint" => Ok(Self::Constraint),
-            _ => Err(ParseMemoryCategoryError),
+    let model = agent
+        .model
+        .model
+        .clone()
+        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+    let mut request = CompletionRequest::new(model);
+    request.system = Some(cersei_memory::consolidation_system_prompt().to_string());
+    request.messages = vec![Message::user(input)];
+    request.max_tokens = CONSOLIDATION_MAX_OUTPUT_TOKENS;
+    request.temperature = Some(0.0);
+
+    let response = match tokio::time::timeout(
+        CONSOLIDATION_TIMEOUT,
+        agent.provider.complete_blocking(request),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            return Err(cersei_types::CerseiError::Config(
+                "consolidation timed out".to_string(),
+            ));
         }
-    }
+    };
+
+    let output = response.message.model_text();
+    let extraction = cersei_memory::parse_consolidation_extraction(&output)?;
+    let writes = mimir_memory.apply_consolidation(
+        extraction,
+        job.project.clone(),
+        job.trusted_project,
+        Some(job.session_id.clone()),
+    )?;
+    mimir_memory.complete_consolidation(job, writes)?;
+    Ok(())
 }
-
-/// A single extracted memory fact.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExtractedMemory {
-    pub content: String,
-    pub category: MemoryCategory,
-    pub confidence: f32,
-}
-
-/// Tracks extraction progress to avoid re-extracting.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SessionMemoryState {
-    pub last_extracted_message_index: usize,
-    pub tool_calls_since_last: usize,
-    pub extraction_count: u32,
-}
-
-// ─── Gate checks ─────────────────────────────────────────────────────────────
-
-/// Check if enough conversation has happened to warrant extraction.
-#[must_use]
-pub fn should_extract(messages: &[Message], state: &SessionMemoryState) -> bool {
-    // Need enough messages
-    if messages.len() < MIN_MESSAGES_TO_EXTRACT {
-        return false;
-    }
-
-    // Need enough tool calls since last extraction
-    if state.extraction_count > 0
-        && state.tool_calls_since_last < MIN_TOOL_CALLS_BETWEEN_EXTRACTIONS
-    {
-        return false;
-    }
-
-    // Don't extract if the last assistant message has pending tool calls
-    if let Some(last) = messages.iter().rev().find(|m| m.role() == Role::Assistant)
-        && last.has_tool_call()
-    {
-        return false;
-    }
-
-    true
-}
-
-/// Count tool calls in messages since a given index.
-#[must_use]
-pub fn count_tool_calls_since(messages: &[Message], since_index: usize) -> usize {
-    messages[since_index..]
+fn projected_entry_ids(entries: &[cersei_memory::ProjectedSessionEntry]) -> Vec<String> {
+    entries
         .iter()
-        .map(|m| m.get_tool_call_blocks().len())
-        .sum()
+        .map(|entry| entry.entry_id().to_string())
+        .collect()
 }
 
-// ─── Extraction prompt ──────────────────────────────────────────────────────
-
-/// Build the extraction system prompt.
-#[must_use]
-pub fn extraction_prompt() -> &'static str {
-    "You are a memory extraction system. Read the conversation and extract \
-    key facts worth remembering for future sessions.\n\n\
-    For each fact, output one line in this exact format:\n\
-    MEMORY: <category> | <confidence 0-10> | <fact>\n\n\
-    Categories: preference, project, pattern, decision, constraint\n\n\
-    Only extract facts that would be genuinely useful in future sessions. \
-    Do not extract trivial or ephemeral information. Be specific and actionable."
-}
-
-/// Parse extraction output into structured memories.
-#[must_use]
-pub fn parse_extraction_output(output: &str) -> Vec<ExtractedMemory> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if !line.starts_with("MEMORY:") {
+fn user_message_entry_ids(entries: &[cersei_memory::ProjectedSessionEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let ProjectedSessionEntry::Message(message) = entry else {
                 return None;
-            }
-            let rest = line.strip_prefix("MEMORY:")?.trim();
-            let parts: Vec<&str> = rest.splitn(3, '|').collect();
-            if parts.len() != 3 {
-                return None;
-            }
-
-            let category = parts[0].trim().parse().ok()?;
-            let confidence = parts[1].trim().parse::<f32>().ok()? / 10.0;
-            let content = parts[2].trim().to_string();
-
-            if content.is_empty() || confidence < 0.0 {
-                return None;
-            }
-
-            Some(ExtractedMemory {
-                content,
-                category,
-                confidence: confidence.clamp(0.0, 1.0),
-            })
+            };
+            (message.message.role() == Role::User).then(|| message.entry_id.clone())
         })
         .collect()
 }
 
-// ─── Persistence ─────────────────────────────────────────────────────────────
-
-/// Persist extracted memories to a file under `## Auto-extracted memories`.
-///
-/// # Errors
-/// Returns an error if the memory directory cannot be created or the target
-/// file cannot be written.
-pub fn persist_memories(memories: &[ExtractedMemory], target_path: &Path) -> std::io::Result<()> {
-    if memories.is_empty() {
-        return Ok(());
+fn empty_record(status: &str) -> cersei_memory::ConsolidationJobRecord {
+    cersei_memory::ConsolidationJobRecord {
+        job_id: String::new(),
+        status: status.to_string(),
+        coalesced: false,
     }
-
-    if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let existing = std::fs::read_to_string(target_path).unwrap_or_default();
-
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let section_header = "## Auto-extracted memories";
-    let date_header = format!("### Session memories — {date}");
-
-    let mut new_entries = String::new();
-    for mem in memories {
-        let _ = writeln!(
-            new_entries,
-            "- **[{}]** {} *(confidence: {:.0}%)*",
-            mem.category.label(),
-            mem.content,
-            mem.confidence * 100.0,
-        );
-    }
-
-    let output = if existing.contains(section_header) {
-        // Append under existing section
-        if existing.contains(&date_header) {
-            // Append to existing date block
-            existing.replace(&date_header, &format!("{date_header}\n{new_entries}"))
-        } else {
-            // Add new date block at end of section
-            if let Some(insert_pos) = existing
-                .find(section_header)
-                .map(|position| position.saturating_add(section_header.len()))
-            {
-                let (before, after) = existing.split_at(insert_pos);
-                format!("{before}\n\n{date_header}\n{new_entries}\n{after}")
-            } else {
-                existing
-            }
-        }
-    } else {
-        // Create section
-        if existing.is_empty() {
-            format!("{section_header}\n\n{date_header}\n{new_entries}")
-        } else {
-            format!(
-                "{}\n\n{section_header}\n\n{date_header}\n{new_entries}",
-                existing.trim()
-            )
-        }
-    };
-
-    std::fs::write(target_path, output)
 }
 
-// ─── Tests ───────────────────────────────────────────────────────────────────
+fn render_consolidation_input(
+    job: &PendingConsolidationJob,
+    entries: &[cersei_memory::ProjectedSessionEntry],
+    current_memory: &str,
+) -> String {
+    let selected_ids = job
+        .high_water_entry_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut selected = entries
+        .iter()
+        .filter(|entry| selected_ids.contains(entry.entry_id()))
+        .collect::<Vec<_>>();
+    if selected.len() > CONSOLIDATION_MAX_ENTRIES {
+        selected = selected[selected.len() - CONSOLIDATION_MAX_ENTRIES..].to_vec();
+    }
+
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "Extract durable memory from this sanitized Mimir session delta. session_id={} request_id={} source={:?}",
+        job.session_id, job.request_id, job.source
+    );
+    if !current_memory.trim().is_empty() {
+        text.push('\n');
+        text.push_str(current_memory.trim());
+        text.push('\n');
+    }
+    for entry in selected {
+        let message = entry.message();
+        let Some(body) = sanitized_message_text(&message) else {
+            continue;
+        };
+        let remaining = CONSOLIDATION_MAX_INPUT_BYTES.saturating_sub(text.len());
+        if remaining == 0 {
+            break;
+        }
+        let body = truncate_at_char_boundary(&body, remaining.min(body.len()));
+        let _ = writeln!(
+            text,
+            "\n<entry id=\"{}\" role=\"{:?}\">\n{}\n</entry>",
+            entry.entry_id(),
+            message.role(),
+            body
+        );
+        if text.len() >= CONSOLIDATION_MAX_INPUT_BYTES {
+            break;
+        }
+    }
+    text
+}
+
+fn sanitized_message_text(message: &Message) -> Option<String> {
+    if is_memory_echo(message) || message.as_tool_result().is_some() {
+        return None;
+    }
+    if !matches!(message.role(), Role::User | Role::Assistant) {
+        return None;
+    }
+    let text = message.model_text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut sanitized = String::new();
+    let mut in_code_fence = false;
+    for line in trimmed.lines() {
+        let line = line.trim_end();
+        if line.trim_start().starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence || line.len() > 500 || looks_sensitive(line) {
+            continue;
+        }
+        if !sanitized.is_empty() {
+            sanitized.push('\n');
+        }
+        sanitized.push_str(line);
+        if sanitized.len() >= CONSOLIDATION_MAX_ENTRY_BYTES {
+            break;
+        }
+    }
+    let sanitized = truncate_at_char_boundary(&sanitized, CONSOLIDATION_MAX_ENTRY_BYTES)
+        .trim()
+        .to_string();
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
+fn looks_sensitive(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("authorization:")
+        || lower.contains("bearer ")
+        || lower.contains("token=")
+        || lower.contains("private key")
+}
+
+fn is_memory_echo(message: &Message) -> bool {
+    if let Some(tool_result) = message.as_tool_result()
+        && tool_result.tool_name == cersei_tools::tool_names::MEMORY_SEARCH
+    {
+        return true;
+    }
+    let text = message.model_text();
+    text.contains("<memory>") || text.contains("### MEMORY")
+}
+
+fn truncate_at_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn active_leaf_id(active_leaf: &SessionLeafTarget) -> Option<String> {
+    match active_leaf {
+        SessionLeafTarget::Entry(id) if !id.trim().is_empty() => Some(id.clone()),
+        SessionLeafTarget::Default | SessionLeafTarget::Root | SessionLeafTarget::Entry(_) => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use cersei_memory::{
+        InMemorySessionStore, MemoryScope, ProjectedMessage, ProjectedSessionEntry,
+        SessionAppendItem, SessionAppendParent,
+    };
+    use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use cersei_types::{StopReason, StreamEvent, Usage};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::mpsc;
 
-    fn make_messages(n: usize) -> Vec<Message> {
-        (0..n)
-            .map(|i| {
-                if i % 2 == 0 {
-                    Message::user(format!("Msg {i}"))
-                } else {
-                    Message::assistant(format!("Response {i}"))
-                }
-            })
-            .collect()
+    #[derive(Clone)]
+    struct ExtractionProvider {
+        output: &'static str,
+        calls: Arc<AtomicUsize>,
     }
 
-    #[test]
-    fn test_should_extract_below_threshold() {
-        let msgs = make_messages(10);
-        let state = SessionMemoryState::default();
-        assert!(!should_extract(&msgs, &state));
+    #[async_trait]
+    impl Provider for ExtractionProvider {
+        fn name(&self) -> &'static str {
+            "extractor"
+        }
+
+        fn context_window(&self, _model: &str) -> u64 {
+            128_000
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(streaming_text(self.output))
+        }
     }
 
-    #[test]
-    fn test_should_extract_above_threshold() {
-        let msgs = make_messages(25);
-        let state = SessionMemoryState::default();
-        assert!(should_extract(&msgs, &state));
-    }
-
-    #[test]
-    fn test_should_extract_cooldown() {
-        let msgs = make_messages(25);
-        let state = SessionMemoryState {
-            extraction_count: 1,
-            tool_calls_since_last: 1, // < 3
-            ..Default::default()
+    #[tokio::test]
+    async fn run_completion_marks_dirty_without_provider_call() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session_store = InMemorySessionStore::default();
+        let outcome = session_store
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user(
+                    "I prefer helix for Rust projects.",
+                ))],
+            )
+            .await
+            .expect("append succeeds");
+        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+        let provider = ExtractionProvider {
+            output: r#"{"facts":[],"lessons":[]}"#,
+            calls: Arc::new(AtomicUsize::new(0)),
         };
-        assert!(!should_extract(&msgs, &state));
+        let calls = provider.calls.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("test-model")
+            .working_dir(temp.path())
+            .session_id("session-a")
+            .memory(session_store)
+            .mimir_memory(memory.clone())
+            .build_sync()
+            .expect("agent builds");
+
+        mark_run_completion_dirty(&agent, &outcome).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
+        assert!(memory.search("helix", 10, None, true).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lifecycle_drain_processes_after_user_message_gate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session_store = InMemorySessionStore::default();
+        let outcome = session_store
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("I prefer helix.")),
+                    SessionAppendItem::Message(Message::user("Rust projects use cargo test.")),
+                    SessionAppendItem::Message(Message::user("Keep final answers concise.")),
+                ],
+            )
+            .await
+            .expect("append succeeds");
+        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+        let provider = ExtractionProvider {
+            output: r#"{"facts":[{"key":"user.preference.editor","value":"Prefers helix for Rust projects.","scope":"global","confidence":0.8}],"lessons":[]}"#,
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let calls = provider.calls.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("test-model")
+            .working_dir(temp.path())
+            .session_id("session-a")
+            .memory(session_store)
+            .mimir_memory(memory.clone())
+            .build_sync()
+            .expect("agent builds");
+
+        mark_run_completion_dirty(&agent, &outcome).await;
+        let record = enqueue_and_process(&agent, ConsolidationSource::SessionDrain, 3)
+            .await
+            .expect("drain succeeds");
+
+        assert_eq!(record.status, "completed");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
+        let hits = memory
+            .search("helix", 10, None, true)
+            .expect("search succeeds");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].scope, MemoryScope::Global);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_drain_targets_just_enqueued_session_job() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session_store = InMemorySessionStore::default();
+        session_store
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("current preference one")),
+                    SessionAppendItem::Message(Message::user("current preference two")),
+                    SessionAppendItem::Message(Message::user("current preference three")),
+                ],
+            )
+            .await
+            .expect("append succeeds");
+        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+        let old = memory
+            .enqueue_consolidation(cersei_memory::ConsolidationJobInput {
+                session_id: "older-session".to_string(),
+                project: None,
+                project_trusted: true,
+                active_leaf_id: None,
+                projected_entry_ids: vec![
+                    "old-1".to_string(),
+                    "old-2".to_string(),
+                    "old-3".to_string(),
+                ],
+                user_message_entry_ids: vec![
+                    "old-1".to_string(),
+                    "old-2".to_string(),
+                    "old-3".to_string(),
+                ],
+                min_new_user_messages: 3,
+                request_id: "old-drain".to_string(),
+                source: ConsolidationSource::SessionDrain,
+            })
+            .expect("old job queues");
+        let provider = ExtractionProvider {
+            output: r#"{"facts":[],"lessons":[]}"#,
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let calls = provider.calls.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("test-model")
+            .working_dir(temp.path())
+            .session_id("session-a")
+            .memory(session_store)
+            .mimir_memory(memory.clone())
+            .build_sync()
+            .expect("agent builds");
+
+        let record = enqueue_and_process(&agent, ConsolidationSource::SessionDrain, 3)
+            .await
+            .expect("drain succeeds");
+
+        assert_eq!(record.status, "completed");
+        assert_ne!(record.job_id, old.job_id);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            memory
+                .claim_consolidation_job(&old.job_id)
+                .expect("old job claim checks")
+                .is_some(),
+            "older pending job should not be drained by the current session"
+        );
     }
 
     #[test]
-    fn test_parse_extraction_output() {
-        let output = "\
-MEMORY: preference | 8 | User prefers Rust over Python
-MEMORY: project | 9 | The API uses REST with JSON responses
-MEMORY: decision | 7 | We chose PostgreSQL for the database
-not a memory line
-MEMORY: invalid | 5 | this category will not parse
-";
-        let memories = parse_extraction_output(output);
-        assert_eq!(memories.len(), 3);
-        assert_eq!(memories[0].content, "User prefers Rust over Python");
-        assert!((memories[0].confidence - 0.8).abs() < 0.01);
-        assert_eq!(memories[1].content, "The API uses REST with JSON responses");
-    }
-
-    #[test]
-    fn test_persist_memories() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("memories.md");
-
-        let memories = vec![
-            ExtractedMemory {
-                content: "User prefers dark mode".into(),
-                category: MemoryCategory::UserPreference,
-                confidence: 0.9,
-            },
-            ExtractedMemory {
-                content: "Project uses the Mimir runtime".into(),
-                category: MemoryCategory::ProjectFact,
-                confidence: 0.95,
-            },
+    fn user_message_gate_ignores_generated_projection_entries() {
+        let entries = vec![
+            ProjectedSessionEntry::BranchSummary(ProjectedMessage {
+                entry_id: "summary-1".to_string(),
+                message: Message::user("generated branch summary"),
+            }),
+            ProjectedSessionEntry::Message(ProjectedMessage {
+                entry_id: "user-1".to_string(),
+                message: Message::user("real user message"),
+            }),
+            ProjectedSessionEntry::Message(ProjectedMessage {
+                entry_id: "assistant-1".to_string(),
+                message: Message::assistant("assistant"),
+            }),
         ];
 
-        persist_memories(&memories, &path).unwrap();
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("Auto-extracted memories"));
-        assert!(content.contains("dark mode"));
-        assert!(content.contains("Mimir runtime"));
-        assert!(content.contains("preference"));
-        assert!(content.contains("90%"));
+        assert_eq!(user_message_entry_ids(&entries), vec!["user-1"]);
+    }
 
-        // Persist more — should append
-        let more = vec![ExtractedMemory {
-            content: "Tests use tokio".into(),
-            category: MemoryCategory::CodePattern,
-            confidence: 0.7,
-        }];
-        persist_memories(&more, &path).unwrap();
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("tokio"));
-        assert!(content.contains("dark mode")); // original preserved
+    #[tokio::test]
+    async fn malformed_extractor_output_fails_without_advancing_high_water() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session_store = InMemorySessionStore::default();
+        session_store
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("remember nothing")),
+                    SessionAppendItem::Message(Message::user("still remember nothing")),
+                ],
+            )
+            .await
+            .expect("append succeeds");
+        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+        let provider = ExtractionProvider {
+            output: "not json",
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let calls = provider.calls.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("test-model")
+            .working_dir(temp.path())
+            .session_id("session-a")
+            .memory(session_store)
+            .mimir_memory(memory.clone())
+            .build_sync()
+            .expect("agent builds");
+
+        let error = enqueue_and_process(&agent, ConsolidationSource::Manual, 2)
+            .await
+            .expect_err("malformed extractor output should fail drain");
+        assert!(error.to_string().contains("no JSON object"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
+        let retry = enqueue_consolidation(&agent, ConsolidationSource::Manual, 2)
+            .await
+            .expect("failed extraction should leave delta retryable");
+        assert_eq!(retry.status, "pending");
+        assert!(!retry.job_id.is_empty());
+        assert!(
+            memory
+                .search("remember", 10, None, true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn streaming_text(text: &'static str) -> CompletionStream {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::MessageStart {
+                    id: "message-1".to_string(),
+                    model: "extractor".to_string(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "text".to_string(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    index: 0,
+                    text: text.to_string(),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(Usage::default()),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::MessageStop).await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    async fn enqueue_and_process(
+        agent: &Agent,
+        source: ConsolidationSource,
+        min_new_user_messages: usize,
+    ) -> Result<cersei_memory::ConsolidationJobRecord> {
+        let mut record = enqueue_consolidation(agent, source, min_new_user_messages).await?;
+        if !record.job_id.is_empty() && process_consolidation_job(agent, &record.job_id).await? {
+            record.status = "completed".to_string();
+        }
+        Ok(record)
     }
 }

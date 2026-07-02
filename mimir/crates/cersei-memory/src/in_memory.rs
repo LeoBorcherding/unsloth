@@ -1,26 +1,26 @@
-//! In-memory memory backend.
+//! In-memory session store.
 
 use crate::{
-    Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
+    SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
     SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
     SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection,
-    SessionTranscript, SessionTreeSnapshot,
+    SessionStore, SessionTranscript, SessionTreeSnapshot,
     append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
-use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
+use cersei_types::{CerseiError, Message, Result, Role, SessionInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// In-memory store for tests and short-lived agents.
 #[derive(Clone)]
-pub struct InMemory {
+pub struct InMemorySessionStore {
     store: Arc<parking_lot::Mutex<HashMap<String, SessionTranscript>>>,
     active: Arc<parking_lot::Mutex<HashMap<String, SessionLeafTarget>>>,
     generation: Arc<parking_lot::Mutex<HashMap<String, u64>>>,
 }
 
-impl InMemory {
+impl InMemorySessionStore {
     /// Creates an empty in-memory store.
     #[must_use]
     pub fn new() -> Self {
@@ -37,7 +37,7 @@ impl InMemory {
     /// Returns an error if an entry is invalid or the checkpoint can only partially persist.
     #[expect(
         clippy::unused_async,
-        reason = "in-memory backend mirrors the async Memory API used by production backends"
+        reason = "in-session store mirrors the async SessionStore API used by production backends"
     )]
     pub async fn checkpoint(
         &self,
@@ -165,21 +165,21 @@ impl InMemory {
     }
 }
 
-impl Default for InMemory {
+impl Default for InMemorySessionStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[async_trait]
-impl Memory for InMemory {
+impl SessionStore for InMemorySessionStore {
     async fn checkpoint(
         &self,
         session_id: &str,
         messages: &[Message],
         file_contexts: &[SessionFileContextRecord],
     ) -> SessionCheckpointResult {
-        InMemory::checkpoint(self, session_id, messages, file_contexts).await
+        InMemorySessionStore::checkpoint(self, session_id, messages, file_contexts).await
     }
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
@@ -397,10 +397,6 @@ impl Memory for InMemory {
         transcript.abandoned_branch_messages(from_leaf_id, &to_target)
     }
 
-    async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
-        Ok(Vec::new())
-    }
-
     async fn sessions(&self) -> Result<Vec<SessionInfo>> {
         let store = self.store.lock();
         Ok(store
@@ -503,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn append_compaction_projects_kept_suffix_and_summary() {
-        let memory = InMemory::new();
+        let memory = InMemorySessionStore::new();
         memory
             .checkpoint(
                 "session-a",
