@@ -177,10 +177,9 @@ impl App {
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
         let queued = self.session.drain_follow_ups_for_cancel();
-        for mut follow_up in queued {
+        for follow_up in queued {
             if follow_up.displayed() {
                 self.state.discard_optimistic_user(follow_up.command_id());
-                follow_up.mark_not_displayed();
             }
             if !follow_up.persisted() {
                 self.session.retain_late_cancelled_follow_up(follow_up);

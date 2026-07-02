@@ -25,7 +25,6 @@ pub(crate) struct QueuedFollowUp {
     input: RunInput,
     persisted: bool,
     displayed: bool,
-    cancel_requested: bool,
 }
 
 impl QueuedFollowUp {
@@ -37,7 +36,6 @@ impl QueuedFollowUp {
             input,
             persisted: false,
             displayed: true,
-            cancel_requested: false,
         }
     }
 
@@ -52,7 +50,6 @@ impl QueuedFollowUp {
             input,
             persisted: true,
             displayed: false,
-            cancel_requested: false,
         }
     }
 
@@ -78,10 +75,6 @@ impl QueuedFollowUp {
 
     pub(crate) const fn displayed(&self) -> bool {
         self.displayed
-    }
-
-    pub(crate) fn mark_not_displayed(&mut self) {
-        self.displayed = false;
     }
 }
 #[derive(Debug, Clone)]
@@ -217,13 +210,6 @@ impl MimirSession {
         command_id: &str,
     ) -> Option<QueuedFollowUpPersistence> {
         if let Some(index) = follow_up_index(&self.pending_follow_ups, command_id) {
-            if self.pending_follow_ups[index].cancel_requested {
-                return self
-                    .pending_follow_ups
-                    .remove(index)
-                    .map(Box::new)
-                    .map(QueuedFollowUpPersistence::CancelAfterPersist);
-            }
             self.pending_follow_ups[index].persisted = true;
             return Some(QueuedFollowUpPersistence::Queued);
         }
@@ -239,27 +225,16 @@ impl MimirSession {
     }
 
     pub(crate) fn drain_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
-        self.pending_follow_ups
-            .drain(..)
-            .map(|mut follow_up| {
-                if follow_up.persisted {
-                    follow_up
-                } else {
-                    follow_up.cancel_requested = true;
-                    follow_up
-                }
-            })
-            .collect()
+        self.pending_follow_ups.drain(..).collect()
     }
 
     pub(crate) fn retain_late_cancelled_follow_up(&mut self, follow_up: QueuedFollowUp) {
-        debug_assert!(follow_up.cancel_requested);
         self.late_cancelled_follow_ups.push_back(follow_up);
     }
 
     pub(crate) fn pop_next_ready_follow_up(&mut self) -> Option<QueuedFollowUp> {
         let follow_up = self.pending_follow_ups.front()?;
-        if !follow_up.persisted || follow_up.cancel_requested {
+        if !follow_up.persisted {
             return None;
         }
         self.pending_follow_ups.pop_front()
