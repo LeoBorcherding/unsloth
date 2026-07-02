@@ -658,6 +658,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
             "\n- Anchored read_file output is the control plane for edit_file. Copy current full-line anchors exactly, including the anchor word and line text.\n\
              - Anchor words are opaque runtime tokens; never invent them from symbols, filenames, or line text. If you cannot see the exact Anchor§line now, call read_file with include_anchors=true.\n\
              - Replacement text is raw final file content; do not include anchor prefixes in replacement text.\n\
+             - Prefer one edit_file call with a files array for related independent edits. Keep same-file edits non-overlapping when practical; merge touching ranges into one replace edit.\n\
              - Reread with include_anchors=true only when anchors are stale, missing, or not visible for the affected range.\n\n\
              Anchored read example:\n\
              ```json\n\
@@ -1025,6 +1026,11 @@ mod tests {
             contract
                 .system_prompt
                 .contains("do not include anchor prefixes in replacement text")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Keep same-file edits non-overlapping when practical")
         );
     }
 

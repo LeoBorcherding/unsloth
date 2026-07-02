@@ -206,6 +206,17 @@ impl FileContextStore {
     }
 
     fn record_for_session(&self, session_id: &str, record: FileContextRecord, pending: bool) {
+        let key = file_context_key(session_id, &record.path);
+        if pending
+            && self
+                .inner
+                .contexts
+                .get(&key)
+                .is_some_and(|current| same_observation(current.value(), &record))
+        {
+            return;
+        }
+
         if pending {
             self.inner
                 .pending
@@ -215,7 +226,6 @@ impl FileContextStore {
                 .push(record.clone());
         }
         self.inner.ensure_watching(&record.path);
-        let key = file_context_key(session_id, &record.path);
         self.inner
             .keys_by_path
             .entry(record.path.clone())
@@ -375,6 +385,13 @@ fn session_id_from_key(key: &str) -> Option<String> {
         .map(|(session_id, _)| session_id.to_string())
 }
 
+fn same_observation(left: &FileContextRecord, right: &FileContextRecord) -> bool {
+    left.path == right.path
+        && left.content_fingerprint == right.content_fingerprint
+        && left.source == right.source
+        && left.requires_reread == right.requires_reread
+}
+
 /// Returns a deterministic lowercase SHA-256 hex digest.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -428,6 +445,23 @@ mod tests {
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].source, FileContextSource::MimirEdited);
         assert_eq!(store.drain_pending("s1").len(), 2);
+    }
+
+    #[test]
+    fn repeated_identical_context_is_not_pending_again() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let file = temp.path().join("a.txt");
+        std::fs::write(&file, "one").expect("fixture should be written");
+        let store = FileContextStore::default();
+
+        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
+        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
+
+        assert_eq!(store.drain_pending("s1").len(), 1);
+
+        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
+
+        assert!(store.drain_pending("s1").is_empty());
     }
 
     #[test]
