@@ -230,7 +230,11 @@ impl App {
                 self.session_config.dir.clone(),
                 &self.session_config.cwd,
             )
-            .append_prompt_command(follow_up.session_id(), command)
+            .append_entries(
+                follow_up.session_id(),
+                cersei_memory::SessionAppendParent::Active,
+                &[cersei_memory::SessionAppendItem::PromptCommand(command)],
+            )
             .await
             .map_err(color_eyre::Report::from)?;
         }

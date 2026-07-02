@@ -30,7 +30,8 @@ pub use run_input::{
 
 use cersei_hooks::Hook;
 use cersei_memory::{
-    Memory, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionLeafTarget,
+    SessionPlanLifecycle, SessionPromptCommand,
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
@@ -132,6 +133,14 @@ struct ConversationState {
 }
 
 impl Agent {
+    fn first_appended_entry_id(outcome: SessionAppendOutcome) -> cersei_types::Result<String> {
+        outcome
+            .entry_ids
+            .into_iter()
+            .next()
+            .ok_or_else(|| CerseiError::Config("Session append did not write an entry".to_string()))
+    }
+
     #[must_use]
     pub fn builder() -> AgentBuilder {
         AgentBuilder::default()
@@ -392,7 +401,16 @@ impl Agent {
                 "Prompt lifecycle requires ordered session memory".to_string(),
             ));
         };
-        memory.append_prompt_command(session_id, command).await
+        Self::first_appended_entry_id(
+            memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::PromptCommand(command)],
+                )
+                .await
+                .map_err(CerseiError::from)?,
+        )
     }
 
     /// Append a plan lifecycle entry to the current session.
@@ -412,19 +430,16 @@ impl Agent {
                 "Plan lifecycle requires ordered session memory".to_string(),
             ));
         };
-        memory.append_plan_lifecycle(session_id, lifecycle).await
-    }
-
-    pub(crate) async fn append_run_lifecycle(
-        &self,
-        lifecycle: SessionRunLifecycle,
-    ) -> cersei_types::Result<String> {
-        let (Some(memory), Some(session_id)) =
-            (&self.integrations.memory, &self.conversation.session_id)
-        else {
-            return Ok(String::new());
-        };
-        memory.append_run_lifecycle(session_id, lifecycle).await
+        Self::first_appended_entry_id(
+            memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::PlanLifecycle(lifecycle)],
+                )
+                .await
+                .map_err(CerseiError::from)?,
+        )
     }
 
     /// Append a caller-supplied message to the active conversation.

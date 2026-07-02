@@ -2,8 +2,8 @@ use super::*;
 use async_trait::async_trait;
 use cersei_memory::{
     InMemory, Memory, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-    SessionBranchSummary, SessionCheckpointResult, SessionCompaction, SessionFileContextRecord,
-    SessionLeafTarget, SessionTranscript,
+    SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointResult,
+    SessionCompaction, SessionFileContextRecord, SessionLeafTarget, SessionTranscript,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
@@ -159,59 +159,20 @@ impl Memory for HangingAppendMemory {
         self.inner.load(session_id).await
     }
 
-    async fn append_compaction(
-        &self,
-        _session_id: &str,
-        _compaction: SessionCompaction,
-    ) -> Result<String> {
-        self.append_calls.fetch_add(1, Ordering::SeqCst);
-        pending().await
-    }
-
-    async fn append_branch_summary(
+    async fn append_entries(
         &self,
         session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> Result<String> {
-        self.inner
-            .append_branch_summary(session_id, summary, parent)
-            .await
-    }
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: cersei_types::ModeSelection,
-    ) -> Result<String> {
-        self.inner
-            .append_mode_selection(session_id, selection)
-            .await
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: cersei_memory::SessionPromptCommand,
-    ) -> Result<String> {
-        self.inner.append_prompt_command(session_id, command).await
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionRunLifecycle,
-    ) -> Result<String> {
-        self.inner.append_run_lifecycle(session_id, lifecycle).await
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionPlanLifecycle,
-    ) -> Result<String> {
-        self.inner
-            .append_plan_lifecycle(session_id, lifecycle)
-            .await
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        if entries
+            .iter()
+            .any(|entry| matches!(entry, SessionAppendItem::Compaction(_)))
+        {
+            self.append_calls.fetch_add(1, Ordering::SeqCst);
+            return pending().await;
+        }
+        self.inner.append_entries(session_id, parent, entries).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -366,61 +327,25 @@ impl Memory for FailingOrderedMemory {
         self.inner.load(session_id).await
     }
 
-    async fn append_compaction(
-        &self,
-        _: &str,
-        _: SessionCompaction,
-    ) -> cersei_types::Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "forced ordered compaction failure".to_string(),
-        ))
-    }
-
-    async fn append_branch_summary(
+    async fn append_entries(
         &self,
         session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_branch_summary(session_id, summary, parent)
-            .await
-    }
-
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: cersei_types::ModeSelection,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_mode_selection(session_id, selection)
-            .await
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: cersei_memory::SessionPromptCommand,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_prompt_command(session_id, command).await
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionRunLifecycle,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_run_lifecycle(session_id, lifecycle).await
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionPlanLifecycle,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_plan_lifecycle(session_id, lifecycle)
-            .await
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        if entries
+            .iter()
+            .any(|entry| matches!(entry, SessionAppendItem::Compaction(_)))
+        {
+            return Err(cersei_memory::SessionAppendError {
+                appended_entries: 0,
+                entry_ids: Vec::new(),
+                source: cersei_types::CerseiError::Config(
+                    "forced ordered compaction failure".to_string(),
+                ),
+            });
+        }
+        self.inner.append_entries(session_id, parent, entries).await
     }
 
     async fn active_leaf_target(
@@ -982,9 +907,10 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
         .await
         .expect("history should checkpoint");
     memory
-        .append_compaction(
+        .append_entries(
             session_id,
-            SessionCompaction {
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Compaction(SessionCompaction {
                 summary: compact::format_compact_summary("previous summary"),
                 first_kept_entry_id: None,
                 tokens_before: 100,
@@ -992,7 +918,7 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
                     status: Some(ContextCompactionStatus::Succeeded),
                     ..Default::default()
                 }),
-            },
+            })],
         )
         .await
         .expect("previous checkpoint should store");
@@ -1057,9 +983,10 @@ async fn repeated_manual_compaction_skips_when_nothing_changed() {
         .await
         .expect("history should checkpoint");
     memory
-        .append_compaction(
+        .append_entries(
             session_id,
-            SessionCompaction {
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Compaction(SessionCompaction {
                 summary: compact::format_compact_summary("previous summary"),
                 first_kept_entry_id: None,
                 tokens_before: 100,
@@ -1067,7 +994,7 @@ async fn repeated_manual_compaction_skips_when_nothing_changed() {
                     status: Some(ContextCompactionStatus::Succeeded),
                     ..Default::default()
                 }),
-            },
+            })],
         )
         .await
         .expect("previous checkpoint should store");
@@ -1235,9 +1162,10 @@ async fn repeated_compaction_persists_merged_file_operations() {
         .unwrap()
         .to_string();
     memory
-        .append_compaction(
+        .append_entries(
             session_id,
-            SessionCompaction {
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Compaction(SessionCompaction {
                 summary: "previous summary".to_string(),
                 first_kept_entry_id: Some(kept_id),
                 tokens_before: 100,
@@ -1245,7 +1173,7 @@ async fn repeated_compaction_persists_merged_file_operations() {
                     read_files: vec!["crates/old.rs:1-2".to_string()],
                     ..Default::default()
                 }),
-            },
+            })],
         )
         .await
         .unwrap();

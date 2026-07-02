@@ -196,57 +196,28 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
         cersei_memory::Memory::load(&self.inner, session_id).await
     }
 
-    async fn append_compaction(
+    async fn append_entries(
         &self,
         session_id: &str,
-        compaction: cersei_memory::SessionCompaction,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_compaction(&self.inner, session_id, compaction).await
-    }
-    async fn append_branch_summary(
-        &self,
-        session_id: &str,
-        summary: cersei_memory::SessionBranchSummary,
-        parent: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_branch_summary(&self.inner, session_id, summary, parent).await
-    }
-
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: cersei_types::ModeSelection,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_mode_selection(&self.inner, session_id, selection).await
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: cersei_memory::SessionPromptCommand,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_prompt_command(&self.inner, session_id, command).await
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionRunLifecycle,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_run_lifecycle(&self.inner, session_id, lifecycle).await
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionPlanLifecycle,
-    ) -> cersei_types::Result<String> {
-        if lifecycle.status == self.fail_status {
-            return Err(cersei_types::CerseiError::Config(
-                "forced plan lifecycle failure".to_string(),
-            ));
+        parent: cersei_memory::SessionAppendParent,
+        entries: &[cersei_memory::SessionAppendItem],
+    ) -> cersei_memory::SessionAppendResult {
+        if entries.iter().any(|entry| {
+            matches!(
+                entry,
+                cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)
+                    if lifecycle.status == self.fail_status
+            )
+        }) {
+            return Err(cersei_memory::SessionAppendError {
+                appended_entries: 0,
+                entry_ids: Vec::new(),
+                source: cersei_types::CerseiError::Config(
+                    "forced plan lifecycle failure".to_string(),
+                ),
+            });
         }
-        cersei_memory::Memory::append_plan_lifecycle(&self.inner, session_id, lifecycle).await
+        cersei_memory::Memory::append_entries(&self.inner, session_id, parent, entries).await
     }
     async fn active_leaf_target(
         &self,
@@ -1601,19 +1572,22 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
     cersei_memory::Memory::checkpoint(&memory, "session-a", &[Message::user("make a plan")], &[])
         .await
         .expect("session should checkpoint");
-    cersei_memory::Memory::append_plan_lifecycle(
+    cersei_memory::Memory::append_entries(
         &memory,
         "session-a",
-        cersei_memory::SessionPlanLifecycle {
-            artifact: cersei_agent::PlanArtifactRef::new(
-                document.slug.clone(),
-                document.path.clone(),
-                document.slug.clone(),
-                document.display_name(),
-            ),
-            status: cersei_memory::PlanLifecycleStatus::ReviewPending,
-            source_tool_id: Some("plan-1".to_string()),
-        },
+        cersei_memory::SessionAppendParent::Active,
+        &[cersei_memory::SessionAppendItem::PlanLifecycle(
+            cersei_memory::SessionPlanLifecycle {
+                artifact: cersei_agent::PlanArtifactRef::new(
+                    document.slug.clone(),
+                    document.path.clone(),
+                    document.slug.clone(),
+                    document.display_name(),
+                ),
+                status: cersei_memory::PlanLifecycleStatus::ReviewPending,
+                source_tool_id: Some("plan-1".to_string()),
+            },
+        )],
     )
     .await
     .expect("plan lifecycle should store");
@@ -3935,22 +3909,24 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         }
     };
     memory
-        .append_compaction(
+        .append_entries(
             &session_config.id,
-            cersei_memory::SessionCompaction {
-                summary: "latest summary".to_string(),
-                first_kept_entry_id: Some(first_kept_entry_id),
-                tokens_before: 400,
-                details: Some(cersei_memory::SessionCompactionDetails {
-                    status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
-                    messages_before: Some(4),
-                    messages_after: Some(3),
-                    kept_message_count: Some(2),
-                    kept_token_estimate: Some(12),
-                    ..Default::default()
-                }),
-            },
-            None,
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::Compaction(
+                cersei_memory::SessionCompaction {
+                    summary: "latest summary".to_string(),
+                    first_kept_entry_id: Some(first_kept_entry_id),
+                    tokens_before: 400,
+                    details: Some(cersei_memory::SessionCompactionDetails {
+                        status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
+                        messages_before: Some(4),
+                        messages_after: Some(3),
+                        kept_message_count: Some(2),
+                        kept_token_estimate: Some(12),
+                        ..Default::default()
+                    }),
+                },
+            )],
         )
         .await
         .expect("compaction entry should append");

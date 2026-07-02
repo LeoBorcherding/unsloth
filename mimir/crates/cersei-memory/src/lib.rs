@@ -3,6 +3,7 @@
 //! Memory provides session persistence and retrieval, enabling resumable
 //! conversations and long-term knowledge storage.
 
+mod append;
 #[cfg(feature = "embed")]
 pub mod embedding_memory;
 pub mod graph;
@@ -14,6 +15,11 @@ mod paths;
 mod session_tree;
 pub mod stack;
 
+#[doc(inline)]
+pub use append::{
+    SessionAppendError, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
+    SessionAppendResult,
+};
 #[doc(inline)]
 pub use in_memory::InMemory;
 #[doc(inline)]
@@ -65,48 +71,13 @@ pub trait Memory: Send + Sync {
     /// Load conversation history for a session.
     async fn load(&self, session_id: &str) -> Result<Vec<Message>>;
 
-    /// Append a typed context compaction entry for a session.
-    async fn append_compaction(
+    /// Append typed entries to a session.
+    async fn append_entries(
         &self,
         session_id: &str,
-        compaction: SessionCompaction,
-    ) -> Result<String>;
-
-    /// Append a typed branch summary entry for a session.
-    async fn append_branch_summary(
-        &self,
-        session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> Result<String>;
-
-    /// Append a typed mode selection entry for a session.
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: cersei_types::ModeSelection,
-    ) -> Result<String>;
-
-    /// Append a typed prompt command lifecycle entry for a session.
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: SessionPromptCommand,
-    ) -> Result<String>;
-
-    /// Append a typed run lifecycle entry for a session.
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionRunLifecycle,
-    ) -> Result<String>;
-
-    /// Append a typed plan lifecycle entry for a session.
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionPlanLifecycle,
-    ) -> Result<String>;
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult;
 
     /// Return the active session leaf target.
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget>;

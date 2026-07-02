@@ -1,4 +1,6 @@
-use cersei_memory::{SessionBranchSummary, SessionLeafTarget};
+use cersei_memory::{
+    SessionAppendItem, SessionAppendParent, SessionBranchSummary, SessionLeafTarget,
+};
 use cersei_types::{CerseiError, Message, Result, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -154,6 +156,7 @@ struct SummaryNavigation<'a> {
     custom_instructions: Option<String>,
 }
 
+#[allow(clippy::too_many_lines)]
 async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
     let SummaryNavigation {
         agent,
@@ -246,8 +249,13 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         message_count: result.message_count,
         custom_prompt: custom_instructions,
     };
+    let branch_summary_entries = [SessionAppendItem::BranchSummary(branch_summary)];
     tokio::select! {
-        result = memory.append_branch_summary(session_id, branch_summary, target.clone()) => result?,
+        result = memory.append_entries(
+            session_id,
+            SessionAppendParent::Target(target.clone()),
+            &branch_summary_entries,
+        ) => result.map_err(CerseiError::from)?,
         () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
         () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),

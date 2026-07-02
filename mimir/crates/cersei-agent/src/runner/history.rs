@@ -271,9 +271,9 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cersei_memory::{
-        InMemory, Memory, SessionBranchSummary, SessionCheckpointError, SessionCheckpointResult,
-        SessionCompaction, SessionCompactionDetails, SessionEntry, SessionPlanLifecycle,
-        SessionPromptCommand, SessionRunLifecycle, SessionTranscript,
+        InMemory, Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult,
+        SessionCheckpointError, SessionCheckpointResult, SessionCompaction,
+        SessionCompactionDetails, SessionEntry, SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{CerseiError, MemoryEntry, Message, SessionInfo};
@@ -340,59 +340,13 @@ mod tests {
             self.inner.load(session_id).await
         }
 
-        async fn append_compaction(
+        async fn append_entries(
             &self,
             session_id: &str,
-            compaction: SessionCompaction,
-        ) -> cersei_types::Result<String> {
-            self.inner.append_compaction(session_id, compaction).await
-        }
-
-        async fn append_branch_summary(
-            &self,
-            session_id: &str,
-            summary: SessionBranchSummary,
-            parent: SessionLeafTarget,
-        ) -> cersei_types::Result<String> {
-            self.inner
-                .append_branch_summary(session_id, summary, parent)
-                .await
-        }
-
-        async fn append_mode_selection(
-            &self,
-            session_id: &str,
-            selection: cersei_types::ModeSelection,
-        ) -> cersei_types::Result<String> {
-            self.inner
-                .append_mode_selection(session_id, selection)
-                .await
-        }
-
-        async fn append_prompt_command(
-            &self,
-            session_id: &str,
-            command: SessionPromptCommand,
-        ) -> cersei_types::Result<String> {
-            self.inner.append_prompt_command(session_id, command).await
-        }
-
-        async fn append_run_lifecycle(
-            &self,
-            session_id: &str,
-            lifecycle: SessionRunLifecycle,
-        ) -> cersei_types::Result<String> {
-            self.inner.append_run_lifecycle(session_id, lifecycle).await
-        }
-
-        async fn append_plan_lifecycle(
-            &self,
-            session_id: &str,
-            lifecycle: SessionPlanLifecycle,
-        ) -> cersei_types::Result<String> {
-            self.inner
-                .append_plan_lifecycle(session_id, lifecycle)
-                .await
+            parent: SessionAppendParent,
+            entries: &[SessionAppendItem],
+        ) -> SessionAppendResult {
+            self.inner.append_entries(session_id, parent, entries).await
         }
 
         async fn active_leaf_target(

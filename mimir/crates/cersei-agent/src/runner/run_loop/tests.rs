@@ -198,59 +198,13 @@ impl cersei_memory::Memory for CountingCheckpointMemory {
         self.inner.load(session_id).await
     }
 
-    async fn append_compaction(
+    async fn append_entries(
         &self,
         session_id: &str,
-        compaction: cersei_memory::SessionCompaction,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_compaction(session_id, compaction).await
-    }
-
-    async fn append_branch_summary(
-        &self,
-        session_id: &str,
-        summary: cersei_memory::SessionBranchSummary,
-        parent: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_branch_summary(session_id, summary, parent)
-            .await
-    }
-
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: cersei_types::ModeSelection,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_mode_selection(session_id, selection)
-            .await
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: cersei_memory::SessionPromptCommand,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_prompt_command(session_id, command).await
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionRunLifecycle,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_run_lifecycle(session_id, lifecycle).await
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: cersei_memory::SessionPlanLifecycle,
-    ) -> cersei_types::Result<String> {
-        self.inner
-            .append_plan_lifecycle(session_id, lifecycle)
-            .await
+        parent: cersei_memory::SessionAppendParent,
+        entries: &[cersei_memory::SessionAppendItem],
+    ) -> cersei_memory::SessionAppendResult {
+        self.inner.append_entries(session_id, parent, entries).await
     }
 
     async fn active_leaf_target(
@@ -1306,7 +1260,13 @@ async fn mode_selection_only_session_history_restore_remembers_mode_selection() 
     let memory = cersei_memory::InMemory::new();
     let selection = crate::turn_mode::ModeSelection::code_task();
     memory
-        .append_mode_selection("selection-only-session", selection.clone())
+        .append_entries(
+            "selection-only-session",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::ModeSelection(
+                selection.clone(),
+            )],
+        )
         .await
         .expect("selection should persist");
     let agent = Agent::builder()
@@ -1330,9 +1290,12 @@ async fn mode_selection_only_session_history_restore_remembers_mode_selection() 
 async fn default_build_selection_overrides_incompatible_persisted_plan_selection() {
     let memory = cersei_memory::InMemory::new();
     memory
-        .append_mode_selection(
+        .append_entries(
             "persisted-plan-session",
-            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan),
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::ModeSelection(
+                crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan),
+            )],
         )
         .await
         .expect("selection should persist");
@@ -1363,7 +1326,13 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
         crate::turn_mode::BuildSubmode::Chat,
     ));
     memory
-        .append_mode_selection("persisted-chat-session", selection.clone())
+        .append_entries(
+            "persisted-chat-session",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::ModeSelection(
+                selection.clone(),
+            )],
+        )
         .await
         .expect("selection should persist");
     let provider = CapturingProvider::new([StopReason::EndTurn]);
@@ -1417,7 +1386,13 @@ async fn continuation_reuses_persisted_mode_selection_without_router() {
         crate::turn_mode::BuildSubmode::Chat,
     ));
     memory
-        .append_mode_selection("continue-chat-session", selection.clone())
+        .append_entries(
+            "continue-chat-session",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::ModeSelection(
+                selection.clone(),
+            )],
+        )
         .await
         .expect("selection should persist");
     let provider = CapturingProvider::new([StopReason::EndTurn]);

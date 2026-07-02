@@ -1,13 +1,13 @@
 //! In-memory memory backend.
 
 use crate::{
-    Memory, SessionBranchSummary, SessionCheckpointError, SessionCheckpointOutcome,
-    SessionCheckpointResult, SessionCompaction, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
-    SessionTranscript,
+    Memory, SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
+    SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
+    SessionLeafTarget, SessionTranscript,
+    append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
-use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
+use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,6 +29,10 @@ impl InMemory {
     }
 
     /// Checkpoint messages and file context records for a session.
+    ///
+    /// # Errors
+    /// Returns an error if an entry is invalid or the checkpoint can only partially persist.
+    #[allow(clippy::unused_async)]
     pub async fn checkpoint(
         &self,
         session_id: &str,
@@ -145,11 +149,12 @@ impl Memory for InMemory {
         )
     }
 
-    async fn append_compaction(
+    async fn append_entries(
         &self,
         session_id: &str,
-        compaction: SessionCompaction,
-    ) -> Result<String> {
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
         let active_leaf = self
@@ -158,212 +163,31 @@ impl Memory for InMemory {
             .get(session_id)
             .cloned()
             .unwrap_or_default();
-        let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        let active_path =
-            transcript.active_path_entries(&SessionLeafTarget::from_owned(leaf_id.clone()))?;
-        let has_kept_boundary = compaction.first_kept_entry_id.as_deref().is_none_or(|id| {
-            active_path
-                .iter()
-                .any(|entry| entry.id() == id && entry.can_start_compaction_suffix())
-        });
-        if !has_kept_boundary {
-            return Err(CerseiError::Config(format!(
-                "Compaction firstKeptEntryId '{}' does not reference a message or branch summary on the active path",
-                compaction
-                    .first_kept_entry_id
-                    .as_deref()
-                    .unwrap_or_default()
-            )));
+        let mut next_index = transcript.entries.len();
+        let appended = build_append_entries(
+            transcript,
+            active_leaf,
+            parent,
+            entries,
+            || {
+                let id = in_memory_entry_id(next_index);
+                next_index = next_index.saturating_add(1);
+                id
+            },
+            timestamp,
+        )
+        .map_err(|source| append_error(0, Vec::new(), source))?;
+        let entry_ids = appended
+            .iter()
+            .map(|entry| entry.id().to_string())
+            .collect::<Vec<_>>();
+        transcript.entries.extend(appended);
+        if let Some(id) = entry_ids.last() {
+            self.active
+                .lock()
+                .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
         }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_compaction(
-            id.clone(),
-            leaf_id,
-            timestamp(),
-            compaction,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_branch_summary(
-        &self,
-        session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> Result<String> {
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let parent_id = parent
-            .clone()
-            .entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-        transcript.active_path_entries(&SessionLeafTarget::entry(&summary.source_leaf_id))?;
-        transcript.active_path_entries(&SessionLeafTarget::from_owned(
-            summary.target_leaf_id.clone(),
-        ))?;
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_branch_summary(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            summary,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: ModeSelection,
-    ) -> Result<String> {
-        selection
-            .validate()
-            .map_err(|message| CerseiError::Config(format!("invalid mode selection: {message}")))?;
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let active_leaf = self
-            .active
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_mode_selection(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            selection,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: SessionPromptCommand,
-    ) -> Result<String> {
-        if command.command_id.trim().is_empty() || command.text.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "Prompt command id and text cannot be empty".to_string(),
-            ));
-        }
-
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let active_leaf = self
-            .active
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_prompt_command(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            command,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionRunLifecycle,
-    ) -> Result<String> {
-        if lifecycle.run_id.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "Run lifecycle id cannot be empty".to_string(),
-            ));
-        }
-
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let active_leaf = self
-            .active
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_run_lifecycle(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            lifecycle,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionPlanLifecycle,
-    ) -> Result<String> {
-        if lifecycle.artifact.plan_id.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "Plan lifecycle artifact id cannot be empty".to_string(),
-            ));
-        }
-
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let active_leaf = self
-            .active
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_plan_lifecycle(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            lifecycle,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
+        Ok(crate::SessionAppendOutcome { entry_ids })
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -495,6 +319,7 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SessionCompaction;
 
     #[tokio::test]
     async fn append_compaction_projects_kept_suffix_and_summary() {
@@ -512,14 +337,15 @@ mod tests {
             .unwrap();
 
         memory
-            .append_compaction(
+            .append_entries(
                 "session-a",
-                SessionCompaction {
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Compaction(SessionCompaction {
                     summary: "first summary".to_string(),
                     first_kept_entry_id: Some("entry-2".to_string()),
                     tokens_before: 50,
                     details: None,
-                },
+                })],
             )
             .await
             .unwrap();

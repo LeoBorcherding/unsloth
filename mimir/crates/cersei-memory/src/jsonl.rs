@@ -1,22 +1,23 @@
 //! JSONL memory backend.
 
 use crate::session_tree::{
-    ProjectedMessage, SessionBranchSummary, SessionCompaction, SessionEntry,
-    SessionFileContextRecord, SessionHeader, SessionLeafTarget, SessionPlanLifecycle,
-    SessionPromptCommand, SessionRunLifecycle, SessionTranscript, TREE_SESSION_VERSION, parse_tree,
+    ProjectedMessage, SessionEntry, SessionFileContextRecord, SessionHeader, SessionLeafTarget,
+    SessionTranscript, TREE_SESSION_VERSION, parse_tree,
 };
 use crate::{
-    Memory, SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
+    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    append::{append_error, build_append_entries},
     is_valid_session_id,
 };
 use async_trait::async_trait;
-use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
+use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex};
 
 /// File-based memory backend using tree-shaped JSONL.
 ///
@@ -26,6 +27,7 @@ pub struct JsonlMemory {
     dir: PathBuf,
     cwd: String,
     persisted: Arc<Mutex<HashMap<String, PersistedSession>>>,
+    session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
 impl JsonlMemory {
@@ -42,6 +44,7 @@ impl JsonlMemory {
             dir: dir.into(),
             cwd,
             persisted: Arc::new(Mutex::new(HashMap::new())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -55,6 +58,7 @@ impl JsonlMemory {
             dir: dir.into(),
             cwd: cwd.as_ref().display().to_string(),
             persisted: Arc::new(Mutex::new(HashMap::new())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -72,6 +76,18 @@ impl JsonlMemory {
                 "Invalid session id '{session_id}'"
             )))
         }
+    }
+
+    fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
+        self.session_locks
+            .lock()
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    fn validate_session_id(&self, session_id: &str) -> Result<()> {
+        self.checked_session_path(session_id).map(|_| ())
     }
 
     async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
@@ -92,6 +108,9 @@ impl JsonlMemory {
     /// # Errors
     /// Returns an error if the session file cannot be read or parsed.
     pub async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
         self.load_tree(session_id).await
     }
 
@@ -100,6 +119,13 @@ impl JsonlMemory {
     /// # Errors
     /// Returns an error if the transcript cannot be read or the active path is invalid.
     pub async fn load_active_path(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.load_active_path_locked(session_id).await
+    }
+
+    async fn load_active_path_locked(&self, session_id: &str) -> Result<Vec<Message>> {
         let loaded = self.load_tree(session_id).await?;
         let active_leaf = self.persisted.lock().get(session_id).map_or_else(
             || loaded.active_leaf_target(),
@@ -124,6 +150,13 @@ impl JsonlMemory {
     /// # Errors
     /// Returns an error if the transcript cannot be read or parsed.
     pub async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.active_leaf_target_locked(session_id).await
+    }
+
+    async fn active_leaf_target_locked(&self, session_id: &str) -> Result<SessionLeafTarget> {
         if let Some(target) = self
             .persisted
             .lock()
@@ -141,6 +174,17 @@ impl JsonlMemory {
     /// # Errors
     /// Returns an error if the transcript cannot be read or the target is invalid.
     pub async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.set_active_leaf_target_locked(session_id, target).await
+    }
+
+    async fn set_active_leaf_target_locked(
         &self,
         session_id: &str,
         target: SessionLeafTarget,
@@ -168,6 +212,21 @@ impl JsonlMemory {
         target_session_id: &str,
         target: SessionLeafTarget,
     ) -> Result<()> {
+        self.validate_session_id(source_session_id)?;
+        self.validate_session_id(target_session_id)?;
+        let (first_id, second_id) = if source_session_id <= target_session_id {
+            (source_session_id, target_session_id)
+        } else {
+            (target_session_id, source_session_id)
+        };
+        let first_lock = self.session_lock(first_id);
+        let second_lock = (first_id != second_id).then(|| self.session_lock(second_id));
+        let _first_guard = first_lock.lock().await;
+        let _second_guard = match &second_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+
         let source_path = self.checked_session_path(source_session_id)?;
         let target_path = self.checked_session_path(target_session_id)?;
         if !tokio::fs::try_exists(source_path).await? {
@@ -243,25 +302,6 @@ impl JsonlMemory {
         self.append_entry(session_id, &header).await
     }
 
-    async fn append_loaded_branch_entry(
-        &self,
-        session_id: &str,
-        loaded: &SessionTranscript,
-        entry: SessionEntry,
-    ) -> Result<String> {
-        let id = entry.id().to_string();
-        self.ensure_header(session_id, loaded.header.is_some())
-            .await?;
-        self.append_entry(session_id, &entry).await?;
-        self.persisted.lock().insert(
-            session_id.to_string(),
-            PersistedSession {
-                active_leaf: SessionLeafTarget::Entry(id.clone()),
-            },
-        );
-        Ok(id)
-    }
-
     fn remember_active_leaf(&self, session_id: &str, parent_id: Option<String>) {
         self.persisted.lock().insert(
             session_id.to_string(),
@@ -284,199 +324,105 @@ impl JsonlMemory {
         Ok(id)
     }
 
-    fn append_parent_id(
-        &self,
-        session_id: &str,
-        loaded: &SessionTranscript,
-        explicit_parent_id: Option<&str>,
-    ) -> Option<String> {
-        explicit_parent_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                self.persisted
-                    .lock()
-                    .get(session_id)
-                    .map(|session| session.active_leaf.clone())
-                    .unwrap_or_else(|| loaded.active_leaf_target())
-                    .entry_id_or_else(|| loaded.default_leaf_id())
-            })
-    }
-
-    /// Append one message to a session transcript and return its entry id.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read or the message cannot be written.
-    pub async fn append_message(
-        &self,
-        session_id: &str,
-        message: Message,
-        parent_id: Option<&str>,
-    ) -> Result<String> {
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, parent_id);
-        if let Some(parent) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent))?;
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_message(id, parent_id, timestamp(), message);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
-    }
-
-    /// Append one compaction entry to a session transcript and return its entry id.
+    /// Append typed entries to a session transcript.
     ///
     /// # Errors
     /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_compaction(
+    pub async fn append_entries(
         &self,
         session_id: &str,
-        compaction: SessionCompaction,
-        parent_id: Option<&str>,
-    ) -> Result<String> {
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, parent_id);
-        let active_path =
-            loaded.active_path_entries(&SessionLeafTarget::from_owned(parent_id.clone()))?;
-        let has_kept_boundary = compaction.first_kept_entry_id.as_deref().is_none_or(|id| {
-            active_path
-                .iter()
-                .any(|entry| entry.id() == id && entry.can_start_compaction_suffix())
-        });
-        if !has_kept_boundary {
-            return Err(CerseiError::Config(format!(
-                "Compaction firstKeptEntryId '{}' does not reference a message or branch summary on the active path",
-                compaction
-                    .first_kept_entry_id
-                    .as_deref()
-                    .unwrap_or_default()
-            )));
-        }
-
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_compaction(id, parent_id, timestamp(), compaction);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        self.validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.append_entries_locked(session_id, parent, items).await
     }
 
-    /// Append one branch summary entry to a session transcript and return its entry id.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_branch_summary(
+    async fn append_entries_locked(
         &self,
         session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> Result<String> {
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = parent
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        let loaded = self
+            .load_tree(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let active_leaf = self.persisted.lock().get(session_id).map_or_else(
+            || loaded.active_leaf_target(),
+            |session| session.active_leaf.clone(),
+        );
+        let previous_active_leaf_id = active_leaf
             .clone()
-            .entry_id_or_else(|| loaded.active_leaf_target().resolved_entry_id(&loaded));
-        if let Some(parent_id) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+            .entry_id_or_else(|| loaded.default_leaf_id());
+        let entries = build_append_entries(
+            &loaded,
+            active_leaf,
+            parent,
+            items,
+            || uuid::Uuid::new_v4().to_string(),
+            timestamp,
+        )
+        .map_err(|source| append_error(0, Vec::new(), source))?;
+        if entries.is_empty() {
+            return Ok(SessionAppendOutcome::default());
         }
-        loaded.active_path_entries(&SessionLeafTarget::entry(&summary.source_leaf_id))?;
-        loaded.active_path_entries(&SessionLeafTarget::from_owned(
-            summary.target_leaf_id.clone(),
-        ))?;
 
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_branch_summary(id, parent_id, timestamp(), summary);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
+        let mut file = self
+            .open_append_file(session_id)
             .await
-    }
-
-    /// Append one mode selection entry to a session transcript and return its entry id.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: ModeSelection,
-    ) -> Result<String> {
-        selection
-            .validate()
-            .map_err(|message| CerseiError::Config(format!("invalid mode selection: {message}")))?;
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, None);
-
-        if let Some(parent_id) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        if loaded.header.is_none() {
+            let header = SessionHeader {
+                entry_type: "session".to_string(),
+                version: TREE_SESSION_VERSION,
+                id: session_id.to_string(),
+                timestamp: timestamp(),
+                cwd: self.cwd.clone(),
+            };
+            Self::write_json_line(&mut file, &header)
+                .await
+                .map_err(|source| append_error(0, Vec::new(), source))?;
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_mode_selection(id, parent_id, timestamp(), selection);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
-    }
 
-    /// Append one prompt command lifecycle entry to a session transcript.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: SessionPromptCommand,
-    ) -> Result<String> {
-        validate_prompt_command(&command)?;
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, None);
-        if let Some(parent_id) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        let mut active_leaf_id = previous_active_leaf_id;
+        let mut entry_ids = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if let Err(source) = Self::write_json_line(&mut file, entry).await {
+                self.remember_active_leaf(session_id, active_leaf_id);
+                return Err(append_error(entry_ids.len(), entry_ids, source));
+            }
+            active_leaf_id = Some(entry.id().to_string());
+            entry_ids.push(entry.id().to_string());
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_prompt_command(id, parent_id, timestamp(), command);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
-    }
 
-    /// Append one run lifecycle entry to a session transcript.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionRunLifecycle,
-    ) -> Result<String> {
-        validate_run_lifecycle(&lifecycle)?;
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, None);
-        if let Some(parent_id) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_run_lifecycle(id, parent_id, timestamp(), lifecycle);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
-    }
-
-    /// Append one plan lifecycle entry to a session transcript.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read, validated, or written.
-    pub async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionPlanLifecycle,
-    ) -> Result<String> {
-        validate_plan_lifecycle(&lifecycle)?;
-        let loaded = self.load_tree(session_id).await?;
-        let parent_id = self.append_parent_id(session_id, &loaded, None);
-        if let Some(parent_id) = parent_id.as_deref() {
-            loaded.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_plan_lifecycle(id, parent_id, timestamp(), lifecycle);
-        self.append_loaded_branch_entry(session_id, &loaded, entry)
-            .await
+        self.remember_active_leaf(session_id, active_leaf_id);
+        Ok(SessionAppendOutcome { entry_ids })
     }
 
     /// Checkpoint messages and file context records for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
     pub async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult {
+        self.validate_session_id(session_id)
+            .map_err(|source| checkpoint_error(0, 0, source))?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        self.checkpoint_locked(session_id, messages, file_contexts)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn checkpoint_locked(
         &self,
         session_id: &str,
         messages: &[Message],
@@ -490,8 +436,10 @@ impl JsonlMemory {
             .persisted
             .lock()
             .get(session_id)
-            .map(|session| session.active_leaf.clone())
-            .unwrap_or_else(|| loaded.active_leaf_target())
+            .map_or_else(
+                || loaded.active_leaf_target(),
+                |session| session.active_leaf.clone(),
+            )
             .entry_id_or_else(|| loaded.default_leaf_id());
         let active_target = SessionLeafTarget::from_owned(active_leaf_id.clone());
         loaded
@@ -608,53 +556,13 @@ impl Memory for JsonlMemory {
         self.load_active_path(session_id).await
     }
 
-    async fn append_compaction(
+    async fn append_entries(
         &self,
         session_id: &str,
-        compaction: SessionCompaction,
-    ) -> Result<String> {
-        JsonlMemory::append_compaction(self, session_id, compaction, None).await
-    }
-
-    async fn append_branch_summary(
-        &self,
-        session_id: &str,
-        summary: SessionBranchSummary,
-        parent: SessionLeafTarget,
-    ) -> Result<String> {
-        JsonlMemory::append_branch_summary(self, session_id, summary, parent).await
-    }
-
-    async fn append_mode_selection(
-        &self,
-        session_id: &str,
-        selection: ModeSelection,
-    ) -> Result<String> {
-        JsonlMemory::append_mode_selection(self, session_id, selection).await
-    }
-
-    async fn append_prompt_command(
-        &self,
-        session_id: &str,
-        command: SessionPromptCommand,
-    ) -> Result<String> {
-        JsonlMemory::append_prompt_command(self, session_id, command).await
-    }
-
-    async fn append_run_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionRunLifecycle,
-    ) -> Result<String> {
-        JsonlMemory::append_run_lifecycle(self, session_id, lifecycle).await
-    }
-
-    async fn append_plan_lifecycle(
-        &self,
-        session_id: &str,
-        lifecycle: SessionPlanLifecycle,
-    ) -> Result<String> {
-        JsonlMemory::append_plan_lifecycle(self, session_id, lifecycle).await
+        parent: SessionAppendParent,
+        entries: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        JsonlMemory::append_entries(self, session_id, parent, entries).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -695,6 +603,8 @@ impl Memory for JsonlMemory {
                 if !is_valid_session_id(&id) {
                     continue;
                 }
+                let session_lock = self.session_lock(&id);
+                let _guard = session_lock.lock().await;
                 let metadata = tokio::fs::metadata(&path).await?;
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
@@ -707,6 +617,9 @@ impl Memory for JsonlMemory {
     }
 
     async fn delete(&self, session_id: &str) -> Result<()> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
         let path = self.checked_session_path(session_id)?;
         if path.exists() {
             tokio::fs::remove_file(&path).await?;
@@ -1173,53 +1086,6 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
     Ok(())
 }
 
-fn validate_prompt_command(command: &SessionPromptCommand) -> Result<()> {
-    if command.command_id.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Prompt command id cannot be empty".to_string(),
-        ));
-    }
-    if command.text.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Prompt command text cannot be empty".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_run_lifecycle(lifecycle: &SessionRunLifecycle) -> Result<()> {
-    if lifecycle.run_id.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Run lifecycle id cannot be empty".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_plan_lifecycle(lifecycle: &SessionPlanLifecycle) -> Result<()> {
-    if lifecycle.artifact.plan_id.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Plan lifecycle artifact id cannot be empty".to_string(),
-        ));
-    }
-    if lifecycle.artifact.path.as_os_str().is_empty() {
-        return Err(CerseiError::Config(
-            "Plan lifecycle artifact path cannot be empty".to_string(),
-        ));
-    }
-    if lifecycle.artifact.slug.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Plan lifecycle artifact slug cannot be empty".to_string(),
-        ));
-    }
-    if lifecycle.artifact.display_name.trim().is_empty() {
-        return Err(CerseiError::Config(
-            "Plan lifecycle artifact display name cannot be empty".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 fn title_from_message(message: &Message) -> Option<String> {
     if message.role() != Role::User {
         return None;
@@ -1233,7 +1099,11 @@ fn title_from_message(message: &Message) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionCompactionDetails, new_session_id, sanitize_session_cwd};
+    use crate::{
+        SessionBranchSummary, SessionCompaction, SessionCompactionDetails, new_session_id,
+        sanitize_session_cwd,
+    };
+    use cersei_types::ModeSelection;
     use serde_json::json;
 
     fn jsonl_lines(lines: impl IntoIterator<Item = serde_json::Value>) -> String {
@@ -1267,14 +1137,90 @@ mod tests {
         })
     }
 
+    fn first_test_entry_id(outcome: SessionAppendOutcome) -> Result<String> {
+        outcome
+            .entry_ids
+            .into_iter()
+            .next()
+            .ok_or_else(|| CerseiError::Config("test append did not write an entry".to_string()))
+    }
+
+    async fn write_test_message_entry(
+        memory: &JsonlMemory,
+        session_id: &str,
+        message: Message,
+        parent_id: Option<&str>,
+    ) -> Result<String> {
+        let parent = parent_id.map_or(SessionAppendParent::Active, |id| {
+            SessionAppendParent::Target(SessionLeafTarget::entry(id))
+        });
+        first_test_entry_id(
+            memory
+                .append_entries(session_id, parent, &[SessionAppendItem::Message(message)])
+                .await?,
+        )
+    }
+
+    async fn write_test_compaction_entry(
+        memory: &JsonlMemory,
+        session_id: &str,
+        compaction: SessionCompaction,
+        parent_id: Option<&str>,
+    ) -> Result<String> {
+        let parent = parent_id.map_or(SessionAppendParent::Active, |id| {
+            SessionAppendParent::Target(SessionLeafTarget::entry(id))
+        });
+        first_test_entry_id(
+            memory
+                .append_entries(
+                    session_id,
+                    parent,
+                    &[SessionAppendItem::Compaction(compaction)],
+                )
+                .await?,
+        )
+    }
+
+    async fn write_test_branch_summary_entry(
+        memory: &JsonlMemory,
+        session_id: &str,
+        summary: SessionBranchSummary,
+        parent: SessionLeafTarget,
+    ) -> Result<String> {
+        first_test_entry_id(
+            memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Target(parent),
+                    &[SessionAppendItem::BranchSummary(summary)],
+                )
+                .await?,
+        )
+    }
+
+    async fn write_test_mode_selection_entry(
+        memory: &JsonlMemory,
+        session_id: &str,
+        selection: ModeSelection,
+    ) -> Result<String> {
+        first_test_entry_id(
+            memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::ModeSelection(selection)],
+                )
+                .await?,
+        )
+    }
+
     async fn append_message_rejects_without_rewriting(raw: String, expected_error: &str) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session-a.jsonl");
         tokio::fs::write(&path, &raw).await.unwrap();
 
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-        let error = memory
-            .append_message("session-a", Message::user("new"), None)
+        let error = write_test_message_entry(&memory, "session-a", Message::user("new"), None)
             .await
             .expect_err("append should reject noncanonical JSONL");
 
@@ -1376,8 +1322,7 @@ mod tests {
             .checkpoint("session-a", &[Message::user("hello")], &[])
             .await
             .unwrap();
-        let selection_id = memory
-            .append_mode_selection("session-a", selection.clone())
+        let selection_id = write_test_mode_selection_entry(&memory, "session-a", selection.clone())
             .await
             .unwrap();
 
@@ -1396,8 +1341,7 @@ mod tests {
             Some(selection_id.as_str())
         );
 
-        memory
-            .append_message("session-a", Message::assistant("hi"), None)
+        write_test_message_entry(&memory, "session-a", Message::assistant("hi"), None)
             .await
             .unwrap();
 
@@ -1482,6 +1426,137 @@ mod tests {
         assert!(stored.contains("\"source\":\"read_tool\""));
         assert!(stored.contains("\"source\":\"file_mentioned\""));
         assert!(stored.contains("\"requiresReread\":true"));
+    }
+
+    #[tokio::test]
+    async fn append_entries_writes_mixed_batch_on_one_active_chain() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let outcome = memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("inspect src/lib.rs")),
+                    SessionAppendItem::FileContext(SessionFileContextRecord {
+                        path: "/workspace/app/src/lib.rs".to_string(),
+                        content_fingerprint: "hash-a".to_string(),
+                        source: crate::SessionFileContextSource::ReadTool,
+                        observed_at: "2026-06-24T12:03:00.000Z".to_string(),
+                        requires_reread: false,
+                    }),
+                    SessionAppendItem::Message(Message::assistant("found it")),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        let active_path = transcript
+            .active_path_entries(&SessionLeafTarget::Default)
+            .unwrap();
+
+        assert_eq!(outcome.entry_ids.len(), 3);
+        assert_eq!(transcript.entries.len(), 3);
+        assert_eq!(
+            active_path
+                .iter()
+                .map(|entry| entry.id().to_string())
+                .collect::<Vec<_>>(),
+            outcome.entry_ids
+        );
+        assert_eq!(
+            transcript.entries[1].parent_id(),
+            Some(transcript.entries[0].id())
+        );
+        assert_eq!(
+            transcript.entries[2].parent_id(),
+            Some(transcript.entries[1].id())
+        );
+        assert_eq!(
+            transcript
+                .entries
+                .get(1)
+                .and_then(SessionEntry::file_context)
+                .map(|context| context.path.as_str()),
+            Some("/workspace/app/src/lib.rs")
+        );
+    }
+
+    #[tokio::test]
+    async fn append_entries_validation_failure_writes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let error = memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("before invalid context")),
+                    SessionAppendItem::FileContext(SessionFileContextRecord {
+                        path: String::new(),
+                        content_fingerprint: "hash-a".to_string(),
+                        source: crate::SessionFileContextSource::ReadTool,
+                        observed_at: "2026-06-24T12:03:00.000Z".to_string(),
+                        requires_reread: false,
+                    }),
+                ],
+            )
+            .await
+            .expect_err("invalid batch should reject before writing");
+
+        assert_eq!(error.appended_entries, 0);
+        assert!(error.entry_ids.is_empty());
+        assert!(error.to_string().contains("has an empty path"));
+        assert!(!temp.path().join("session-a.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn concurrent_append_entries_share_one_active_chain() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = std::sync::Arc::new(JsonlMemory::with_cwd(temp.path(), "/workspace/app"));
+        let first_memory = std::sync::Arc::clone(&memory);
+        let second_memory = std::sync::Arc::clone(&memory);
+
+        let first = tokio::spawn(async move {
+            let entries = [SessionAppendItem::Message(Message::user("first"))];
+            first_memory
+                .append_entries("session-a", SessionAppendParent::Active, &entries)
+                .await
+                .unwrap()
+        });
+        let second = tokio::spawn(async move {
+            let entries = [SessionAppendItem::Message(Message::user("second"))];
+            second_memory
+                .append_entries("session-a", SessionAppendParent::Active, &entries)
+                .await
+                .unwrap()
+        });
+
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        second.unwrap();
+
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        let active_path = transcript
+            .active_path_entries(&SessionLeafTarget::Default)
+            .unwrap();
+        let mut texts = active_path
+            .iter()
+            .filter_map(|entry| entry.message())
+            .map(Message::display_text)
+            .collect::<Vec<_>>();
+        texts.sort();
+
+        assert_eq!(active_path.len(), 2);
+        assert_eq!(
+            active_path[1].parent_id(),
+            Some(active_path[0].id()),
+            "concurrent appends should serialize onto one branch"
+        );
+        assert_eq!(texts, ["first", "second"]);
     }
 
     #[tokio::test]
@@ -1630,14 +1705,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let root = memory
-            .append_message("source", Message::user("root"), None)
+        let root = write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
             .unwrap();
-        let _old_leaf = memory
-            .append_message("source", Message::assistant("old"), Some(&root))
-            .await
-            .unwrap();
+        let _old_leaf =
+            write_test_message_entry(&memory, "source", Message::assistant("old"), Some(&root))
+                .await
+                .unwrap();
         let current = memory.load("source").await.unwrap();
         memory
             .checkpoint(
@@ -1659,10 +1733,10 @@ mod tests {
             .unwrap()
             .default_leaf_id()
             .unwrap();
-        let _new_leaf = memory
-            .append_message("source", Message::assistant("new"), Some(&root))
-            .await
-            .unwrap();
+        let _new_leaf =
+            write_test_message_entry(&memory, "source", Message::assistant("new"), Some(&root))
+                .await
+                .unwrap();
 
         memory
             .create_branched_session(
@@ -1696,43 +1770,42 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let root = memory
-            .append_message("source", Message::user("run command"), None)
+        let root = write_test_message_entry(&memory, "source", Message::user("run command"), None)
             .await
             .unwrap();
-        let assistant = memory
-            .append_message(
-                "source",
-                Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
-                    id: "tool-1".to_string(),
-                    name: "bash".to_string(),
-                    arguments: json!({ "command": "printf lots" }),
-                    provider_data: serde_json::Value::Null,
-                }]),
-                Some(&root),
-            )
-            .await
-            .unwrap();
+        let assistant = write_test_message_entry(
+            &memory,
+            "source",
+            Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                id: "tool-1".to_string(),
+                name: "bash".to_string(),
+                arguments: json!({ "command": "printf lots" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Some(&root),
+        )
+        .await
+        .unwrap();
         let artifact = json!({
             "path": "artifacts/tool-output/ab/hash.txt",
             "sha256": "hash",
             "bytes": 123_456,
             "strategy": "llm-summary"
         });
-        let tool_result = memory
-            .append_message(
-                "source",
-                Message::tool_result_with_details(
-                    "tool-1",
-                    "bash",
-                    cersei_types::ToolResultContent::Text("summary plus pointer".to_string()),
-                    false,
-                    json!({ "raw_output_artifact": artifact.clone() }),
-                ),
-                Some(&assistant),
-            )
-            .await
-            .unwrap();
+        let tool_result = write_test_message_entry(
+            &memory,
+            "source",
+            Message::tool_result_with_details(
+                "tool-1",
+                "bash",
+                cersei_types::ToolResultContent::Text("summary plus pointer".to_string()),
+                false,
+                json!({ "raw_output_artifact": artifact.clone() }),
+            ),
+            Some(&assistant),
+        )
+        .await
+        .unwrap();
 
         memory
             .create_branched_session("source", "target", SessionLeafTarget::Entry(tool_result))
@@ -1755,34 +1828,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("source", Message::user("old request"), None)
+        write_test_message_entry(&memory, "source", Message::user("old request"), None)
             .await
             .unwrap();
-        memory
-            .append_message("source", Message::assistant("old answer"), None)
+        write_test_message_entry(&memory, "source", Message::assistant("old answer"), None)
             .await
             .unwrap();
-        let kept = memory
-            .append_message("source", Message::user("kept request"), None)
+        let kept = write_test_message_entry(&memory, "source", Message::user("kept request"), None)
             .await
             .unwrap();
-        let compaction = memory
-            .append_compaction(
-                "source",
-                SessionCompaction {
-                    summary: "summary of old request".to_string(),
-                    first_kept_entry_id: Some(kept),
-                    tokens_before: 456,
-                    details: Some(SessionCompactionDetails {
-                        status: Some(cersei_types::ContextCompactionStatus::Succeeded),
-                        ..Default::default()
-                    }),
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let compaction = write_test_compaction_entry(
+            &memory,
+            "source",
+            SessionCompaction {
+                summary: "summary of old request".to_string(),
+                first_kept_entry_id: Some(kept),
+                tokens_before: 456,
+                details: Some(SessionCompactionDetails {
+                    status: Some(cersei_types::ContextCompactionStatus::Succeeded),
+                    ..Default::default()
+                }),
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         memory
             .create_branched_session(
@@ -1814,28 +1884,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let root = memory
-            .append_message("source", Message::user("root"), None)
+        let root = write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
             .unwrap();
-        let abandoned = memory
-            .append_message("source", Message::assistant("abandoned"), Some(&root))
-            .await
-            .unwrap();
-        let summary = memory
-            .append_branch_summary(
-                "source",
-                SessionBranchSummary {
-                    summary: "[BRANCH_SUMMARY]\nabandoned branch context".to_string(),
-                    source_leaf_id: abandoned,
-                    target_leaf_id: Some(root.clone()),
-                    message_count: 1,
-                    custom_prompt: None,
-                },
-                SessionLeafTarget::Entry(root),
-            )
-            .await
-            .unwrap();
+        let abandoned = write_test_message_entry(
+            &memory,
+            "source",
+            Message::assistant("abandoned"),
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        let summary = write_test_branch_summary_entry(
+            &memory,
+            "source",
+            SessionBranchSummary {
+                summary: "[BRANCH_SUMMARY]\nabandoned branch context".to_string(),
+                source_leaf_id: abandoned,
+                target_leaf_id: Some(root.clone()),
+                message_count: 1,
+                custom_prompt: None,
+            },
+            SessionLeafTarget::Entry(root),
+        )
+        .await
+        .unwrap();
 
         memory
             .create_branched_session(
@@ -1866,12 +1939,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("source", Message::user("root"), None)
+        write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
             .unwrap();
-        memory
-            .append_message("target", Message::user("existing"), None)
+        write_test_message_entry(&memory, "target", Message::user("existing"), None)
             .await
             .unwrap();
 
@@ -1905,10 +1976,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let error = memory
-            .append_message("session-a", Message::user("orphan"), Some("missing-parent"))
-            .await
-            .expect_err("missing parent should be rejected");
+        let error = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::user("orphan"),
+            Some("missing-parent"),
+        )
+        .await
+        .expect_err("missing parent should be rejected");
 
         assert!(error.to_string().contains("missing-parent"));
         assert!(!temp.path().join("session-a.jsonl").exists());
@@ -1919,8 +1994,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let error = memory
-            .append_message("../outside", Message::user("bad"), None)
+        let error = write_test_message_entry(&memory, "../outside", Message::user("bad"), None)
             .await
             .expect_err("path-like session id should be rejected");
 
@@ -1933,8 +2007,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("root"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
             .unwrap();
 
@@ -1998,21 +2071,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("root"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
             .unwrap();
-        let old_leaf = memory
-            .append_message("session-a", Message::assistant("old"), None)
-            .await
-            .unwrap();
+        let old_leaf =
+            write_test_message_entry(&memory, "session-a", Message::assistant("old"), None)
+                .await
+                .unwrap();
         memory
             .set_active_leaf_target("session-a", SessionLeafTarget::Entry(old_leaf))
             .await
             .unwrap();
         memory.delete("session-a").await.unwrap();
-        memory
-            .append_message("session-a", Message::user("new root"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("new root"), None)
             .await
             .unwrap();
 
@@ -2027,12 +2098,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let root = memory
-            .append_message("session-a", Message::user("root"), None)
+        let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
             .await
             .unwrap();
-        memory
-            .append_message("session-a", Message::assistant("new branch"), None)
+        write_test_message_entry(&memory, "session-a", Message::assistant("new branch"), None)
             .await
             .unwrap();
         memory
@@ -2081,17 +2150,16 @@ mod tests {
             .set_active_leaf_target("session-a", SessionLeafTarget::Entry(selected_leaf))
             .await
             .unwrap();
-        memory
-            .append_message("session-a", Message::user("continue"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("continue"), None)
             .await
             .unwrap();
-        let selection_id = memory
-            .append_mode_selection(
-                "session-a",
-                ModeSelection::default_for_session_mode(cersei_types::SessionMode::Plan),
-            )
-            .await
-            .unwrap();
+        let selection_id = write_test_mode_selection_entry(
+            &memory,
+            "session-a",
+            ModeSelection::default_for_session_mode(cersei_types::SessionMode::Plan),
+        )
+        .await
+        .unwrap();
 
         let reloaded = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
         let messages = reloaded.load("session-a").await.unwrap();
@@ -2150,14 +2218,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let user_id = memory
-            .append_message("session-a", Message::user("hello"), None)
+        let user_id = write_test_message_entry(&memory, "session-a", Message::user("hello"), None)
             .await
             .unwrap();
-        let assistant_id = memory
-            .append_message("session-a", Message::assistant("hi"), None)
-            .await
-            .unwrap();
+        let assistant_id =
+            write_test_message_entry(&memory, "session-a", Message::assistant("hi"), None)
+                .await
+                .unwrap();
 
         let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
             .await
@@ -2201,35 +2268,33 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        memory
-            .append_message("session-a", Message::assistant("old answer"), None)
+        write_test_message_entry(&memory, "session-a", Message::assistant("old answer"), None)
             .await
             .unwrap();
-        let kept = memory
-            .append_message("session-a", Message::user("kept request"), None)
-            .await
-            .unwrap();
-        let compaction = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary of old request".to_string(),
-                    first_kept_entry_id: Some(kept.clone()),
-                    tokens_before: 123,
-                    details: Some(SessionCompactionDetails {
-                        strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
-                        read_files: vec!["crates/lib.rs:1-5".to_string()],
-                        ..Default::default()
-                    }),
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let kept =
+            write_test_message_entry(&memory, "session-a", Message::user("kept request"), None)
+                .await
+                .unwrap();
+        let compaction = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "summary of old request".to_string(),
+                first_kept_entry_id: Some(kept.clone()),
+                tokens_before: 123,
+                details: Some(SessionCompactionDetails {
+                    strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
+                    read_files: vec!["crates/lib.rs:1-5".to_string()],
+                    ..Default::default()
+                }),
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         let messages = memory.load("session-a").await.unwrap();
         let transcript = memory.load_transcript("session-a").await.unwrap();
@@ -2266,27 +2331,30 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let kept = memory
-            .append_message("session-a", Message::assistant("kept answer"), None)
-            .await
-            .unwrap();
-        let compaction = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: Some(kept),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let kept = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("kept answer"),
+            None,
+        )
+        .await
+        .unwrap();
+        let compaction = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "summary".to_string(),
+                first_kept_entry_id: Some(kept),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
         let mut projected = memory.load("session-a").await.unwrap();
         projected.push(Message::user("next request"));
 
@@ -2320,29 +2388,26 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        memory
-            .append_message("session-a", Message::assistant("old answer"), None)
+        write_test_message_entry(&memory, "session-a", Message::assistant("old answer"), None)
             .await
             .unwrap();
-        let compaction = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "checkpoint summary".to_string(),
-                    first_kept_entry_id: None,
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        memory
-            .append_message("session-a", Message::user("next request"), None)
+        let compaction = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "checkpoint summary".to_string(),
+                first_kept_entry_id: None,
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        write_test_message_entry(&memory, "session-a", Message::user("next request"), None)
             .await
             .unwrap();
 
@@ -2373,23 +2438,22 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let compaction = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: None,
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let compaction = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "summary".to_string(),
+                first_kept_entry_id: None,
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
         let mut projected = memory.load("session-a").await.unwrap();
         projected.push(Message::user("next request"));
 
@@ -2423,44 +2487,48 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let first_kept = memory
-            .append_message("session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        memory
-            .append_message("session-a", Message::assistant("kept answer"), None)
-            .await
-            .unwrap();
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "first summary".to_string(),
-                    first_kept_entry_id: Some(first_kept),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let second_kept = memory
-            .append_message("session-a", Message::user("next request"), None)
-            .await
-            .unwrap();
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "second summary".to_string(),
-                    first_kept_entry_id: Some(second_kept),
-                    tokens_before: 80,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let first_kept =
+            write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
+                .await
+                .unwrap();
+        write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("kept answer"),
+            None,
+        )
+        .await
+        .unwrap();
+        write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "first summary".to_string(),
+                first_kept_entry_id: Some(first_kept),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let second_kept =
+            write_test_message_entry(&memory, "session-a", Message::user("next request"), None)
+                .await
+                .unwrap();
+        write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "second summary".to_string(),
+                first_kept_entry_id: Some(second_kept),
+                tokens_before: 80,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         let restored = memory.load("session-a").await.unwrap();
 
@@ -2478,28 +2546,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let kept = memory
-            .append_message("session-a", Message::assistant("kept answer"), None)
-            .await
-            .unwrap();
+        let kept = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("kept answer"),
+            None,
+        )
+        .await
+        .unwrap();
 
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: Some(kept),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "summary".to_string(),
+                first_kept_entry_id: Some(kept),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         let restored = memory.load("session-a").await.unwrap();
 
@@ -2517,46 +2588,46 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let root = memory
-            .append_message("session-a", Message::user("root request"), None)
-            .await
-            .unwrap();
-        let abandoned = memory
-            .append_message(
-                "session-a",
-                Message::assistant("abandoned answer"),
-                Some(&root),
-            )
-            .await
-            .unwrap();
-        let summary = memory
-            .append_branch_summary(
-                "session-a",
-                SessionBranchSummary {
-                    summary: "branch summary context".to_string(),
-                    source_leaf_id: abandoned,
-                    target_leaf_id: Some(root.clone()),
-                    message_count: 1,
-                    custom_prompt: None,
-                },
-                SessionLeafTarget::Entry(root),
-            )
-            .await
-            .unwrap();
+        let root =
+            write_test_message_entry(&memory, "session-a", Message::user("root request"), None)
+                .await
+                .unwrap();
+        let abandoned = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("abandoned answer"),
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        let summary = write_test_branch_summary_entry(
+            &memory,
+            "session-a",
+            SessionBranchSummary {
+                summary: "branch summary context".to_string(),
+                source_leaf_id: abandoned,
+                target_leaf_id: Some(root.clone()),
+                message_count: 1,
+                custom_prompt: None,
+            },
+            SessionLeafTarget::Entry(root),
+        )
+        .await
+        .unwrap();
 
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "compacted root".to_string(),
-                    first_kept_entry_id: Some(summary),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "compacted root".to_string(),
+                first_kept_entry_id: Some(summary),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         let restored = memory.load("session-a").await.unwrap();
 
@@ -2574,37 +2645,37 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        let kept = memory
-            .append_message("session-a", Message::user("kept request"), None)
-            .await
-            .unwrap();
-        let previous_compaction = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "first summary".to_string(),
-                    first_kept_entry_id: Some(kept),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let kept =
+            write_test_message_entry(&memory, "session-a", Message::user("kept request"), None)
+                .await
+                .unwrap();
+        let previous_compaction = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "first summary".to_string(),
+                first_kept_entry_id: Some(kept),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
-        let error = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "second summary".to_string(),
-                    first_kept_entry_id: Some(previous_compaction),
-                    tokens_before: 80,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .expect_err("compaction boundary should point at an original suffix entry");
+        let error = write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "second summary".to_string(),
+                first_kept_entry_id: Some(previous_compaction),
+                tokens_before: 80,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("compaction boundary should point at an original suffix entry");
 
         assert!(
             error
@@ -2618,31 +2689,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
-        memory
-            .append_message("session-a", Message::user("old request"), None)
+        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        memory
-            .append_message("session-a", Message::assistant("kept answer"), None)
-            .await
-            .unwrap();
-        let later_kept = memory
-            .append_message("session-a", Message::user("later kept"), None)
-            .await
-            .unwrap();
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: Some(later_kept),
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("kept answer"),
+            None,
+        )
+        .await
+        .unwrap();
+        let later_kept =
+            write_test_message_entry(&memory, "session-a", Message::user("later kept"), None)
+                .await
+                .unwrap();
+        write_test_compaction_entry(
+            &memory,
+            "session-a",
+            SessionCompaction {
+                summary: "summary".to_string(),
+                first_kept_entry_id: Some(later_kept),
+                tokens_before: 50,
+                details: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 
         let error = memory
             .checkpoint(

@@ -114,7 +114,10 @@ fn validate_parent(
     Ok(())
 }
 
-fn validate_branch_summary(id: &str, summary: SessionBranchSummaryRef<'_>) -> Result<()> {
+pub(crate) fn validate_branch_summary(
+    id: &str,
+    summary: SessionBranchSummaryRef<'_>,
+) -> Result<()> {
     if summary.summary.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "Branch summary entry '{id}' has an empty summary"
@@ -142,7 +145,7 @@ fn validate_branch_summary_target(id: &str, target_leaf_id: &str) -> Result<()> 
     Ok(())
 }
 
-fn validate_file_context(id: &str, context: &SessionFileContextRecord) -> Result<()> {
+pub(crate) fn validate_file_context(id: &str, context: &SessionFileContextRecord) -> Result<()> {
     if context.path.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "File context entry '{id}' has an empty path"
@@ -161,7 +164,7 @@ fn validate_file_context(id: &str, context: &SessionFileContextRecord) -> Result
     Ok(())
 }
 
-fn validate_prompt_command(id: &str, command: &SessionPromptCommand) -> Result<()> {
+pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) -> Result<()> {
     if command.command_id.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "Prompt command entry '{id}' has an empty commandId"
@@ -206,7 +209,7 @@ fn validate_prompt_command(id: &str, command: &SessionPromptCommand) -> Result<(
     Ok(())
 }
 
-fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) -> Result<()> {
+pub(crate) fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) -> Result<()> {
     if lifecycle.run_id.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "Run lifecycle entry '{id}' has an empty runId"
@@ -215,7 +218,7 @@ fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) -> Result<(
     Ok(())
 }
 
-fn validate_plan_lifecycle(id: &str, lifecycle: &SessionPlanLifecycle) -> Result<()> {
+pub(crate) fn validate_plan_lifecycle(id: &str, lifecycle: &SessionPlanLifecycle) -> Result<()> {
     if lifecycle.artifact.plan_id.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "Plan lifecycle entry '{id}' has an empty artifact planId"

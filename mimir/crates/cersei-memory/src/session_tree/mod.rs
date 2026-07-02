@@ -25,3 +25,7 @@ pub use schema::{
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{SessionTreeRow, SessionTreeRowKind};
+pub(crate) use validate::{
+    validate_branch_summary, validate_file_context, validate_plan_lifecycle,
+    validate_prompt_command, validate_run_lifecycle,
+};

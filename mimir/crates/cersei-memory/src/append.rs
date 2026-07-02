@@ -1,0 +1,269 @@
+//! Batched session append operations.
+
+use crate::session_tree::{
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionEntry,
+    SessionFileContextRecord, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
+    SessionRunLifecycle, SessionTranscript, validate_branch_summary, validate_file_context,
+    validate_plan_lifecycle, validate_prompt_command, validate_run_lifecycle,
+};
+use cersei_types::{CerseiError, Message, ModeSelection, Result};
+use std::{
+    collections::HashSet,
+    fmt::{Display, Formatter},
+};
+
+/// Selects the parent for the first appended session entry.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SessionAppendParent {
+    /// Append after the current active session leaf.
+    #[default]
+    Active,
+    /// Append after a specific session leaf target.
+    Target(SessionLeafTarget),
+}
+
+/// A session entry without generated tree metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionAppendItem {
+    /// Append a conversation message.
+    Message(Message),
+    /// Append a context compaction.
+    Compaction(SessionCompaction),
+    /// Append a file-context observation.
+    FileContext(SessionFileContextRecord),
+    /// Append a branch summary.
+    BranchSummary(SessionBranchSummary),
+    /// Append a mode selection.
+    ModeSelection(ModeSelection),
+    /// Append a prompt command lifecycle record.
+    PromptCommand(SessionPromptCommand),
+    /// Append a run lifecycle record.
+    RunLifecycle(SessionRunLifecycle),
+    /// Append a plan lifecycle record.
+    PlanLifecycle(SessionPlanLifecycle),
+}
+
+/// Result returned by a session append batch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionAppendOutcome {
+    pub entry_ids: Vec<String>,
+}
+
+/// Error returned when a session append batch partially fails.
+#[derive(Debug)]
+pub struct SessionAppendError {
+    pub appended_entries: usize,
+    pub entry_ids: Vec<String>,
+    pub source: CerseiError,
+}
+
+/// Result returned by a session append batch.
+pub type SessionAppendResult = std::result::Result<SessionAppendOutcome, SessionAppendError>;
+
+impl Display for SessionAppendError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "session append failed after appending {} entries: {}",
+            self.appended_entries, self.source
+        )
+    }
+}
+
+impl std::error::Error for SessionAppendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl From<SessionAppendError> for CerseiError {
+    fn from(error: SessionAppendError) -> Self {
+        error.source
+    }
+}
+
+pub(crate) fn append_error(
+    appended_entries: usize,
+    entry_ids: Vec<String>,
+    source: CerseiError,
+) -> SessionAppendError {
+    SessionAppendError {
+        appended_entries,
+        entry_ids,
+        source,
+    }
+}
+
+pub(crate) fn build_append_entries(
+    transcript: &SessionTranscript,
+    active_leaf: SessionLeafTarget,
+    parent: SessionAppendParent,
+    items: &[SessionAppendItem],
+    mut next_id: impl FnMut() -> String,
+    mut timestamp: impl FnMut() -> String,
+) -> Result<Vec<SessionEntry>> {
+    let mut parent_id = match parent {
+        SessionAppendParent::Active => {
+            active_leaf.entry_id_or_else(|| transcript.default_leaf_id())
+        }
+        SessionAppendParent::Target(target) => target.resolved_entry_id(transcript),
+    };
+    let initial_path =
+        transcript.active_path_entries(&SessionLeafTarget::from_owned(parent_id.clone()))?;
+    let mut compaction_boundaries = initial_path
+        .iter()
+        .filter(|entry| entry.can_start_compaction_suffix())
+        .map(|entry| entry.id().to_string())
+        .collect::<HashSet<_>>();
+    let mut appended_branch_ids = HashSet::with_capacity(items.len());
+    let mut entries = Vec::with_capacity(items.len());
+
+    for item in items {
+        let id = next_id();
+        let entry = append_item_entry(id.clone(), parent_id.clone(), timestamp(), item);
+        validate_append_entry(
+            transcript,
+            &appended_branch_ids,
+            &compaction_boundaries,
+            &entry,
+        )?;
+        if entry.can_start_compaction_suffix() {
+            compaction_boundaries.insert(id.clone());
+        }
+        appended_branch_ids.insert(id.clone());
+        parent_id = Some(id);
+        entries.push(entry);
+    }
+
+    Ok(entries)
+}
+
+fn append_item_entry(
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    item: &SessionAppendItem,
+) -> SessionEntry {
+    match item {
+        SessionAppendItem::Message(message) => {
+            SessionEntry::new_message(id, parent_id, timestamp, message.clone())
+        }
+        SessionAppendItem::Compaction(compaction) => {
+            SessionEntry::new_compaction(id, parent_id, timestamp, compaction.clone())
+        }
+        SessionAppendItem::FileContext(context) => {
+            SessionEntry::new_file_context(id, parent_id, timestamp, context.clone())
+        }
+        SessionAppendItem::BranchSummary(summary) => {
+            SessionEntry::new_branch_summary(id, parent_id, timestamp, summary.clone())
+        }
+        SessionAppendItem::ModeSelection(selection) => {
+            SessionEntry::new_mode_selection(id, parent_id, timestamp, selection.clone())
+        }
+        SessionAppendItem::PromptCommand(command) => {
+            SessionEntry::new_prompt_command(id, parent_id, timestamp, command.clone())
+        }
+        SessionAppendItem::RunLifecycle(lifecycle) => {
+            SessionEntry::new_run_lifecycle(id, parent_id, timestamp, lifecycle.clone())
+        }
+        SessionAppendItem::PlanLifecycle(lifecycle) => {
+            SessionEntry::new_plan_lifecycle(id, parent_id, timestamp, lifecycle.clone())
+        }
+    }
+}
+
+fn validate_append_entry(
+    transcript: &SessionTranscript,
+    appended_branch_ids: &HashSet<String>,
+    compaction_boundaries: &HashSet<String>,
+    entry: &SessionEntry,
+) -> Result<()> {
+    if let Some(compaction) = entry.compaction() {
+        validate_append_compaction(entry.id(), compaction_boundaries, compaction)?;
+    }
+    if let Some(context) = entry.file_context() {
+        validate_file_context(entry.id(), context)?;
+    }
+    if let Some(summary) = entry.branch_summary() {
+        validate_append_branch_summary(transcript, appended_branch_ids, entry.id(), summary)?;
+    }
+    if let Some(selection) = entry.mode_selection()
+        && let Err(message) = selection.validate()
+    {
+        return Err(CerseiError::Config(format!(
+            "Mode selection entry '{}' is invalid: {message}",
+            entry.id()
+        )));
+    }
+    if let Some(command) = entry.prompt_command() {
+        validate_prompt_command(entry.id(), command)?;
+    }
+    if let Some(lifecycle) = entry.run_lifecycle() {
+        validate_run_lifecycle(entry.id(), lifecycle)?;
+    }
+    if let Some(lifecycle) = entry.plan_lifecycle() {
+        validate_plan_lifecycle(entry.id(), lifecycle)?;
+    }
+    Ok(())
+}
+
+fn validate_append_compaction(
+    id: &str,
+    compaction_boundaries: &HashSet<String>,
+    compaction: crate::SessionCompactionRef<'_>,
+) -> Result<()> {
+    if compaction.summary.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an empty summary"
+        )));
+    }
+    let Some(first_kept_entry_id) = compaction.first_kept_entry_id.map(str::trim) else {
+        return Ok(());
+    };
+    if first_kept_entry_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an empty firstKeptEntryId"
+        )));
+    }
+
+    if !compaction_boundaries.contains(first_kept_entry_id) {
+        return Err(CerseiError::Config(format!(
+            "Compaction firstKeptEntryId '{first_kept_entry_id}' does not reference a message or branch summary on the active path"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_append_branch_summary(
+    transcript: &SessionTranscript,
+    appended_branch_ids: &HashSet<String>,
+    id: &str,
+    summary: SessionBranchSummaryRef<'_>,
+) -> Result<()> {
+    validate_branch_summary(id, summary)?;
+    validate_append_leaf_target(
+        transcript,
+        appended_branch_ids,
+        &SessionLeafTarget::entry(summary.source_leaf_id),
+    )?;
+    validate_append_leaf_target(
+        transcript,
+        appended_branch_ids,
+        &SessionLeafTarget::from_owned(summary.target_leaf_id.map(ToString::to_string)),
+    )
+}
+
+fn validate_append_leaf_target(
+    transcript: &SessionTranscript,
+    appended_branch_ids: &HashSet<String>,
+    target: &SessionLeafTarget,
+) -> Result<()> {
+    let SessionLeafTarget::Entry(id) = target else {
+        return Ok(());
+    };
+    if appended_branch_ids.contains(id.trim()) {
+        return Ok(());
+    }
+    transcript.active_path_entries(target)?;
+    Ok(())
+}

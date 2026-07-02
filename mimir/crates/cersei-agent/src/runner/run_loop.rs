@@ -1,5 +1,6 @@
 use cersei_memory::{
-    PromptCommandStatus, RunLifecycleStatus, SessionPromptCommand, SessionRunLifecycle,
+    PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendParent,
+    SessionPromptCommand, SessionRunLifecycle,
 };
 use cersei_provider::CompletionResponse;
 use cersei_types::{CerseiError, Result, Role, StopReason, Usage};
@@ -156,14 +157,18 @@ impl RunLifecycleScope {
         );
         let run_id = format!("run-{}", uuid::Uuid::new_v4());
         let prompt = input.prompt_command(command_id.clone(), PromptCommandStatus::Started);
-        append_prompt_command(agent, prompt.clone()).await?;
-        agent
-            .append_run_lifecycle(run_lifecycle_record(
-                run_id.clone(),
-                RunLifecycleStatus::Started,
-                command_id.clone(),
-            ))
-            .await?;
+        append_session_entries(
+            agent,
+            vec![
+                SessionAppendItem::PromptCommand(prompt.clone()),
+                SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                    run_id.clone(),
+                    RunLifecycleStatus::Started,
+                    command_id.clone(),
+                )),
+            ],
+        )
+        .await?;
         Ok(Self {
             prompt_command_id: command_id,
             run_id,
@@ -173,27 +178,34 @@ impl RunLifecycleScope {
 
     async fn finish(&self, agent: &Agent, result: &Result<AgentOutput>) -> Result<()> {
         let status = run_lifecycle_status(result);
-        agent
-            .append_run_lifecycle(run_lifecycle_record(
-                self.run_id.clone(),
-                status,
-                self.prompt_command_id.clone(),
-            ))
-            .await?;
         let mut prompt = self.prompt.clone();
         prompt.status = prompt_command_terminal_status(result);
-        append_prompt_command(agent, prompt).await?;
+        append_session_entries(
+            agent,
+            vec![
+                SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                    self.run_id.clone(),
+                    status,
+                    self.prompt_command_id.clone(),
+                )),
+                SessionAppendItem::PromptCommand(prompt),
+            ],
+        )
+        .await?;
         Ok(())
     }
 }
 
-async fn append_prompt_command(agent: &Agent, command: SessionPromptCommand) -> Result<()> {
+async fn append_session_entries(agent: &Agent, entries: Vec<SessionAppendItem>) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
         return Ok(());
     };
-    memory.append_prompt_command(session_id, command).await?;
+    memory
+        .append_entries(session_id, SessionAppendParent::Active, &entries)
+        .await
+        .map_err(CerseiError::from)?;
     Ok(())
 }
 
@@ -508,7 +520,14 @@ async fn persist_mode_selection(agent: &Agent, selection: ModeSelection) -> Resu
     else {
         return Ok(());
     };
-    memory.append_mode_selection(session_id, selection).await?;
+    memory
+        .append_entries(
+            session_id,
+            SessionAppendParent::Active,
+            &[SessionAppendItem::ModeSelection(selection)],
+        )
+        .await
+        .map_err(CerseiError::from)?;
     Ok(())
 }
 

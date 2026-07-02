@@ -10,10 +10,11 @@
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta};
 use crate::{
-    JsonlMemory, Memory, SessionBranchSummary, SessionCompaction, SessionLeafTarget,
-    SessionTranscript, session_dir_for_cwd,
+    JsonlMemory, Memory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
+    SessionBranchSummary, SessionCompaction, SessionLeafTarget, SessionTranscript,
+    session_dir_for_cwd,
 };
-use cersei_types::{Message, Result, SessionInfo};
+use cersei_types::{CerseiError, Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 
 /// Unified memory stack composing all layers.
@@ -143,9 +144,15 @@ impl MemoryStack {
     /// # Errors
     /// Returns an error if the session transcript cannot be written.
     pub async fn write_user_message(&self, session_id: &str, message: Message) -> Result<String> {
-        self.session_memory
-            .append_message(session_id, message, None)
-            .await
+        single_append_id(
+            self.session_memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(message)],
+                )
+                .await?,
+        )
     }
 
     /// Write an assistant message to the session transcript.
@@ -158,9 +165,14 @@ impl MemoryStack {
         message: Message,
         parent_uuid: Option<&str>,
     ) -> Result<String> {
-        self.session_memory
-            .append_message(session_id, message, parent_uuid)
-            .await
+        let parent = parent_uuid.map_or(SessionAppendParent::Active, |id| {
+            SessionAppendParent::Target(SessionLeafTarget::entry(id))
+        });
+        single_append_id(
+            self.session_memory
+                .append_entries(session_id, parent, &[SessionAppendItem::Message(message)])
+                .await?,
+        )
     }
 
     /// Write a compaction entry to the session transcript.
@@ -173,9 +185,18 @@ impl MemoryStack {
         compaction: SessionCompaction,
         parent_uuid: Option<&str>,
     ) -> Result<String> {
-        self.session_memory
-            .append_compaction(session_id, compaction, parent_uuid)
-            .await
+        let parent = parent_uuid.map_or(SessionAppendParent::Active, |id| {
+            SessionAppendParent::Target(SessionLeafTarget::entry(id))
+        });
+        single_append_id(
+            self.session_memory
+                .append_entries(
+                    session_id,
+                    parent,
+                    &[SessionAppendItem::Compaction(compaction)],
+                )
+                .await?,
+        )
     }
 
     /// Write a branch summary entry to the session transcript.
@@ -188,9 +209,15 @@ impl MemoryStack {
         summary: SessionBranchSummary,
         parent: SessionLeafTarget,
     ) -> Result<String> {
-        self.session_memory
-            .append_branch_summary(session_id, summary, parent)
-            .await
+        single_append_id(
+            self.session_memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Target(parent),
+                    &[SessionAppendItem::BranchSummary(summary)],
+                )
+                .await?,
+        )
     }
 
     /// Load a session's messages.
@@ -271,6 +298,14 @@ impl MemoryStack {
     pub fn project_root(&self) -> &Path {
         &self.project_root
     }
+}
+
+fn single_append_id(outcome: SessionAppendOutcome) -> Result<String> {
+    outcome
+        .entry_ids
+        .into_iter()
+        .next()
+        .ok_or_else(|| CerseiError::Config("session append did not return an entry id".to_string()))
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────

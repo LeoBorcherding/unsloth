@@ -1,7 +1,8 @@
 use cersei_memory::{
     PlanLifecycleStatus, ProjectedSessionEntry, PromptCommandStatus, RunLifecycleStatus,
-    SessionCompaction, SessionCompactionDetails, SessionLeafTarget, SessionPlanLifecycle,
-    SessionPromptCommand, SessionRunLifecycle, SessionTranscript,
+    SessionAppendItem, SessionAppendParent, SessionCompaction, SessionCompactionDetails,
+    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    SessionTranscript,
 };
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
@@ -1066,7 +1067,14 @@ async fn append_persisted_compaction(
         tokens_before: outcome.tokens_before,
         details: Some(details),
     };
-    memory.append_compaction(session_id, compaction).await?;
+    memory
+        .append_entries(
+            session_id,
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Compaction(compaction)],
+        )
+        .await
+        .map_err(CerseiError::from)?;
     Ok(())
 }
 
