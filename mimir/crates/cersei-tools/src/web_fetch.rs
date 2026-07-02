@@ -25,7 +25,6 @@ impl Tool for WebFetchTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Fetching URL")
                 .success("Fetched URL")
                 .error("Fetch failed"),
         )

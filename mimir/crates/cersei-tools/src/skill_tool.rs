@@ -46,7 +46,6 @@ impl Tool for SkillTool {
         ToolPresentation::new(self.display_kind())
             .with_labels(
                 ToolDisplayLabels::new()
-                    .running("Reading skill")
                     .success("Read skill")
                     .error("Skill read failed"),
             )

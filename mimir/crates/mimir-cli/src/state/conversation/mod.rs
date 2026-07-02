@@ -132,6 +132,7 @@ pub struct ToolInput {
     pub question: Option<String>,
     pub ask_questions: Vec<AskUserQuestion>,
     pub path: Option<String>,
+    pub file_paths: Vec<String>,
     pub search_path: Option<String>,
     pub glob: Option<String>,
     pub pattern: Option<String>,
@@ -243,13 +244,12 @@ impl ToolCall {
     pub(crate) fn preparing(
         id: impl Into<String>,
         name: impl Into<String>,
-        arguments: &Value,
         presentation: ToolPresentation,
     ) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
-            input: ToolInput::from_arguments(arguments),
+            input: ToolInput::default(),
             status: ToolStatus::Preparing,
             output_full: None,
             output_profile: None,
@@ -311,14 +311,16 @@ impl ToolCall {
             .clone_from(&update.context_visibility);
     }
 
-    pub(crate) fn update_partial_arguments(&mut self, partial_json: &str) {
-        self.input = match serde_json::from_str(partial_json) {
-            Ok(arguments) => ToolInput::from_arguments(&arguments),
-            Err(_) => ToolInput {
-                summary: partial_summary(partial_json),
-                ..ToolInput::default()
-            },
+    pub(crate) fn update_partial_arguments(&mut self, partial_json: &str) -> bool {
+        let Ok(arguments) = serde_json::from_str(partial_json) else {
+            return false;
         };
+        let input = ToolInput::from_arguments(&arguments);
+        if self.input == input {
+            return false;
+        }
+        self.input = input;
+        true
     }
 
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
@@ -330,10 +332,6 @@ impl ToolCall {
     pub fn output_full(&self) -> Option<&str> {
         self.output_full.as_deref()
     }
-}
-
-fn partial_summary(partial_json: &str) -> String {
-    partial_json.chars().take(80).collect()
 }
 
 impl ToolStartedUpdate {

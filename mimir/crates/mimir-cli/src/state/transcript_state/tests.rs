@@ -93,41 +93,43 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
 #[test]
 fn stream_tool_block_prepares_updates_and_transitions_to_running() {
     let mut transcript = TranscriptState::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
 
     assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
             name: Some("bash".to_string()),
+            presentation: Some(presentation.clone()),
             provider_data: serde_json::Value::Null,
         })
     );
-    assert_eq!(transcript.progressing_parts().len(), 1);
-    let tool = tool_part(&transcript.progressing_parts()[0]);
-    assert_eq!(tool.status, ToolStatus::Preparing);
-    assert_eq!(tool.id, "tool-1");
-    assert_eq!(tool.name, "bash");
+    assert!(transcript.progressing_parts().is_empty());
 
-    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: "{\"command\"".to_string(),
-    }));
-    let tool = tool_part(&transcript.progressing_parts()[0]);
-    assert_eq!(tool.input.summary, "{\"command\"");
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{\"command\"".to_string(),
+        })
+    );
+    assert!(transcript.progressing_parts().is_empty());
 
     assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
         index: 0,
         partial_json: ":\"echo ok\"}".to_string(),
     }));
     let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Preparing);
+    assert_eq!(tool.id, "tool-1");
+    assert_eq!(tool.name, "bash");
     assert_eq!(tool.input.command.as_deref(), Some("echo ok"));
 
     assert!(transcript.start_tool(started(
         "tool-1",
         "bash",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::default(),
+        presentation,
     )));
     assert_eq!(transcript.progressing_parts().len(), 1);
     let tool = tool_part(&transcript.progressing_parts()[0]);
@@ -147,16 +149,63 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 }
 
 #[test]
+fn stream_semantic_tool_waits_for_displayable_arguments() {
+    let mut transcript = TranscriptState::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("read-1".to_string()),
+            name: Some(cersei_tools::tool_names::READ_FILE.to_string()),
+            presentation: Some(presentation),
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(transcript.progressing_parts().is_empty());
+
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{}".to_string(),
+        })
+    );
+    assert!(transcript.progressing_parts().is_empty());
+
+    let mut transcript = TranscriptState::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("read-1".to_string()),
+            name: Some(cersei_tools::tool_names::READ_FILE.to_string()),
+            presentation: Some(presentation),
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: r#"{"paths":["src/lib.rs"]}"#.to_string(),
+    }));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Preparing);
+    assert_eq!(tool.input.file_paths, vec!["src/lib.rs"]);
+}
+
+#[test]
 fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns() {
     let mut transcript = TranscriptState::default();
     transcript.push_optimistic_user("follow-up", "keep this queued prompt");
 
     assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
             name: Some("bash".to_string()),
+            presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
             provider_data: serde_json::Value::Null,
         })
     );
@@ -186,6 +235,7 @@ fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
             block_type: "thinking".to_string(),
             id: None,
             name: None,
+            presentation: None,
             provider_data: serde_json::Value::Null,
         })
     );
@@ -195,6 +245,7 @@ fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
             block_type: "text".to_string(),
             id: None,
             name: None,
+            presentation: None,
             provider_data: serde_json::Value::Null,
         })
     );
@@ -389,11 +440,56 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
 }
 
 fn user_request_presentation() -> ToolPresentation {
-    ToolPresentation::new(ToolDisplayKind::UserRequest).with_labels(
-        ToolDisplayLabels::new()
-            .running("Awaiting user response")
-            .success("Asked user"),
-    )
+    ToolPresentation::new(ToolDisplayKind::UserRequest)
+        .with_labels(ToolDisplayLabels::new().success("Asked user"))
+}
+
+#[test]
+fn streamed_user_request_opens_prompt_without_inline_tool_row() {
+    let mut transcript = TranscriptState::default();
+    let presentation = user_request_presentation();
+    let input = serde_json::json!({
+        "questions": [{
+            "id": "target_file",
+            "prompt": "Which file should I edit?",
+            "options": [
+                {"label": "Current file", "description": "Use the file already under discussion."},
+                {"label": "Nearest match", "description": "Use the closest codebase match."}
+            ]
+        }]
+    });
+
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("ask-1".to_string()),
+            name: Some("ask_user".to_string()),
+            presentation: Some(presentation.clone()),
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: input.to_string(),
+        })
+    );
+    assert!(transcript.progressing_parts().is_empty());
+    assert!(transcript.active_requests().is_empty());
+
+    assert!(transcript.start_tool(started("ask-1", "ask_user", &input, presentation,)));
+
+    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.active_requests().len(), 1);
+    assert_eq!(
+        transcript.active_requests()[0]
+            .tool()
+            .input
+            .question
+            .as_deref(),
+        Some("Which file should I edit?")
+    );
 }
 
 #[test]

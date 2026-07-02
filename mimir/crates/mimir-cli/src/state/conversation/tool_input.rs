@@ -60,6 +60,7 @@ impl ToolInput {
             question,
             ask_questions,
             path: tool_path_arg,
+            file_paths,
             search_path,
             glob,
             pattern,

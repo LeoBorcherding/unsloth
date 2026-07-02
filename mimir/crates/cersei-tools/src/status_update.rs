@@ -101,7 +101,6 @@ impl Tool for StatusUpdateTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Updating status")
                 .success("Updated status")
                 .error("Status update failed"),
         )

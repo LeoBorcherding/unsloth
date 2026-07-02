@@ -106,10 +106,18 @@ fn read_activity(tool: &ToolCall) -> ToolActivity {
         };
     }
 
-    let files = file_read_path(tool)
-        .map(ReadTarget::path)
-        .into_iter()
-        .collect::<Vec<_>>();
+    let files = if tool.input.file_paths.is_empty() {
+        file_read_path(tool)
+            .map(ReadTarget::path)
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        tool.input
+            .file_paths
+            .iter()
+            .map(|path| ReadTarget::path(path.clone()))
+            .collect::<Vec<_>>()
+    };
     ToolActivity::Read {
         files,
         compacted: !tool.model_compactions.is_empty(),

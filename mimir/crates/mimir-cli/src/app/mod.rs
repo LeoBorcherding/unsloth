@@ -35,8 +35,8 @@ use tokio_util::sync::CancellationToken;
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
-// Keep the working footer timer/animation responsive without redrawing every event-loop tick.
-const STREAMING_STATUS_TICKS: u8 = 4;
+// Keep the working footer timer/animation smooth without redrawing every event-loop tick.
+const STREAMING_STATUS_TICKS: u8 = 2;
 const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(33);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";

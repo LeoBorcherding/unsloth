@@ -49,7 +49,6 @@ impl Tool for AskUserQuestionTool {
         ToolPresentation::new(ToolDisplayKind::UserRequest)
             .with_labels(
                 ToolDisplayLabels::new()
-                    .running("Awaiting user response")
                     .success("Asked user")
                     .error("User request failed")
                     .empty("Asked user"),

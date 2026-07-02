@@ -2,7 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
 use cersei_memory::SessionLeafTarget;
-use cersei_tools::ToolDisplayKind;
+use cersei_tools::{ToolDisplayKind, ToolPresentation};
 use cersei_types::{Message, ThinkingKind};
 
 use super::{
@@ -75,7 +75,15 @@ struct ProgressingBlock {
 enum ProgressingBlockKind {
     Text,
     Thinking,
-    Tool { partial_json: String },
+    Tool(ProgressingToolBlock),
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProgressingToolBlock {
+    id: String,
+    name: String,
+    presentation: Option<ToolPresentation>,
+    partial_json: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -362,11 +370,18 @@ impl TranscriptState {
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
-        let changed = if update.display_kind() == ToolDisplayKind::UserRequest {
-            self.active_requests.start_tool(update)
-        } else {
-            self.progressing.start_tool(update)
-        };
+        if update.display_kind() == ToolDisplayKind::UserRequest {
+            let removed_inline_tool = self
+                .progressing
+                .remove_preparing_tool(&update.id, &update.name);
+            let changed = self.active_requests.start_tool(update);
+            if changed || removed_inline_tool {
+                self.mark_progressing_changed();
+            }
+            return changed;
+        }
+
+        let changed = self.progressing.start_tool(update);
         if changed {
             self.mark_progressing_changed();
         }
@@ -590,6 +605,56 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
     })
 }
 
+fn update_tool_block_metadata(
+    tool_block: &mut ProgressingToolBlock,
+    id: &str,
+    name: &str,
+    presentation: Option<&ToolPresentation>,
+) {
+    if !id.is_empty() {
+        tool_block.id = id.to_string();
+    }
+    if !name.is_empty() {
+        tool_block.name = name.to_string();
+    }
+    if let Some(presentation) = presentation {
+        tool_block.presentation = Some(presentation.clone());
+    }
+}
+
+fn preparing_tool_has_display(tool: &ToolCall) -> bool {
+    if tool.status != ToolStatus::Preparing {
+        return true;
+    }
+    match tool.presentation.display_kind {
+        ToolDisplayKind::Generic => !tool.name.is_empty(),
+        ToolDisplayKind::Shell => has_text(tool.input.command.as_deref()),
+        ToolDisplayKind::FileRead => {
+            has_text(tool.input.path.as_deref()) || !tool.input.file_paths.is_empty()
+        }
+        ToolDisplayKind::FileChange => {
+            has_text(tool.input.path.as_deref()) || !tool.input.patch_paths.is_empty()
+        }
+        ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch => {
+            has_text(tool.input.pattern.as_deref()) || has_text(tool.input.query.as_deref())
+        }
+        ToolDisplayKind::Status => tool
+            .input
+            .status_items
+            .as_ref()
+            .is_some_and(|items| !items.is_empty()),
+        ToolDisplayKind::Plan => has_text(tool.input.plan_name.as_deref()),
+        ToolDisplayKind::Web => {
+            has_text(tool.input.query.as_deref()) || has_text(tool.input.url.as_deref())
+        }
+        ToolDisplayKind::UserRequest => false,
+    }
+}
+
+fn has_text(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty())
+}
+
 impl Default for TranscriptState {
     fn default() -> Self {
         Self {
@@ -623,8 +688,15 @@ impl ProgressingTranscript {
                 block_type,
                 id,
                 name,
+                presentation,
                 ..
-            } => self.start_content_block(*index, block_type, id.as_deref(), name.as_deref()),
+            } => self.start_content_block(
+                *index,
+                block_type,
+                id.as_deref(),
+                name.as_deref(),
+                presentation.as_ref(),
+            ),
             StreamEvent::TextDelta { index, text } => self.push_indexed_text(*index, text),
             StreamEvent::ThinkingDelta {
                 index,
@@ -648,6 +720,7 @@ impl ProgressingTranscript {
         block_type: &str,
         id: Option<&str>,
         name: Option<&str>,
+        presentation: Option<&ToolPresentation>,
     ) -> bool {
         match block_type {
             "text" => {
@@ -658,55 +731,37 @@ impl ProgressingTranscript {
                 self.ensure_thinking_part(index, ThinkingKind::Hidden);
                 false
             }
-            "tool_use" => self.start_tool_block(index, id, name),
+            "tool_use" => self.start_tool_block(index, id, name, presentation),
             _ => false,
         }
     }
 
-    fn start_tool_block(&mut self, index: usize, id: Option<&str>, name: Option<&str>) -> bool {
+    fn start_tool_block(
+        &mut self,
+        index: usize,
+        id: Option<&str>,
+        name: Option<&str>,
+        presentation: Option<&ToolPresentation>,
+    ) -> bool {
         let id = id.unwrap_or_default();
         let name = name.unwrap_or_default();
-        let Some(part_index) = self.existing_tool_block_part(index) else {
-            let empty_args = serde_json::Value::Object(serde_json::Map::new());
-            let part_index = self.parts.len();
-            self.parts.push(TurnPart::Tool(ToolCall::preparing(
-                id,
-                name,
-                &empty_args,
-                Default::default(),
-            )));
+        if let Some(block) = self.stream_blocks.get_mut(&index) {
+            let ProgressingBlockKind::Tool(tool_block) = &mut block.kind else {
+                return false;
+            };
+            update_tool_block_metadata(tool_block, id, name, presentation);
+        } else {
+            let mut tool_block = ProgressingToolBlock::default();
+            update_tool_block_metadata(&mut tool_block, id, name, presentation);
             self.stream_blocks.insert(
                 index,
                 ProgressingBlock {
-                    part_index: Some(part_index),
-                    kind: ProgressingBlockKind::Tool {
-                        partial_json: String::new(),
-                    },
+                    part_index: None,
+                    kind: ProgressingBlockKind::Tool(tool_block),
                 },
             );
-            return true;
-        };
-
-        let Some(TurnPart::Tool(tool)) = self.parts.get_mut(part_index) else {
-            return false;
-        };
-        let old_id = tool.id.clone();
-        let old_name = tool.name.clone();
-        if !id.is_empty() {
-            tool.id = id.to_string();
         }
-        if !name.is_empty() {
-            tool.name = name.to_string();
-        }
-        old_id != tool.id || old_name != tool.name
-    }
-
-    fn existing_tool_block_part(&mut self, index: usize) -> Option<usize> {
-        let block = self.stream_blocks.get_mut(&index)?;
-        match &block.kind {
-            ProgressingBlockKind::Tool { .. } => block.part_index,
-            ProgressingBlockKind::Text | ProgressingBlockKind::Thinking => None,
-        }
+        self.refresh_tool_block(index)
     }
 
     fn push_indexed_text(&mut self, index: usize, text: &str) -> bool {
@@ -792,46 +847,71 @@ impl ProgressingTranscript {
             return false;
         }
 
-        let part_index = self.ensure_tool_part(index);
+        self.stream_blocks
+            .entry(index)
+            .or_insert_with(|| ProgressingBlock {
+                part_index: None,
+                kind: ProgressingBlockKind::Tool(ProgressingToolBlock::default()),
+            });
         let Some(block) = self.stream_blocks.get_mut(&index) else {
             return false;
         };
-        let ProgressingBlockKind::Tool { partial_json: json } = &mut block.kind else {
+        let ProgressingBlockKind::Tool(tool_block) = &mut block.kind else {
             return false;
         };
-        json.push_str(partial_json);
-        let json = json.clone();
+        tool_block.partial_json.push_str(partial_json);
+        self.refresh_tool_block(index)
+    }
+
+    fn refresh_tool_block(&mut self, index: usize) -> bool {
+        let Some(block) = self.stream_blocks.get(&index) else {
+            return false;
+        };
+        let ProgressingBlockKind::Tool(tool_block) = &block.kind else {
+            return false;
+        };
+        let Some(presentation) = tool_block.presentation.clone() else {
+            return false;
+        };
+        if tool_block.name.is_empty() || presentation.display_kind == ToolDisplayKind::UserRequest {
+            return false;
+        }
+        let id = tool_block.id.clone();
+        let name = tool_block.name.clone();
+        let partial_json = tool_block.partial_json.clone();
+        let part_index = block.part_index;
+
+        let Some(part_index) = part_index else {
+            let mut tool = ToolCall::preparing(id, name, presentation);
+            tool.update_partial_arguments(&partial_json);
+            if !preparing_tool_has_display(&tool) {
+                return false;
+            }
+            let part_index = self.parts.len();
+            self.parts.push(TurnPart::Tool(tool));
+            if let Some(block) = self.stream_blocks.get_mut(&index) {
+                block.part_index = Some(part_index);
+            }
+            return true;
+        };
 
         let Some(TurnPart::Tool(tool)) = self.parts.get_mut(part_index) else {
             return false;
         };
-        tool.update_partial_arguments(&json);
-        true
-    }
-
-    fn ensure_tool_part(&mut self, index: usize) -> usize {
-        if let Some(part_index) = self.existing_tool_block_part(index) {
-            return part_index;
+        let mut changed = false;
+        if tool.id != id {
+            tool.id = id;
+            changed = true;
         }
-
-        let empty_args = serde_json::Value::Object(serde_json::Map::new());
-        let part_index = self.parts.len();
-        self.parts.push(TurnPart::Tool(ToolCall::preparing(
-            "",
-            "",
-            &empty_args,
-            Default::default(),
-        )));
-        self.stream_blocks.insert(
-            index,
-            ProgressingBlock {
-                part_index: Some(part_index),
-                kind: ProgressingBlockKind::Tool {
-                    partial_json: String::new(),
-                },
-            },
-        );
-        part_index
+        if tool.name != name {
+            tool.name = name;
+            changed = true;
+        }
+        if tool.presentation != presentation {
+            tool.presentation = presentation;
+            changed = true;
+        }
+        tool.update_partial_arguments(&partial_json) || changed
     }
 
     fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
@@ -874,6 +954,31 @@ impl ProgressingTranscript {
             self.ids.complete(&update.id);
             true
         }
+    }
+
+    fn remove_preparing_tool(&mut self, id: &str, name: &str) -> bool {
+        let Some(index) = self.parts.iter().position(|part| {
+            matches!(
+                part,
+                TurnPart::Tool(tool)
+                    if tool.status == ToolStatus::Preparing
+                        && ((!id.is_empty() && tool.id == id)
+                            || (tool.id.is_empty() && tool.name == name))
+            )
+        }) else {
+            return false;
+        };
+        self.parts.remove(index);
+        for block in self.stream_blocks.values_mut() {
+            if let Some(part_index) = block.part_index {
+                if part_index == index {
+                    block.part_index = None;
+                } else if part_index > index {
+                    block.part_index = Some(part_index - 1);
+                }
+            }
+        }
+        true
     }
 
     fn apply_tool_result_compaction(

@@ -9,7 +9,7 @@ use super::activity::{ToolActivity, activity_from_tool};
 use super::metadata::{
     FileReadView, file_change_profile, file_read_path, file_read_summary, file_read_view, tool_path,
 };
-use super::shell_activity::{is_bash_tool_name, shell_activity};
+use super::shell_activity::shell_activity;
 
 const READ_LEAD_MAX_FILES: usize = 5;
 
@@ -113,9 +113,6 @@ pub(super) fn tool_transcript_view(
     let heading = match kind {
         ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => {
             ToolHeading::plain(exploration_title(tool.status))
-        }
-        ToolDisplayKind::Shell if is_bash_tool_name(&tool.name) => {
-            ToolHeading::plain(bash_command_title(tool))
         }
         ToolDisplayKind::Shell | ToolDisplayKind::Generic => {
             ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
@@ -289,13 +286,6 @@ fn non_empty_summary(tool: &ToolCall) -> Option<String> {
     summary_text(tool).map(ToOwned::to_owned)
 }
 
-fn bash_command_title(tool: &ToolCall) -> &'static str {
-    match tool.status {
-        ToolStatus::Preparing | ToolStatus::Running => "Running:",
-        ToolStatus::Done | ToolStatus::Error => "Ran:",
-    }
-}
-
 fn summary_text(tool: &ToolCall) -> Option<&str> {
     tool.presentation
         .summary
@@ -360,7 +350,7 @@ fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
 fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
     let labels = &tool.presentation.labels;
     match tool.status {
-        ToolStatus::Preparing | ToolStatus::Running => labels.running.as_deref(),
+        ToolStatus::Preparing | ToolStatus::Running => None,
         ToolStatus::Error => labels.error.as_deref().or(labels.success.as_deref()),
         ToolStatus::Done => match tool.presentation.result_state {
             ToolResultState::NoMatches => {

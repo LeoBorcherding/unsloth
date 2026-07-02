@@ -65,6 +65,7 @@ pub enum StreamEvent {
         block_type: String,
         id: Option<String>,
         name: Option<String>,
+        presentation: Option<ToolPresentation>,
         provider_data: serde_json::Value,
     },
     TextDelta {

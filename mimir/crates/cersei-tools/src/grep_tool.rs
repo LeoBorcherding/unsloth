@@ -32,7 +32,6 @@ impl Tool for GrepTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Searching")
                 .success("Searched")
                 .no_matches("No matches for")
                 .error("Search failed"),

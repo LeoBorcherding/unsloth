@@ -3392,8 +3392,12 @@ async fn stream_collection_forwards_block_events_in_order() {
             block_type,
             id: Some(id),
             name: Some(name),
+            presentation: Some(presentation),
             ..
-        } if block_type == "tool_use" && id == "tool-call-1" && name == "lookup"
+        } if block_type == "tool_use"
+            && id == "tool-call-1"
+            && name == "lookup"
+            && presentation.display_kind == cersei_tools::ToolDisplayKind::Generic
     ));
     assert!(matches!(
         &forwarded[7],

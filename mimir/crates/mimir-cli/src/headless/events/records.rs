@@ -24,6 +24,7 @@ pub(in crate::headless) fn event_record(
             block_type,
             id,
             name,
+            presentation,
             provider_data,
         } => json!({
             "event": "content_block_start",
@@ -31,6 +32,7 @@ pub(in crate::headless) fn event_record(
             "block_type": block_type,
             "id": id,
             "name": name,
+            "presentation": presentation,
             "provider_data": provider_data,
         }),
         EventOutcome::TextDelta { index, text } => json!({

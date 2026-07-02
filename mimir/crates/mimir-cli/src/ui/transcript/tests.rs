@@ -305,8 +305,7 @@ async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let presentation =
-        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest)
-            .with_labels(cersei_tools::ToolDisplayLabels::new().running("Awaiting user response"));
+        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest);
 
     app.state.start_tool(started(
         "ask-1",

@@ -26,7 +26,6 @@ impl Tool for GlobTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Matching files for")
                 .success("Matched files for")
                 .no_matches("No files matched")
                 .error("File match failed"),

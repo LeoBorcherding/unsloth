@@ -170,7 +170,6 @@ struct ReadFileOutput {
 fn read_file_presentation() -> ToolPresentation {
     ToolPresentation::new(crate::ToolDisplayKind::FileRead).with_labels(
         ToolDisplayLabels::new()
-            .running("Reading file")
             .success("Read file")
             .error("Read file failed"),
     )
@@ -1061,7 +1060,6 @@ mod tests {
     fn read_file_uses_presentation_labels() {
         let presentation = ReadFileTool.presentation();
 
-        assert_eq!(presentation.labels.running.as_deref(), Some("Reading file"));
         assert_eq!(presentation.labels.success.as_deref(), Some("Read file"));
         assert_eq!(
             presentation.labels.error.as_deref(),

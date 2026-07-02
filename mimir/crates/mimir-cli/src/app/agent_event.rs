@@ -55,6 +55,7 @@ impl App {
                 block_type,
                 id,
                 name,
+                presentation,
                 provider_data,
             } => self
                 .state
@@ -63,6 +64,7 @@ impl App {
                     block_type: block_type.to_string(),
                     id: id.map(ToString::to_string),
                     name: name.map(ToString::to_string),
+                    presentation: presentation.cloned(),
                     provider_data: provider_data.clone(),
                 }),
             EventOutcome::TextDelta { index, text } => {

@@ -33,6 +33,7 @@ fn stream_event_payload(event: &StreamEvent) -> (&'static str, Value) {
             block_type,
             id,
             name,
+            presentation,
             provider_data,
         } => (
             "content_block_start",
@@ -41,6 +42,7 @@ fn stream_event_payload(event: &StreamEvent) -> (&'static str, Value) {
                 block_type,
                 id.as_deref(),
                 name.as_deref(),
+                presentation.as_ref(),
                 provider_data,
             ),
         ),
@@ -76,6 +78,7 @@ fn content_block_start_payload(
     block_type: &str,
     id: Option<&str>,
     name: Option<&str>,
+    presentation: Option<&cersei_tools::ToolPresentation>,
     provider_data: &Value,
 ) -> Value {
     let mut fields = Map::new();
@@ -89,6 +92,9 @@ fn content_block_start_payload(
     }
     if let Some(name) = name {
         fields.insert("name".to_string(), Value::String(name.to_string()));
+    }
+    if let Some(presentation) = presentation {
+        fields.insert("presentation".to_string(), json!(presentation));
     }
     if !provider_data.is_null() {
         fields.insert("provider_data".to_string(), provider_data.clone());

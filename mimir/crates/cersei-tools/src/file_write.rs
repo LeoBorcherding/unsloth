@@ -28,7 +28,6 @@ impl Tool for FileWriteTool {
         ToolPresentation::new(self.display_kind())
             .with_labels(
                 ToolDisplayLabels::new()
-                    .running("Writing file")
                     .success("Wrote file")
                     .error("File write failed"),
             )

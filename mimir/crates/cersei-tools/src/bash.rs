@@ -87,7 +87,6 @@ impl Tool for BashTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Running command")
                 .success("Ran command")
                 .error("Command failed"),
         )

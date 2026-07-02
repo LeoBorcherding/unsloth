@@ -52,7 +52,6 @@ impl Tool for SubmitTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Submitting plan")
                 .success("Submitted plan")
                 .error("Plan submit failed"),
         )

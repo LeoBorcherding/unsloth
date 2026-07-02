@@ -4,7 +4,7 @@ use cersei_agent::events::StreamEvent;
 use cersei_memory::{
     SessionCompaction, SessionCompactionDetails, SessionEntry, SessionLeafTarget, SessionTranscript,
 };
-use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ContentBlock, Message, MessageContent, MessageMetadata, ThinkingKind, ToolResultContent, Usage,
 };
@@ -140,6 +140,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
         block_type: "tool_use".to_string(),
         id: Some("tool-1".to_string()),
         name: Some("bash".to_string()),
+        presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
         provider_data: serde_json::Value::Null,
     });
     state.apply_stream_event(&StreamEvent::InputJsonDelta {
@@ -158,7 +159,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
         "tool-1",
         "bash",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell),
     ));
 
     assert_eq!(state.stats.tool_count, 1);

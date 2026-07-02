@@ -26,7 +26,7 @@ use crate::{
 
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
-use super::{cancel, context_events::emit_agent_event};
+use super::{cancel, context_events::emit_agent_event, tool_invocation::tool_presentation};
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
@@ -388,6 +388,10 @@ async fn process_stream_event(
             name,
             provider_data,
         } => {
+            let presentation = name
+                .as_deref()
+                .filter(|_| block_type == "tool_use")
+                .map(|tool_name| tool_presentation(agent, tool_name));
             emit_session_stream_event(
                 agent,
                 event_tx,
@@ -396,6 +400,7 @@ async fn process_stream_event(
                     block_type: block_type.clone(),
                     id: id.clone(),
                     name: name.clone(),
+                    presentation,
                     provider_data: provider_data.clone(),
                 },
             )

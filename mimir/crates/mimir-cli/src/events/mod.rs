@@ -19,6 +19,7 @@ pub(crate) enum EventOutcome<'a> {
         block_type: &'a str,
         id: Option<&'a str>,
         name: Option<&'a str>,
+        presentation: Option<&'a ToolPresentation>,
         provider_data: &'a serde_json::Value,
     },
     TextDelta {
@@ -92,12 +93,14 @@ impl<'a> EventOutcome<'a> {
                 block_type,
                 id,
                 name,
+                presentation,
                 provider_data,
             } => Self::ContentBlockStart {
                 index: *index,
                 block_type,
                 id: id.as_deref(),
                 name: name.as_deref(),
+                presentation: presentation.as_ref(),
                 provider_data,
             },
             StreamEvent::TextDelta { index, text } => Self::TextDelta {

@@ -7,6 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
+use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::App;
 
@@ -58,11 +59,15 @@ fn working_line(app: &App) -> Line<'static> {
         format!("Working ({seconds}s - esc to interrupt)")
     };
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(spinner_frame(elapsed), Style::default().fg(ACCENT)),
         Span::raw("  "),
-        Span::styled(message, Style::default().fg(TEXT)),
-    ])
+    ];
+    spans.extend(shimmer_spans_with_style(
+        &message,
+        Style::default().fg(TEXT),
+    ));
+    Line::from(spans)
 }
 
 fn spinner_frame(elapsed: Duration) -> &'static str {

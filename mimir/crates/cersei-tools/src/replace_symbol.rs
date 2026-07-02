@@ -216,7 +216,6 @@ struct ResolvedReplacement {
 fn replace_symbol_presentation() -> ToolPresentation {
     ToolPresentation::new(ToolDisplayKind::FileChange).with_labels(
         ToolDisplayLabels::new()
-            .running("Replacing symbols")
             .success("Replaced symbols")
             .error("Symbol replace failed"),
     )

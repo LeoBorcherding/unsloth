@@ -121,8 +121,6 @@ pub enum ToolDisplayKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDisplayLabels {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub running: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub success: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -134,7 +132,6 @@ pub struct ToolDisplayLabels {
 
 impl ToolDisplayLabels {
     pub const EMPTY: Self = Self {
-        running: None,
         success: None,
         error: None,
         empty: None,
@@ -145,13 +142,6 @@ impl ToolDisplayLabels {
     #[must_use]
     pub const fn new() -> Self {
         Self::EMPTY
-    }
-
-    /// Stores the label shown while the tool is running.
-    #[must_use]
-    pub fn running(mut self, label: impl Into<String>) -> Self {
-        self.running = Some(label.into());
-        self
     }
 
     /// Stores the label shown after a successful result.
@@ -185,8 +175,7 @@ impl ToolDisplayLabels {
     /// Returns true when no labels were configured.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.running.is_none()
-            && self.success.is_none()
+        self.success.is_none()
             && self.error.is_none()
             && self.empty.is_none()
             && self.no_matches.is_none()
@@ -195,9 +184,6 @@ impl ToolDisplayLabels {
     /// Fills missing labels from the tool catalog defaults.
     #[must_use]
     pub fn merge_defaults(mut self, defaults: Self) -> Self {
-        if self.running.is_none() {
-            self.running = defaults.running;
-        }
         if self.success.is_none() {
             self.success = defaults.success;
         }
@@ -257,7 +243,6 @@ mod tests {
     fn result_presentation_keeps_tool_labels_from_defaults() {
         let default = ToolPresentation::new(ToolDisplayKind::FileContentSearch).with_labels(
             ToolDisplayLabels::new()
-                .running("Searching")
                 .success("Searched")
                 .no_matches("No matches for"),
         );
@@ -269,7 +254,6 @@ mod tests {
         assert_eq!(merged.display_kind, ToolDisplayKind::FileContentSearch);
         assert_eq!(merged.result_state, ToolResultState::NoMatches);
         assert_eq!(merged.summary.as_deref(), Some("agent events"));
-        assert_eq!(merged.labels.running.as_deref(), Some("Searching"));
         assert_eq!(merged.labels.success.as_deref(), Some("Searched"));
         assert_eq!(merged.labels.no_matches.as_deref(), Some("No matches for"));
     }

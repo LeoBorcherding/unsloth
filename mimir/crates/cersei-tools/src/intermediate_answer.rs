@@ -32,7 +32,6 @@ impl Tool for IntermediateAnswerTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Answering")
                 .success("Answered")
                 .error("Answer failed"),
         )
