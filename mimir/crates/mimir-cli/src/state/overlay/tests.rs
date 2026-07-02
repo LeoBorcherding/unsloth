@@ -40,8 +40,6 @@ fn login_chatgpt_oauth_tracks_browser_flow_parts() {
     let mut login = LoginOverlay::new(1);
     login.open_oauth_method_picker();
     assert_eq!(login.stage, super::LoginStage::OAuthMethod);
-
-    login.select_next_oauth_method();
     assert_eq!(login.oauth_method, super::OAuthLoginMethod::BrowserCode);
 
     let flow = crate::oauth::chatgpt::AuthorizationFlow {
@@ -65,6 +63,8 @@ fn login_chatgpt_oauth_tracks_browser_flow_parts() {
 fn login_chatgpt_oauth_tracks_device_flow_parts() {
     let mut login = LoginOverlay::new(1);
     login.open_oauth_method_picker();
+    login.select_next_oauth_method();
+    assert_eq!(login.oauth_method, super::OAuthLoginMethod::DeviceCode);
     login.begin_oauth_device_login(9);
 
     assert_eq!(login.stage, super::LoginStage::OAuthDeviceCode);

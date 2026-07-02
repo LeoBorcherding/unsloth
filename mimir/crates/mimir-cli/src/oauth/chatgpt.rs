@@ -6,7 +6,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{future::Future, time::Duration};
+use std::{future::Future, net::TcpListener as StdTcpListener, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -175,19 +175,30 @@ pub fn parse_authorization_input(input: &str) -> AuthorizationInput {
     }
 }
 
-/// Waits for one browser OAuth callback until timeout or cancellation.
+/// Binds the local browser OAuth callback listener.
 ///
 /// # Errors
-/// Returns an error when the listener cannot bind, the callback is malformed, the wait times out, or login is cancelled.
-pub async fn wait_for_browser_callback_with_cancellation(
+/// Returns an error when the callback address is already in use or cannot be used by Tokio.
+pub fn bind_browser_callback_listener() -> Result<TcpListener, String> {
+    let listener = StdTcpListener::bind(CALLBACK_BIND_ADDR).map_err(|error| {
+        format!("Failed to bind ChatGPT OAuth callback on {CALLBACK_BIND_ADDR}: {error}")
+    })?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("Failed to prepare ChatGPT OAuth callback listener: {error}"))?;
+    TcpListener::from_std(listener)
+        .map_err(|error| format!("Failed to create ChatGPT OAuth callback listener: {error}"))
+}
+
+/// Waits for one browser OAuth callback on an already-bound listener.
+///
+/// # Errors
+/// Returns an error when the callback is malformed, the wait times out, or login is cancelled.
+pub async fn wait_for_browser_callback_on_listener(
+    listener: TcpListener,
     timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<AuthorizationInput, String> {
-    let listener = TcpListener::bind(CALLBACK_BIND_ADDR)
-        .await
-        .map_err(|error| {
-            format!("Failed to bind ChatGPT OAuth callback on {CALLBACK_BIND_ADDR}: {error}")
-        })?;
     let read = async {
         let (mut stream, _) = listener
             .accept()
@@ -697,6 +708,10 @@ mod tests {
 
         assert_eq!(url.as_str().split('?').next(), Some(AUTHORIZE_URL));
         assert_eq!(
+            params.get("response_type").map(|value| value.as_ref()),
+            Some("code")
+        );
+        assert_eq!(
             params.get("client_id").map(|value| value.as_ref()),
             Some(CLIENT_ID)
         );
@@ -718,6 +733,18 @@ mod tests {
         assert_eq!(
             params.get("state").map(|value| value.as_ref()),
             Some("state")
+        );
+        assert_eq!(
+            params
+                .get("id_token_add_organizations")
+                .map(|value| value.as_ref()),
+            Some("true")
+        );
+        assert_eq!(
+            params
+                .get("codex_cli_simplified_flow")
+                .map(|value| value.as_ref()),
+            Some("true")
         );
         assert_eq!(
             params.get("originator").map(|value| value.as_ref()),

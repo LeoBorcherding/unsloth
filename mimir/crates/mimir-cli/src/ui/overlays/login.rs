@@ -232,7 +232,7 @@ fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
     ))
     .render(content_row(inner, 2), buf);
-    let lines = [OAuthLoginMethod::DeviceCode, OAuthLoginMethod::BrowserCode]
+    let lines = [OAuthLoginMethod::BrowserCode, OAuthLoginMethod::DeviceCode]
         .into_iter()
         .map(|method| {
             let marker = if method == login.oauth_method {
@@ -274,7 +274,7 @@ fn render_oauth_browser_code(
         buf,
     );
     Paragraph::new(Span::styled(
-        "Open this URL in your browser:",
+        "A browser window should open. If not, use this URL:",
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
     ))
     .render(content_row(inner, 2), buf);

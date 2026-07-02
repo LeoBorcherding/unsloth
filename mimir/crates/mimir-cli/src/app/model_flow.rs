@@ -1,5 +1,6 @@
 use cersei_provider::registry::{OAuthCredential, ProviderCredential, ProviderRegistry};
 use color_eyre::eyre::{Result, eyre};
+use std::process::{Command, Stdio};
 
 use crate::llm::connection::{self, Connection};
 use crate::state::{LoginOverlay, ModelChoice, ModelOverlay, Overlay};
@@ -22,6 +23,29 @@ fn now_unix_millis() -> u64 {
         .as_secs()
         .saturating_mul(1000)
         .saturating_add(u64::from(duration.subsec_millis()))
+}
+
+fn open_browser(target: &str) -> bool {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg(target);
+        command
+    } else if cfg!(windows) {
+        let mut command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", target]);
+        command
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(target);
+        command
+    };
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 impl App {
@@ -488,21 +512,39 @@ impl App {
     pub(super) fn start_chatgpt_browser_oauth_login(&mut self) {
         let request_id = self.next_background_request_id();
         let flow = crate::oauth::chatgpt::create_authorization_flow();
+        let authorization_url = flow.url.clone();
         let verifier = flow.verifier.clone();
         let expected_state = Some(flow.state.clone());
+        let listener = match crate::oauth::chatgpt::bind_browser_callback_listener() {
+            Ok(listener) => listener,
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_error(error);
+                }
+                self.state.set_status("ChatGPT login error");
+                self.state.request_redraw();
+                return;
+            }
+        };
         if let Overlay::Login(login) = &mut self.state.view.overlay {
             login.begin_oauth_browser_login(request_id, flow);
         } else {
             return;
         }
         let cancellation = self.start_chatgpt_oauth_request(request_id);
-        self.state.set_status("ChatGPT browser login");
+        let status = if open_browser(&authorization_url) {
+            "ChatGPT browser login · browser opened"
+        } else {
+            "ChatGPT browser login · open URL"
+        };
+        self.state.set_status(status);
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let client = reqwest::Client::new();
             let result = async {
-                let input = crate::oauth::chatgpt::wait_for_browser_callback_with_cancellation(
+                let input = crate::oauth::chatgpt::wait_for_browser_callback_on_listener(
+                    listener,
                     std::time::Duration::from_secs(15 * 60),
                     &cancellation,
                 )

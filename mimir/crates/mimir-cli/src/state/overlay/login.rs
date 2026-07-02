@@ -70,7 +70,7 @@ impl LoginOverlay {
             provider_credentials,
             oauth_device_code: None,
 
-            oauth_method: OAuthLoginMethod::DeviceCode,
+            oauth_method: OAuthLoginMethod::BrowserCode,
             oauth_authorization_url: None,
             oauth_authorization_verifier: None,
             oauth_authorization_state: None,
@@ -197,6 +197,7 @@ impl LoginOverlay {
     }
     pub fn open_oauth_method_picker(&mut self) {
         self.stage = LoginStage::OAuthMethod;
+        self.oauth_method = OAuthLoginMethod::BrowserCode;
         self.oauth_device_code = None;
         self.oauth_authorization_url = None;
         self.oauth_authorization_verifier = None;
@@ -498,8 +499,8 @@ impl OAuthLoginMethod {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::DeviceCode => "Device code",
-            Self::BrowserCode => "Browser callback",
+            Self::DeviceCode => "Device code login (headless)",
+            Self::BrowserCode => "Browser login (default)",
         }
     }
 }
