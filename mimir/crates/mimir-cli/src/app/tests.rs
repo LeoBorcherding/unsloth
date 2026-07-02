@@ -47,6 +47,30 @@ impl cersei_provider::Provider for NoopProvider {
     }
 }
 
+struct PendingProvider;
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for PendingProvider {
+    fn name(&self) -> &'static str {
+        "pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        4096
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        std::future::pending().await
+    }
+}
+
 fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
     Box::new(cersei_agent::AgentOutput {
         message: Message::assistant(""),
@@ -172,6 +196,19 @@ fn attach_noop_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memo
         .auto_compact(false)
         .build_sync()
         .expect("noop agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+fn attach_pending_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memory + 'static) {
+    let agent = cersei_agent::Agent::builder()
+        .provider(PendingProvider)
+        .memory(memory)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .auto_compact(false)
+        .build_sync()
+        .expect("pending agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
 }
@@ -2543,6 +2580,86 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
             .last()
             .map(crate::state::Turn::text_content),
         Some("continue".to_string())
+    );
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+}
+
+#[tokio::test]
+async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("long task"));
+    assert!(app.session.is_streaming());
+
+    app.enqueue_realtime_follow_up(prompt_submission("steer this"));
+
+    assert!(app.session.is_cancelling_stream());
+    assert!(app.state.view.is_cancelling_stream());
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::OptimisticUserTurn::text_content),
+        Some("steer this".to_string())
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "live steering should gracefully cancel the active turn"
+        );
+        let event = tokio::time::timeout(Duration::from_millis(100), app.session.next_event())
+            .await
+            .expect("cancelled active turn should keep emitting")
+            .expect("cancelled active turn should emit completion");
+        match &event {
+            SessionEvent::Run(RunEvent::Complete(output)) => {
+                assert_eq!(output.stop_reason, StopReason::Cancelled);
+                app.handle_agent_event(Some(event));
+                break;
+            }
+            SessionEvent::Run(RunEvent::Error(message)) => {
+                panic!("live steering must not surface a cancelled run as an error: {message}");
+            }
+            _ => app.handle_agent_event(Some(event)),
+        }
+    }
+
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .all(|turn| !turn.text_content().contains("Error: Cancelled"))
+    );
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::OptimisticUserTurn::text_content),
+        Some("steer this".to_string())
+    );
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("follow-up persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("steer this".to_string())
     );
     assert!(app.session.is_streaming());
     assert!(app.state.view.is_streaming);
