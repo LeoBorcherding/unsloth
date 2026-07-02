@@ -35,6 +35,11 @@ async fn main() -> color_eyre::Result<()> {
             print!("{}", headless::usage());
             Ok(())
         }
+
+        headless::Command::Version => {
+            println!("{}", headless::version());
+            Ok(())
+        }
         headless::Command::Run(args) => headless::run(args).await,
         headless::Command::ContractDump(args) => headless::dump_contract(&args),
     }

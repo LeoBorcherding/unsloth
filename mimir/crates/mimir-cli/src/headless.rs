@@ -29,6 +29,7 @@ use events::{RunState, event_record, summary_record};
 const USAGE: &str = "\
 Usage:
   mimir [--approve|--no-approve]
+  mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
   mimir contract dump --mode build|plan [--submode chat|advanced-chat|brainstorm|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
 ";
@@ -39,6 +40,8 @@ pub(crate) enum Command {
         project_trust_override: Option<bool>,
     },
     Help,
+
+    Version,
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
 }
@@ -78,6 +81,10 @@ enum OutputFormat {
 enum ContractDumpFormat {
     Json,
     Markdown,
+}
+
+pub(crate) fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 pub(crate) fn usage() -> &'static str {
@@ -179,6 +186,8 @@ where
 
     match command.as_str() {
         "-h" | "--help" => Ok(Command::Help),
+
+        "-V" | "--version" => reject_extra_args(args, &command, Command::Version),
         "--approve" | "--no-approve" => {
             if let Some(extra) = args.next() {
                 return Err(eyre!(
@@ -199,6 +208,19 @@ where
         }
         _ => Err(eyre!("unknown command: {command}\n\n{USAGE}")),
     }
+}
+
+fn reject_extra_args(
+    mut args: impl Iterator<Item = String>,
+    command: &str,
+    parsed: Command,
+) -> Result<Command> {
+    if let Some(extra) = args.next() {
+        return Err(eyre!(
+            "unexpected argument after {command}: {extra}\n\n{USAGE}"
+        ));
+    }
+    Ok(parsed)
 }
 
 fn parse_contract_args(args: &[String]) -> Result<Command> {
@@ -642,6 +664,23 @@ mod tests {
                 project_trust_override: Some(false)
             }
         );
+    }
+
+    #[test]
+    fn parse_version_supports_short_and_long_flags() {
+        assert_eq!(
+            parse_args(["mimir", "--version"]).unwrap(),
+            Command::Version
+        );
+        assert_eq!(parse_args(["mimir", "-V"]).unwrap(), Command::Version);
+        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn parse_version_rejects_extra_arguments() {
+        let error = parse_args(["mimir", "--version", "extra"]).unwrap_err();
+
+        assert!(error.to_string().contains("unexpected argument"));
     }
 
     #[test]

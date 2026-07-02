@@ -1,6 +1,6 @@
 [package]
 name = "mimir-cli"
-version = "0.1.0"
+version.workspace = true
 description = "coding agent"
 authors = ["wasim"]
 license = "MIT"
