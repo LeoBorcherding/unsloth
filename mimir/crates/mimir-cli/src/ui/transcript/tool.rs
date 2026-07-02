@@ -361,7 +361,10 @@ fn is_web_search_result_heading(line: &str) -> bool {
 }
 
 fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
-    if tools.iter().any(|tool| tool.status == ToolStatus::Running) {
+    if tools
+        .iter()
+        .any(|tool| matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running))
+    {
         ToolStatus::Running
     } else {
         ToolStatus::Done
@@ -370,7 +373,7 @@ fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
 
 fn exploration_header_status(status: ToolStatus) -> ToolStatus {
     match status {
-        ToolStatus::Running => ToolStatus::Running,
+        ToolStatus::Preparing | ToolStatus::Running => ToolStatus::Running,
         ToolStatus::Done | ToolStatus::Error => ToolStatus::Done,
     }
 }

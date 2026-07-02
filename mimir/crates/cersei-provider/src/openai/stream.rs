@@ -28,6 +28,7 @@ struct OpenAiToolCall {
     id: String,
     name: String,
     args: String,
+    started: bool,
 }
 
 impl OpenAiStreamState {
@@ -47,6 +48,7 @@ impl OpenAiStreamState {
                     id: String::new(),
                     name: String::new(),
                     args: String::new(),
+                    started: false,
                 },
             );
         }
@@ -144,21 +146,25 @@ async fn finish_stream(tx: &mpsc::Sender<StreamEvent>, state: &OpenAiStreamState
 
     for tool_call in tool_calls {
         let index = tool_call.block_index;
-        let _ = tx
-            .send(StreamEvent::ContentBlockStart {
-                index,
-                block_type: "tool_use".into(),
-                id: Some(tool_call.id.clone()),
-                name: Some(tool_call.name.clone()),
-                provider_data: serde_json::Value::Null,
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::InputJsonDelta {
-                index,
-                partial_json: tool_call.args.clone(),
-            })
-            .await;
+        if !tool_call.started {
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index,
+                    block_type: "tool_use".into(),
+                    id: Some(tool_call.id.clone()),
+                    name: Some(tool_call.name.clone()),
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            if !tool_call.args.is_empty() {
+                let _ = tx
+                    .send(StreamEvent::InputJsonDelta {
+                        index,
+                        partial_json: tool_call.args.clone(),
+                    })
+                    .await;
+            }
+        }
         let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
     }
 
@@ -254,7 +260,7 @@ async fn handle_chunk(
     if let Some(tc_array) = delta["tool_calls"].as_array() {
         state.has_tool_calls = true;
         for tool_call in tc_array {
-            merge_tool_call_delta(state, tool_call);
+            merge_tool_call_delta(tx, state, tool_call).await;
         }
     }
 
@@ -286,20 +292,63 @@ async fn handle_chunk(
     finish_reason
 }
 
-fn merge_tool_call_delta(state: &mut OpenAiStreamState, tool_call: &serde_json::Value) {
+async fn merge_tool_call_delta(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiStreamState,
+    tool_call: &serde_json::Value,
+) {
     let idx = tool_call["index"]
         .as_u64()
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(0);
-    let entry = state.tool_call_mut(idx);
-    if let Some(id) = non_empty_str(&tool_call["id"]) {
-        entry.id = id.to_string();
+    let start_event;
+    let args_event;
+    {
+        let entry = state.tool_call_mut(idx);
+        let old_id = entry.id.clone();
+        let old_name = entry.name.clone();
+        if let Some(id) = non_empty_str(&tool_call["id"]) {
+            entry.id = id.to_string();
+        }
+        if let Some(name) = tool_call_name(tool_call) {
+            entry.name = ProviderToolNameMapper::to_original_name(name);
+        }
+
+        let metadata_changed = entry.started && (entry.id != old_id || entry.name != old_name);
+        if !entry.started || metadata_changed {
+            entry.started = true;
+            start_event = Some((entry.block_index, entry.id.clone(), entry.name.clone()));
+        } else {
+            start_event = None;
+        }
+
+        args_event = tool_call["function"]["arguments"]
+            .as_str()
+            .filter(|args| !args.is_empty())
+            .map(|args| {
+                entry.args.push_str(args);
+                (entry.block_index, args.to_string())
+            });
     }
-    if let Some(name) = tool_call_name(tool_call) {
-        entry.name = ProviderToolNameMapper::to_original_name(name);
+
+    if let Some((index, id, name)) = start_event {
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index,
+                block_type: "tool_use".into(),
+                id: Some(id),
+                name: Some(name),
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
     }
-    if let Some(args) = tool_call["function"]["arguments"].as_str() {
-        entry.args.push_str(args);
+    if let Some((index, partial_json)) = args_event {
+        let _ = tx
+            .send(StreamEvent::InputJsonDelta {
+                index,
+                partial_json,
+            })
+            .await;
     }
 }
 
@@ -710,6 +759,53 @@ mod tests {
                 if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
         ));
         assert_eq!(response.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn tool_call_deltas_stream_before_finish() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+        let provider_name = ProviderToolNameMapper::to_provider_name("lookup-weather.v2");
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {
+                                "name": provider_name,
+                                "arguments": "{\"query\""
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type,
+                id: Some(id),
+                name: Some(name),
+                ..
+            }) if block_type == "tool_use" && id == "call-1" && name == "lookup-weather.v2"
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json,
+            }) if partial_json == "{\"query\""
+        ));
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

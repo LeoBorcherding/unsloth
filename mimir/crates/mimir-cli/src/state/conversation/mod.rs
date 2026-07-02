@@ -168,6 +168,7 @@ pub(crate) struct ToolFinishedUpdate {
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ToolStatus {
+    Preparing,
     Running,
     Done,
     Error,
@@ -239,6 +240,27 @@ fn is_delivery_preview_section(title: &str) -> bool {
 }
 
 impl ToolCall {
+    pub(crate) fn preparing(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            input: ToolInput::from_arguments(arguments),
+            status: ToolStatus::Preparing,
+            output_full: None,
+            output_profile: None,
+            presentation,
+            model_compactions: Vec::new(),
+            duration_ms: None,
+            transcript_group_id: None,
+            context_visibility: None,
+        }
+    }
+
     pub(crate) fn running(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -269,6 +291,14 @@ impl ToolCall {
         }
     }
 
+    pub(crate) fn start(&mut self, update: ToolStartedUpdate) {
+        self.id = update.id;
+        self.name = update.name;
+        self.input = update.input;
+        self.status = ToolStatus::Running;
+        self.presentation = update.presentation;
+    }
+
     pub(crate) fn finish(&mut self, update: &ToolFinishedUpdate) {
         self.status = update.status;
         self.output_full = Some(update.output.clone());
@@ -281,6 +311,16 @@ impl ToolCall {
             .clone_from(&update.context_visibility);
     }
 
+    pub(crate) fn update_partial_arguments(&mut self, partial_json: &str) {
+        self.input = match serde_json::from_str(partial_json) {
+            Ok(arguments) => ToolInput::from_arguments(&arguments),
+            Err(_) => ToolInput {
+                summary: partial_summary(partial_json),
+                ..ToolInput::default()
+            },
+        };
+    }
+
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
         if !self.model_compactions.contains(&compaction) {
             self.model_compactions.push(compaction);
@@ -290,6 +330,10 @@ impl ToolCall {
     pub fn output_full(&self) -> Option<&str> {
         self.output_full.as_deref()
     }
+}
+
+fn partial_summary(partial_json: &str) -> String {
+    partial_json.chars().take(80).collect()
 }
 
 impl ToolStartedUpdate {
@@ -645,10 +689,21 @@ pub(crate) fn find_tool_mut<'a>(
 ) -> Option<&'a mut ToolCall> {
     if id.is_empty() {
         return find_tool_matching_first_mut(parts, |tool| {
-            tool.name == name && tool.status == ToolStatus::Running
+            tool.name == name && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
         });
     }
     find_tool_matching_mut(parts, |tool| tool.id == id)
+}
+
+pub(crate) fn find_preparing_tool_mut<'a>(
+    parts: &'a mut [TurnPart],
+    id: &str,
+    name: &str,
+) -> Option<&'a mut ToolCall> {
+    find_tool_matching_mut(parts, |tool| {
+        tool.status == ToolStatus::Preparing
+            && ((!id.is_empty() && tool.id == id) || (tool.id.is_empty() && tool.name == name))
+    })
 }
 
 pub(crate) fn find_tool_by_id_mut<'a>(

@@ -60,16 +60,40 @@ impl SessionEvent {
 
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
-    TextDelta(String),
-    ThinkingDelta { text: String, kind: ThinkingKind },
+    ContentBlockStart {
+        index: usize,
+        block_type: String,
+        id: Option<String>,
+        name: Option<String>,
+        provider_data: serde_json::Value,
+    },
+    TextDelta {
+        index: usize,
+        text: String,
+    },
+    ThinkingDelta {
+        index: usize,
+        thinking: String,
+        kind: ThinkingKind,
+    },
+    InputJsonDelta {
+        index: usize,
+        partial_json: String,
+    },
+    ContentBlockStop {
+        index: usize,
+    },
 }
 
 impl StreamEvent {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::TextDelta(_) => "text_delta",
+            Self::ContentBlockStart { .. } => "content_block_start",
+            Self::TextDelta { .. } => "text_delta",
             Self::ThinkingDelta { .. } => "thinking_delta",
+            Self::InputJsonDelta { .. } => "input_json_delta",
+            Self::ContentBlockStop { .. } => "content_block_stop",
         }
     }
 }
@@ -459,7 +483,9 @@ impl AgentStream {
         let mut text = String::new();
         while let Some(event) = self.rx.recv().await {
             match event {
-                SessionEvent::Stream(StreamEvent::TextDelta(t)) => text.push_str(&t),
+                SessionEvent::Stream(StreamEvent::TextDelta { text: delta, .. }) => {
+                    text.push_str(&delta);
+                }
                 SessionEvent::Run(RunEvent::Complete(_)) => return Ok(text),
                 SessionEvent::Run(RunEvent::Error(e)) => {
                     return Err(CerseiError::Other(anyhow::anyhow!(e)));

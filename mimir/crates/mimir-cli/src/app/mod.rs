@@ -37,6 +37,7 @@ const MOUSE_SCROLL_ROWS: u16 = 6;
 const CURSOR_BLINK_TICKS: u8 = 15;
 // Keep the working footer timer/animation responsive without redrawing every event-loop tick.
 const STREAMING_STATUS_TICKS: u8 = 4;
+const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(33);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
@@ -296,10 +297,12 @@ impl App {
 
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut render_due = true;
+        let mut last_render_at = None;
         while !self.state.view.should_quit {
-            if render_due {
+            if render_due && self.render_allowed(last_render_at) {
                 terminal.draw(&mut self)?;
                 self.state.mark_clean();
+                last_render_at = Some(Instant::now());
             }
 
             if self.session.is_streaming() {
@@ -334,6 +337,13 @@ impl App {
             render_due = self.state.view.dirty;
         }
         Ok(())
+    }
+
+    fn render_allowed(&self, last_render_at: Option<Instant>) -> bool {
+        if !self.session.is_streaming() && !self.state.view.is_streaming {
+            return true;
+        }
+        last_render_at.is_none_or(|last| last.elapsed() >= STREAM_RENDER_INTERVAL)
     }
 
     async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {

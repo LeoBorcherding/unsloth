@@ -14,10 +14,28 @@ use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventOutcome<'a> {
-    TextDelta(&'a str),
-    ThinkingDelta {
+    ContentBlockStart {
+        index: usize,
+        block_type: &'a str,
+        id: Option<&'a str>,
+        name: Option<&'a str>,
+        provider_data: &'a serde_json::Value,
+    },
+    TextDelta {
+        index: usize,
         text: &'a str,
+    },
+    ThinkingDelta {
+        index: usize,
+        thinking: &'a str,
         kind: ThinkingKind,
+    },
+    InputJsonDelta {
+        index: usize,
+        partial_json: &'a str,
+    },
+    ContentBlockStop {
+        index: usize,
     },
     ToolStarted(ToolStarted<'a>),
     ToolFinished(ToolFinished<'a>),
@@ -69,8 +87,40 @@ impl<'a> EventOutcome<'a> {
 
     fn from_stream(event: &'a StreamEvent) -> Self {
         match event {
-            StreamEvent::TextDelta(text) => Self::TextDelta(text),
-            StreamEvent::ThinkingDelta { text, kind } => Self::ThinkingDelta { text, kind: *kind },
+            StreamEvent::ContentBlockStart {
+                index,
+                block_type,
+                id,
+                name,
+                provider_data,
+            } => Self::ContentBlockStart {
+                index: *index,
+                block_type,
+                id: id.as_deref(),
+                name: name.as_deref(),
+                provider_data,
+            },
+            StreamEvent::TextDelta { index, text } => Self::TextDelta {
+                index: *index,
+                text,
+            },
+            StreamEvent::ThinkingDelta {
+                index,
+                thinking,
+                kind,
+            } => Self::ThinkingDelta {
+                index: *index,
+                thinking,
+                kind: *kind,
+            },
+            StreamEvent::InputJsonDelta {
+                index,
+                partial_json,
+            } => Self::InputJsonDelta {
+                index: *index,
+                partial_json,
+            },
+            StreamEvent::ContentBlockStop { index } => Self::ContentBlockStop { index: *index },
         }
     }
 
@@ -230,8 +280,11 @@ impl<'a> EventOutcome<'a> {
             Self::ContextCompactionStarted(start) => Some(start.turn),
             Self::ContextCompactionCompleted(outcome) => Some(outcome.turn),
             Self::RunComplete(output) => Some(output.turns),
-            Self::TextDelta(_)
+            Self::ContentBlockStart { .. }
+            | Self::TextDelta { .. }
             | Self::ThinkingDelta { .. }
+            | Self::InputJsonDelta { .. }
+            | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
             | Self::ToolFinished(_)
             | Self::ToolResultCompacted(_)
@@ -351,7 +404,7 @@ impl EventRunState {
         }
         self.stats.record_outcome(outcome);
         match outcome {
-            EventOutcome::TextDelta(text) => self.text.push_str(text),
+            EventOutcome::TextDelta { text, .. } => self.text.push_str(text),
             EventOutcome::ToolFinished(tool) => self.tools.push(EventToolSummary {
                 name: tool.name.to_string(),
                 is_error: tool.is_error,
@@ -372,7 +425,10 @@ impl EventRunState {
                 self.usage = Some(output.usage.clone());
                 self.output = Some(output.clone());
             }
-            EventOutcome::ThinkingDelta { .. }
+            EventOutcome::ContentBlockStart { .. }
+            | EventOutcome::ThinkingDelta { .. }
+            | EventOutcome::InputJsonDelta { .. }
+            | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
             | EventOutcome::ToolResultCompacted(_)
             | EventOutcome::PlanSubmitted(_)
@@ -509,8 +565,11 @@ impl EventRunStats {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
             }
-            EventOutcome::TextDelta(_)
+            EventOutcome::ContentBlockStart { .. }
+            | EventOutcome::TextDelta { .. }
             | EventOutcome::ThinkingDelta { .. }
+            | EventOutcome::InputJsonDelta { .. }
+            | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
@@ -657,7 +716,10 @@ mod tests {
             }],
         };
         let events = vec![
-            SessionEvent::Stream(StreamEvent::TextDelta("hello ".to_string())),
+            SessionEvent::Stream(StreamEvent::TextDelta {
+                index: 0,
+                text: "hello ".to_string(),
+            }),
             SessionEvent::Tool(ToolEvent::Started {
                 name: "read_file".to_string(),
                 id: "tool-1".to_string(),

@@ -15,7 +15,7 @@ use cersei_provider::{
 };
 use cersei_types::{
     CerseiError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
-    PlanTab, Role, StreamEvent,
+    PlanTab, Role, StreamEvent, ThinkingKind,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
@@ -2215,7 +2215,7 @@ async fn retryable_stream_error_after_model_progress_does_not_replay() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Stream(crate::events::StreamEvent::TextDelta(text)) if text == "partial"
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta { text, .. }) if text == "partial"
         )
     }));
     assert!(events.iter().any(|event| {
@@ -2864,7 +2864,7 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
     wait_for_stream_event(&mut stream, "text delta", |event| {
         matches!(
             event,
-            SessionEvent::Stream(crate::events::StreamEvent::TextDelta(_))
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta { .. })
         )
     })
     .await;
@@ -3260,6 +3260,152 @@ async fn closed_control_channel_cancels_stream_collection() {
 
     assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
     assert!(run_cancel.is_cancelled());
+}
+
+#[tokio::test]
+async fn stream_collection_forwards_block_events_in_order() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let (stream_tx, stream_rx) = mpsc::channel(16);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    for event in [
+        StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "test-model".to_string(),
+        },
+        StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: "hello".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "thinking".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking: "reason".to_string(),
+            kind: ThinkingKind::Hidden,
+        },
+        StreamEvent::ContentBlockStop { index: 1 },
+        StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type: "tool_use".to_string(),
+            id: Some("tool-call-1".to_string()),
+            name: Some("lookup".to_string()),
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::InputJsonDelta {
+            index: 2,
+            partial_json: "{\"query\":\"value\"}".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 2 },
+        StreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: None,
+        },
+        StreamEvent::MessageStop,
+    ] {
+        stream_tx
+            .send(event)
+            .await
+            .expect("provider event should send");
+    }
+    drop(stream_tx);
+
+    request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await
+    .expect("stream should collect");
+
+    let mut forwarded = Vec::new();
+    while let Ok(event) = event_rx.try_recv() {
+        if let SessionEvent::Stream(event) = event {
+            forwarded.push(event);
+        }
+    }
+
+    assert_eq!(forwarded.len(), 9);
+    assert!(matches!(
+        &forwarded[0],
+        crate::events::StreamEvent::ContentBlockStart { index: 0, block_type, .. }
+            if block_type == "text"
+    ));
+    assert!(matches!(
+        &forwarded[1],
+        crate::events::StreamEvent::TextDelta { index: 0, text } if text == "hello"
+    ));
+    assert!(matches!(
+        &forwarded[2],
+        crate::events::StreamEvent::ContentBlockStop { index: 0 }
+    ));
+    assert!(matches!(
+        &forwarded[3],
+        crate::events::StreamEvent::ContentBlockStart { index: 1, block_type, .. }
+            if block_type == "thinking"
+    ));
+    assert!(matches!(
+        &forwarded[4],
+        crate::events::StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking,
+            kind: ThinkingKind::Hidden,
+        } if thinking == "reason"
+    ));
+    assert!(matches!(
+        &forwarded[5],
+        crate::events::StreamEvent::ContentBlockStop { index: 1 }
+    ));
+    assert!(matches!(
+        &forwarded[6],
+        crate::events::StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type,
+            id: Some(id),
+            name: Some(name),
+            ..
+        } if block_type == "tool_use" && id == "tool-call-1" && name == "lookup"
+    ));
+    assert!(matches!(
+        &forwarded[7],
+        crate::events::StreamEvent::InputJsonDelta {
+            index: 2,
+            partial_json,
+        } if partial_json == "{\"query\":\"value\"}"
+    ));
+    assert!(matches!(
+        &forwarded[8],
+        crate::events::StreamEvent::ContentBlockStop { index: 2 }
+    ));
 }
 
 #[tokio::test]

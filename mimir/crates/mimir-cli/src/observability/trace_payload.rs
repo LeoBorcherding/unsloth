@@ -28,15 +28,72 @@ pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
 
 fn stream_event_payload(event: &StreamEvent) -> (&'static str, Value) {
     match event {
-        StreamEvent::TextDelta(text) => ("text_delta", text_capture(text)),
-        StreamEvent::ThinkingDelta { text, kind } => {
-            let mut payload = text_capture(text);
+        StreamEvent::ContentBlockStart {
+            index,
+            block_type,
+            id,
+            name,
+            provider_data,
+        } => (
+            "content_block_start",
+            content_block_start_payload(
+                *index,
+                block_type,
+                id.as_deref(),
+                name.as_deref(),
+                provider_data,
+            ),
+        ),
+        StreamEvent::TextDelta { index, text } => {
+            ("text_delta", indexed_text_capture(*index, text))
+        }
+        StreamEvent::ThinkingDelta {
+            index,
+            thinking,
+            kind,
+        } => {
+            let mut payload = indexed_text_capture(*index, thinking);
             if let Value::Object(fields) = &mut payload {
                 fields.insert("kind".to_string(), json!(kind));
             }
             ("thinking_delta", payload)
         }
+        StreamEvent::InputJsonDelta {
+            index,
+            partial_json,
+        } => (
+            "input_json_delta",
+            indexed_text_capture(*index, partial_json),
+        ),
+        StreamEvent::ContentBlockStop { index } => {
+            ("content_block_stop", json!({ "index": index }))
+        }
     }
+}
+
+fn content_block_start_payload(
+    index: usize,
+    block_type: &str,
+    id: Option<&str>,
+    name: Option<&str>,
+    provider_data: &Value,
+) -> Value {
+    let mut fields = Map::new();
+    fields.insert("index".to_string(), Value::from(index));
+    fields.insert(
+        "block_type".to_string(),
+        Value::String(block_type.to_string()),
+    );
+    if let Some(id) = id {
+        fields.insert("id".to_string(), Value::String(id.to_string()));
+    }
+    if let Some(name) = name {
+        fields.insert("name".to_string(), Value::String(name.to_string()));
+    }
+    if !provider_data.is_null() {
+        fields.insert("provider_data".to_string(), provider_data.clone());
+    }
+    Value::Object(fields)
 }
 
 fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
@@ -332,6 +389,14 @@ fn text_capture(text: &str) -> Value {
     })
 }
 
+fn indexed_text_capture(index: usize, text: &str) -> Value {
+    let mut payload = text_capture(text);
+    if let Value::Object(fields) = &mut payload {
+        fields.insert("index".to_string(), Value::from(index));
+    }
+    payload
+}
+
 fn tool_input_capture(input: &Value) -> Value {
     let redacted = redact_value(input);
     let rendered = serde_json::to_string(&redacted).unwrap_or_else(|_| "null".to_string());
@@ -586,17 +651,35 @@ mod tests {
     #[test]
     fn thinking_delta_payload_keeps_text_capture_shape() {
         let event = SessionEvent::Stream(StreamEvent::ThinkingDelta {
-            text: "summary".to_string(),
+            index: 2,
+            thinking: "summary".to_string(),
             kind: cersei_types::ThinkingKind::Summary,
         });
 
         let (name, payload) = event_payload(&event);
 
         assert_eq!(name, "thinking_delta");
+        assert_eq!(payload["index"], 2);
         assert_eq!(payload["bytes"], 7);
         assert_eq!(payload["preview"], "summary");
         assert_eq!(payload["kind"], "summary");
         assert!(payload.get("text").is_none());
+    }
+
+    #[test]
+    fn input_json_delta_payload_keeps_text_capture_shape() {
+        let event = SessionEvent::Stream(StreamEvent::InputJsonDelta {
+            index: 3,
+            partial_json: "{\"query\"".to_string(),
+        });
+
+        let (name, payload) = event_payload(&event);
+
+        assert_eq!(name, "input_json_delta");
+        assert_eq!(payload["index"], 3);
+        assert_eq!(payload["bytes"], 8);
+        assert_eq!(payload["preview"], "{\"query\"");
+        assert!(payload.get("partial_json").is_none());
     }
 
     #[test]

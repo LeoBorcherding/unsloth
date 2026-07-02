@@ -168,7 +168,7 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingS
 pub(super) fn activity_verb_style(status: ToolStatus) -> Style {
     match status {
         ToolStatus::Error => theme::error_style(),
-        ToolStatus::Running | ToolStatus::Done => theme::tool_name_style(),
+        ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => theme::tool_name_style(),
     }
 }
 
@@ -247,7 +247,7 @@ pub(in crate::ui::transcript::tool) fn tool_footer_line(text: &str) -> Line<'sta
 
 pub(super) fn tool_status_style(status: ToolStatus) -> Style {
     match status {
-        ToolStatus::Running => theme::running_style(),
+        ToolStatus::Preparing | ToolStatus::Running => theme::running_style(),
         ToolStatus::Done => theme::tool_name_style(),
         ToolStatus::Error => theme::error_style(),
     }
@@ -258,7 +258,7 @@ pub(super) fn tool_title_style(status: ToolStatus, style: ToolHeadingTitleStyle)
         ToolHeadingTitleStyle::Activity => activity_verb_style(status),
         ToolHeadingTitleStyle::Plain => match status {
             ToolStatus::Error => theme::error_style(),
-            ToolStatus::Running | ToolStatus::Done => theme::body_style(),
+            ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => theme::body_style(),
         },
     }
 }

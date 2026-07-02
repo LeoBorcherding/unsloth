@@ -31,7 +31,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
     width: u16,
 ) -> Vec<Line<'static>> {
     let title = match status {
-        ToolStatus::Running => "Running",
+        ToolStatus::Preparing | ToolStatus::Running => "Running",
         ToolStatus::Done | ToolStatus::Error => "Ran",
     };
     let mut source_lines = highlighted_bash_lines(command).into_iter();

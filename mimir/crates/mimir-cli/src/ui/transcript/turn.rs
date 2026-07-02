@@ -243,7 +243,7 @@ fn exploration_group_at(
             Some(group_id)
                 if tool.transcript_group_id.as_deref() != Some(group_id)
                     && !(tool.transcript_group_id.is_none()
-                        && tool.status == ToolStatus::Running) =>
+                        && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)) =>
             {
                 break;
             }

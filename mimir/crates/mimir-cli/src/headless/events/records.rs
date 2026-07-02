@@ -19,15 +19,48 @@ pub(in crate::headless) fn event_record(
     state: &RunState,
 ) -> Value {
     match EventOutcome::from_event(event) {
-        EventOutcome::TextDelta(text) => json!({
+        EventOutcome::ContentBlockStart {
+            index,
+            block_type,
+            id,
+            name,
+            provider_data,
+        } => json!({
+            "event": "content_block_start",
+            "index": index,
+            "block_type": block_type,
+            "id": id,
+            "name": name,
+            "provider_data": provider_data,
+        }),
+        EventOutcome::TextDelta { index, text } => json!({
             "event": "text_delta",
+            "index": index,
             "text": text,
         }),
-        EventOutcome::ThinkingDelta { text, kind } => json!({
+        EventOutcome::ThinkingDelta {
+            index,
+            thinking,
+            kind,
+        } => json!({
             "event": "thinking_delta",
+            "index": index,
             "kind": kind,
-            "bytes": text.len(),
-            "preview": preview(text),
+            "bytes": thinking.len(),
+            "preview": preview(thinking),
+        }),
+        EventOutcome::InputJsonDelta {
+            index,
+            partial_json,
+        } => json!({
+            "event": "input_json_delta",
+            "index": index,
+            "bytes": partial_json.len(),
+            "preview": preview(partial_json),
+        }),
+        EventOutcome::ContentBlockStop { index } => json!({
+            "event": "content_block_stop",
+            "index": index,
         }),
         EventOutcome::ToolStarted(tool) => json!({
             "event": "tool_start",

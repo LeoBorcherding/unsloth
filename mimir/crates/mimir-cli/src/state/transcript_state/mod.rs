@@ -1,15 +1,15 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
 use cersei_memory::SessionLeafTarget;
 use cersei_tools::ToolDisplayKind;
-use cersei_types::Message;
+use cersei_types::{Message, ThinkingKind};
 
 use super::{
-    BashTranscript, PlanReadyPreview, ToolCall, Turn, TurnPart, TurnRole,
+    BashTranscript, PlanReadyPreview, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
-        ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_tool_by_id_mut, find_tool_mut,
-        push_text_part, push_thinking_part, turns_from_messages, turns_from_transcript_target,
+        ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
+        find_tool_by_id_mut, find_tool_mut, turns_from_messages, turns_from_transcript_target,
     },
     scroll::TranscriptScroll,
 };
@@ -62,6 +62,20 @@ impl OptimisticUserTurn {
 struct ProgressingTranscript {
     parts: Vec<TurnPart>,
     ids: ToolIdTracker,
+    stream_blocks: HashMap<usize, ProgressingBlock>,
+}
+
+#[derive(Debug, Clone)]
+struct ProgressingBlock {
+    part_index: Option<usize>,
+    kind: ProgressingBlockKind,
+}
+
+#[derive(Debug, Clone)]
+enum ProgressingBlockKind {
+    Text,
+    Thinking,
+    Tool { partial_json: String },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -339,14 +353,12 @@ impl TranscriptState {
         );
     }
 
-    pub(crate) fn push_text_delta(&mut self, text: &str) {
-        self.progressing.push_text_delta(text);
-        self.mark_progressing_changed();
-    }
-
-    pub(crate) fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
-        self.progressing.push_thinking_delta(text, kind);
-        self.mark_progressing_changed();
+    pub(crate) fn apply_stream_event(&mut self, event: &StreamEvent) -> bool {
+        let changed = self.progressing.apply_stream_event(event);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
@@ -423,12 +435,17 @@ impl TranscriptState {
             return false;
         }
 
+        let parts = self.progressing.take_parts();
+        self.mark_progressing_changed();
+        if parts.is_empty() {
+            return false;
+        }
+
         self.turns.push(Turn {
             role: TurnRole::Assistant,
-            parts: self.progressing.take_parts(),
+            parts,
         });
         self.mark_transcript_changed();
-        self.mark_progressing_changed();
         true
     }
 
@@ -599,15 +616,231 @@ impl ProgressingTranscript {
         &self.parts
     }
 
-    fn push_text_delta(&mut self, text: &str) {
-        push_text_part(&mut self.parts, text);
+    fn apply_stream_event(&mut self, event: &StreamEvent) -> bool {
+        match event {
+            StreamEvent::ContentBlockStart {
+                index,
+                block_type,
+                id,
+                name,
+                ..
+            } => self.start_content_block(*index, block_type, id.as_deref(), name.as_deref()),
+            StreamEvent::TextDelta { index, text } => self.push_indexed_text(*index, text),
+            StreamEvent::ThinkingDelta {
+                index,
+                thinking,
+                kind,
+            } => self.push_indexed_thinking(*index, thinking, *kind),
+            StreamEvent::InputJsonDelta {
+                index,
+                partial_json,
+            } => self.push_input_json_delta(*index, partial_json),
+            StreamEvent::ContentBlockStop { index } => {
+                self.stream_blocks.remove(index);
+                false
+            }
+        }
     }
 
-    fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
-        push_thinking_part(&mut self.parts, text, kind);
+    fn start_content_block(
+        &mut self,
+        index: usize,
+        block_type: &str,
+        id: Option<&str>,
+        name: Option<&str>,
+    ) -> bool {
+        match block_type {
+            "text" => {
+                self.ensure_text_part(index);
+                false
+            }
+            "thinking" => {
+                self.ensure_thinking_part(index, ThinkingKind::Hidden);
+                false
+            }
+            "tool_use" => self.start_tool_block(index, id, name),
+            _ => false,
+        }
+    }
+
+    fn start_tool_block(&mut self, index: usize, id: Option<&str>, name: Option<&str>) -> bool {
+        let id = id.unwrap_or_default();
+        let name = name.unwrap_or_default();
+        let Some(part_index) = self.existing_tool_block_part(index) else {
+            let empty_args = serde_json::Value::Object(serde_json::Map::new());
+            let part_index = self.parts.len();
+            self.parts.push(TurnPart::Tool(ToolCall::preparing(
+                id,
+                name,
+                &empty_args,
+                Default::default(),
+            )));
+            self.stream_blocks.insert(
+                index,
+                ProgressingBlock {
+                    part_index: Some(part_index),
+                    kind: ProgressingBlockKind::Tool {
+                        partial_json: String::new(),
+                    },
+                },
+            );
+            return true;
+        };
+
+        let Some(TurnPart::Tool(tool)) = self.parts.get_mut(part_index) else {
+            return false;
+        };
+        let old_id = tool.id.clone();
+        let old_name = tool.name.clone();
+        if !id.is_empty() {
+            tool.id = id.to_string();
+        }
+        if !name.is_empty() {
+            tool.name = name.to_string();
+        }
+        old_id != tool.id || old_name != tool.name
+    }
+
+    fn existing_tool_block_part(&mut self, index: usize) -> Option<usize> {
+        let block = self.stream_blocks.get_mut(&index)?;
+        match &block.kind {
+            ProgressingBlockKind::Tool { .. } => block.part_index,
+            ProgressingBlockKind::Text | ProgressingBlockKind::Thinking => None,
+        }
+    }
+
+    fn push_indexed_text(&mut self, index: usize, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+
+        let part_index = self.ensure_text_part(index);
+        let Some(TurnPart::Text(existing)) = self.parts.get_mut(part_index) else {
+            return false;
+        };
+        existing.push_str(text);
+        true
+    }
+
+    fn ensure_text_part(&mut self, index: usize) -> usize {
+        if let Some(block) = self.stream_blocks.get(&index)
+            && matches!(block.kind, ProgressingBlockKind::Text)
+            && let Some(part_index) = block.part_index
+        {
+            return part_index;
+        }
+
+        let part_index = self.parts.len();
+        self.parts.push(TurnPart::Text(String::new()));
+        self.stream_blocks.insert(
+            index,
+            ProgressingBlock {
+                part_index: Some(part_index),
+                kind: ProgressingBlockKind::Text,
+            },
+        );
+        part_index
+    }
+
+    fn push_indexed_thinking(&mut self, index: usize, thinking: &str, kind: ThinkingKind) -> bool {
+        if thinking.is_empty() {
+            return false;
+        }
+
+        let part_index = self.ensure_thinking_part(index, kind);
+        let Some(TurnPart::Thinking(existing)) = self.parts.get_mut(part_index) else {
+            return false;
+        };
+        match (existing.kind, kind) {
+            (ThinkingKind::Summary, ThinkingKind::Hidden) => false,
+            (ThinkingKind::Hidden, ThinkingKind::Summary) => {
+                existing.content = thinking.to_string();
+                existing.kind = kind;
+                true
+            }
+            _ => {
+                existing.content.push_str(thinking);
+                existing.kind = kind;
+                true
+            }
+        }
+    }
+
+    fn ensure_thinking_part(&mut self, index: usize, kind: ThinkingKind) -> usize {
+        if let Some(block) = self.stream_blocks.get(&index)
+            && matches!(block.kind, ProgressingBlockKind::Thinking)
+            && let Some(part_index) = block.part_index
+        {
+            return part_index;
+        }
+
+        let part_index = self.parts.len();
+        self.parts
+            .push(TurnPart::Thinking(ThinkingPart::new(String::new(), kind)));
+        self.stream_blocks.insert(
+            index,
+            ProgressingBlock {
+                part_index: Some(part_index),
+                kind: ProgressingBlockKind::Thinking,
+            },
+        );
+        part_index
+    }
+
+    fn push_input_json_delta(&mut self, index: usize, partial_json: &str) -> bool {
+        if partial_json.is_empty() {
+            return false;
+        }
+
+        let part_index = self.ensure_tool_part(index);
+        let Some(block) = self.stream_blocks.get_mut(&index) else {
+            return false;
+        };
+        let ProgressingBlockKind::Tool { partial_json: json } = &mut block.kind else {
+            return false;
+        };
+        json.push_str(partial_json);
+        let json = json.clone();
+
+        let Some(TurnPart::Tool(tool)) = self.parts.get_mut(part_index) else {
+            return false;
+        };
+        tool.update_partial_arguments(&json);
+        true
+    }
+
+    fn ensure_tool_part(&mut self, index: usize) -> usize {
+        if let Some(part_index) = self.existing_tool_block_part(index) {
+            return part_index;
+        }
+
+        let empty_args = serde_json::Value::Object(serde_json::Map::new());
+        let part_index = self.parts.len();
+        self.parts.push(TurnPart::Tool(ToolCall::preparing(
+            "",
+            "",
+            &empty_args,
+            Default::default(),
+        )));
+        self.stream_blocks.insert(
+            index,
+            ProgressingBlock {
+                part_index: Some(part_index),
+                kind: ProgressingBlockKind::Tool {
+                    partial_json: String::new(),
+                },
+            },
+        );
+        part_index
     }
 
     fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
+        if let Some(tool) = find_preparing_tool_mut(&mut self.parts, &update.id, &update.name) {
+            self.ids.track(&update.id);
+            tool.start(update);
+            return true;
+        }
+
         if self.ids.has_seen(&update.id) {
             return false;
         }
@@ -657,12 +890,26 @@ impl ProgressingTranscript {
 
     fn take_parts(&mut self) -> Vec<TurnPart> {
         self.ids.clear();
+        self.stream_blocks.clear();
         std::mem::take(&mut self.parts)
+            .into_iter()
+            .filter(|part| match part {
+                TurnPart::Text(text) => !text.is_empty(),
+                TurnPart::Thinking(thinking) => !thinking.content.is_empty(),
+                TurnPart::Tool(tool) => tool.status != ToolStatus::Preparing,
+                TurnPart::PlanReady(_)
+                | TurnPart::WorkDuration(_)
+                | TurnPart::Bash(_)
+                | TurnPart::Compaction(_)
+                | TurnPart::BranchSummary(_) => true,
+            })
+            .collect()
     }
 
     fn clear(&mut self) {
         self.parts.clear();
         self.ids.clear();
+        self.stream_blocks.clear();
     }
 }
 

@@ -6,7 +6,7 @@ use cersei_types::ThinkingKind;
 
 use cersei_agent::{
     ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
-    events::ContextCompactionOutcome,
+    events::{ContextCompactionOutcome, StreamEvent},
 };
 use cersei_tools::{
     FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, ToolDisplayKind,
@@ -42,6 +42,21 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+fn stream_text(app: &mut App, index: usize, text: &str) {
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index,
+        text: text.to_string(),
+    });
+}
+
+fn stream_thinking(app: &mut App, index: usize, thinking: &str, kind: ThinkingKind) {
+    app.state.apply_stream_event(&StreamEvent::ThinkingDelta {
+        index,
+        thinking: thinking.to_string(),
+        kind,
+    });
 }
 
 fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
@@ -230,11 +245,11 @@ async fn transcript_cache_reuses_committed_lines_while_streaming() {
     assert_eq!(cache.rebuild_count(), 1);
 
     app.state.begin_stream();
-    app.state.push_text_delta("a");
+    stream_text(&mut app, 0, "a");
     let _ = transcript_lines(&app, 40, &mut cache);
     assert_eq!(cache.rebuild_count(), 1);
 
-    app.state.push_text_delta("b");
+    stream_text(&mut app, 0, "b");
     let lines = transcript_lines(&app, 40, &mut cache);
     assert_eq!(cache.rebuild_count(), 1);
     assert!(rendered_text(&lines).contains("ab"));
@@ -263,8 +278,7 @@ async fn transcript_lines_render_streaming_thinking_disclosure() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
-    app.state
-        .push_thinking_delta("checking context", ThinkingKind::Hidden);
+    stream_thinking(&mut app, 0, "checking context", ThinkingKind::Hidden);
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
@@ -882,7 +896,7 @@ fn turn_lines_render_work_duration_as_final_rail_footer() {
 async fn final_work_duration_footer_is_added_only_after_one_minute() {
     let mut short_app = App::new();
     let mut short_cache = TranscriptRenderCache::default();
-    short_app.state.push_text_delta("short answer");
+    stream_text(&mut short_app, 0, "short answer");
     short_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_mins(1));
     short_app.finish_agent_turn_for_test();
 
@@ -898,7 +912,7 @@ async fn final_work_duration_footer_is_added_only_after_one_minute() {
 
     let mut long_app = App::new();
     let mut long_cache = TranscriptRenderCache::default();
-    long_app.state.push_text_delta("long answer");
+    stream_text(&mut long_app, 0, "long answer");
     long_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
     long_app.finish_agent_turn_for_test();
 
@@ -1002,7 +1016,7 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
             "src/main.rs",
         ))],
     });
-    app.state.push_text_delta("continuing");
+    stream_text(&mut app, 0, "continuing");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
@@ -1027,7 +1041,7 @@ async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
             TurnPart::WorkDuration(Duration::from_mins(2)),
         ],
     });
-    app.state.push_text_delta("continuing");
+    stream_text(&mut app, 0, "continuing");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
@@ -1046,7 +1060,7 @@ async fn progressing_lines_preserve_tool_call_location() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
-    app.state.push_text_delta("before");
+    stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
         "tool-1",
         "bash",
@@ -1060,7 +1074,7 @@ async fn progressing_lines_preserve_tool_call_location() {
         false,
         cersei_tools::ToolPresentation::default(),
     ));
-    app.state.push_text_delta("after");
+    stream_text(&mut app, 2, "after");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
@@ -1090,7 +1104,7 @@ async fn optimistic_user_turn_renders_after_live_progress() {
     let mut cache = TranscriptRenderCache::default();
 
     app.state.push_user("make a plan");
-    app.state.push_text_delta("before");
+    stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
         "tool-1",
         "bash",
@@ -1390,10 +1404,10 @@ async fn full_session_transcript_includes_previous_turns() {
     let mut cache = TranscriptRenderCache::default();
 
     app.state.push_user("first prompt");
-    app.state.push_text_delta("first answer");
+    stream_text(&mut app, 0, "first answer");
     app.state.commit_assistant();
     app.state.push_user("second prompt");
-    app.state.push_text_delta("second answer");
+    stream_text(&mut app, 0, "second answer");
     app.state.commit_assistant();
 
     app.state.open_latest_assistant_transcript();
@@ -1432,7 +1446,7 @@ async fn latest_transcript_cache_reuses_committed_lines_until_source_changes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
-    app.state.push_text_delta("first");
+    stream_text(&mut app, 0, "first");
     app.state.commit_assistant();
     app.state.open_latest_assistant_transcript();
 
@@ -1440,7 +1454,7 @@ async fn latest_transcript_cache_reuses_committed_lines_until_source_changes() {
     let _ = transcript_lines(&app, 80, &mut cache);
     assert_eq!(cache.expanded_rebuild_count(), 1);
 
-    app.state.push_text_delta("streaming");
+    stream_text(&mut app, 0, "streaming");
     let _ = transcript_lines(&app, 80, &mut cache);
     assert_eq!(cache.expanded_rebuild_count(), 1);
 
@@ -1455,7 +1469,7 @@ async fn full_session_streaming_reuses_committed_full_lines() {
     let mut cache = TranscriptRenderCache::default();
 
     app.state.push_user("first prompt");
-    app.state.push_text_delta("first answer");
+    stream_text(&mut app, 0, "first answer");
     app.state.commit_assistant();
     app.state.open_latest_assistant_transcript();
     app.state.show_full_session_transcript();
@@ -1463,11 +1477,11 @@ async fn full_session_streaming_reuses_committed_full_lines() {
     let _ = transcript_lines(&app, 80, &mut cache);
     assert_eq!(cache.expanded_rebuild_count(), 1);
 
-    app.state.push_text_delta("a");
+    stream_text(&mut app, 0, "a");
     let _ = transcript_lines(&app, 80, &mut cache);
     assert_eq!(cache.expanded_rebuild_count(), 1);
 
-    app.state.push_text_delta("b");
+    stream_text(&mut app, 0, "b");
     let lines = transcript_lines(&app, 80, &mut cache);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     assert_eq!(cache.expanded_rebuild_count(), 1);

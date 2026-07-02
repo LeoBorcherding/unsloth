@@ -6,7 +6,8 @@ use std::{
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
 use cersei_types::{
-    CerseiError, Message, MessageContent, MessageMetadata, StopReason, StreamEvent, Usage,
+    CerseiError, Message, MessageContent, MessageMetadata, StopReason,
+    StreamEvent as ProviderStreamEvent, Usage,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -207,7 +208,8 @@ pub(super) async fn open_stream_with_retry(
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
-) -> std::result::Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator), StreamOpenError> {
+) -> std::result::Result<(mpsc::Receiver<ProviderStreamEvent>, StreamAccumulator), StreamOpenError>
+{
     let mut retry_count = 0u32;
 
     loop {
@@ -282,7 +284,7 @@ pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
 
 pub(super) async fn collect_stream_response(
     agent: &Agent,
-    mut rx: mpsc::Receiver<StreamEvent>,
+    mut rx: mpsc::Receiver<ProviderStreamEvent>,
     mut accumulator: StreamAccumulator,
     context: StreamRequestContext<'_>,
 ) -> std::result::Result<CompletionResponse, StreamCollectionError> {
@@ -375,32 +377,85 @@ pub(super) async fn collect_stream_response(
 async fn process_stream_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    event: &StreamEvent,
+    event: &ProviderStreamEvent,
     progress_before_event: bool,
 ) -> std::result::Result<(), StreamCollectionError> {
     match event {
-        StreamEvent::TextDelta { text, .. } => {
+        ProviderStreamEvent::ContentBlockStart {
+            index,
+            block_type,
+            id,
+            name,
+            provider_data,
+        } => {
             emit_session_stream_event(
                 agent,
                 event_tx,
-                crate::events::StreamEvent::TextDelta(text.clone()),
+                crate::events::StreamEvent::ContentBlockStart {
+                    index: *index,
+                    block_type: block_type.clone(),
+                    id: id.clone(),
+                    name: name.clone(),
+                    provider_data: provider_data.clone(),
+                },
             )
             .await;
             Ok(())
         }
-        StreamEvent::ThinkingDelta { thinking, kind, .. } => {
+        ProviderStreamEvent::TextDelta { index, text } => {
+            emit_session_stream_event(
+                agent,
+                event_tx,
+                crate::events::StreamEvent::TextDelta {
+                    index: *index,
+                    text: text.clone(),
+                },
+            )
+            .await;
+            Ok(())
+        }
+        ProviderStreamEvent::ThinkingDelta {
+            index,
+            thinking,
+            kind,
+        } => {
             emit_session_stream_event(
                 agent,
                 event_tx,
                 crate::events::StreamEvent::ThinkingDelta {
-                    text: thinking.clone(),
+                    index: *index,
+                    thinking: thinking.clone(),
                     kind: *kind,
                 },
             )
             .await;
             Ok(())
         }
-        StreamEvent::Error {
+        ProviderStreamEvent::InputJsonDelta {
+            index,
+            partial_json,
+        } => {
+            emit_session_stream_event(
+                agent,
+                event_tx,
+                crate::events::StreamEvent::InputJsonDelta {
+                    index: *index,
+                    partial_json: partial_json.clone(),
+                },
+            )
+            .await;
+            Ok(())
+        }
+        ProviderStreamEvent::ContentBlockStop { index } => {
+            emit_session_stream_event(
+                agent,
+                event_tx,
+                crate::events::StreamEvent::ContentBlockStop { index: *index },
+            )
+            .await;
+            Ok(())
+        }
+        ProviderStreamEvent::Error {
             message,
             retryable,
             retry_after,
@@ -412,14 +467,11 @@ async fn process_stream_event(
             },
             replay_safe: *retryable && !progress_before_event,
         }),
-        StreamEvent::MessageStart { .. }
-        | StreamEvent::ContentBlockStart { .. }
-        | StreamEvent::InputJsonDelta { .. }
-        | StreamEvent::ThinkingSignatureDelta { .. }
-        | StreamEvent::ContentBlockStop { .. }
-        | StreamEvent::MessageDelta { .. }
-        | StreamEvent::MessageStop
-        | StreamEvent::Ping => Ok(()),
+        ProviderStreamEvent::MessageStart { .. }
+        | ProviderStreamEvent::ThinkingSignatureDelta { .. }
+        | ProviderStreamEvent::MessageDelta { .. }
+        | ProviderStreamEvent::MessageStop
+        | ProviderStreamEvent::Ping => Ok(()),
     }
 }
 
@@ -433,17 +485,19 @@ async fn emit_session_stream_event(
     agent.emit(&event);
 }
 
-fn stream_event_has_model_progress(event: &StreamEvent) -> bool {
+fn stream_event_has_model_progress(event: &ProviderStreamEvent) -> bool {
     match event {
-        StreamEvent::TextDelta { text, .. } => !text.is_empty(),
-        StreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
-        StreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
-        StreamEvent::ThinkingSignatureDelta { signature, .. } => !signature.is_empty(),
-        StreamEvent::ContentBlockStart { .. }
-        | StreamEvent::ContentBlockStop { .. }
-        | StreamEvent::MessageDelta { .. }
-        | StreamEvent::MessageStop => true,
-        StreamEvent::MessageStart { .. } | StreamEvent::Error { .. } | StreamEvent::Ping => false,
+        ProviderStreamEvent::TextDelta { text, .. } => !text.is_empty(),
+        ProviderStreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
+        ProviderStreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
+        ProviderStreamEvent::ThinkingSignatureDelta { signature, .. } => !signature.is_empty(),
+        ProviderStreamEvent::ContentBlockStart { .. }
+        | ProviderStreamEvent::ContentBlockStop { .. }
+        | ProviderStreamEvent::MessageDelta { .. }
+        | ProviderStreamEvent::MessageStop => true,
+        ProviderStreamEvent::MessageStart { .. }
+        | ProviderStreamEvent::Error { .. }
+        | ProviderStreamEvent::Ping => false,
     }
 }
 

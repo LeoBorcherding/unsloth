@@ -1,4 +1,4 @@
-use cersei_agent::events::{LifecycleEvent, SessionEvent};
+use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent};
 use cersei_tools::ToolDisplayKind;
 
 use super::App;
@@ -50,10 +50,46 @@ impl App {
         outcome: EventOutcome<'_>,
     ) {
         match outcome {
-            EventOutcome::TextDelta(text) => self.state.push_text_delta(text),
-            EventOutcome::ThinkingDelta { text, kind } => {
-                self.state.push_thinking_delta(text, kind);
+            EventOutcome::ContentBlockStart {
+                index,
+                block_type,
+                id,
+                name,
+                provider_data,
+            } => self
+                .state
+                .apply_stream_event(&StreamEvent::ContentBlockStart {
+                    index,
+                    block_type: block_type.to_string(),
+                    id: id.map(ToString::to_string),
+                    name: name.map(ToString::to_string),
+                    provider_data: provider_data.clone(),
+                }),
+            EventOutcome::TextDelta { index, text } => {
+                self.state.apply_stream_event(&StreamEvent::TextDelta {
+                    index,
+                    text: text.to_string(),
+                });
             }
+            EventOutcome::ThinkingDelta {
+                index,
+                thinking,
+                kind,
+            } => self.state.apply_stream_event(&StreamEvent::ThinkingDelta {
+                index,
+                thinking: thinking.to_string(),
+                kind,
+            }),
+            EventOutcome::InputJsonDelta {
+                index,
+                partial_json,
+            } => self.state.apply_stream_event(&StreamEvent::InputJsonDelta {
+                index,
+                partial_json: partial_json.to_string(),
+            }),
+            EventOutcome::ContentBlockStop { index } => self
+                .state
+                .apply_stream_event(&StreamEvent::ContentBlockStop { index }),
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
             EventOutcome::ToolResultCompacted(compaction) => {
@@ -302,9 +338,10 @@ mod tests {
     fn agent_text_delta_starts_streaming() {
         let mut app = app();
 
-        app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta(
-            "hello".to_string(),
-        ))));
+        app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: "hello".to_string(),
+        })));
 
         assert!(app.state.view.is_streaming);
         assert_eq!(
@@ -398,7 +435,10 @@ mod tests {
     fn compaction_events_show_activity_and_insert_notice() {
         let mut app = app();
 
-        app.state.push_text_delta("answer before compaction");
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "answer before compaction".to_string(),
+        });
         app.handle_agent_event(Some(SessionEvent::Context(
             ContextEvent::CompactionStarted(ContextCompactionStart {
                 turn: 2,

@@ -1,4 +1,4 @@
-use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
+use cersei_agent::events::{StreamEvent, ToolResultCompaction, ToolResultCompactionStage};
 use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 
 use std::time::Duration;
@@ -49,11 +49,18 @@ fn finished(
     )
 }
 
+fn stream_text(transcript: &mut TranscriptState, index: usize, text: &str) {
+    transcript.apply_stream_event(&StreamEvent::TextDelta {
+        index,
+        text: text.to_string(),
+    });
+}
+
 #[test]
 fn commit_assistant_moves_progressing_parts_to_ready_turn() {
     let mut transcript = TranscriptState::default();
 
-    transcript.push_text_delta("before");
+    stream_text(&mut transcript, 0, "before");
     transcript.start_tool(started(
         "tool-1",
         "bash",
@@ -67,7 +74,7 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         false,
         ToolPresentation::default(),
     ));
-    transcript.push_text_delta("after");
+    stream_text(&mut transcript, 2, "after");
 
     assert!(transcript.commit_assistant());
 
@@ -81,6 +88,128 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         ToolStatus::Done
     );
     assert!(matches!(transcript.turns[0].parts[2], TurnPart::Text(_)));
+}
+
+#[test]
+fn stream_tool_block_prepares_updates_and_transitions_to_running() {
+    let mut transcript = TranscriptState::default();
+
+    assert!(
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("tool-1".to_string()),
+            name: Some("bash".to_string()),
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Preparing);
+    assert_eq!(tool.id, "tool-1");
+    assert_eq!(tool.name, "bash");
+
+    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: "{\"command\"".to_string(),
+    }));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.input.summary, "{\"command\"");
+
+    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: ":\"echo ok\"}".to_string(),
+    }));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.input.command.as_deref(), Some("echo ok"));
+
+    assert!(transcript.start_tool(started(
+        "tool-1",
+        "bash",
+        &serde_json::json!({ "command": "echo ok" }),
+        ToolPresentation::default(),
+    )));
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Running);
+    assert_eq!(tool.input.command.as_deref(), Some("echo ok"));
+
+    assert!(transcript.finish_tool(&finished(
+        "tool-1",
+        "bash",
+        "ok",
+        false,
+        ToolPresentation::default(),
+    )));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.output_full(), Some("ok"));
+}
+
+#[test]
+fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns() {
+    let mut transcript = TranscriptState::default();
+    transcript.push_optimistic_user("follow-up", "keep this queued prompt");
+
+    assert!(
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("tool-1".to_string()),
+            name: Some("bash".to_string()),
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: "{\"command\":\"echo cancelled\"}".to_string(),
+    }));
+
+    assert!(!transcript.commit_assistant());
+
+    assert!(transcript.turns.is_empty());
+    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.optimistic_user_turns().len(), 1);
+    assert_eq!(
+        transcript.optimistic_user_turns()[0].text_content(),
+        "keep this queued prompt"
+    );
+}
+
+#[test]
+fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
+    let mut transcript = TranscriptState::default();
+
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "thinking".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+    );
+    assert!(transcript.apply_stream_event(&StreamEvent::TextDelta {
+        index: 1,
+        text: "answer".to_string(),
+    }));
+
+    assert!(transcript.commit_assistant());
+
+    assert_eq!(transcript.turns.len(), 1);
+    assert_eq!(
+        transcript.turns[0].parts,
+        vec![TurnPart::Text("answer".to_string())]
+    );
 }
 
 #[test]
@@ -108,7 +237,7 @@ fn optimistic_user_promotion_uses_command_id_for_duplicate_text() {
 #[test]
 fn work_duration_footer_is_gated_and_not_duplicated() {
     let mut transcript = TranscriptState::default();
-    transcript.push_text_delta("done");
+    stream_text(&mut transcript, 0, "done");
     assert!(transcript.commit_assistant());
 
     assert!(!transcript.append_work_duration_to_latest_assistant(Some(Duration::from_mins(1))));

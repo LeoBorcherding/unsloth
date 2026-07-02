@@ -224,7 +224,7 @@ pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
 
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
     match status {
-        ToolStatus::Running => "Exploring",
+        ToolStatus::Preparing | ToolStatus::Running => "Exploring",
         ToolStatus::Done | ToolStatus::Error => "Explored",
     }
 }
@@ -291,7 +291,7 @@ fn non_empty_summary(tool: &ToolCall) -> Option<String> {
 
 fn bash_command_title(tool: &ToolCall) -> &'static str {
     match tool.status {
-        ToolStatus::Running => "Running:",
+        ToolStatus::Preparing | ToolStatus::Running => "Running:",
         ToolStatus::Done | ToolStatus::Error => "Ran:",
     }
 }
@@ -334,8 +334,10 @@ enum SearchPresentationKind {
 
 fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> String {
     match (tool.status, tool.presentation.result_state, kind) {
-        (ToolStatus::Running, _, SearchPresentationKind::Content) => "Searching text".to_string(),
-        (ToolStatus::Running, _, SearchPresentationKind::Path) => "Matching files".to_string(),
+        (ToolStatus::Preparing, _, SearchPresentationKind::Content)
+        | (ToolStatus::Running, _, SearchPresentationKind::Content) => "Searching text".to_string(),
+        (ToolStatus::Preparing, _, SearchPresentationKind::Path)
+        | (ToolStatus::Running, _, SearchPresentationKind::Path) => "Matching files".to_string(),
         (ToolStatus::Done, ToolResultState::Normal, _) => "Found".to_string(),
         (
             ToolStatus::Done,
@@ -358,7 +360,7 @@ fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
 fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
     let labels = &tool.presentation.labels;
     match tool.status {
-        ToolStatus::Running => labels.running.as_deref(),
+        ToolStatus::Preparing | ToolStatus::Running => labels.running.as_deref(),
         ToolStatus::Error => labels.error.as_deref().or(labels.success.as_deref()),
         ToolStatus::Done => match tool.presentation.result_state {
             ToolResultState::NoMatches => {

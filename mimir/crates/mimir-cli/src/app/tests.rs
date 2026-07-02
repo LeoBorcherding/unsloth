@@ -561,9 +561,10 @@ async fn second_cancel_while_cancelling_hard_aborts_active_stream() {
     assert!(app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Cancelling");
 
-    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta(
-        "partial".to_string(),
-    ))));
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    })));
     app.handle_agent_event(Some(SessionEvent::Context(
         ContextEvent::CompactionCompleted(compacted_context_outcome()),
     )));
@@ -1431,9 +1432,10 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     app.state
         .set_status_items(vec![in_progress_status("Draft plan")]);
 
-    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta(
-        "draft text that stays transcript text".to_string(),
-    ))));
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+        index: 0,
+        text: "draft text that stays transcript text".to_string(),
+    })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: "read_file".to_string(),
         id: "tool-1".to_string(),
@@ -1563,7 +1565,10 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.state.push_text_delta("draft plan text");
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "draft plan text".to_string(),
+    });
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cersei_agent::events::StreamEvent;
 use cersei_memory::{
     SessionCompaction, SessionCompactionDetails, SessionEntry, SessionLeafTarget, SessionTranscript,
 };
@@ -55,6 +56,21 @@ fn finished(
     )
 }
 
+fn stream_text(state: &mut AppState, index: usize, text: &str) {
+    state.apply_stream_event(&StreamEvent::TextDelta {
+        index,
+        text: text.to_string(),
+    });
+}
+
+fn stream_thinking(state: &mut AppState, index: usize, thinking: &str, kind: ThinkingKind) {
+    state.apply_stream_event(&StreamEvent::ThinkingDelta {
+        index,
+        thinking: thinking.to_string(),
+        kind,
+    });
+}
+
 #[test]
 fn push_user_marks_state_dirty() {
     let mut state = AppState::new();
@@ -72,8 +88,8 @@ fn push_user_marks_state_dirty() {
 fn streaming_text_commits_to_assistant_turn() {
     let mut state = AppState::new();
 
-    state.push_text_delta("hello");
-    state.push_thinking_delta("thinking", ThinkingKind::Hidden);
+    stream_text(&mut state, 0, "hello");
+    stream_thinking(&mut state, 1, "thinking", ThinkingKind::Hidden);
     state.commit_assistant();
 
     assert!(!state.view.is_streaming);
@@ -113,6 +129,44 @@ fn tool_finish_matches_by_id() {
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.duration_ms, Some(12));
     assert_eq!(tool.output_full(), Some("done"));
+}
+
+#[test]
+fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
+    let mut state = AppState::new();
+
+    state.apply_stream_event(&StreamEvent::ContentBlockStart {
+        index: 0,
+        block_type: "tool_use".to_string(),
+        id: Some("tool-1".to_string()),
+        name: Some("bash".to_string()),
+        provider_data: serde_json::Value::Null,
+    });
+    state.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: "{\"command\":\"echo ok\"}".to_string(),
+    });
+
+    assert_eq!(state.stats.tool_count, 0);
+    assert_eq!(state.transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&state.transcript.progressing_parts()[0]).status,
+        ToolStatus::Preparing
+    );
+
+    state.start_tool(started(
+        "tool-1",
+        "bash",
+        &serde_json::json!({ "command": "echo ok" }),
+        ToolPresentation::default(),
+    ));
+
+    assert_eq!(state.stats.tool_count, 1);
+    assert_eq!(state.transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&state.transcript.progressing_parts()[0]).status,
+        ToolStatus::Running
+    );
 }
 
 #[test]
@@ -249,7 +303,7 @@ fn tree_action_custom_summary_consumes_prompt_text() {
 fn progressing_parts_preserve_text_tool_text_order() {
     let mut state = AppState::new();
 
-    state.push_text_delta("before");
+    stream_text(&mut state, 0, "before");
     state.start_tool(started(
         "tool-1",
         "bash",
@@ -264,7 +318,7 @@ fn progressing_parts_preserve_text_tool_text_order() {
         ToolPresentation::default(),
         None,
     ));
-    state.push_text_delta("after");
+    stream_text(&mut state, 2, "after");
     state.commit_assistant();
 
     assert_eq!(state.transcript.turns.len(), 1);
@@ -334,7 +388,7 @@ fn committed_turns_increment_transcript_generation() {
 
     state.push_user("hello");
     let user_generation = state.transcript.transcript_generation();
-    state.push_text_delta("hi");
+    stream_text(&mut state, 0, "hi");
     state.commit_assistant();
     let assistant_generation = state.transcript.transcript_generation();
 

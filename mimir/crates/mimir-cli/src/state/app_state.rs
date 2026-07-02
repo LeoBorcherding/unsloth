@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
 use cersei_memory::{SessionLeafTarget, SessionTranscript};
 use cersei_types::Message;
 
@@ -107,20 +107,13 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
-    pub fn push_text_delta(&mut self, text: &str) {
+    pub fn apply_stream_event(&mut self, event: &StreamEvent) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        self.transcript.push_text_delta(text);
-        self.view.dirty = true;
-    }
-
-    pub fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
-        if !self.view.is_streaming {
-            self.begin_stream();
+        if self.transcript.apply_stream_event(event) {
+            self.view.dirty = true;
         }
-        self.transcript.push_thinking_delta(text, kind);
-        self.view.dirty = true;
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) {

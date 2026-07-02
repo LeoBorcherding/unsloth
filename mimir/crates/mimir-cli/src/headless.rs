@@ -558,7 +558,7 @@ impl<'a> RunOutput<'a> {
     }
 
     fn write_text_event(event: &SessionEvent) -> Result<()> {
-        if let SessionEvent::Stream(StreamEvent::TextDelta(text)) = event {
+        if let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = event {
             let mut stdout = io::stdout().lock();
             stdout.write_all(text.as_bytes())?;
             stdout.flush()?;
