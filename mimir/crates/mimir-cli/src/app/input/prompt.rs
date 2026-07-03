@@ -204,11 +204,18 @@ impl App {
                 self.state.set_status("Pasted clipboard text");
             }
             Ok(clipboard::ClipboardPaste::Image(image)) => self.insert_clipboard_image(image),
-            Err(error) => self.state.set_status(format!("Paste failed: {error}")),
+            Err(error) => self.handle_clipboard_paste_error(&error),
         }
     }
 
-    fn insert_clipboard_image(&mut self, image: clipboard::ClipboardImage) {
+    fn handle_clipboard_paste_error(&mut self, error: &str) {
+        self.state.push_system(format!(
+            "Paste failed: {error}. If Ctrl+V is reserved by your terminal, try Ctrl+Alt+V."
+        ));
+        self.state.set_status(format!("Paste failed: {error}"));
+    }
+
+    pub(super) fn insert_clipboard_image(&mut self, image: clipboard::ClipboardImage) {
         if self.state.prompt.image_count() >= MAX_PROMPT_IMAGES {
             self.state.set_status(format!(
                 "Attach at most {MAX_PROMPT_IMAGES} images per message"

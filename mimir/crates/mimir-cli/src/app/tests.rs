@@ -4003,6 +4003,87 @@ async fn paste_normalizes_carriage_return_newlines() {
     assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
 }
 
+fn write_test_png(path: &std::path::Path) {
+    let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([0, 255, 0, 255]),
+    ));
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .expect("test image should be written");
+}
+
+#[tokio::test]
+async fn paste_file_url_image_attaches_prompt_image() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let url = url::Url::from_file_path(&path).expect("file URL should be built");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Attached [Image #1]");
+}
+
+#[tokio::test]
+async fn paste_quoted_image_path_attaches_prompt_image() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen shot.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(format!(
+        "\"{}\"",
+        path.display()
+    ))))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Attached [Image #1]");
+}
+
+#[tokio::test]
+async fn paste_non_image_path_remains_prompt_text() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("notes.txt");
+    std::fs::write(&path, "not an image").expect("test text file should be written");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
+        path.display().to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), path.display().to_string());
+    assert_eq!(app.state.prompt.image_count(), 0);
+}
+
+#[test]
+fn clipboard_paste_error_is_visible_and_actionable() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.pending_clipboard_paste = Some(7);
+
+    app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
+
+    assert_eq!(app.state.view.status, "Paste failed: no image on clipboard");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| { turn.text_content().contains("try Ctrl+Alt+V") })
+    );
+}
+
 #[tokio::test]
 async fn repeated_space_key_inserts_prompt_spaces() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

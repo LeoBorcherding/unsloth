@@ -31,7 +31,7 @@ pub(super) use super::layout::{
 };
 use super::theme::{APP_BG, TEXT, prompt_style};
 
-const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
+const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter · Ctrl+Alt+V paste images";
 const USER_REQUEST_PLACEHOLDER: &str = "Reply and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const SHELL_PLACEHOLDER: &str = "Type your command...";

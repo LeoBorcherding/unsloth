@@ -131,10 +131,37 @@ fn ctrl_c_is_global(surface: InputSurface, key_event: KeyEvent) -> bool {
     )
 }
 
+fn paste_shortcut_is_prompt_action(surface: InputSurface, key_event: KeyEvent) -> bool {
+    if !key_event.modifiers.contains(KeyModifiers::CONTROL)
+        || !matches!(key_event.code, KeyCode::Char('v' | 'V'))
+    {
+        return false;
+    }
+
+    matches!(
+        surface,
+        InputSurface::Prompt
+            | InputSurface::UserRequest
+            | InputSurface::PlanReview { .. }
+            | InputSurface::PlanView {
+                controls_visible: true,
+                ..
+            }
+            | InputSurface::TreeAction {
+                custom_selected: true,
+                ..
+            }
+    )
+}
+
 impl UiAction {
     pub(crate) fn from_key(surface: InputSurface, key_event: KeyEvent) -> Self {
         if ctrl_c_is_global(surface, key_event) {
             return Self::Global(GlobalAction::InterruptOrQuit);
+        }
+
+        if paste_shortcut_is_prompt_action(surface, key_event) {
+            return Self::Prompt(PromptInputAction::PasteClipboard);
         }
 
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
@@ -550,12 +577,92 @@ mod tests {
         assert_eq!(
             UiAction::from_key(
                 InputSurface::Prompt,
+                modified_key(
+                    KeyCode::Char('v'),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT
+                )
+            ),
+            UiAction::Prompt(PromptInputAction::PasteClipboard)
+        );
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
                 modified_key(KeyCode::Char('v'), KeyModifiers::ALT)
             ),
             UiAction::Prompt(PromptInputAction::EditText(TextEdit::new(
                 TextEditKey::Char('v'),
                 TextEditModifiers::new(false, true, false),
             )))
+        );
+    }
+
+    #[test]
+    fn paste_shortcut_reaches_prompt_capable_surfaces() {
+        for surface in [
+            InputSurface::UserRequest,
+            InputSurface::PlanReview {
+                plan_view_open: false,
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions,
+            },
+            InputSurface::PlanView {
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions,
+                controls_visible: true,
+            },
+            InputSurface::TreeAction {
+                prompt_empty: true,
+                custom_selected: true,
+            },
+        ] {
+            assert_eq!(
+                UiAction::from_key(
+                    surface,
+                    modified_key(
+                        KeyCode::Char('v'),
+                        KeyModifiers::CONTROL | KeyModifiers::ALT
+                    )
+                ),
+                UiAction::Prompt(PromptInputAction::PasteClipboard)
+            );
+        }
+    }
+
+    #[test]
+    fn paste_shortcut_does_not_hijack_non_prompt_surfaces() {
+        assert!(matches!(
+            UiAction::from_key(
+                InputSurface::Overlay,
+                modified_key(
+                    KeyCode::Char('v'),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT
+                )
+            ),
+            UiAction::Overlay(_)
+        ));
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::TranscriptExpansion,
+                modified_key(
+                    KeyCode::Char('v'),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT
+                )
+            ),
+            UiAction::Ignore
+        );
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::PlanView {
+                    prompt_empty: true,
+                    focus: PlanControlFocus::Actions,
+                    controls_visible: false,
+                },
+                modified_key(
+                    KeyCode::Char('v'),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT
+                )
+            ),
+            UiAction::Ignore
         );
     }
 

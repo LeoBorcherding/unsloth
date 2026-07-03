@@ -306,9 +306,32 @@ impl App {
             return;
         }
 
+        if self.insert_pasted_image_path(text) {
+            return;
+        }
+
         if self.state.transcript.active_user_request().is_some() {
             self.state.transcript.show_user_request_notes();
         }
         self.state.insert_paste(text);
+    }
+
+    fn insert_pasted_image_path(&mut self, text: &str) -> bool {
+        let Some(path) = clipboard::normalize_pasted_path(text) else {
+            return false;
+        };
+
+        match clipboard::read_image_path(&path) {
+            Ok(image) => {
+                self.insert_clipboard_image(image);
+                true
+            }
+            Err(clipboard::ImageReadError::NoImage(_)) => false,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Paste image failed: {error}"));
+                true
+            }
+        }
     }
 }

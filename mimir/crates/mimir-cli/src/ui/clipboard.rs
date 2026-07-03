@@ -1,6 +1,9 @@
+// Mimir adapted clipboard path conversion under Apache-2.0. See crates/mimir-cli/NOTICE.
+
 use std::{
     fmt,
     io::{self, Cursor, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -82,20 +85,22 @@ impl fmt::Display for ClipboardPasteError {
 impl std::error::Error for ClipboardPasteError {}
 
 pub(crate) fn read_paste() -> Result<ClipboardPaste, ClipboardPasteError> {
-    match read_arboard_text() {
-        Ok(text) if !text.is_empty() => return Ok(ClipboardPaste::Text(text)),
-        Ok(_) => {}
-        Err(error) => {
-            if matches!(error.kind(), io::ErrorKind::NotFound) {
-                return Err(ClipboardPasteError::Unavailable(error.to_string()));
-            }
-        }
+    match read_clipboard_image() {
+        Ok(image) => return Ok(ClipboardPaste::Image(image)),
+        Err(ImageReadError::NoImage(_)) => {}
+        Err(error) => return Err(ClipboardPasteError::Image(error)),
     }
 
-    match read_image() {
-        Ok(image) => Ok(ClipboardPaste::Image(image)),
-        Err(ImageReadError::NoImage(_)) => Err(ClipboardPasteError::Empty),
-        Err(error) => Err(ClipboardPasteError::Image(error)),
+    match read_arboard_text() {
+        Ok(text) if !text.is_empty() => Ok(ClipboardPaste::Text(text)),
+        Ok(_) => Err(ClipboardPasteError::Empty),
+        Err(error) => {
+            if matches!(error.kind(), io::ErrorKind::NotFound) {
+                Err(ClipboardPasteError::Unavailable(error.to_string()))
+            } else {
+                Err(ClipboardPasteError::Empty)
+            }
+        }
     }
 }
 
@@ -104,13 +109,29 @@ fn read_arboard_text() -> io::Result<String> {
     clipboard.get_text().map_err(io::Error::other)
 }
 
-fn read_image() -> Result<ClipboardImage, ImageReadError> {
-    read_arboard_image()
+fn read_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
+    read_native_clipboard_image()
 }
 
-fn read_arboard_image() -> Result<ClipboardImage, ImageReadError> {
+fn read_native_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|error| ImageReadError::ClipboardUnavailable(error.to_string()))?;
+    if let Some(image) = clipboard_file_list_image(&mut clipboard) {
+        return Ok(image);
+    }
+    read_direct_clipboard_image(&mut clipboard)
+}
+
+fn clipboard_file_list_image(clipboard: &mut arboard::Clipboard) -> Option<ClipboardImage> {
+    let files = clipboard.get().file_list().unwrap_or_default();
+    files
+        .into_iter()
+        .find_map(|path| read_image_path(&path).ok())
+}
+
+fn read_direct_clipboard_image(
+    clipboard: &mut arboard::Clipboard,
+) -> Result<ClipboardImage, ImageReadError> {
     let image = clipboard
         .get_image()
         .map_err(|error| ImageReadError::NoImage(error.to_string()))?;
@@ -121,6 +142,98 @@ fn read_arboard_image() -> Result<ClipboardImage, ImageReadError> {
     let rgba = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
         .ok_or_else(|| ImageReadError::EncodeFailed("invalid RGBA clipboard buffer".into()))?;
     encode_processed_image(&DynamicImage::ImageRgba8(rgba))
+}
+
+pub(crate) fn read_image_path(path: &Path) -> Result<ClipboardImage, ImageReadError> {
+    let image = image::open(path).map_err(|error| {
+        ImageReadError::NoImage(format!(
+            "{} is not a readable image: {error}",
+            path.display()
+        ))
+    })?;
+    encode_processed_image(&image)
+}
+
+pub(crate) fn normalize_pasted_path(pasted: &str) -> Option<PathBuf> {
+    let pasted = pasted.trim();
+    if pasted.is_empty() {
+        return None;
+    }
+
+    let unquoted = pasted
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .or_else(|| {
+            pasted
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+        })
+        .unwrap_or(pasted);
+
+    if let Ok(url) = url::Url::parse(unquoted)
+        && url.scheme() == "file"
+    {
+        return url.to_file_path().ok();
+    }
+
+    if let Some(path) = normalize_windows_path(unquoted) {
+        return Some(path);
+    }
+
+    let parts = shlex::Shlex::new(pasted).collect::<Vec<_>>();
+    if parts.len() != 1 {
+        return None;
+    }
+    let part = parts.into_iter().next()?;
+    normalize_windows_path(&part).or_else(|| Some(PathBuf::from(part)))
+}
+
+#[cfg(target_os = "linux")]
+fn convert_windows_path_to_wsl(input: &str) -> Option<PathBuf> {
+    if input.starts_with("\\\\") {
+        return None;
+    }
+    let drive_letter = input.chars().next()?.to_ascii_lowercase();
+    if !drive_letter.is_ascii_lowercase() || input.get(1..2) != Some(":") {
+        return None;
+    }
+
+    let mut result = PathBuf::from(format!("/mnt/{drive_letter}"));
+    for component in input
+        .get(2..)?
+        .trim_start_matches(['\\', '/'])
+        .split(['\\', '/'])
+        .filter(|component| !component.is_empty())
+    {
+        result.push(component);
+    }
+    Some(result)
+}
+
+fn normalize_windows_path(input: &str) -> Option<PathBuf> {
+    let drive = input
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && input.get(1..2) == Some(":")
+        && input
+            .get(2..3)
+            .is_some_and(|separator| separator == "\\" || separator == "/");
+    let unc = input.starts_with("\\\\");
+    if !drive && !unc {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if is_probably_wsl()
+            && let Some(converted) = convert_windows_path_to_wsl(input)
+        {
+            return Some(converted);
+        }
+    }
+
+    Some(PathBuf::from(input))
 }
 
 #[cfg(target_os = "linux")]
@@ -359,6 +472,50 @@ mod tests {
 
         assert!(decoded.width() <= IMAGE_MAX_WIDTH);
         assert!(decoded.height() <= IMAGE_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn normalize_pasted_path_handles_file_url() {
+        let path = normalize_pasted_path("file:///tmp/example.png").expect("path should parse");
+
+        assert_eq!(path, PathBuf::from("/tmp/example.png"));
+    }
+
+    #[test]
+    fn normalize_pasted_path_handles_quotes_and_shell_escaping() {
+        assert_eq!(
+            normalize_pasted_path("\"/tmp/My File.png\""),
+            Some(PathBuf::from("/tmp/My File.png"))
+        );
+        assert_eq!(
+            normalize_pasted_path("/tmp/My\\ File.png"),
+            Some(PathBuf::from("/tmp/My File.png"))
+        );
+    }
+
+    #[test]
+    fn normalize_pasted_path_rejects_multiple_tokens() {
+        assert_eq!(normalize_pasted_path("/tmp/a.png /tmp/b.png"), None);
+    }
+
+    #[test]
+    fn read_image_path_uses_existing_processing() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let path = tempdir.path().join("clipboard.png");
+        let source = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([255, 0, 0, 255]),
+        ));
+        source
+            .save_with_format(&path, image::ImageFormat::Png)
+            .expect("test image should be written");
+
+        let image = read_image_path(&path).expect("image path should attach");
+        let (media_type, data) = image.into_parts();
+
+        assert_eq!(media_type, "image/png");
+        assert!(!data.is_empty());
     }
 
     #[test]
