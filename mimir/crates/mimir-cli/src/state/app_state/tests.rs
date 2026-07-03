@@ -354,6 +354,26 @@ fn submit_input_trims_and_records_history() {
 }
 
 #[test]
+fn prepare_input_submission_keeps_draft_until_commit() {
+    let mut state = AppState::new();
+    state.insert_image("image/png", "abc123");
+
+    let submitted = state
+        .prepare_input_submission()
+        .expect("image placeholder should prepare");
+
+    assert_eq!(submitted.text(), "[Image #1]");
+    assert_eq!(submitted.images().len(), 1);
+    assert_eq!(state.prompt.text(), "[Image #1]");
+    assert!(!state.input_is_empty());
+
+    state.commit_input_submission(&submitted);
+
+    assert!(state.input_is_empty());
+    assert!(state.prompt.history().is_empty());
+}
+
+#[test]
 fn request_redraw_marks_state_dirty() {
     let mut state = AppState::new();
     state.mark_clean();

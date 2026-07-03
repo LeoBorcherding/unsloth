@@ -89,6 +89,10 @@ impl Connection {
     pub fn model_supports_thinking(&self) -> bool {
         self.resolved.capabilities().thinking
     }
+
+    pub fn model_supports_vision(&self) -> bool {
+        self.resolved.capabilities().vision
+    }
 }
 
 pub fn environment_default_connection() -> Result<Connection, String> {

@@ -1,10 +1,14 @@
-//! cersei-provider: Provider trait and built-in LLM providers.
+//! `cersei-provider`: Provider trait and built-in LLM providers.
 //!
-//! Providers abstract over different LLM backends (Anthropic, OpenAI, local models).
+//! Providers abstract over different LLM backends (Anthropic, `OpenAI`, local models).
 //! Each provider implements streaming completion, token counting, and capability discovery.
+#![allow(
+    clippy::doc_markdown,
+    clippy::wildcard_imports,
+    reason = "existing provider docs and imports are not yet pedantic-clean"
+)]
 #![expect(
     clippy::cast_possible_truncation,
-    clippy::doc_markdown,
     clippy::format_push_string,
     clippy::manual_let_else,
     clippy::match_same_arms,
@@ -15,13 +19,14 @@
     clippy::struct_excessive_bools,
     clippy::unnecessary_literal_bound,
     clippy::unused_async,
-    clippy::wildcard_imports,
     reason = "cersei-provider has existing public API and parser code not yet pedantic-clean"
 )]
 
 mod anthropic;
 mod gemini;
 mod openai;
+
+mod multimodal;
 
 mod chatgpt_responses;
 mod openai_responses;

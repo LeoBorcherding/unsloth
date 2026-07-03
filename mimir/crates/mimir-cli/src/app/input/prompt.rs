@@ -1,11 +1,16 @@
 use crate::{
+    commands::inline_command_id,
     file_reference::{FileReferenceSearchSession, MentionSelection, checked_search_root},
-    state::{AppState, InputMode, TextEdit},
+    state::{AppState, InputMode, SubmittedPrompt, TextEdit},
+    ui::clipboard,
 };
 
 use super::super::App;
-use super::super::events::AppEvent;
+use super::super::events::{AppEvent, Event};
 use super::super::ui_action::PromptInputAction;
+
+// Keep a single user turn below common provider payload limits and avoid expensive JSON writes.
+const MAX_PROMPT_IMAGES: usize = 4;
 
 impl App {
     pub(super) fn handle_prompt_action(&mut self, action: PromptInputAction) {
@@ -27,21 +32,63 @@ impl App {
             return;
         }
 
-        if let Some(prompt) = self.state.submit_input() {
+        if let Some(prompt) = self.state.prepare_input_submission() {
+            if !self.prompt_submission_supported(&prompt) {
+                return;
+            }
+
             if self.state.is_shell_mode() {
+                self.state.commit_input_submission(&prompt);
                 self.run_user_shell(prompt.text());
             } else if self.session.answer_user_question(prompt.text()) {
+                self.state.commit_input_submission(&prompt);
                 self.state.push_user(prompt.text());
                 self.state.set_status("Sent response");
                 self.state.scroll_to_bottom();
             } else if self.session.is_streaming() {
+                self.state.commit_input_submission(&prompt);
                 self.enqueue_realtime_follow_up(prompt);
             } else {
+                self.state.commit_input_submission(&prompt);
                 self.events.send(AppEvent::SubmitInput(prompt));
             }
         } else if self.state.is_shell_mode() {
             self.run_user_shell("");
         }
+    }
+
+    fn prompt_submission_supported(&mut self, prompt: &SubmittedPrompt) -> bool {
+        if !prompt.has_images() {
+            return true;
+        }
+        if prompt.images().len() > MAX_PROMPT_IMAGES {
+            self.state.set_status(format!(
+                "Attach at most {MAX_PROMPT_IMAGES} images per message"
+            ));
+            return false;
+        }
+        if self.state.is_shell_mode() {
+            self.state
+                .set_status("Image input is not supported in shell mode");
+            return false;
+        }
+        if self.state.transcript.active_user_request().is_some() {
+            self.state
+                .set_status("Image input is not supported for tool responses");
+            return false;
+        }
+        if inline_command_id(prompt.text()).is_some() {
+            self.state
+                .set_status("Image input is not supported with slash commands");
+            return false;
+        }
+        if !self.session.has_agent() {
+            self.state
+                .push_system("Connect a model before submitting images.");
+            self.state.set_status("No agent attached");
+            return false;
+        }
+        self.prompt_images_supported(prompt)
     }
 
     fn apply_prompt_effect(&mut self, effect: Effect) {
@@ -86,6 +133,9 @@ impl App {
                 self.state.mentions.close();
             }
             Effect::Submit => self.submit_current_input(),
+
+            Effect::PasteClipboard => self.paste_from_clipboard(),
+            Effect::PasteImage => self.paste_image_from_clipboard(),
             Effect::HistoryPrevious => {
                 self.disarm_quit();
                 self.state.history_previous();
@@ -117,6 +167,74 @@ impl App {
                 self.refresh_mention_picker();
             }
         }
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        self.start_clipboard_paste(ClipboardReadMode::TextOrImage);
+    }
+
+    fn paste_image_from_clipboard(&mut self) {
+        self.start_clipboard_paste(ClipboardReadMode::ImageOnly);
+    }
+
+    fn start_clipboard_paste(&mut self, mode: ClipboardReadMode) {
+        self.disarm_quit();
+        if self.pending_clipboard_paste.is_some() {
+            self.state.set_status("Reading clipboard...");
+            return;
+        }
+
+        let request_id = self.next_background_request_id();
+        self.pending_clipboard_paste = Some(request_id);
+        self.state.set_status("Reading clipboard...");
+        let sender = self.events.sender();
+        tokio::task::spawn_blocking(move || {
+            let result = match mode {
+                ClipboardReadMode::TextOrImage => {
+                    clipboard::read_paste().map_err(|error| error.to_string())
+                }
+                ClipboardReadMode::ImageOnly => clipboard::read_image()
+                    .map(clipboard::ClipboardPaste::Image)
+                    .map_err(|error| error.to_string()),
+            };
+            let _ = sender.send(Event::App(AppEvent::ClipboardPasteFinished {
+                request_id,
+                result,
+            }));
+        });
+    }
+
+    pub(crate) fn handle_clipboard_paste_finished(
+        &mut self,
+        request_id: u64,
+        result: Result<clipboard::ClipboardPaste, String>,
+    ) {
+        if self.pending_clipboard_paste != Some(request_id) {
+            return;
+        }
+        self.pending_clipboard_paste = None;
+
+        match result {
+            Ok(clipboard::ClipboardPaste::Text(text)) => {
+                self.handle_paste(&text);
+                self.state.set_status("Pasted clipboard text");
+            }
+            Ok(clipboard::ClipboardPaste::Image(image)) => self.insert_clipboard_image(image),
+            Err(error) => self.state.set_status(format!("Paste failed: {error}")),
+        }
+    }
+
+    fn insert_clipboard_image(&mut self, image: clipboard::ClipboardImage) {
+        if self.state.prompt.image_count() >= MAX_PROMPT_IMAGES {
+            self.state.set_status(format!(
+                "Attach at most {MAX_PROMPT_IMAGES} images per message"
+            ));
+            return;
+        }
+        let (media_type, data) = image.into_parts();
+        let placeholder = self.state.insert_image(media_type, data);
+        self.state.mentions.close();
+        self.state.set_status(format!("Attached {placeholder}"));
     }
 
     fn handle_mention_action(&mut self, action: PromptInputAction) -> bool {
@@ -161,6 +279,8 @@ impl App {
             }
             PromptInputAction::Interrupt
             | PromptInputAction::OpenLatestTranscript
+            | PromptInputAction::PasteClipboard
+            | PromptInputAction::PasteImage
             | PromptInputAction::PageDown
             | PromptInputAction::PageUp
             | PromptInputAction::Home
@@ -332,6 +452,12 @@ impl DispatchState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardReadMode {
+    TextOrImage,
+    ImageOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Idle,
     Streaming,
@@ -365,6 +491,10 @@ enum Effect {
     Ignore,
     InsertNewline,
     OpenCommandMenu,
+
+    PasteClipboard,
+
+    PasteImage,
     OpenLatestTranscript,
     ScrollDown(u16),
     ScrollToBottom,
@@ -391,6 +521,10 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         PromptInputAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
         PromptInputAction::ClearInput => Effect::ClearInput,
         PromptInputAction::OpenLatestTranscript => Effect::OpenLatestTranscript,
+
+        PromptInputAction::PasteClipboard => Effect::PasteClipboard,
+
+        PromptInputAction::PasteImage => Effect::PasteImage,
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
         PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,

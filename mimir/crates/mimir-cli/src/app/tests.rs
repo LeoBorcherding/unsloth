@@ -199,6 +199,28 @@ fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
     crate::state::SubmittedPrompt::new(text.to_string(), Vec::new(), Vec::new())
 }
 
+fn text_only_connection() -> crate::llm::connection::Connection {
+    let provider = cersei_provider::registry::ProviderSpec {
+        id: "text-only".to_string(),
+        name: "Text Only".to_string(),
+        base_url: "http://localhost".to_string(),
+        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+        auth: cersei_provider::registry::AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        default_model: "text-only-model".to_string(),
+        models: vec![cersei_provider::registry::ModelSpec::new("text-only-model")],
+    };
+    crate::llm::connection::ConnectionDraft::new(
+        provider,
+        cersei_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("text-only-model")
+    .expect("text-only test connection should resolve")
+}
+
 fn empty_agent_output() -> cersei_agent::AgentOutput {
     cersei_agent::AgentOutput {
         message: Message::assistant(""),
@@ -2869,6 +2891,11 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     )
     .with_reference(reference.clone())
     .with_skill(skill.clone())
+    .with_image(cersei_agent::RunImage::new(
+        "[Image #1]",
+        "image/png",
+        "abc123",
+    ))
     .realtime_follow_up()
     .with_prompt_command_id("prompt-1");
     let transcript = cersei_memory::SessionTranscript {
@@ -2911,6 +2938,11 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     );
     assert_eq!(restored.references(), &[reference]);
     assert_eq!(restored.skills(), &[skill]);
+
+    assert_eq!(restored.images().len(), 1);
+    assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
+    assert_eq!(restored.images()[0].media_type(), "image/png");
+    assert_eq!(restored.images()[0].data(), "abc123");
     assert!(matches!(
         restored.task_intent(),
         cersei_agent::TaskIntent::PlanImplement { .. }
@@ -3796,12 +3828,17 @@ async fn modified_enter_and_ctrl_j_insert_prompt_newline() {
         .await
         .unwrap();
     app.state.insert_str("second");
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
         .await
         .unwrap();
     app.state.insert_str("third");
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    app.state.insert_str("fourth");
 
-    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
+    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird\nfourth");
 }
 
 #[tokio::test]
@@ -3977,6 +4014,94 @@ async fn repeated_space_key_inserts_prompt_spaces() {
         .unwrap();
 
     assert_eq!(app.state.prompt.text(), " ");
+}
+
+#[tokio::test]
+async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.connected_provider = Some(text_only_connection());
+
+    attach_noop_agent(&mut app);
+    app.state.insert_image("image/png", "abc123");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert!(app.state.prompt.history().is_empty());
+    assert_eq!(app.state.view.status, "Image input not supported");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Model text-only/text-only-model does not support image inputs")
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn image_submit_blocks_no_agent_and_preserves_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image("image/png", "abc123");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert!(app.state.prompt.history().is_empty());
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Connect a model before submitting images.")
+    }));
+}
+
+#[tokio::test]
+async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
+    let mut shell_app = App::new_with_events(EventHandler::new_for_test());
+    shell_app.set_input_mode(crate::state::InputMode::Shell);
+    shell_app.state.insert_image("image/png", "abc123");
+    shell_app
+        .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(shell_app.state.prompt.text(), "[Image #1]");
+    assert_eq!(
+        shell_app.state.view.status,
+        "Image input is not supported in shell mode"
+    );
+
+    let mut slash_app = App::new_with_events(EventHandler::new_for_test());
+    slash_app.state.insert_str("/plan ");
+    slash_app.state.insert_image("image/png", "abc123");
+    slash_app
+        .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(slash_app.state.prompt.text(), "/plan [Image #1]");
+    assert_eq!(
+        slash_app.state.view.status,
+        "Image input is not supported with slash commands"
+    );
+
+    let mut count_app = App::new_with_events(EventHandler::new_for_test());
+    for _ in 0..5 {
+        count_app.state.insert_image("image/png", "abc123");
+        count_app.state.insert_str(" ");
+    }
+    count_app
+        .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(count_app.state.prompt.image_count(), 5);
+    assert_eq!(
+        count_app.state.view.status,
+        "Attach at most 4 images per message"
+    );
 }
 
 #[tokio::test]

@@ -51,6 +51,8 @@ fn prompt_command_entry(
             text: format!("prompt {command_id}"),
             references: Vec::new(),
             skills: Vec::new(),
+
+            images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
         },

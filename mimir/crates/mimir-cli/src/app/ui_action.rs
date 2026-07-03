@@ -100,6 +100,9 @@ pub(crate) enum PromptInputAction {
     Next,
     OpenCommandMenu,
     OpenLatestTranscript,
+
+    PasteClipboard,
+    PasteImage,
     PageDown,
     PageUp,
     Previous,
@@ -375,6 +378,16 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         (modifiers, KeyCode::Char('u' | 'U')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::ClearInput
         }
+        (modifiers, KeyCode::Char('v' | 'V'))
+            if modifiers.contains(KeyModifiers::CONTROL)
+                && !modifiers.contains(KeyModifiers::ALT) =>
+        {
+            PromptInputAction::PasteClipboard
+        }
+        (modifiers, KeyCode::Char('v' | 'V')) if modifiers.contains(KeyModifiers::ALT) => {
+            PromptInputAction::PasteImage
+        }
+
         (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::OpenLatestTranscript
         }
@@ -522,6 +535,41 @@ mod tests {
         assert_eq!(
             UiAction::from_key(surface, key(KeyCode::Enter)),
             UiAction::Prompt(PromptInputAction::Submit)
+        );
+    }
+
+    #[test]
+    fn ctrl_v_pastes_clipboard_and_alt_v_pastes_prompt_image() {
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
+                modified_key(KeyCode::Char('v'), KeyModifiers::CONTROL)
+            ),
+            UiAction::Prompt(PromptInputAction::PasteClipboard)
+        );
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
+                modified_key(KeyCode::Char('V'), KeyModifiers::CONTROL)
+            ),
+            UiAction::Prompt(PromptInputAction::PasteClipboard)
+        );
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
+                modified_key(KeyCode::Char('v'), KeyModifiers::ALT)
+            ),
+            UiAction::Prompt(PromptInputAction::PasteImage)
+        );
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
+                modified_key(
+                    KeyCode::Char('v'),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT
+                ),
+            ),
+            UiAction::Prompt(PromptInputAction::PasteImage)
         );
     }
 

@@ -8,24 +8,39 @@ use crate::{
 };
 
 use super::{
+    PromptRenderCache,
     input::render_prompt_input_with_cursor,
-    layout::{prompt_composer_line_count, prompt_height_for_text_rows},
+    layout::{prompt_composer_line_count_cached, prompt_height_for_text_rows},
 };
 use crate::ui::action_chooser::{ActionChoice, action_chooser_height, render_action_chooser};
 
-pub(super) fn plan_review_area_height(app: &App, prompt_width: u16) -> u16 {
+pub(super) fn plan_review_area_height(
+    app: &App,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     action_chooser_height(PlanActionChooser::actions().len()).saturating_add(
-        prompt_height_for_text_rows(prompt_composer_line_count(
+        prompt_height_for_text_rows(prompt_composer_line_count_cached(
             &app.state.prompt,
             prompt_width,
             app.state.input_mode(),
+            cache,
         )),
     )
 }
 
-pub(super) fn plan_view_control_area_height(app: &App, prompt_width: u16) -> u16 {
+pub(super) fn plan_view_control_area_height(
+    app: &App,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     action_chooser_height(1).saturating_add(prompt_height_for_text_rows(
-        prompt_composer_line_count(&app.state.prompt, prompt_width, app.state.input_mode()),
+        prompt_composer_line_count_cached(
+            &app.state.prompt,
+            prompt_width,
+            app.state.input_mode(),
+            cache,
+        ),
     ))
 }
 
@@ -46,6 +61,8 @@ pub(super) fn render_plan_review_area(
     app: &App,
     action: &PlanActionChooser,
     area: Rect,
+    cache: &mut PromptRenderCache,
+
     buf: &mut Buffer,
 ) {
     let chooser_height = action_chooser_height(PlanActionChooser::actions().len()).min(area.height);
@@ -59,12 +76,18 @@ pub(super) fn render_plan_review_area(
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
             cursor_visible,
+            cache,
             buf,
         );
     }
 }
 
-pub(super) fn render_plan_view_control_area(app: &App, area: Rect, buf: &mut Buffer) {
+pub(super) fn render_plan_view_control_area(
+    app: &App,
+    area: Rect,
+    cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
     let chooser_height = action_chooser_height(1).min(area.height);
     let chooser = Rect::new(area.x, area.y, area.width, chooser_height);
     render_action_chooser(
@@ -85,6 +108,7 @@ pub(super) fn render_plan_view_control_area(app: &App, area: Rect, buf: &mut Buf
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
             cursor_visible,
+            cache,
             buf,
         );
     }

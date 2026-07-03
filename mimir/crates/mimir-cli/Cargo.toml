@@ -47,6 +47,9 @@ color-eyre = "0.6.5"
 mermaid-text = "0.56.0"
 base64 = { workspace = true }
 
+arboard = "3.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
 rand = { workspace = true }
 sha2 = { workspace = true }
 urlencoding = { workspace = true }

@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::app::events::AppEvent;
-use crate::commands::slash_command_tail;
+use crate::commands::{CommandId, inline_command_id, slash_command_tail};
 use crate::plan::PlanDocument;
 use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus, SubmittedPrompt};
 
@@ -52,11 +52,34 @@ impl App {
             self.state.set_status("Resuming session...");
             return;
         }
+        if !self.prompt_images_supported(&prompt) {
+            return;
+        }
+
         if self.handle_inline_command(prompt.text()) {
             return;
         }
 
         self.start_agent_prompt(prompt);
+    }
+    pub(super) fn prompt_images_supported(&mut self, prompt: &SubmittedPrompt) -> bool {
+        if !prompt.has_images() {
+            return true;
+        }
+        let Some(connection) = self.connected_provider.as_ref() else {
+            return true;
+        };
+        if connection.model_supports_vision() {
+            return true;
+        }
+
+        let message = format!(
+            "Model {} does not support image inputs. Remove images or switch models.",
+            connection.display_label()
+        );
+        self.state.push_system(message);
+        self.state.set_status("Image input not supported");
+        false
     }
 
     pub(super) fn start_agent_prompt(&mut self, prompt: SubmittedPrompt) {
@@ -400,6 +423,8 @@ impl App {
         let references = input.references().to_vec();
         let skills = input.skills().to_vec();
 
+        let images = input.images().to_vec();
+
         let artifact = cersei_agent::PlanArtifactRef::new(
             plan.slug.clone(),
             plan.path.clone(),
@@ -422,51 +447,53 @@ impl App {
         } else {
             return input;
         };
-        input.with_references(references).with_skills(skills)
+        input
+            .with_references(references)
+            .with_skills(skills)
+            .with_images(images)
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {
         let trimmed = prompt.trim();
-        if trimmed == "/new" {
-            self.events.send(AppEvent::NewSession);
-            return true;
-        }
-        if trimmed == "/tree" {
-            self.events.send(AppEvent::OpenTree);
-            return true;
-        }
-        if let Some(instructions) = slash_command_tail(trimmed, "/compact") {
-            self.start_context_compaction_with_custom_instructions(non_empty_tail(instructions));
-            return true;
-        }
-        if trimmed == "/quit" {
-            self.events.send(AppEvent::Quit);
-            return true;
-        }
-
-        if let Some(focus) = slash_command_tail(trimmed, "/init") {
-            self.submit_init_prompt(focus);
-            return true;
-        }
-
-        if let Some(command) = slash_command_tail(trimmed, "/memory") {
-            self.handle_memory_command(command);
-            return true;
-        }
-
-        let Some(plan_prompt) = slash_command_tail(trimmed, "/plan") else {
+        let Some(command) = inline_command_id(trimmed) else {
             return false;
         };
-        if plan_prompt.is_empty() {
-            self.toggle_plan_mode();
-        } else {
-            self.set_input_mode(InputMode::Plan);
-            self.state.plan.begin_planning();
-            self.start_agent_prompt(SubmittedPrompt::new(
-                plan_prompt.to_string(),
-                Vec::new(),
-                Vec::new(),
-            ));
+
+        match command {
+            CommandId::New => self.events.send(AppEvent::NewSession),
+            CommandId::Tree => self.events.send(AppEvent::OpenTree),
+            CommandId::Compact => {
+                let instructions = slash_command_tail(trimmed, "/compact").unwrap_or_default();
+                self.start_context_compaction_with_custom_instructions(non_empty_tail(
+                    instructions,
+                ));
+            }
+            CommandId::Quit => self.events.send(AppEvent::Quit),
+            CommandId::Init => {
+                let focus = slash_command_tail(trimmed, "/init").unwrap_or_default();
+                self.submit_init_prompt(focus);
+            }
+            CommandId::Memory => {
+                let command = slash_command_tail(trimmed, "/memory").unwrap_or_default();
+                self.handle_memory_command(command);
+            }
+            CommandId::Plan => {
+                let plan_prompt = slash_command_tail(trimmed, "/plan").unwrap_or_default();
+                if plan_prompt.is_empty() {
+                    self.toggle_plan_mode();
+                } else {
+                    self.set_input_mode(InputMode::Plan);
+                    self.state.plan.begin_planning();
+                    self.start_agent_prompt(SubmittedPrompt::new(
+                        plan_prompt.to_string(),
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                }
+            }
+            CommandId::Model | CommandId::Settings | CommandId::Sessions | CommandId::Help => {
+                return false;
+            }
         }
         true
     }
@@ -554,8 +581,10 @@ impl App {
                 project,
                 Some(self.session_config.id.clone()),
             )) {
-            Ok(cersei_memory::MemoryWriteOutcome::Created { .. })
-            | Ok(cersei_memory::MemoryWriteOutcome::Updated { .. }) => {
+            Ok(
+                cersei_memory::MemoryWriteOutcome::Created { .. }
+                | cersei_memory::MemoryWriteOutcome::Updated { .. },
+            ) => {
                 self.state.push_system("Memory saved for future sessions.");
                 self.state.set_status("Memory saved");
             }

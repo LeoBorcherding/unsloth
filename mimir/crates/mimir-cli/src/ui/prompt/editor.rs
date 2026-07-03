@@ -1,7 +1,7 @@
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use ratatui::{
-    buffer::{Buffer, CellWidth},
+    buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -19,7 +19,7 @@ use super::{
     PROMPT_PLACEHOLDER, SHELL_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
 };
 use crate::ui::{
-    text::wrap::{WrapOptions, adaptive_wrap_line},
+    text::wrap::{WrapOptions, adaptive_wrap_line_with_ranges},
     theme::{
         ACCENT, INFO, PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style, input_border_style,
         prompt_marker_style, prompt_style, shell_prompt_marker_style,
@@ -83,7 +83,16 @@ pub(super) fn render_prompt_composer(
     cursor_visible: bool,
     buf: &mut Buffer,
 ) {
-    render_prompt_lines(composer, area, InputMode::Chat, false, cursor_visible, buf);
+    let mut cache = PromptRenderCache::default();
+    render_prompt_lines(
+        &mut cache,
+        composer,
+        area,
+        InputMode::Chat,
+        false,
+        cursor_visible,
+        buf,
+    );
 }
 
 pub(super) fn render_text_editor(
@@ -111,17 +120,8 @@ fn render_textarea(
     (&prompt).render(area, buf);
 }
 
-pub(super) fn render_prompt_composer_with_inline_marker(
-    composer: &PromptComposer,
-    area: Rect,
-    input_mode: InputMode,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    render_prompt_lines(composer, area, input_mode, true, cursor_visible, buf);
-}
-
 fn render_prompt_lines(
+    cache: &mut PromptRenderCache,
     composer: &PromptComposer,
     area: Rect,
     input_mode: InputMode,
@@ -133,20 +133,35 @@ fn render_prompt_lines(
         return;
     }
 
-    let lines = prompt_lines(
+    let projection = prompt_projection(
+        cache,
         composer,
         area.width,
         input_mode,
         include_marker,
         cursor_visible,
     );
-    let cursor_line = prompt_cursor_line(composer, area.width, input_mode, include_marker);
-    let first_visible = first_visible_prompt_line(lines.len(), cursor_line, area.height);
+    render_prompt_projection(&projection, area, buf);
+}
+
+pub(super) fn render_prompt_projection(
+    projection: &PromptProjection,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    if area.is_empty() {
+        return;
+    }
+
+    let first_visible =
+        first_visible_prompt_line(projection.line_count(), projection.cursor_line, area.height);
     Paragraph::new(
-        lines
-            .into_iter()
+        projection
+            .lines
+            .iter()
             .skip(first_visible)
             .take(usize::from(area.height))
+            .cloned()
             .collect::<Vec<_>>(),
     )
     .render(area, buf);
@@ -158,62 +173,186 @@ pub(super) fn prompt_line_count(
     input_mode: InputMode,
     include_marker: bool,
 ) -> usize {
-    prompt_lines(composer, content_width, input_mode, include_marker, true)
-        .len()
-        .max(1)
+    let mut cache = PromptRenderCache::default();
+    prompt_projection(
+        &mut cache,
+        composer,
+        content_width,
+        input_mode,
+        include_marker,
+        true,
+    )
+    .line_count()
 }
 
-fn prompt_lines(
+#[derive(Debug, Default)]
+pub(crate) struct PromptRenderCache {
+    projection: Option<CachedPromptProjection>,
+    #[cfg(test)]
+    rebuild_count: usize,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPromptProjection {
+    key: PromptProjectionKey,
+    projection: PromptProjection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PromptProjectionKey {
+    revision: u64,
+    cursor_row: usize,
+    cursor_col: usize,
+    content_width: u16,
+    input_mode: InputMode,
+    include_marker: bool,
+    cursor_visible: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PromptProjection {
+    lines: Arc<[Line<'static>]>,
+    cursor_line: Option<usize>,
+}
+
+impl PromptProjection {
+    pub(super) fn line_count(&self) -> usize {
+        self.lines.len().max(1)
+    }
+}
+
+impl PromptRenderCache {
+    fn projection(
+        &mut self,
+        composer: &PromptComposer,
+        content_width: u16,
+        input_mode: InputMode,
+        include_marker: bool,
+        cursor_visible: bool,
+    ) -> PromptProjection {
+        let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
+        let key = PromptProjectionKey {
+            revision: composer.revision(),
+            cursor_row,
+            cursor_col,
+            content_width,
+            input_mode,
+            include_marker,
+            cursor_visible,
+        };
+        if let Some(cached) = &self.projection
+            && cached.key == key
+        {
+            return cached.projection.clone();
+        }
+
+        let projection = build_prompt_projection(
+            composer,
+            content_width,
+            input_mode,
+            include_marker,
+            cursor_visible,
+        );
+        self.projection = Some(CachedPromptProjection {
+            key,
+            projection: projection.clone(),
+        });
+        #[cfg(test)]
+        {
+            self.rebuild_count = self.rebuild_count.saturating_add(1);
+        }
+        projection
+    }
+
+    #[cfg(test)]
+    pub(super) fn rebuild_count(&self) -> usize {
+        self.rebuild_count
+    }
+}
+
+pub(super) fn prompt_projection(
+    cache: &mut PromptRenderCache,
     composer: &PromptComposer,
     content_width: u16,
     input_mode: InputMode,
     include_marker: bool,
     cursor_visible: bool,
-) -> Vec<Line<'static>> {
-    let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
-    let options = WrapOptions::new(usize::from(content_width.max(1))).preserve_break_spaces();
-    let mut line_start = 0usize;
-    let mut lines = Vec::new();
-    let pending_paste_ranges = composer.pending_paste_ranges();
-
-    for (row, text) in composer.textarea().lines().iter().enumerate() {
-        let cursor_col = (cursor_visible && row == cursor_row).then_some(cursor_col);
-        let style_ranges =
-            prompt_style_ranges_for_line(composer, &pending_paste_ranges, line_start, text.len());
-        let line = prompt_source_line(
-            text,
-            include_marker && row == 0,
-            input_mode,
-            cursor_col,
-            &style_ranges,
-        );
-        let mut wrapped = adaptive_wrap_line(&line, &options);
-        if cursor_col.is_some() && !wrapped.iter().any(line_contains_cursor) {
-            let cursor = Span::styled(" ".to_string(), cursor_style());
-            if let Some(line) = wrapped.last_mut()
-                && line_width(line) < usize::from(content_width.max(1))
-            {
-                line.spans.push(cursor);
-            } else {
-                wrapped.push(Line::from(cursor));
-            }
-        }
-        lines.extend(wrapped);
-        line_start = line_start.saturating_add(text.len()).saturating_add(1);
-    }
-
-    lines
+) -> PromptProjection {
+    cache.projection(
+        composer,
+        content_width,
+        input_mode,
+        include_marker,
+        cursor_visible,
+    )
 }
 
-fn prompt_cursor_line(
+fn build_prompt_projection(
     composer: &PromptComposer,
     content_width: u16,
     input_mode: InputMode,
     include_marker: bool,
-) -> Option<usize> {
-    prompt_lines(composer, content_width, input_mode, include_marker, true)
-        .iter()
-        .position(line_contains_cursor)
+    cursor_visible: bool,
+) -> PromptProjection {
+    let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
+    let options = WrapOptions::new(usize::from(content_width.max(1))).preserve_break_spaces();
+    let mut line_start = 0usize;
+    let mut lines = Vec::new();
+    let mut cursor_line = None;
+    let inline_payload_ranges = composer.inline_payload_ranges();
+
+    for (row, text) in composer.textarea().lines().iter().enumerate() {
+        let include_marker = include_marker && row == 0;
+        let render_cursor = cursor_visible && row == cursor_row;
+        let cursor_col = render_cursor.then_some(cursor_col);
+        let cursor_range = cursor_col
+            .map(|cursor_col| cursor_render_range(text, include_marker, input_mode, cursor_col));
+        let style_ranges =
+            prompt_style_ranges_for_line(composer, &inline_payload_ranges, line_start, text.len());
+        let line = prompt_source_line(text, include_marker, input_mode, cursor_col, &style_ranges);
+        let wrapped = adaptive_wrap_line_with_ranges(&line, &options);
+        if let Some(cursor_range) = cursor_range.as_ref()
+            && let Some(index) = wrapped
+                .iter()
+                .position(|line| range_contains_cursor(&line.source_range, cursor_range))
+        {
+            cursor_line = Some(lines.len().saturating_add(index));
+        }
+        lines.extend(wrapped.into_iter().map(|wrapped| wrapped.line));
+        line_start = line_start.saturating_add(text.len()).saturating_add(1);
+    }
+
+    PromptProjection {
+        lines: Arc::from(lines.into_boxed_slice()),
+        cursor_line,
+    }
+}
+
+fn cursor_render_range(
+    text: &str,
+    include_marker: bool,
+    input_mode: InputMode,
+    cursor_col: usize,
+) -> Range<usize> {
+    let marker_offset = if include_marker {
+        prompt_marker(input_mode).len()
+    } else {
+        0
+    };
+    let cursor_start = byte_index_for_char(text, cursor_col);
+    let cursor_end = if cursor_start >= text.len() {
+        cursor_start.saturating_add(1)
+    } else {
+        byte_index_for_char(text, cursor_col.saturating_add(1))
+    };
+    marker_offset.saturating_add(cursor_start)..marker_offset.saturating_add(cursor_end)
+}
+
+fn range_contains_cursor(line_range: &Range<usize>, cursor_range: &Range<usize>) -> bool {
+    if cursor_range.is_empty() {
+        return line_range.start <= cursor_range.start && cursor_range.start <= line_range.end;
+    }
+    line_range.start < cursor_range.end && cursor_range.start < line_range.end
 }
 
 fn first_visible_prompt_line(
@@ -233,21 +372,9 @@ fn first_visible_prompt_line(
     )
 }
 
-fn line_contains_cursor(line: &Line<'_>) -> bool {
-    let cursor_style = cursor_style();
-    line.spans.iter().any(|span| span.style == cursor_style)
-}
-
-fn line_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| usize::from(span.content.as_ref().cell_width()))
-        .sum()
-}
-
 fn prompt_style_ranges_for_line(
     composer: &PromptComposer,
-    pending_paste_ranges: &[Range<usize>],
+    inline_payload_ranges: &[Range<usize>],
     line_start: usize,
     line_len: usize,
 ) -> Vec<StyledTextRange> {
@@ -263,7 +390,7 @@ fn prompt_style_ranges_for_line(
             })
         })
         .collect::<Vec<_>>();
-    ranges.extend(pending_paste_ranges.iter().filter_map(|range| {
+    ranges.extend(inline_payload_ranges.iter().filter_map(|range| {
         let start = range.start.max(line_start);
         let end = range.end.min(line_end);
         (start < end).then(|| StyledTextRange {
@@ -439,4 +566,71 @@ pub(super) fn prompt_placeholder(
 
 pub(super) fn marker_width(marker: &str) -> u16 {
     u16::try_from(marker.chars().count()).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn projected_lines(prompt: &PromptComposer, width: u16) -> PromptProjection {
+        let mut cache = PromptRenderCache::default();
+        prompt_projection(&mut cache, prompt, width, InputMode::Chat, false, true)
+    }
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn cursor_projection_tracks_wrapped_trailing_spaces() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("hello ");
+
+        let projection = projected_lines(&prompt, 6);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["hello ", " "]);
+        assert_eq!(projection.cursor_line, Some(1));
+    }
+
+    #[test]
+    fn cursor_projection_tracks_repeated_space_wrap_boundary() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("      ");
+
+        let projection = projected_lines(&prompt, 3);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["   ", "   ", " "]);
+        assert_eq!(projection.cursor_line, Some(2));
+    }
+
+    #[test]
+    fn cursor_projection_tracks_multiline_cursor() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("first");
+        prompt.insert_newline();
+        prompt.insert_str("second");
+
+        let projection = projected_lines(&prompt, 80);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["first", "second "]);
+        assert_eq!(projection.cursor_line, Some(1));
+    }
+
+    #[test]
+    fn cursor_projection_tracks_pasted_multiline_cursor() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_paste("first\r\nsecond");
+
+        let projection = projected_lines(&prompt, 80);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["first", "second "]);
+        assert_eq!(projection.cursor_line, Some(1));
+    }
 }

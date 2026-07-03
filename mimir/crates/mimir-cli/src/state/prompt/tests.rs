@@ -89,8 +89,108 @@ fn backspace_at_end_of_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.payloads.is_empty());
     assert!(prompt.submit().is_none());
+}
+
+#[test]
+fn prepare_submission_does_not_clear_large_paste_draft() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+
+    prompt.insert_paste(&large);
+
+    let submitted = prompt
+        .prepare_submission()
+        .expect("large paste should prepare");
+    assert_eq!(submitted.text(), large);
+    assert_eq!(prompt.text(), placeholder);
+    assert_eq!(prompt.payloads.len(), 1);
+
+    prompt.commit_submission(&submitted);
+    assert!(prompt.is_empty());
+    assert_eq!(prompt.history(), [large]);
+}
+
+#[test]
+fn image_insert_uses_placeholder_and_submits_attachment() {
+    let mut prompt = PromptComposer::new();
+
+    let placeholder = prompt.insert_image("image/png", "abc123");
+
+    assert_eq!(placeholder, "[Image #1]");
+    assert_eq!(prompt.text(), "[Image #1]");
+    let submitted = prompt.submit().expect("image placeholder should submit");
+    assert_eq!(submitted.text(), "[Image #1]");
+    assert_eq!(submitted.images().len(), 1);
+    assert_eq!(submitted.images()[0].placeholder(), "[Image #1]");
+    assert_eq!(submitted.images()[0].media_type(), "image/png");
+    assert_eq!(submitted.images()[0].data(), "abc123");
+
+    let input = submitted.into_agent_input();
+    assert_eq!(input.images().len(), 1);
+    assert_eq!(input.images()[0].placeholder(), "[Image #1]");
+    assert_eq!(input.images()[0].media_type(), "image/png");
+    assert_eq!(input.images()[0].data(), "abc123");
+    assert!(prompt.history().is_empty());
+}
+
+#[test]
+fn duplicate_image_placeholder_submits_single_attachment() {
+    let mut prompt = PromptComposer::new();
+    let placeholder = prompt.insert_image("image/png", "abc123");
+    prompt.insert_str(" ");
+    prompt.insert_str(&placeholder);
+
+    assert_eq!(prompt.image_count(), 1);
+    let submitted = prompt.submit().expect("image placeholder should submit");
+    assert_eq!(submitted.text(), "[Image #1] [Image #1]");
+    assert_eq!(submitted.images().len(), 1);
+    assert_eq!(submitted.images()[0].data(), "abc123");
+}
+
+#[test]
+fn image_placeholders_get_incrementing_numbers() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_image("image/png", "first");
+    prompt.insert_str(" ");
+    let second = prompt.insert_image("image/jpeg", "second");
+
+    assert_eq!(second, "[Image #2]");
+    assert_eq!(prompt.text(), "[Image #1] [Image #2]");
+    let submitted = prompt.submit().expect("images should submit");
+    assert_eq!(submitted.images().len(), 2);
+    assert_eq!(submitted.images()[0].data(), "first");
+    assert_eq!(submitted.images()[1].media_type(), "image/jpeg");
+}
+
+#[test]
+fn backspace_inside_image_placeholder_deletes_whole_attachment() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_image("image/png", "abc123");
+    move_cursor_to_byte_offset(&mut prompt, "[Image".len());
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), "");
+    assert!(prompt.payloads.is_empty());
+    assert!(prompt.submit().is_none());
+}
+
+#[test]
+fn editing_image_placeholder_drops_attachment_payload() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_image("image/png", "abc123");
+    move_cursor_to_byte_offset(&mut prompt, 1);
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    assert!(prompt.payloads.is_empty());
+    let submitted = prompt.submit().expect("edited placeholder text remains");
+    assert_eq!(submitted.text(), "[xImage #1]");
+    assert!(submitted.images().is_empty());
 }
 
 #[test]
@@ -107,7 +207,7 @@ fn backspace_inside_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.payloads.is_empty());
 }
 
 #[test]
@@ -120,7 +220,7 @@ fn delete_at_start_of_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::delete());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.payloads.is_empty());
 }
 
 #[test]
@@ -137,7 +237,7 @@ fn deleting_duplicate_large_paste_placeholder_keeps_other_payload() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), format!(" {base} #2"));
-    assert_eq!(prompt.pending_pastes.len(), 1);
+    assert_eq!(prompt.payloads.len(), 1);
     let submitted = prompt.submit().expect("second placeholder should remain");
     assert_eq!(submitted.text(), second);
 }
@@ -152,7 +252,7 @@ fn backspace_after_multibyte_text_before_placeholder_does_not_panic() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "é ");
-    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.payloads.is_empty());
 }
 
 #[test]
@@ -164,7 +264,7 @@ fn character_edit_inside_large_paste_placeholder_drops_pending_payload() {
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 
-    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.payloads.is_empty());
     let submitted = prompt.submit().expect("edited placeholder text remains");
     assert_ne!(submitted.text(), large);
     assert!(submitted.text().contains("[xPasted Content"));

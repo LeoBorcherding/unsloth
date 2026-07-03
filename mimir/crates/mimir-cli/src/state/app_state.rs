@@ -450,6 +450,15 @@ impl AppState {
         self.prompt.insert_paste(text);
         self.view.dirty = true;
     }
+    pub fn insert_image(
+        &mut self,
+        media_type: impl Into<String>,
+        data: impl Into<String>,
+    ) -> String {
+        let placeholder = self.prompt.insert_image(media_type, data);
+        self.view.dirty = true;
+        placeholder
+    }
 
     pub fn clear_input(&mut self) {
         self.prompt.clear();
@@ -457,11 +466,20 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
-        let submitted = self.prompt.submit();
+    pub fn prepare_input_submission(&self) -> Option<SubmittedPrompt> {
+        self.prompt.prepare_submission()
+    }
+
+    pub fn commit_input_submission(&mut self, submitted: &SubmittedPrompt) {
+        self.prompt.commit_submission(submitted);
         self.mentions.close();
         self.view.dirty = true;
-        submitted
+    }
+
+    pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
+        let submitted = self.prepare_input_submission()?;
+        self.commit_input_submission(&submitted);
+        Some(submitted)
     }
 
     pub fn history_previous(&mut self) {

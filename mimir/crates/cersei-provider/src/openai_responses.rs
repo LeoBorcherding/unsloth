@@ -220,7 +220,7 @@ fn build_body(
     for message in &request.messages {
         match message {
             Message::User(_) => {
-                input.push(message_item("user", "input_text", &message.model_text()));
+                input.push(user_message_item(message));
             }
             Message::System(_) => {
                 input.push(message_item("system", "input_text", &message.model_text()));
@@ -294,6 +294,35 @@ fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value
             "type": content_type,
             "text": text,
         }],
+    })
+}
+
+fn user_message_item(message: &Message) -> serde_json::Value {
+    let image_urls = match message.content() {
+        Some(MessageContent::Blocks(blocks)) => blocks
+            .iter()
+            .filter_map(crate::multimodal::image_block_data_url)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if image_urls.is_empty() {
+        return message_item("user", "input_text", &message.model_text());
+    }
+
+    let mut content = Vec::new();
+    let text = message.model_text();
+    if !text.is_empty() {
+        content.push(serde_json::json!({ "type": "input_text", "text": text }));
+    }
+    content.extend(image_urls.into_iter().map(|url| {
+        serde_json::json!({
+            "type": "input_image",
+            "image_url": url,
+        })
+    }));
+    serde_json::json!({
+        "role": "user",
+        "content": content,
     })
 }
 
@@ -1263,7 +1292,9 @@ fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::StreamAccumulator;
+    use cersei_types::ImageSource;
 
     async fn collect_response(mut rx: mpsc::Receiver<StreamEvent>) -> crate::CompletionResponse {
         let mut accumulator = StreamAccumulator::new();
@@ -1320,6 +1351,37 @@ mod tests {
         assert_eq!(
             ProviderToolNameMapper::to_original_name(body["tools"][0]["name"].as_str().unwrap()),
             "Search-Files.v2"
+        );
+    }
+
+    #[test]
+    fn responses_user_image_blocks_are_sent_as_input_images() {
+        let mut request = CompletionRequest::new("gpt-4o");
+        request.messages.push(Message::user_blocks(vec![
+            ContentBlock::DisplayText {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::ModelContext {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    source_type: "base64".to_string(),
+                    media_type: Some("image/png".to_string()),
+                    data: Some("abc123".to_string()),
+                    url: None,
+                },
+            },
+        ]));
+
+        let body = build_body(&request, "gpt-4o", None);
+
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][0]["content"][0]["text"], "look [Image #1]");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(
+            body["input"][0]["content"][1]["image_url"],
+            "data:image/png;base64,abc123"
         );
     }
 

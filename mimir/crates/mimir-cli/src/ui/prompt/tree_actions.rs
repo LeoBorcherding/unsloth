@@ -8,12 +8,17 @@ use crate::{
 };
 
 use super::{
+    PromptRenderCache,
     input::render_prompt_input_with_cursor,
-    layout::{prompt_composer_line_count, prompt_height_for_text_rows},
+    layout::{prompt_composer_line_count_cached, prompt_height_for_text_rows},
 };
 use crate::ui::action_chooser::{ActionChoice, action_chooser_height, render_action_chooser};
 
-pub(super) fn tree_action_area_height(app: &App, prompt_width: u16) -> u16 {
+pub(super) fn tree_action_area_height(
+    app: &App,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     let Some(action) = app.state.pending_tree_action() else {
         return 0;
     };
@@ -21,14 +26,22 @@ pub(super) fn tree_action_area_height(app: &App, prompt_width: u16) -> u16 {
     if !action.selected_is_custom_summary() {
         return chooser_height;
     }
-    chooser_height.saturating_add(prompt_height_for_text_rows(prompt_composer_line_count(
-        &app.state.prompt,
-        prompt_width,
-        app.state.input_mode(),
-    )))
+    chooser_height.saturating_add(prompt_height_for_text_rows(
+        prompt_composer_line_count_cached(
+            &app.state.prompt,
+            prompt_width,
+            app.state.input_mode(),
+            cache,
+        ),
+    ))
 }
 
-pub(super) fn render_tree_action_area(app: &App, area: Rect, buf: &mut Buffer) {
+pub(super) fn render_tree_action_area(
+    app: &App,
+    area: Rect,
+    cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
     let Some(action) = app.state.pending_tree_action() else {
         return;
     };
@@ -46,6 +59,7 @@ pub(super) fn render_tree_action_area(app: &App, area: Rect, buf: &mut Buffer) {
             app,
             Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
             true,
+            cache,
             buf,
         );
     }

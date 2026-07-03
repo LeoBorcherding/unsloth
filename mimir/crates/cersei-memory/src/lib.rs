@@ -1,4 +1,4 @@
-//! cersei-memory: Session persistence and SQLite long-term memory for Mimir.
+//! `cersei-memory`: Session persistence and `SQLite` long-term memory for Mimir.
 //!
 //! Session transcripts are handled by [`SessionStore`]. Durable user and
 //! project memory is handled by [`MimirMemory`].
@@ -40,12 +40,13 @@ pub use session_store::{
 #[doc(inline)]
 pub use session_tree::{
     PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-    PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
-    SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionDisplayItem,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
-    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
-    SessionPromptCommand, SessionRunLifecycle, SessionSelection, SessionTranscript,
-    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot,
+    PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
+    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
+    SessionDisplayItem, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
+    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
+    SessionProjectionSnapshot, SessionPromptCommand, SessionRunLifecycle, SessionSelection,
+    SessionTranscript, SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind,
+    SessionTreeSnapshot,
 };
 
 /// Strip YAML frontmatter from content.

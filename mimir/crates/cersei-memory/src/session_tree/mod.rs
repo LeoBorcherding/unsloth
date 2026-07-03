@@ -20,10 +20,10 @@ pub(crate) use parse::parse_tree;
 pub use projection::{ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry};
 pub(crate) use projection::{branch_messages_after_common_ancestor, project_entries};
 pub use schema::{
-    PlanLifecycleStatus, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
-    SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    PlanLifecycleStatus, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails,
+    SessionCompactionRef, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
+    SessionHeader, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
 };
 pub use snapshot::{
     SessionDisplayItem, SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection,

@@ -11,6 +11,12 @@ use ratatui::{
 use textwrap::{Options, WordSeparator};
 
 #[derive(Debug, Clone)]
+pub struct WrappedLine {
+    pub line: Line<'static>,
+    pub source_range: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub struct WrapOptions {
     width: usize,
     initial_indent: String,
@@ -46,15 +52,28 @@ impl WrapOptions {
 }
 
 pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'static>> {
+    adaptive_wrap_line_with_ranges(line, options)
+        .into_iter()
+        .map(|wrapped| wrapped.line)
+        .collect()
+}
+
+pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) -> Vec<WrappedLine> {
     let text = line_plain_text(line);
     if text.is_empty() {
-        return vec![Line::default()];
+        return vec![WrappedLine {
+            line: Line::default(),
+            source_range: 0..0,
+        }];
     }
 
     let total_width = usize::from(text.as_str().cell_width())
         + usize::from(options.initial_indent.as_str().cell_width());
     if total_width <= options.width {
-        return vec![prefix_line(line, &options.initial_indent)];
+        return vec![WrappedLine {
+            line: prefix_line(line, &options.initial_indent),
+            source_range: 0..text.len(),
+        }];
     }
 
     let mut textwrap_options = Options::new(options.width)
@@ -92,8 +111,11 @@ pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'s
         if !synthetic_prefix.is_empty() {
             spans.push(Span::raw(synthetic_prefix.to_string()));
         }
-        spans.extend(spans_for_range(line, range));
-        lines.push(Line::from(spans));
+        spans.extend(spans_for_range(line, range.clone()));
+        lines.push(WrappedLine {
+            line: Line::from(spans),
+            source_range: range,
+        });
     }
     append_preserved_tail(line, cursor..text.len(), &mut lines, options);
     lines
@@ -133,28 +155,64 @@ fn line_to_static(line: &Line<'_>) -> Line<'static> {
 fn append_preserved_tail(
     source: &Line<'_>,
     tail: Range<usize>,
-    lines: &mut Vec<Line<'static>>,
+    lines: &mut Vec<WrappedLine>,
     options: &WrapOptions,
 ) {
     if tail.is_empty() {
         return;
     }
     if lines.is_empty() {
-        lines.push(indented_line(&options.initial_indent));
+        lines.push(indented_wrapped_line(&options.initial_indent, tail.start));
     }
 
-    for span in spans_for_range(source, tail) {
-        for ch in span.content.chars() {
-            let text = ch.to_string();
-            let ch_width = usize::from(text.as_str().cell_width());
-            let current_width = lines.last().map_or(0, line_width);
-            if current_width > 0 && current_width.saturating_add(ch_width) > options.width {
-                lines.push(indented_line(&options.subsequent_indent));
-            }
-            if let Some(line) = lines.last_mut() {
-                line.spans.push(Span::styled(text, span.style));
-            }
+    for (offset, ch, style) in styled_chars_for_range(source, tail) {
+        let text = ch.to_string();
+        let ch_width = usize::from(text.as_str().cell_width());
+        let current_width = lines.last().map_or(0, |wrapped| line_width(&wrapped.line));
+        if current_width > 0 && current_width.saturating_add(ch_width) > options.width {
+            lines.push(indented_wrapped_line(&options.subsequent_indent, offset));
         }
+        if let Some(wrapped) = lines.last_mut() {
+            wrapped.line.spans.push(Span::styled(text, style));
+            if wrapped.source_range.is_empty() {
+                wrapped.source_range.start = offset;
+            }
+            wrapped.source_range.end = offset.saturating_add(ch.len_utf8());
+        }
+    }
+}
+fn styled_chars_for_range(
+    line: &Line<'_>,
+    range: Range<usize>,
+) -> Vec<(usize, char, ratatui::style::Style)> {
+    let mut span_offset = 0usize;
+    let mut chars = Vec::new();
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        let span_start = span_offset;
+        let span_end = span_start + text.len();
+        span_offset = span_end;
+        let start = range.start.max(span_start);
+        let end = range.end.min(span_end);
+        if start >= end {
+            continue;
+        }
+        let relative_start = start - span_start;
+        let relative_end = end - span_start;
+        if let Some(part) = text.get(relative_start..relative_end) {
+            chars.extend(
+                part.char_indices()
+                    .map(|(index, ch)| (start + index, ch, span.style)),
+            );
+        }
+    }
+    chars
+}
+
+fn indented_wrapped_line(indent: &str, source_offset: usize) -> WrappedLine {
+    WrappedLine {
+        line: indented_line(indent),
+        source_range: source_offset..source_offset,
     }
 }
 

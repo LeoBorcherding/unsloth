@@ -28,7 +28,7 @@ pub(crate) fn build_body(
             Message::User(_) => {
                 api_messages.push(serde_json::json!({
                     "role": "user",
-                    "content": msg.model_text(),
+                    "content": user_content(msg),
                 }));
             }
             Message::Assistant(message) => {
@@ -148,6 +148,32 @@ fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) 
     }
 }
 
+fn user_content(message: &Message) -> serde_json::Value {
+    let Some(MessageContent::Blocks(blocks)) = message.content() else {
+        return serde_json::json!(message.model_text());
+    };
+    let image_urls = blocks
+        .iter()
+        .filter_map(crate::multimodal::image_block_data_url)
+        .collect::<Vec<_>>();
+    if image_urls.is_empty() {
+        return serde_json::json!(message.model_text());
+    }
+
+    let mut content = Vec::new();
+    let text = message.model_text();
+    if !text.is_empty() {
+        content.push(serde_json::json!({ "type": "text", "text": text }));
+    }
+    content.extend(image_urls.into_iter().map(|url| {
+        serde_json::json!({
+            "type": "image_url",
+            "image_url": { "url": url },
+        })
+    }));
+    serde_json::Value::Array(content)
+}
+
 fn reasoning_effort(
     request: &CompletionRequest,
     model: &str,
@@ -252,7 +278,7 @@ fn assistant_reasoning(content: &MessageContent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_types::ThinkingKind;
+    use cersei_types::{ImageSource, ThinkingKind};
 
     #[test]
     fn replay_reasoning_content_when_enabled() {
@@ -323,6 +349,37 @@ mod tests {
         assert_eq!(
             request.messages[0].model_text(),
             "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors."
+        );
+    }
+
+    #[test]
+    fn user_image_blocks_are_sent_as_chat_completion_multimodal_content() {
+        let mut request = CompletionRequest::new("local");
+        request.messages.push(Message::user_blocks(vec![
+            ContentBlock::DisplayText {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::ModelContext {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    source_type: "base64".to_string(),
+                    media_type: Some("image/png".to_string()),
+                    data: Some("abc123".to_string()),
+                    url: None,
+                },
+            },
+        ]));
+
+        let body = build_body(&request, "gpt-4o", false, None);
+
+        assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "look [Image #1]");
+        assert_eq!(body["messages"][0]["content"][1]["type"], "image_url");
+        assert_eq!(
+            body["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,abc123"
         );
     }
 

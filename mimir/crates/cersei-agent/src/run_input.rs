@@ -2,7 +2,7 @@
 
 use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 
-use cersei_memory::{PromptCommandStatus, SessionPromptCommand};
+use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use cersei_types::{
     AcceptedPlanContext, ModeSelection, PlanArtifactRef, PromptCommandLineRange,
     PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill, PromptIntent,
@@ -15,6 +15,8 @@ pub struct RunInput {
     visible_text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
+
+    images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
     plan_markdown: Option<String>,
@@ -36,6 +38,13 @@ pub struct RunSkill {
     visible_text: String,
     name: String,
     path: Option<PathBuf>,
+}
+/// An image attachment selected in the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunImage {
+    placeholder: String,
+    media_type: String,
+    data: String,
 }
 
 /// The filesystem kind selected by a prompt reference.
@@ -98,6 +107,8 @@ impl RunInput {
             visible_text: visible_text.into(),
             references: Vec::new(),
             skills: Vec::new(),
+
+            images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
             plan_markdown: None,
@@ -130,6 +141,20 @@ impl RunInput {
     #[must_use]
     pub fn with_skills(mut self, skills: impl IntoIterator<Item = RunSkill>) -> Self {
         self.skills.extend(skills);
+        self
+    }
+
+    /// Adds one image attachment to this run.
+    #[must_use]
+    pub fn with_image(mut self, image: RunImage) -> Self {
+        self.images.push(image);
+        self
+    }
+
+    /// Adds image attachments to this run.
+    #[must_use]
+    pub fn with_images(mut self, images: impl IntoIterator<Item = RunImage>) -> Self {
+        self.images.extend(images);
         self
     }
 
@@ -264,6 +289,12 @@ impl RunInput {
         &self.skills
     }
 
+    /// Returns image attachments for this run.
+    #[must_use]
+    pub fn images(&self) -> &[RunImage] {
+        &self.images
+    }
+
     /// Returns the prompt intent attached to this run.
     #[must_use]
     pub const fn prompt_intent(&self) -> PromptIntent {
@@ -314,6 +345,8 @@ impl RunInput {
                 .map(PromptCommandReference::from)
                 .collect(),
             skills: self.skills().iter().map(PromptCommandSkill::from).collect(),
+
+            images: self.images().iter().map(PromptCommandImage::from).collect(),
             prompt_intent: self.prompt_intent(),
             task_intent: self.task_intent().clone(),
         }
@@ -327,6 +360,8 @@ impl RunInput {
             text,
             references,
             skills,
+
+            images,
             prompt_intent,
             task_intent,
             ..
@@ -335,6 +370,7 @@ impl RunInput {
             visible_text: text,
             references: references.into_iter().map(RunReference::from).collect(),
             skills: skills.into_iter().map(RunSkill::from).collect(),
+            images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
             plan_markdown: None,
@@ -346,6 +382,40 @@ impl RunInput {
     pub(crate) fn with_effective_visible_text(mut self, visible_text: String) -> Self {
         self.visible_text = visible_text;
         self
+    }
+}
+
+impl RunImage {
+    /// Creates a run image attachment from base64 image data.
+    #[must_use]
+    pub fn new(
+        placeholder: impl Into<String>,
+        media_type: impl Into<String>,
+        data: impl Into<String>,
+    ) -> Self {
+        Self {
+            placeholder: placeholder.into(),
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+
+    /// Returns the user-visible image placeholder.
+    #[must_use]
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    /// Returns the image media type.
+    #[must_use]
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    /// Returns base64-encoded image data.
+    #[must_use]
+    pub fn data(&self) -> &str {
+        &self.data
     }
 }
 
@@ -524,6 +594,22 @@ impl From<&RunSkill> for PromptCommandSkill {
 impl From<PromptCommandSkill> for RunSkill {
     fn from(skill: PromptCommandSkill) -> Self {
         Self::new(skill.visible_text, skill.name, skill.path)
+    }
+}
+
+impl From<&RunImage> for PromptCommandImage {
+    fn from(image: &RunImage) -> Self {
+        Self {
+            placeholder: image.placeholder().to_string(),
+            media_type: image.media_type().to_string(),
+            data: image.data().to_string(),
+        }
+    }
+}
+
+impl From<PromptCommandImage> for RunImage {
+    fn from(image: PromptCommandImage) -> Self {
+        Self::new(image.placeholder, image.media_type, image.data)
     }
 }
 
@@ -794,6 +880,7 @@ mod tests {
         let input = RunInput::new("ship it")
             .with_reference(reference.clone())
             .with_skill(skill.clone())
+            .with_image(RunImage::new("[Image #1]", "image/png", "abc123"))
             .realtime_follow_up()
             .with_prompt_command_id("prompt-1");
 
@@ -806,6 +893,11 @@ mod tests {
         assert_eq!(restored.prompt_intent(), PromptIntent::RealtimeFollowUp);
         assert_eq!(restored.references(), &[reference]);
         assert_eq!(restored.skills(), &[skill]);
+
+        assert_eq!(restored.images().len(), 1);
+        assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
+        assert_eq!(restored.images()[0].media_type(), "image/png");
+        assert_eq!(restored.images()[0].data(), "abc123");
     }
 
     #[test]

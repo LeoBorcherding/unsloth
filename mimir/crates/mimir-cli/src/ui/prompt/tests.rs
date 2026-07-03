@@ -265,6 +265,21 @@ async fn prompt_area_height_counts_trailing_spaces_and_cursor() {
 }
 
 #[tokio::test]
+async fn prompt_render_cache_reuses_height_projection_for_render() {
+    let mut app = App::new();
+    app.state.prompt.replace_text("hello world");
+    let width = prompt_area_width(80, false);
+    let area = Rect::new(0, 0, width, PROMPT_HEIGHT);
+    let mut buffer = Buffer::empty(area);
+    let mut cache = PromptRenderCache::default();
+
+    let _height = prompt_area_height_cached(&app, width, &mut cache);
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+
+    assert_eq!(cache.rebuild_count(), 1);
+}
+
+#[tokio::test]
 async fn prompt_marker_has_left_padding() {
     let app = App::new();
     let area = Rect::new(0, 0, 40, 3);

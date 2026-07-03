@@ -235,10 +235,10 @@ fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
     for message in &request.messages {
         match message {
             Message::User(_) => {
-                input.push(message_item("user", "input_text", &message.model_text()))
+                input.push(user_message_item(message));
             }
             Message::System(_) => {
-                input.push(message_item("system", "input_text", &message.model_text()))
+                input.push(message_item("system", "input_text", &message.model_text()));
             }
             Message::Assistant(assistant) => input.extend(assistant_items(&assistant.content)),
             Message::ToolResult(tool_result) => {
@@ -260,6 +260,35 @@ fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value
             "type": content_type,
             "text": text,
         }],
+    })
+}
+
+fn user_message_item(message: &Message) -> serde_json::Value {
+    let image_urls = match message.content() {
+        Some(MessageContent::Blocks(blocks)) => blocks
+            .iter()
+            .filter_map(crate::multimodal::image_block_data_url)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if image_urls.is_empty() {
+        return message_item("user", "input_text", &message.model_text());
+    }
+
+    let mut content = Vec::new();
+    let text = message.model_text();
+    if !text.is_empty() {
+        content.push(serde_json::json!({ "type": "input_text", "text": text }));
+    }
+    content.extend(image_urls.into_iter().map(|url| {
+        serde_json::json!({
+            "type": "input_image",
+            "image_url": url,
+        })
+    }));
+    serde_json::json!({
+        "role": "user",
+        "content": content,
     })
 }
 
@@ -352,10 +381,10 @@ fn resolve_chatgpt_websocket_url(base_url: &str) -> Result<String> {
     let mut url = Url::parse(&resolve_chatgpt_url(base_url))
         .map_err(|error| CerseiError::Provider(error.to_string()))?;
     match url.scheme() {
-        "https" => url.set_scheme("wss").map_err(|_| {
+        "https" => url.set_scheme("wss").map_err(|()| {
             CerseiError::Provider("failed to build ChatGPT WebSocket URL".to_string())
         })?,
-        "http" => url.set_scheme("ws").map_err(|_| {
+        "http" => url.set_scheme("ws").map_err(|()| {
             CerseiError::Provider("failed to build ChatGPT WebSocket URL".to_string())
         })?,
         _ => {}
@@ -498,7 +527,7 @@ async fn run_websocket(
                     emitted_event,
                 ));
             }
-            Ok(WsMessage::Ping(_)) | Ok(WsMessage::Pong(_)) | Ok(WsMessage::Frame(_)) => continue,
+            Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_)) => continue,
             Err(error) => {
                 return Err(websocket_failure(error.to_string(), emitted_event));
             }
@@ -600,8 +629,7 @@ fn chatgpt_websocket_event_error(json: &serde_json::Value) -> Option<ChatGptApiS
             let code = response_error["code"].as_str().map(str::to_string);
             let message = response_error["message"]
                 .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| "ChatGPT response failed".to_string());
+                .map_or_else(|| "ChatGPT response failed".to_string(), str::to_string);
             Some(ChatGptApiStreamError::new(code, message))
         }
         _ => None,
@@ -825,6 +853,37 @@ mod tests {
         assert!(body.get("max_output_tokens").is_none());
 
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn chatgpt_user_image_blocks_are_sent_as_input_images() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(Message::user_blocks(vec![
+            ContentBlock::DisplayText {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::ModelContext {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    source_type: "base64".to_string(),
+                    media_type: Some("image/png".to_string()),
+                    data: Some("abc123".to_string()),
+                    url: None,
+                },
+            },
+        ]));
+
+        let body = build_body(&request, "gpt-5.5");
+
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][0]["content"][0]["text"], "look [Image #1]");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(
+            body["input"][0]["content"][1]["image_url"],
+            "data:image/png;base64,abc123"
+        );
     }
 
     #[test]

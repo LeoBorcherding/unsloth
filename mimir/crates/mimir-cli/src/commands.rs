@@ -193,6 +193,34 @@ fn command_accepts_arguments(command: CommandId) -> bool {
     )
 }
 
+pub fn inline_command_id(text: &str) -> Option<CommandId> {
+    let trimmed = text.trim();
+    COMMANDS
+        .iter()
+        .copied()
+        .filter(|command| command_is_inline(command.id))
+        .find_map(|command| {
+            if command_accepts_arguments(command.id) {
+                slash_command_tail(trimmed, command.name).map(|_| command.id)
+            } else {
+                (trimmed == command.name).then_some(command.id)
+            }
+        })
+}
+
+fn command_is_inline(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::New
+            | CommandId::Tree
+            | CommandId::Init
+            | CommandId::Plan
+            | CommandId::Compact
+            | CommandId::Memory
+            | CommandId::Quit
+    )
+}
+
 fn command_name_matches_filter(command_name: &str, filter: &str) -> bool {
     command_name
         .trim_start_matches('/')

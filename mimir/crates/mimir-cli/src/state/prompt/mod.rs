@@ -1,12 +1,12 @@
 // Mimir adapted paste numbering under Apache-2.0. See crates/mimir-cli/NOTICE.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::PathBuf,
 };
 
-use cersei_agent::{RunReference, RunReferenceKind, RunSkill};
+use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill};
 
 use super::text_editor::{TextEdit, TextEditor, normalize_paste_newlines};
 use references::{
@@ -21,9 +21,66 @@ pub(crate) use references::ReferenceToken;
 pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingPaste {
+enum PromptPayload {
+    LargePaste { placeholder: String, text: String },
+    Image(SubmittedImage),
+}
+
+impl PromptPayload {
+    fn placeholder(&self) -> &str {
+        match self {
+            Self::LargePaste { placeholder, .. } => placeholder,
+            Self::Image(image) => image.placeholder(),
+        }
+    }
+
+    fn submitted_image(&self) -> Option<SubmittedImage> {
+        match self {
+            Self::LargePaste { .. } => None,
+            Self::Image(image) => Some(image.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedImage {
     placeholder: String,
-    text: String,
+    media_type: String,
+    data: String,
+}
+
+impl SubmittedImage {
+    pub(crate) fn new(
+        placeholder: String,
+        media_type: impl Into<String>,
+        data: impl Into<String>,
+    ) -> Self {
+        Self {
+            placeholder,
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+
+    pub(crate) fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    pub(crate) fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    pub(crate) fn data(&self) -> &str {
+        &self.data
+    }
+
+    fn into_run_image(self) -> RunImage {
+        RunImage::new(
+            self.placeholder().to_string(),
+            self.media_type().to_string(),
+            self.data().to_string(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,14 +88,25 @@ pub struct SubmittedPrompt {
     text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
+    images: Vec<SubmittedImage>,
 }
 
 impl SubmittedPrompt {
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
+        Self::with_images(text, references, skills, Vec::new())
+    }
+
+    fn with_images(
+        text: String,
+        references: Vec<RunReference>,
+        skills: Vec<RunSkill>,
+        images: Vec<SubmittedImage>,
+    ) -> Self {
         Self {
             text,
             references,
             skills,
+            images,
         }
     }
 
@@ -46,10 +114,19 @@ impl SubmittedPrompt {
         &self.text
     }
 
+    pub(crate) fn images(&self) -> &[SubmittedImage] {
+        &self.images
+    }
+
+    pub(crate) fn has_images(&self) -> bool {
+        !self.images().is_empty()
+    }
+
     pub(crate) fn into_agent_input(self) -> cersei_agent::RunInput {
         cersei_agent::RunInput::new(self.text)
             .with_references(self.references)
             .with_skills(self.skills)
+            .with_images(self.images.into_iter().map(SubmittedImage::into_run_image))
     }
 }
 
@@ -59,9 +136,11 @@ pub struct PromptComposer {
     history: Vec<String>,
     history_index: Option<usize>,
     draft_before_history: Option<String>,
-    pending_pastes: Vec<PendingPaste>,
+    payloads: Vec<PromptPayload>,
     references: Vec<PromptReference>,
     skills: Vec<PromptSkillMention>,
+
+    revision: u64,
 }
 
 impl PromptComposer {
@@ -75,14 +154,20 @@ impl PromptComposer {
             history: Vec::new(),
             history_index: None,
             draft_before_history: None,
-            pending_pastes: Vec::new(),
+            payloads: Vec::new(),
             references: Vec::new(),
             skills: Vec::new(),
+
+            revision: 0,
         }
     }
 
     pub const fn textarea(&self) -> &ratatui_textarea::TextArea<'static> {
         self.editor.textarea()
+    }
+
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn history(&self) -> &[String] {
@@ -109,9 +194,9 @@ impl PromptComposer {
         self.skills.iter().map(|mention| mention.range.clone())
     }
 
-    pub(crate) fn pending_paste_ranges(&self) -> Vec<Range<usize>> {
+    pub(crate) fn inline_payload_ranges(&self) -> Vec<Range<usize>> {
         let text = self.text();
-        pending_paste_matches(&text, &self.pending_pastes)
+        inline_payload_matches(&text, &self.payloads)
             .into_iter()
             .map(|found| found.range)
             .collect()
@@ -121,9 +206,10 @@ impl PromptComposer {
         self.editor.clear();
         self.history_index = None;
         self.draft_before_history = None;
-        self.pending_pastes.clear();
+        self.payloads.clear();
         self.references.clear();
         self.skills.clear();
+        self.bump_revision();
     }
 
     pub fn replace_text(&mut self, text: &str) {
@@ -137,6 +223,8 @@ impl PromptComposer {
         let old_text = self.text();
         self.editor.insert_str(text);
         self.sync_references_after_text_change(&old_text);
+
+        self.bump_revision();
     }
 
     pub fn insert_paste(&mut self, text: &str) {
@@ -144,19 +232,45 @@ impl PromptComposer {
         let char_count = text.chars().count();
         if char_count > LARGE_PASTE_CHAR_THRESHOLD {
             self.leave_history_browse();
-            self.prune_missing_pending_pastes();
+            self.prune_missing_payloads();
             let placeholder = self.next_large_paste_placeholder(char_count);
             let old_text = self.text();
             self.editor.insert_str(&placeholder);
-            self.pending_pastes.push(PendingPaste {
+            self.payloads.push(PromptPayload::LargePaste {
                 placeholder,
                 text: text.into_owned(),
             });
             self.sync_references_after_text_change(&old_text);
+
+            self.bump_revision();
             return;
         }
 
         self.insert_str(&text);
+    }
+    pub fn insert_image(
+        &mut self,
+        media_type: impl Into<String>,
+        data: impl Into<String>,
+    ) -> String {
+        self.leave_history_browse();
+        self.prune_missing_payloads();
+        let placeholder = self.next_image_placeholder();
+        let old_text = self.text();
+        self.editor.insert_str(&placeholder);
+        self.payloads.push(PromptPayload::Image(SubmittedImage::new(
+            placeholder.clone(),
+            media_type,
+            data,
+        )));
+        self.sync_references_after_text_change(&old_text);
+
+        self.bump_revision();
+        placeholder
+    }
+
+    pub fn image_count(&self) -> usize {
+        images_for_submission(&self.text(), &self.payloads).len()
     }
 
     pub fn insert_newline(&mut self) {
@@ -164,18 +278,23 @@ impl PromptComposer {
         let old_text = self.text();
         self.editor.insert_newline();
         self.sync_references_after_text_change(&old_text);
+
+        self.bump_revision();
     }
 
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.leave_history_browse();
-        if let Some(range) = self.pending_paste_range_for_edit(edit) {
+        if let Some(range) = self.payload_range_for_edit(edit) {
             self.replace_range(range.start, range.end, "");
             return true;
         }
         let old_text = self.text();
         let handled = self.editor.apply_edit(edit);
-        self.prune_missing_pending_pastes();
-        self.sync_references_after_text_change(&old_text);
+        if handled {
+            self.prune_missing_payloads();
+            self.sync_references_after_text_change(&old_text);
+            self.bump_revision();
+        }
         handled
     }
 
@@ -247,18 +366,32 @@ impl PromptComposer {
         active_reference_token(&self.text(), self.cursor_byte_offset()?)
     }
 
-    pub fn submit(&mut self) -> Option<SubmittedPrompt> {
+    pub fn prepare_submission(&self) -> Option<SubmittedPrompt> {
         let text = self.text();
         let submitted = self.expanded_text().trim().to_string();
-        let references = references_for_submission(&text, &self.references);
-        let skills = skills_for_submission(&text, &self.skills);
-        self.clear();
         if submitted.is_empty() {
             return None;
         }
 
-        self.history.push(submitted.clone());
-        Some(SubmittedPrompt::new(submitted, references, skills))
+        let references = references_for_submission(&text, &self.references);
+        let skills = skills_for_submission(&text, &self.skills);
+        let images = images_for_submission(&text, &self.payloads);
+        Some(SubmittedPrompt::with_images(
+            submitted, references, skills, images,
+        ))
+    }
+
+    pub fn commit_submission(&mut self, submitted: &SubmittedPrompt) {
+        self.clear();
+        if !submitted.has_images() {
+            self.history.push(submitted.text().to_string());
+        }
+    }
+
+    pub fn submit(&mut self) -> Option<SubmittedPrompt> {
+        let submitted = self.prepare_submission()?;
+        self.commit_submission(&submitted);
+        Some(submitted)
     }
 
     pub fn history_previous(&mut self) {
@@ -295,9 +428,11 @@ impl PromptComposer {
 
     fn set_text(&mut self, text: &str) {
         self.editor.replace_text(text);
-        self.pending_pastes.clear();
+        self.payloads.clear();
         self.references.clear();
         self.skills.clear();
+
+        self.bump_revision();
     }
 
     fn leave_history_browse(&mut self) {
@@ -305,8 +440,12 @@ impl PromptComposer {
         self.draft_before_history = None;
     }
 
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     fn expanded_text(&self) -> String {
-        expand_pending_pastes(&self.text(), &self.pending_pastes)
+        expand_inline_payloads(&self.text(), &self.payloads)
     }
 
     fn cursor_byte_offset(&self) -> Option<usize> {
@@ -318,13 +457,17 @@ impl PromptComposer {
         if !self.editor.replace_range(start, end, replacement) {
             return false;
         }
-        self.prune_missing_pending_pastes();
+        self.prune_missing_payloads();
         self.sync_references_after_text_change(&old_text);
+
+        self.bump_revision();
         true
     }
 
     fn move_cursor_to_byte_offset(&mut self, offset: usize) {
         self.editor.move_cursor_to_byte_offset(offset);
+
+        self.bump_revision();
     }
 
     fn sync_references_after_text_change(&mut self, old_text: &str) {
@@ -347,28 +490,28 @@ impl PromptComposer {
         self.skills.retain(|skill| skill.sync_from_text(&new_text));
     }
 
-    fn pending_paste_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
+    fn payload_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
         let cursor = self.cursor_byte_offset()?;
         if edit.is_plain_backspace() {
-            self.pending_paste_range_touching(cursor, PasteEditDirection::Backward)
+            self.payload_range_touching(cursor, PayloadEditDirection::Backward)
         } else if edit.is_plain_delete() {
-            self.pending_paste_range_touching(cursor, PasteEditDirection::Forward)
+            self.payload_range_touching(cursor, PayloadEditDirection::Forward)
         } else {
             None
         }
     }
 
-    fn pending_paste_range_touching(
+    fn payload_range_touching(
         &self,
         cursor: usize,
-        direction: PasteEditDirection,
+        direction: PayloadEditDirection,
     ) -> Option<Range<usize>> {
-        if self.pending_pastes.is_empty() {
+        if self.payloads.is_empty() {
             return None;
         }
 
         let text = self.text();
-        pending_paste_matches(&text, &self.pending_pastes)
+        inline_payload_matches(&text, &self.payloads)
             .into_iter()
             .find(|found| direction.touches(cursor, &found.range))
             .map(|found| found.range)
@@ -379,12 +522,15 @@ impl PromptComposer {
         let prefix = format!("{base} #");
         let mut max_suffix = 0usize;
 
-        for paste in &self.pending_pastes {
-            if paste.placeholder == base {
+        for payload in &self.payloads {
+            let PromptPayload::LargePaste { placeholder, .. } = payload else {
+                continue;
+            };
+            if placeholder == &base {
                 max_suffix = max_suffix.max(1);
                 continue;
             }
-            if let Some(suffix) = paste.placeholder.strip_prefix(&prefix)
+            if let Some(suffix) = placeholder.strip_prefix(&prefix)
                 && let Ok(value) = suffix.parse::<usize>()
             {
                 max_suffix = max_suffix.max(value);
@@ -398,35 +544,49 @@ impl PromptComposer {
         }
     }
 
-    fn prune_missing_pending_pastes(&mut self) {
-        if self.pending_pastes.is_empty() {
+    fn next_image_placeholder(&self) -> String {
+        let next = self
+            .payloads
+            .iter()
+            .filter_map(|payload| match payload {
+                PromptPayload::LargePaste { .. } => None,
+                PromptPayload::Image(image) => image_placeholder_index(image.placeholder()),
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        format!("[Image #{next}]")
+    }
+
+    fn prune_missing_payloads(&mut self) {
+        if self.payloads.is_empty() {
             return;
         }
 
         let text = self.text();
-        let mut visible_counts = vec![0usize; self.pending_pastes.len()];
-        for found in pending_paste_matches(&text, &self.pending_pastes) {
-            visible_counts[found.paste_index] += 1;
+        let mut visible_counts = vec![0usize; self.payloads.len()];
+        for found in inline_payload_matches(&text, &self.payloads) {
+            visible_counts[found.payload_index] += 1;
         }
 
-        let mut paste_index = 0usize;
-        self.pending_pastes.retain(|_| {
-            let keep = visible_counts.get_mut(paste_index).is_some_and(|count| {
+        let mut payload_index = 0usize;
+        self.payloads.retain(|_| {
+            let keep = visible_counts.get_mut(payload_index).is_some_and(|count| {
                 if *count == 0 {
                     return false;
                 }
                 *count -= 1;
                 true
             });
-            paste_index += 1;
+            payload_index += 1;
             keep
         });
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingPasteMatch {
-    paste_index: usize,
+struct PromptPayloadMatch {
+    payload_index: usize,
     range: Range<usize>,
 }
 
@@ -542,12 +702,12 @@ impl TextDiff {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PasteEditDirection {
+enum PayloadEditDirection {
     Backward,
     Forward,
 }
 
-impl PasteEditDirection {
+impl PayloadEditDirection {
     const fn touches(self, cursor: usize, range: &Range<usize>) -> bool {
         match self {
             Self::Backward => range.start < cursor && cursor <= range.end,
@@ -556,28 +716,28 @@ impl PasteEditDirection {
     }
 }
 
-fn pending_paste_matches(text: &str, pending_pastes: &[PendingPaste]) -> Vec<PendingPasteMatch> {
-    if pending_pastes.is_empty() {
+fn inline_payload_matches(text: &str, payloads: &[PromptPayload]) -> Vec<PromptPayloadMatch> {
+    if payloads.is_empty() {
         return Vec::new();
     }
 
-    let mut placeholders = pending_pastes
+    let mut placeholders = payloads
         .iter()
         .enumerate()
-        .map(|(index, paste)| (index, paste.placeholder.as_str()))
+        .map(|(index, payload)| (index, payload.placeholder()))
         .collect::<Vec<_>>();
     placeholders.sort_unstable_by_key(|(_, placeholder)| std::cmp::Reverse(placeholder.len()));
 
     let mut found = Vec::new();
     let mut cursor = 0usize;
     while cursor < text.len() {
-        if let Some((paste_index, placeholder)) = placeholders
+        if let Some((payload_index, placeholder)) = placeholders
             .iter()
             .find(|(_, placeholder)| text[cursor..].starts_with(*placeholder))
         {
             let end = cursor + placeholder.len();
-            found.push(PendingPasteMatch {
-                paste_index: *paste_index,
+            found.push(PromptPayloadMatch {
+                payload_index: *payload_index,
                 range: cursor..end,
             });
             cursor = end;
@@ -589,6 +749,26 @@ fn pending_paste_matches(text: &str, pending_pastes: &[PendingPaste]) -> Vec<Pen
     }
 
     found
+}
+
+fn image_placeholder_index(placeholder: &str) -> Option<usize> {
+    placeholder
+        .strip_prefix("[Image #")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+fn images_for_submission(text: &str, payloads: &[PromptPayload]) -> Vec<SubmittedImage> {
+    let mut seen_payloads = HashSet::new();
+    inline_payload_matches(text, payloads)
+        .into_iter()
+        .filter_map(|found| {
+            seen_payloads
+                .insert(found.payload_index)
+                .then(|| payloads[found.payload_index].submitted_image())?
+        })
+        .collect()
 }
 
 fn skills_for_submission(text: &str, skills: &[PromptSkillMention]) -> Vec<RunSkill> {
@@ -606,20 +786,23 @@ impl Default for PromptComposer {
     }
 }
 
-fn expand_pending_pastes(text: &str, pending_pastes: &[PendingPaste]) -> String {
-    if pending_pastes.is_empty() {
+fn expand_inline_payloads(text: &str, payloads: &[PromptPayload]) -> String {
+    if payloads.is_empty() {
         return text.to_string();
     }
 
-    let mut pending_by_placeholder = HashMap::<&str, VecDeque<&str>>::new();
-    for paste in pending_pastes {
-        pending_by_placeholder
-            .entry(&paste.placeholder)
+    let mut text_by_placeholder = HashMap::<&str, VecDeque<&str>>::new();
+    for payload in payloads {
+        let PromptPayload::LargePaste { placeholder, text } = payload else {
+            continue;
+        };
+        text_by_placeholder
+            .entry(placeholder)
             .or_default()
-            .push_back(&paste.text);
+            .push_back(text);
     }
 
-    let mut placeholders = pending_by_placeholder
+    let mut placeholders = text_by_placeholder
         .keys()
         .map(|placeholder| (*placeholder).to_string())
         .collect::<Vec<_>>();
@@ -630,7 +813,7 @@ fn expand_pending_pastes(text: &str, pending_pastes: &[PendingPaste]) -> String 
     while cursor < text.len() {
         let replacement = placeholders.iter().find_map(|placeholder| {
             text[cursor..].starts_with(placeholder).then(|| {
-                pending_by_placeholder
+                text_by_placeholder
                     .get_mut(placeholder.as_str())
                     .and_then(VecDeque::pop_front)
                     .map(|actual| (placeholder.as_str(), actual))

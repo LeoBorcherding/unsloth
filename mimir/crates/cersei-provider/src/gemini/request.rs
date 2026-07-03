@@ -2,7 +2,7 @@
 
 use crate::CompletionRequest;
 use crate::tool_names::ProviderToolNameMapper;
-use cersei_types::{ContentBlock, Message, MessageContent, ToolResultMessage};
+use cersei_types::{ContentBlock, ImageSource, Message, MessageContent, ToolResultMessage};
 use std::collections::HashMap;
 
 pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
@@ -128,8 +128,21 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
     let mut parts = Vec::new();
     if let Some(MessageContent::Blocks(blocks)) = message.content() {
         for block in blocks {
-            if let ContentBlock::Text { text } | ContentBlock::ModelContext { text } = block {
-                parts.push(serde_json::json!({ "text": text }));
+            match block {
+                ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+                    parts.push(serde_json::json!({ "text": text }));
+                }
+                ContentBlock::Image { source } => {
+                    if let Some(part) = image_part(source) {
+                        parts.push(part);
+                    }
+                }
+                ContentBlock::DisplayText { .. }
+                | ContentBlock::ToolCall { .. }
+                | ContentBlock::Thinking { .. }
+                | ContentBlock::RedactedThinking { .. }
+                | ContentBlock::Document { .. }
+                | ContentBlock::Unknown { .. } => {}
             }
         }
     } else {
@@ -142,6 +155,29 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
             "parts": parts,
         }));
     }
+}
+
+fn image_part(source: &ImageSource) -> Option<serde_json::Value> {
+    if let Some(data) = source.data.as_deref().filter(|data| !data.is_empty()) {
+        return Some(serde_json::json!({
+            "inlineData": {
+                "mimeType": crate::multimodal::image_source_media_type(source),
+                "data": data,
+            },
+        }));
+    }
+    source
+        .url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|url| {
+            serde_json::json!({
+                "fileData": {
+                    "mimeType": crate::multimodal::image_source_media_type(source),
+                    "fileUri": url,
+                },
+            })
+        })
 }
 
 fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
@@ -250,6 +286,39 @@ mod tests {
         assert_eq!(
             ProviderToolNameMapper::to_original_name(declaration),
             "Search-Files.v2"
+        );
+    }
+
+    #[test]
+    fn user_image_blocks_are_sent_as_inline_data_parts() {
+        let mut request = CompletionRequest::new("gemini");
+        request.messages.push(Message::user_blocks(vec![
+            ContentBlock::DisplayText {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::ModelContext {
+                text: "look [Image #1]".to_string(),
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    source_type: "base64".to_string(),
+                    media_type: Some("image/png".to_string()),
+                    data: Some("abc123".to_string()),
+                    url: None,
+                },
+            },
+        ]));
+
+        let body = build_body(&request);
+
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "look [Image #1]");
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+            "image/png"
+        );
+        assert_eq!(
+            body["contents"][0]["parts"][1]["inlineData"]["data"],
+            "abc123"
         );
     }
 

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_types::{CerseiError, ContentBlock, Message, Result};
+use cersei_types::{CerseiError, ContentBlock, ImageSource, Message, Result};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
 
@@ -38,12 +38,21 @@ fn user_message_with_model_context(input: &RunInput, model_context: &str) -> Mes
         text.push('\n');
         text.push_str(model_context);
     }
-    Message::user_blocks(vec![
+    let mut blocks = vec![
         ContentBlock::DisplayText {
             text: input.visible_text().to_string(),
         },
         ContentBlock::ModelContext { text },
-    ])
+    ];
+    blocks.extend(input.images().iter().map(|image| ContentBlock::Image {
+        source: ImageSource {
+            source_type: "base64".to_string(),
+            media_type: Some(image.media_type().to_string()),
+            data: Some(image.data().to_string()),
+            url: None,
+        },
+    }));
+    Message::user_blocks(blocks)
 }
 
 fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
@@ -487,6 +496,8 @@ mod tests {
 
     use super::*;
 
+    use cersei_types::MessageContent;
+
     #[test]
     fn reference_context_is_hidden_from_display_text() {
         let temp = tempdir().expect("temp dir");
@@ -519,6 +530,33 @@ mod tests {
             message.model_text(),
             "<issue_update>\n<real_time_follow_up>\nabout sun actually\n</real_time_follow_up>\n</issue_update>"
         );
+    }
+
+    #[test]
+    fn user_message_preserves_image_blocks_for_model_requests() {
+        let input = RunInput::new("look [Image #1]").with_image(crate::RunImage::new(
+            "[Image #1]",
+            "image/png",
+            "abc123",
+        ));
+
+        let message = user_message_with_model_context(&input, "");
+        let Some(MessageContent::Blocks(blocks)) = message.content() else {
+            panic!("user message should use content blocks");
+        };
+
+        assert_eq!(message.display_text(), "look [Image #1]");
+        assert_eq!(
+            message.model_text(),
+            "<issue_description>\nlook [Image #1]\n</issue_description>"
+        );
+        assert!(matches!(
+            &blocks[2],
+            ContentBlock::Image { source }
+                if source.source_type == "base64"
+                    && source.media_type.as_deref() == Some("image/png")
+                    && source.data.as_deref() == Some("abc123")
+        ));
     }
 
     #[test]

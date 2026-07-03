@@ -610,8 +610,20 @@ pub struct SessionPromptCommand {
     pub references: Vec<PromptCommandReference>,
     #[serde(default)]
     pub skills: Vec<PromptCommandSkill>,
+
+    #[serde(default)]
+    pub images: Vec<PromptCommandImage>,
     pub prompt_intent: PromptIntent,
     pub task_intent: TaskIntent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCommandImage {
+    pub placeholder: String,
+    pub media_type: String,
+    pub data: String,
 }
 
 /// Lifecycle status for an agent run.

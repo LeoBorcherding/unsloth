@@ -10,8 +10,9 @@ mod transcript_controls;
 mod tree_actions;
 mod user_request;
 
-use input::render_prompt_input;
-use layout::{prompt_composer_line_count, prompt_height_for_text_rows};
+pub(crate) use editor::PromptRenderCache;
+use input::render_prompt_input_cached;
+use layout::{prompt_composer_line_count_cached, prompt_height_for_text_rows};
 use plan_controls::{
     plan_action_chooser_is_visible, plan_review_area_height, plan_view_control_area_height,
     plan_view_control_is_visible, render_plan_review_area, render_plan_view_control_area,
@@ -40,20 +41,31 @@ const PROMPT_LEFT_PADDING: u16 = 1;
 const USER_REQUEST_ROW_OFFSET: u16 = 2;
 const USER_REQUEST_MARKER_WIDTH: u16 = 2;
 
+#[cfg(test)]
 pub(super) fn prompt_area_height(app: &App, prompt_width: u16) -> u16 {
+    let mut cache = PromptRenderCache::default();
+    prompt_area_height_cached(app, prompt_width, &mut cache)
+}
+
+pub(super) fn prompt_area_height_cached(
+    app: &App,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width)
     } else if tree_action_chooser_is_visible(app) {
-        tree_action_area_height(app, prompt_width)
+        tree_action_area_height(app, prompt_width, cache)
     } else if plan_action_chooser_is_visible(app) {
-        plan_review_area_height(app, prompt_width)
+        plan_review_area_height(app, prompt_width, cache)
     } else if plan_view_control_is_visible(app) {
-        plan_view_control_area_height(app, prompt_width)
+        plan_view_control_area_height(app, prompt_width, cache)
     } else {
-        prompt_height_for_text_rows(prompt_composer_line_count(
+        prompt_height_for_text_rows(prompt_composer_line_count_cached(
             &app.state.prompt,
             prompt_width,
             app.state.input_mode(),
+            cache,
         ))
     }
 }
@@ -73,7 +85,18 @@ pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
         || plan_view_control_is_visible(app)
 }
 
+#[cfg(test)]
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
+    let mut cache = PromptRenderCache::default();
+    render_prompt_area_cached(app, area, &mut cache, buf);
+}
+
+pub(super) fn render_prompt_area_cached(
+    app: &App,
+    area: Rect,
+    cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
 
@@ -91,7 +114,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     }
 
     if tree_action_chooser_is_visible(app) {
-        render_tree_action_area(app, area, buf);
+        render_tree_action_area(app, area, cache, buf);
         return;
     }
 
@@ -99,16 +122,16 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
     {
-        render_plan_review_area(app, action, area, buf);
+        render_plan_review_area(app, action, area, cache, buf);
         return;
     }
 
     if plan_view_control_is_visible(app) {
-        render_plan_view_control_area(app, area, buf);
+        render_plan_view_control_area(app, area, cache, buf);
         return;
     }
 
-    render_prompt_input(app, area, buf);
+    render_prompt_input_cached(app, area, cache, buf);
 }
 
 #[cfg(test)]

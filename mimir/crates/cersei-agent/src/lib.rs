@@ -24,7 +24,7 @@ pub use cersei_types::{AcceptedPlanContext, PlanArtifactRef, PromptIntent, TaskI
 pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
-    LineRange, ParseLineRangeError, RunInput, RunReference, RunReferenceKind, RunSkill,
+    LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
 };
 
 use cersei_hooks::Hook;

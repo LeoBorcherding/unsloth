@@ -182,6 +182,8 @@ pub struct App {
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
 
+    pending_clipboard_paste: Option<u64>,
+
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
 }
 
@@ -290,6 +292,8 @@ impl App {
             pending_agent_rebuild: None,
             pending_session_resume: None,
             pending_shell_command: None,
+
+            pending_clipboard_paste: None,
 
             pending_chatgpt_oauth: None,
         }
@@ -510,11 +514,19 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "central app event dispatcher is clearer as one exhaustive match"
+    )]
     async fn handle_app_event(&mut self, app_event: AppEvent) -> color_eyre::Result<()> {
         match app_event {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
                 self.submit_prompt(prompt);
+            }
+
+            AppEvent::ClipboardPasteFinished { request_id, result } => {
+                self.handle_clipboard_paste_finished(request_id, result);
             }
             AppEvent::ShellCommandFinished { request_id, result } => {
                 self.handle_shell_command_finished(request_id, *result)

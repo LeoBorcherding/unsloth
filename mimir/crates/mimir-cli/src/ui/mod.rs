@@ -35,7 +35,8 @@ use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
 use self::prompt::{
-    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, render_prompt_area,
+    PromptRenderCache, prompt_area_height_cached, prompt_area_uses_full_width, prompt_area_width,
+    render_prompt_area_cached,
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
@@ -57,10 +58,20 @@ pub(crate) fn plan_tab_at(
 pub(crate) struct AppView<'a> {
     app: &'a App,
     prepared: PreparedAppFrame,
+
+    prompt_cache: &'a mut PromptRenderCache,
 }
 
-pub(crate) fn app_view(app: &App, prepared: PreparedAppFrame) -> AppView<'_> {
-    AppView { app, prepared }
+pub(crate) fn app_view<'a>(
+    app: &'a App,
+    prepared: PreparedAppFrame,
+    prompt_cache: &'a mut PromptRenderCache,
+) -> AppView<'a> {
+    AppView {
+        app,
+        prepared,
+        prompt_cache,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,14 +97,16 @@ enum PreparedContent {
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let mut transcript_cache = TranscriptRenderCache::default();
-        let prepared = prepare_app_view_readonly(self, area, &mut transcript_cache);
-        render_app(self, &prepared, buf);
+        let mut prompt_cache = PromptRenderCache::default();
+        let prepared =
+            prepare_app_view_readonly(self, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(self, &prepared, &mut prompt_cache, buf);
     }
 }
 
 impl Widget for AppView<'_> {
     fn render(self, _area: Rect, buf: &mut Buffer) {
-        render_app(self.app, &self.prepared, buf);
+        render_app(self.app, &self.prepared, self.prompt_cache, buf);
     }
 }
 
@@ -101,6 +114,8 @@ pub(crate) fn prepare_app_view(
     app: &mut App,
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
+
+    prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
     let prompt_width = prompt_area_width(area.width, prompt_full_width);
@@ -114,7 +129,7 @@ pub(crate) fn prepare_app_view(
         area,
         work_status_height,
         prompt_gap_height,
-        prompt_area_height(app, prompt_width),
+        prompt_area_height_cached(app, prompt_width, prompt_cache),
         prompt_full_width,
         app.state.view.is_streaming,
         prompt_full_width,
@@ -154,14 +169,19 @@ pub(crate) fn update_selection_snapshot(app: &mut App, buffer: &mut Buffer) {
     app.state.view.text_selection.highlight(buffer);
 }
 
-fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
+fn render_app(
+    app: &App,
+    prepared: &PreparedAppFrame,
+    prompt_cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
     buf.set_style(prepared.areas.root, Style::default().fg(TEXT).bg(APP_BG));
 
     match &prepared.content {
         PreparedContent::Plan(plan) => {
             render_plan_view(app, plan, buf);
             render_optional_working_status(app, prepared.areas.working_status, buf);
-            render_prompt_area(app, prepared.areas.input, buf);
+            render_prompt_area_cached(app, prepared.areas.input, prompt_cache, buf);
             render_status_area(app, prepared.areas.status, buf);
             render_mention_picker(
                 &app.state.mentions,
@@ -178,7 +198,7 @@ fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
             );
         }
         PreparedContent::Transcript(messages) => {
-            render_app_parts(app, messages.clone(), prepared.areas, buf);
+            render_app_parts(app, messages.clone(), prepared.areas, prompt_cache, buf);
         }
     }
 }
@@ -187,6 +207,8 @@ fn prepare_app_view_readonly(
     app: &App,
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
+
+    prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
     let prompt_width = prompt_area_width(area.width, prompt_full_width);
@@ -200,7 +222,7 @@ fn prepare_app_view_readonly(
         area,
         work_status_height,
         prompt_gap_height,
-        prompt_area_height(app, prompt_width),
+        prompt_area_height_cached(app, prompt_width, prompt_cache),
         prompt_full_width,
         app.state.view.is_streaming,
         prompt_full_width,
@@ -224,7 +246,13 @@ fn prepare_app_view_readonly(
     PreparedAppFrame { areas, content }
 }
 
-fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, buf: &mut Buffer) {
+fn render_app_parts(
+    app: &App,
+    messages: Vec<Line<'static>>,
+    areas: AppAreas,
+    prompt_cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
     Paragraph::new(messages)
         .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(areas.messages, buf);
@@ -232,7 +260,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
 
     render_optional_work_status(app, areas.work_status, buf);
     render_optional_working_status(app, areas.working_status, buf);
-    render_prompt_area(app, areas.input, buf);
+    render_prompt_area_cached(app, areas.input, prompt_cache, buf);
     render_status_area(app, areas.status, buf);
     render_mention_picker(&app.state.mentions, areas.root, areas.input, buf);
     render_overlay(&app.state.view.overlay, areas.root, areas.input, true, buf);
@@ -384,8 +412,9 @@ mod tests {
         buf: &mut Buffer,
         transcript_cache: &mut TranscriptRenderCache,
     ) {
-        let prepared = prepare_app_view(app, area, transcript_cache);
-        render_app(app, &prepared, buf);
+        let mut prompt_cache = PromptRenderCache::default();
+        let prepared = prepare_app_view(app, area, transcript_cache, &mut prompt_cache);
+        render_app(app, &prepared, &mut prompt_cache, buf);
     }
 
     fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
@@ -596,8 +625,9 @@ mod tests {
         let area = Rect::new(0, 0, 80, 12);
         let mut buffer = Buffer::empty(area);
 
-        let prepared = prepare_app_view(&mut app, area, &mut cache);
-        render_app(&app, &prepared, &mut buffer);
+        let mut prompt_cache = PromptRenderCache::default();
+        let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
         let working_status = prepared
             .areas
@@ -637,8 +667,9 @@ mod tests {
         let area = Rect::new(0, 0, 80, 12);
         let mut buffer = Buffer::empty(area);
 
-        let prepared = prepare_app_view(&mut app, area, &mut cache);
-        render_app(&app, &prepared, &mut buffer);
+        let mut prompt_cache = PromptRenderCache::default();
+        let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
         let gap_row = prepared.areas.input.y.saturating_sub(1);
         assert_eq!(
