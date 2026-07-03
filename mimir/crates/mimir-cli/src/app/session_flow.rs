@@ -12,12 +12,18 @@ use crate::state::{
 };
 
 use super::{
-    AgentRebuildState, App, PendingSessionResume, QUIT_CONFIRM_STATUS,
+    AgentRebuildState, App, PendingSessionAgentAttach, PendingSessionResume, QUIT_CONFIRM_STATUS,
     events::{AppEvent, RebuiltAgent},
 };
 
 const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 const MEMORY_WORKER_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+enum AgentBuildDestination {
+    SettingsRebuild,
+    SessionAttach { session_id: String },
+}
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
@@ -150,6 +156,19 @@ impl App {
             return Ok(());
         };
         self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
+        self.spawn_agent_build_task(
+            request_id,
+            connection,
+            AgentBuildDestination::SettingsRebuild,
+        )
+    }
+
+    fn spawn_agent_build_task(
+        &mut self,
+        request_id: u64,
+        connection: Connection,
+        destination: AgentBuildDestination,
+    ) -> color_eyre::Result<()> {
         let session_config = self.session_config.clone();
         let classifier_connection = match connection::classifier_connection(
             &connection,
@@ -166,7 +185,6 @@ impl App {
         let mode = self.session_mode();
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
-
         let mimir_memory = self.mimir_memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -188,10 +206,20 @@ impl App {
                 supports_thinking,
             })
             .map_err(|error| error.to_string());
-            let _ = sender.send(crate::app::events::Event::App(AppEvent::AgentRebuilt {
-                request_id,
-                result: Box::new(result),
-            }));
+            let app_event = match destination {
+                AgentBuildDestination::SettingsRebuild => AppEvent::AgentRebuilt {
+                    request_id,
+                    result: Box::new(result),
+                },
+                AgentBuildDestination::SessionAttach { session_id } => {
+                    AppEvent::SessionAgentAttached {
+                        request_id,
+                        session_id,
+                        result: Box::new(result),
+                    }
+                }
+            };
+            let _ = sender.send(crate::app::events::Event::App(app_event));
         });
         Ok(())
     }
@@ -256,40 +284,126 @@ impl App {
         self.pending_agent_rebuild = None;
     }
 
-    pub(super) async fn drain_memory_for_lifecycle(&mut self) {
+    fn spawn_session_agent_attach(&mut self, connection: Connection) -> color_eyre::Result<()> {
+        let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        self.pending_session_agent_attach = Some(PendingSessionAgentAttach {
+            request_id,
+            session_id: session_id.clone(),
+        });
+        self.spawn_agent_build_task(
+            request_id,
+            connection,
+            AgentBuildDestination::SessionAttach { session_id },
+        )
+    }
+
+    pub(super) fn handle_session_agent_attached(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        result: Result<RebuiltAgent, String>,
+    ) {
+        if !matches!(
+            self.pending_session_agent_attach.as_ref(),
+            Some(pending) if pending.request_id == request_id && pending.session_id == session_id
+        ) {
+            return;
+        }
+        self.pending_session_agent_attach = None;
+        if session_id != self.session_config.id {
+            return;
+        }
+        match result {
+            Ok(rebuilt) => {
+                self.session.attach_agent(rebuilt.agent);
+                self.sync_agent_mode();
+                self.sync_runtime_plan_artifact();
+                self.connected_provider = Some(rebuilt.connection);
+                self.connected_model_supports_thinking = rebuilt.supports_thinking;
+                self.state.set_status("New session");
+            }
+            Err(error) => {
+                self.state
+                    .push_system(format!("Model attach error: {error}"));
+                self.state.set_status("Model attach failed");
+            }
+        }
+    }
+
+    pub(super) fn spawn_lifecycle_memory_handoff(&mut self) {
         if self.session.is_streaming() {
             return;
         }
         let Some(agent) = self.session.agent() else {
             return;
         };
-        match cersei_agent::session_memory::enqueue_consolidation(
-            &agent,
-            cersei_memory::ConsolidationSource::SessionDrain,
-            3,
-        )
-        .await
-        {
-            Ok(record) if !record.job_id.is_empty() => {
-                match cersei_agent::session_memory::process_consolidation_job(
+        let Some((provider_id, model)) = self.connected_provider.as_ref().map(|connection| {
+            (
+                connection.provider_id().to_string(),
+                connection.model().to_string(),
+            )
+        }) else {
+            return;
+        };
+
+        let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        let cwd = self.session_config.cwd.clone();
+        let project_trusted = self.session_config.project_trusted;
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = async {
+                let record = cersei_agent::session_memory::enqueue_consolidation(
                     &agent,
-                    &record.job_id,
+                    cersei_memory::ConsolidationSource::SessionDrain,
+                    3,
                 )
                 .await
-                {
-                    Ok(true) => self.state.set_status("Memory consolidated"),
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.state
-                            .push_system(format!("Memory consolidation drain error: {error}"));
-                        self.state.set_status("Memory error");
-                    }
+                .map_err(|error| error.to_string())?;
+                if record.job_id.is_empty() {
+                    return Ok(None);
                 }
+                let args = crate::headless::MemoryWorkerArgs {
+                    session_id: session_id.clone(),
+                    cwd,
+                    project_trusted,
+                    job_id: record.job_id,
+                    ack_file: crate::headless::memory_worker_ack_file(&session_id, request_id),
+                    provider_id,
+                    model,
+                };
+                crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Some("Memory consolidation handed off".to_string()))
             }
-            Ok(_) => {}
+            .await;
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::LifecycleMemoryHandedOff {
+                    request_id,
+                    session_id,
+                    result,
+                },
+            ));
+        });
+    }
+
+    pub(super) fn handle_lifecycle_memory_handed_off(
+        &mut self,
+        _request_id: u64,
+        session_id: &str,
+        result: Result<Option<String>, String>,
+    ) {
+        if session_id != self.session_config.id {
+            return;
+        }
+        match result {
+            Ok(Some(message)) => self.state.set_status(message),
+            Ok(None) => {}
             Err(error) => {
                 self.state
-                    .push_system(format!("Memory consolidation drain error: {error}"));
+                    .push_system(format!("Memory consolidation handoff error: {error}"));
                 self.state.set_status("Memory error");
             }
         }
@@ -345,12 +459,12 @@ impl App {
     }
 
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
-        self.drain_memory_for_lifecycle().await;
+        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.pending_session_resume = None;
         self.session.hard_cancel();
-        self.session.clear_plan_artifact();
+        self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
         self.session_active_leaf = SessionLeafTarget::Default;
@@ -360,13 +474,9 @@ impl App {
             self.session_config
                 .model
                 .apply_configured_context_window(provider.configured_context_window_tokens());
-            let agent = self.build_agent_for_connection(&provider).await?;
-            self.session.attach_agent(Arc::new(agent));
-            self.sync_agent_mode();
-            self.sync_runtime_plan_artifact();
-            "New session"
+            self.spawn_session_agent_attach(provider)?;
+            "New session · connecting model"
         } else {
-            self.session.detach_agent();
             "New session · connect a model"
         };
 
@@ -487,7 +597,7 @@ impl App {
         &mut self,
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
-        self.drain_memory_for_lifecycle().await;
+        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
@@ -645,7 +755,7 @@ impl App {
         &mut self,
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
-        self.drain_memory_for_lifecycle().await;
+        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();

@@ -34,7 +34,7 @@ impl App {
                     | TreeActionChoice::CustomSummary,
                 ) => {
                     if let Some(selection) = self.state.finish_tree_action_navigation() {
-                        self.drain_memory_for_lifecycle().await;
+                        self.spawn_lifecycle_memory_handoff();
                         self.start_tree_navigation(selection);
                     }
                 }

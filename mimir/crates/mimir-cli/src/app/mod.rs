@@ -183,6 +183,8 @@ pub struct App {
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
 
+    pending_session_agent_attach: Option<PendingSessionAgentAttach>,
+
     pending_clipboard_paste: Option<u64>,
 
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
@@ -205,6 +207,12 @@ struct PendingShellCommand {
 struct PendingSessionResume {
     request_id: u64,
     target_session_id: String,
+}
+
+#[derive(Debug)]
+struct PendingSessionAgentAttach {
+    request_id: u64,
+    session_id: String,
 }
 
 #[derive(Debug)]
@@ -293,6 +301,8 @@ impl App {
             pending_agent_rebuild: None,
             pending_session_resume: None,
             pending_shell_command: None,
+
+            pending_session_agent_attach: None,
 
             pending_clipboard_paste: None,
 
@@ -590,6 +600,21 @@ impl App {
                 if !self.session.is_streaming() && self.pending_agent_rebuild.is_none() {
                     self.start_next_follow_up_if_idle();
                 }
+            }
+
+            AppEvent::SessionAgentAttached {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_session_agent_attached(request_id, &session_id, *result);
+            }
+            AppEvent::LifecycleMemoryHandedOff {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_lifecycle_memory_handed_off(request_id, &session_id, result);
             }
 
             AppEvent::MemoryConsolidationDrained {

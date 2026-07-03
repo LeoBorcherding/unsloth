@@ -86,6 +86,16 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<String, String>,
     },
+    LifecycleMemoryHandedOff {
+        request_id: u64,
+        session_id: String,
+        result: Result<Option<String>, String>,
+    },
+    SessionAgentAttached {
+        request_id: u64,
+        session_id: String,
+        result: Box<Result<RebuiltAgent, String>>,
+    },
 
     TreeSnapshotLoaded {
         request_id: u64,

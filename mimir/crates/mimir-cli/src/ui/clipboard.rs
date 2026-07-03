@@ -65,48 +65,8 @@ impl fmt::Display for ImageReadError {
 
 impl std::error::Error for ImageReadError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ClipboardPasteError {
-    Unavailable(String),
-    Empty,
-    Image(ImageReadError),
-}
-
-impl fmt::Display for ClipboardPasteError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable(message) => write!(formatter, "clipboard unavailable: {message}"),
-            Self::Empty => write!(formatter, "clipboard did not contain text or an image"),
-            Self::Image(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for ClipboardPasteError {}
-
-pub(crate) fn read_paste() -> Result<ClipboardPaste, ClipboardPasteError> {
-    match read_clipboard_image() {
-        Ok(image) => return Ok(ClipboardPaste::Image(image)),
-        Err(ImageReadError::NoImage(_)) => {}
-        Err(error) => return Err(ClipboardPasteError::Image(error)),
-    }
-
-    match read_arboard_text() {
-        Ok(text) if !text.is_empty() => Ok(ClipboardPaste::Text(text)),
-        Ok(_) => Err(ClipboardPasteError::Empty),
-        Err(error) => {
-            if matches!(error.kind(), io::ErrorKind::NotFound) {
-                Err(ClipboardPasteError::Unavailable(error.to_string()))
-            } else {
-                Err(ClipboardPasteError::Empty)
-            }
-        }
-    }
-}
-
-fn read_arboard_text() -> io::Result<String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(io::Error::other)?;
-    clipboard.get_text().map_err(io::Error::other)
+pub(crate) fn read_image_paste() -> Result<ClipboardImage, ImageReadError> {
+    read_clipboard_image()
 }
 
 fn read_clipboard_image() -> Result<ClipboardImage, ImageReadError> {

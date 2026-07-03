@@ -171,16 +171,18 @@ impl App {
     fn paste_from_clipboard(&mut self) {
         self.disarm_quit();
         if self.pending_clipboard_paste.is_some() {
-            self.state.set_status("Reading clipboard...");
+            self.state.set_status("Reading image clipboard...");
             return;
         }
 
         let request_id = self.next_background_request_id();
         self.pending_clipboard_paste = Some(request_id);
-        self.state.set_status("Reading clipboard...");
+        self.state.set_status("Reading image clipboard...");
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
-            let result = clipboard::read_paste().map_err(|error| error.to_string());
+            let result = clipboard::read_image_paste()
+                .map(clipboard::ClipboardPaste::Image)
+                .map_err(|error| error.to_string());
             let _ = sender.send(Event::App(AppEvent::ClipboardPasteFinished {
                 request_id,
                 result,

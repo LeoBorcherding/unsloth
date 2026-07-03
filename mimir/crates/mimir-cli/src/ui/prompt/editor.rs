@@ -244,21 +244,34 @@ fn build_prompt_projection(
     for (row, text) in composer.textarea().lines().iter().enumerate() {
         let include_marker = include_marker && row == 0;
         let render_cursor = cursor_visible && row == cursor_row;
-        let cursor_col = render_cursor.then_some(cursor_col);
-        let cursor_range = cursor_col
-            .map(|cursor_col| cursor_render_range(text, include_marker, input_mode, cursor_col));
+        let cursor_range = render_cursor
+            .then(|| cursor_render_range(text, include_marker, input_mode, cursor_col));
         let style_ranges =
             prompt_style_ranges_for_line(composer, &inline_payload_ranges, line_start, text.len());
-        let line = prompt_source_line(text, include_marker, input_mode, cursor_col, &style_ranges);
+        let line = prompt_source_line(
+            text,
+            include_marker,
+            input_mode,
+            render_cursor && cursor_col >= text.chars().count(),
+            &style_ranges,
+        );
         let wrapped = adaptive_wrap_line_with_ranges(&line, &options);
-        if let Some(cursor_range) = cursor_range.as_ref()
-            && let Some(index) = wrapped
+        let cursor_index = cursor_range.as_ref().and_then(|cursor_range| {
+            wrapped
                 .iter()
                 .position(|line| range_contains_cursor(&line.source_range, cursor_range))
-        {
+        });
+        if let Some(index) = cursor_index {
             cursor_line = Some(lines.len().saturating_add(index));
         }
-        lines.extend(wrapped.into_iter().map(|wrapped| wrapped.line));
+        lines.extend(wrapped.into_iter().enumerate().map(|(index, wrapped)| {
+            if cursor_index == Some(index)
+                && let Some(cursor_range) = cursor_range.as_ref()
+            {
+                return line_with_cursor_style(wrapped.line, &wrapped.source_range, cursor_range);
+            }
+            wrapped.line
+        }));
         line_start = line_start.saturating_add(text.len()).saturating_add(1);
     }
 
@@ -288,10 +301,72 @@ fn cursor_render_range(
     marker_offset.saturating_add(cursor_start)..marker_offset.saturating_add(cursor_end)
 }
 
-fn range_contains_cursor(line_range: &Range<usize>, cursor_range: &Range<usize>) -> bool {
-    if cursor_range.is_empty() {
-        return line_range.start <= cursor_range.start && cursor_range.start <= line_range.end;
+fn line_with_cursor_style(
+    line: Line<'static>,
+    source_range: &Range<usize>,
+    cursor_range: &Range<usize>,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    let mut offset = source_range.start;
+    for span in line.spans {
+        let text = span.content;
+        let span_start = offset;
+        let span_end = span_start.saturating_add(text.len());
+        offset = span_end;
+
+        let cursor_start = cursor_range.start.max(span_start).min(span_end);
+        let cursor_end = cursor_range.end.max(span_start).min(span_end);
+        if cursor_start >= cursor_end {
+            spans.push(Span::styled(text.to_string(), span.style));
+            continue;
+        }
+
+        push_styled_slice(
+            &mut spans,
+            &text,
+            span_start,
+            span_start..cursor_start,
+            span.style,
+        );
+        push_styled_slice(
+            &mut spans,
+            &text,
+            span_start,
+            cursor_start..cursor_end,
+            cursor_style(),
+        );
+        push_styled_slice(
+            &mut spans,
+            &text,
+            span_start,
+            cursor_end..span_end,
+            span.style,
+        );
     }
+    Line::from(spans)
+}
+
+fn push_styled_slice(
+    spans: &mut Vec<Span<'static>>,
+    text: &str,
+    span_start: usize,
+    range: Range<usize>,
+    style: Style,
+) {
+    if range.is_empty() {
+        return;
+    }
+    let start = range.start.saturating_sub(span_start);
+    let end = range.end.saturating_sub(span_start);
+    if text.is_char_boundary(start)
+        && text.is_char_boundary(end)
+        && let Some(slice) = text.get(start..end)
+    {
+        spans.push(Span::styled(slice.to_string(), style));
+    }
+}
+
+fn range_contains_cursor(line_range: &Range<usize>, cursor_range: &Range<usize>) -> bool {
     line_range.start < cursor_range.end && cursor_range.start < line_range.end
 }
 
@@ -345,7 +420,7 @@ fn prompt_source_line(
     text: &str,
     include_marker: bool,
     input_mode: InputMode,
-    cursor_col: Option<usize>,
+    include_cursor_cell: bool,
     style_ranges: &[StyledTextRange],
 ) -> Line<'static> {
     let mut spans = Vec::new();
@@ -355,7 +430,10 @@ fn prompt_source_line(
             prompt_marker_style_for(input_mode),
         ));
     }
-    spans.extend(prompt_text_spans(text, cursor_col, style_ranges));
+    spans.extend(prompt_text_spans(text, style_ranges));
+    if include_cursor_cell {
+        spans.push(Span::styled(" ".to_string(), prompt_style().fg(TEXT)));
+    }
     Line::from(spans)
 }
 
@@ -365,18 +443,10 @@ struct StyledTextRange {
     style: Style,
 }
 
-fn prompt_text_spans(
-    text: &str,
-    cursor_col: Option<usize>,
-    style_ranges: &[StyledTextRange],
-) -> Vec<Span<'static>> {
+fn prompt_text_spans(text: &str, style_ranges: &[StyledTextRange]) -> Vec<Span<'static>> {
     let style = prompt_style().fg(TEXT);
-    let cursor_range = cursor_col.map(|cursor_col| {
-        byte_index_for_char(text, cursor_col)
-            ..byte_index_for_char(text, cursor_col.saturating_add(1))
-    });
 
-    if cursor_range.is_none() && style_ranges.is_empty() {
+    if style_ranges.is_empty() {
         return vec![Span::styled(text.to_string(), style)];
     }
 
@@ -388,12 +458,6 @@ fn prompt_text_spans(
             boundaries.push(start);
             boundaries.push(end);
         }
-    }
-    if let Some(cursor_range) = cursor_range.as_ref()
-        && cursor_range.start < cursor_range.end
-    {
-        boundaries.push(cursor_range.start);
-        boundaries.push(cursor_range.end);
     }
     boundaries.sort_unstable();
     boundaries.dedup();
@@ -407,14 +471,8 @@ fn prompt_text_spans(
         }
         spans.push(Span::styled(
             text[start..end].to_string(),
-            prompt_segment_style(start, end, cursor_range.as_ref(), style_ranges, style),
+            prompt_segment_style(start, end, style_ranges, style),
         ));
-    }
-
-    if let Some(cursor_range) = cursor_range
-        && cursor_range.is_empty()
-    {
-        spans.push(Span::styled(" ".to_string(), cursor_style()));
     }
     spans
 }
@@ -422,13 +480,9 @@ fn prompt_text_spans(
 fn prompt_segment_style(
     start: usize,
     end: usize,
-    cursor_range: Option<&Range<usize>>,
     style_ranges: &[StyledTextRange],
     base_style: Style,
 ) -> Style {
-    if cursor_range.is_some_and(|range| range.start <= start && end <= range.end) {
-        return cursor_style();
-    }
     style_ranges
         .iter()
         .find(|range| range.range.start <= start && end <= range.range.end)
@@ -524,6 +578,10 @@ mod tests {
             .collect()
     }
 
+    fn line_has_cursor(line: &Line<'_>) -> bool {
+        line.spans.iter().any(|span| span.style == cursor_style())
+    }
+
     #[test]
     fn cursor_projection_tracks_wrapped_trailing_spaces() {
         let mut prompt = PromptComposer::new();
@@ -534,6 +592,8 @@ mod tests {
 
         assert_eq!(lines, ["hello ", " "]);
         assert_eq!(projection.cursor_line, Some(1));
+
+        assert!(line_has_cursor(&projection.lines[1]));
     }
 
     #[test]
@@ -546,6 +606,22 @@ mod tests {
 
         assert_eq!(lines, ["   ", "   ", " "]);
         assert_eq!(projection.cursor_line, Some(2));
+
+        assert!(line_has_cursor(&projection.lines[2]));
+    }
+
+    #[test]
+    fn cursor_projection_styles_wrapped_word_end_cursor() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("hello world");
+
+        let projection = projected_lines(&prompt, 6);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["hello ", "world "]);
+        assert_eq!(projection.cursor_line, Some(1));
+        assert!(line_has_cursor(&projection.lines[1]));
+        assert!(!line_has_cursor(&projection.lines[0]));
     }
 
     #[test]

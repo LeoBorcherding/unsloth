@@ -1427,6 +1427,26 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
 }
 
 #[tokio::test]
+async fn new_session_with_saved_provider_resets_before_model_attach_finishes() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let old_id = app.session_config.id.clone();
+    app.connected_provider = Some(text_only_connection());
+    app.state.push_user("old prompt");
+    app.state.insert_str("draft prompt");
+
+    app.handle_event(Event::App(AppEvent::NewSession))
+        .await
+        .unwrap();
+
+    assert_ne!(app.session_config.id, old_id);
+    assert!(app.state.transcript.turns.is_empty());
+    assert!(app.state.prompt.is_empty());
+    assert!(!app.session.has_agent());
+    assert!(app.pending_session_agent_attach.is_some());
+    assert_eq!(app.state.view.status, "New session · connecting model");
+}
+
+#[tokio::test]
 async fn submitted_compact_starts_compaction_without_user_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
@@ -4001,6 +4021,21 @@ async fn paste_normalizes_carriage_return_newlines() {
     .unwrap();
 
     assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
+}
+
+#[tokio::test]
+async fn ctrl_v_does_not_read_native_clipboard_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(KeyEvent::new(
+        KeyCode::Char('v'),
+        KeyModifiers::CONTROL,
+    ))))
+    .await
+    .unwrap();
+
+    assert!(app.pending_clipboard_paste.is_none());
+    assert!(app.state.prompt.is_empty());
 }
 
 fn write_test_png(path: &std::path::Path) {
