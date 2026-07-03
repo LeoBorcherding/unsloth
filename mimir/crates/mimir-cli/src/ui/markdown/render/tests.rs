@@ -4,7 +4,7 @@ use ratatui::text::Line;
 use crate::ui::theme;
 
 use super::{
-    MarkdownCacheKey, cached_markdown,
+    MarkdownCacheKey, StreamingMarkdownCache, cached_markdown,
     mermaid::{
         COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_HEIGHT, MAX_MERMAID_RENDER_WIDTH,
         NATIVE_FALLBACK_MAX_OVERFLOW_PERCENT, TIGHT_MERMAID_RENDER_WIDTH, left_to_right_source,
@@ -573,6 +573,37 @@ fn reuses_cached_markdown_lines() {
     let _ = render_markdown(text, 80);
 
     assert!(cached_markdown(&key).is_some());
+}
+
+#[test]
+fn streaming_markdown_reuses_stable_lines_while_suffix_changes() {
+    let mut cache = StreamingMarkdownCache::default();
+
+    let first = cache.render_segments("First paragraph.\n\nSecond", 80);
+    let stable = first.stable_lines.clone();
+    let first_stable = first.stable_lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(first_stable, ["First paragraph."]);
+    assert_eq!(
+        first
+            .unstable_lines
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>(),
+        ["Second"]
+    );
+
+    let second = cache.render_segments("First paragraph.\n\nSecond grows", 80);
+
+    assert!(std::sync::Arc::ptr_eq(&stable, &second.stable_lines));
+    assert_eq!(
+        second
+            .unstable_lines
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>(),
+        ["Second grows"]
+    );
 }
 
 #[test]

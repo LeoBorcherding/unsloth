@@ -5,6 +5,7 @@
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::sync::Arc;
 
 use crate::ui::{highlight, markdown::table, text::wrap, theme};
 
@@ -526,39 +527,55 @@ impl RenderState {
 pub(crate) struct StreamingMarkdownCache {
     width: u16,
     stable_prefix: String,
-    stable_lines: Vec<Line<'static>>,
+    stable_lines: Arc<[Line<'static>]>,
+    stable_revision: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StreamingMarkdownSegments {
+    pub(crate) stable_prefix_len: usize,
+    pub(crate) stable_revision: u64,
+    pub(crate) stable_lines: Arc<[Line<'static>]>,
+    pub(crate) unstable_lines: Vec<Line<'static>>,
 }
 
 impl StreamingMarkdownCache {
-    pub(crate) fn render(&mut self, text: &str, width: u16) -> Vec<Line<'static>> {
+    pub(crate) fn render_segments(&mut self, text: &str, width: u16) -> StreamingMarkdownSegments {
         if self.width != width || !text.starts_with(&self.stable_prefix) {
             self.clear_for_width(width);
         }
 
         let stable_end = stable_markdown_prefix_end(text);
         if stable_end > self.stable_prefix.len() {
-            self.stable_prefix = text[..stable_end].to_string();
-            self.stable_lines = render_markdown(&self.stable_prefix, width);
-        }
-
-        if self.stable_prefix.is_empty() {
-            return render_markdown(text, width);
+            let extension = &text[self.stable_prefix.len()..stable_end];
+            let mut stable_lines = Vec::with_capacity(self.stable_lines.len());
+            stable_lines.extend(self.stable_lines.iter().cloned());
+            stable_lines.extend(render_markdown(extension, width));
+            self.stable_prefix.push_str(extension);
+            self.stable_lines = Arc::from(stable_lines.into_boxed_slice());
+            self.stable_revision = self.stable_revision.saturating_add(1);
         }
 
         let suffix = &text[self.stable_prefix.len()..];
-        if suffix.trim().is_empty() {
-            return self.stable_lines.clone();
-        }
+        let unstable_lines = if suffix.trim().is_empty() {
+            Vec::new()
+        } else {
+            render_markdown(suffix, width)
+        };
 
-        let mut lines = self.stable_lines.clone();
-        lines.extend(render_markdown(suffix, width));
-        lines
+        StreamingMarkdownSegments {
+            stable_prefix_len: self.stable_prefix.len(),
+            stable_revision: self.stable_revision,
+            stable_lines: self.stable_lines.clone(),
+            unstable_lines,
+        }
     }
 
     fn clear_for_width(&mut self, width: u16) {
         self.width = width;
         self.stable_prefix.clear();
-        self.stable_lines.clear();
+        self.stable_lines = Arc::default();
+        self.stable_revision = self.stable_revision.saturating_add(1);
     }
 }
 

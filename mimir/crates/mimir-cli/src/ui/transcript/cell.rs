@@ -1,7 +1,7 @@
 use cersei_types::ThinkingKind;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::state::{PlanReadyPreview, ShellTranscript, ToolCall};
 
@@ -64,6 +64,21 @@ pub(super) enum TranscriptCell<'a> {
     },
 }
 
+#[derive(Debug, Default, Clone)]
+pub(super) struct StreamingAssistantMessageCache {
+    markdown: markdown::StreamingMarkdownCache,
+    stable_key: Option<StableAssistantMessageKey>,
+    stable_lines: Arc<[Line<'static>]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StableAssistantMessageKey {
+    width: u16,
+    show_marker: bool,
+    stable_prefix_len: usize,
+    stable_revision: u64,
+}
+
 impl TranscriptCell<'_> {
     pub(super) fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
@@ -86,17 +101,17 @@ impl TranscriptCell<'_> {
         }
     }
 
-    pub(super) fn display_lines_streaming(
+    pub(super) fn display_line_segments_streaming(
         &self,
         width: u16,
-        cache: &mut markdown::StreamingMarkdownCache,
-    ) -> Vec<Line<'static>> {
+        cache: &mut StreamingAssistantMessageCache,
+    ) -> Vec<Arc<[Line<'static>]>> {
         match self {
             Self::Assistant {
                 content,
                 show_marker,
-            } => assistant_message_lines_streaming(content, width, *show_marker, cache),
-            _ => self.display_lines(width),
+            } => assistant_message_line_segments_streaming(content, width, *show_marker, cache),
+            _ => vec![shared_lines(self.display_lines(width))],
         }
     }
 }
@@ -285,30 +300,63 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
     )
 }
 
-fn assistant_message_lines_streaming(
+fn assistant_message_line_segments_streaming(
     content: &str,
     width: u16,
     show_marker: bool,
-    cache: &mut markdown::StreamingMarkdownCache,
-) -> Vec<Line<'static>> {
+    cache: &mut StreamingAssistantMessageCache,
+) -> Vec<Arc<[Line<'static>]>> {
     if content.is_empty() {
         return Vec::new();
     }
 
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled(
+        return vec![shared_lines(vec![Line::from(Span::styled(
             "●",
             assistant_event_marker_style(),
-        ))];
+        ))])];
     };
-    prefix_assistant_markdown_lines(
-        cache.render(content, usize_to_u16_saturating(content_width)),
+
+    let rendered = cache
+        .markdown
+        .render_segments(content, usize_to_u16_saturating(content_width));
+    let stable_key = StableAssistantMessageKey {
+        width,
         show_marker,
-    )
+        stable_prefix_len: rendered.stable_prefix_len,
+        stable_revision: rendered.stable_revision,
+    };
+    if cache.stable_key != Some(stable_key) {
+        cache.stable_key = Some(stable_key);
+        cache.stable_lines = shared_lines(prefix_assistant_markdown_lines_from_iter(
+            rendered.stable_lines.iter().cloned(),
+            show_marker,
+        ));
+    }
+
+    let mut segments = Vec::new();
+    if !cache.stable_lines.is_empty() {
+        segments.push(cache.stable_lines.clone());
+    }
+    if !rendered.unstable_lines.is_empty() {
+        let unstable_show_marker = show_marker && cache.stable_lines.is_empty();
+        segments.push(shared_lines(prefix_assistant_markdown_lines(
+            rendered.unstable_lines,
+            unstable_show_marker,
+        )));
+    }
+    segments
 }
 
 fn prefix_assistant_markdown_lines(
     lines: Vec<Line<'static>>,
+    show_marker: bool,
+) -> Vec<Line<'static>> {
+    prefix_assistant_markdown_lines_from_iter(lines, show_marker)
+}
+
+fn prefix_assistant_markdown_lines_from_iter(
+    lines: impl IntoIterator<Item = Line<'static>>,
     show_marker: bool,
 ) -> Vec<Line<'static>> {
     let mut output = Vec::new();
@@ -321,6 +369,10 @@ fn prefix_assistant_markdown_lines(
         output.push(prefixed_line(prefix, line));
     }
     output
+}
+
+fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
+    Arc::from(lines.into_boxed_slice())
 }
 
 fn assistant_event_marker_style() -> Style {

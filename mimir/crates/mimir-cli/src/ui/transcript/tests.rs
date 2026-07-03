@@ -1062,7 +1062,7 @@ async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
 }
 
 #[tokio::test]
-async fn progressing_lines_preserve_tool_call_location() {
+async fn progressing_segments_preserve_tool_call_location() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 

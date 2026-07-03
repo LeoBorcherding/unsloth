@@ -21,15 +21,15 @@ use super::{
     cell::ThinkingState,
     tool::ToolOutputMode,
     turn::{
-        LivePartsRenderCache, assistant_turns_connect, rail_gap_line, render_live_parts_with_cache,
-        separator_before_live_turn, turn_lines_with_mode,
+        LivePartsRenderCache, assistant_turns_connect, rail_gap_line,
+        render_live_parts_segments_with_cache, separator_before_live_turn, turn_lines_with_mode,
     },
 };
 
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRenderCache {
-    progressing_preview: Option<CachedTranscriptLines>,
-    progressing_full: Option<CachedTranscriptLines>,
+    progressing_preview: Option<CachedTranscriptSegments>,
+    progressing_full: Option<CachedTranscriptSegments>,
     normal_layout: Option<CachedTranscriptLayout>,
     latest_assistant_layout: Option<CachedTranscriptLayout>,
     full_session_layout: Option<CachedTranscriptLayout>,
@@ -66,9 +66,9 @@ impl PreparedTranscriptViewport {
 }
 
 #[derive(Debug, Clone)]
-struct CachedTranscriptLines {
+struct CachedTranscriptSegments {
     key: TranscriptRenderKey,
-    lines: Arc<[Line<'static>]>,
+    segments: Vec<Arc<[Line<'static>]>>,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -365,10 +365,10 @@ impl TranscriptRenderCache {
         output_mode: ToolOutputMode,
         committed_has_lines: bool,
     ) {
-        let progressing = self.progressing_lines(app, width, output_mode);
+        let progressing = self.progressing_segments(app, width, output_mode);
         let optimistic = self.optimistic_segments(app, width, output_mode);
 
-        let has_progressing = !progressing.is_empty();
+        let has_progressing = progressing.iter().any(|segment| !segment.is_empty());
         if !has_progressing && optimistic.is_empty() {
             return;
         }
@@ -377,7 +377,7 @@ impl TranscriptRenderCache {
             segments.push(self.live_separator_segment(app));
         }
         if has_progressing {
-            segments.push(progressing);
+            segments.extend(progressing);
         }
         if has_progressing && !optimistic.is_empty() {
             segments.push(self.blank_segment(1));
@@ -530,12 +530,12 @@ impl TranscriptRenderCache {
         }
     }
 
-    pub(super) fn progressing_lines(
+    fn progressing_segments(
         &mut self,
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Arc<[Line<'static>]> {
+    ) -> Vec<Arc<[Line<'static>]>> {
         let key = transcript_render_key(width, app.state.progressing_generation(), output_mode);
         let cached = match output_mode {
             ToolOutputMode::Preview => &self.progressing_preview,
@@ -544,29 +544,29 @@ impl TranscriptRenderCache {
         if let Some(progressing) = cached
             && progressing.key == key
         {
-            return progressing.lines.clone();
+            return progressing.segments.clone();
         }
 
         let live_cache = match output_mode {
             ToolOutputMode::Preview => &mut self.live_preview,
             ToolOutputMode::Full => &mut self.live_full,
         };
-        let lines = shared_lines(render_live_parts_with_cache(
+        let segments = render_live_parts_segments_with_cache(
             app.state.transcript.progressing_parts(),
             width,
             output_mode,
             ThinkingState::Streaming,
             live_cache,
-        ));
-        let cached = CachedTranscriptLines {
+        );
+        let cached = CachedTranscriptSegments {
             key,
-            lines: lines.clone(),
+            segments: segments.clone(),
         };
         match output_mode {
             ToolOutputMode::Preview => self.progressing_preview = Some(cached),
             ToolOutputMode::Full => self.progressing_full = Some(cached),
         }
-        lines
+        segments
     }
 
     #[cfg(test)]
