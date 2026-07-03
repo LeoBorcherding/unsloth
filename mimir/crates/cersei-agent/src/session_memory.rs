@@ -14,7 +14,8 @@ use cersei_types::{Message, Result, Role};
 
 use crate::Agent;
 
-const CONSOLIDATION_TIMEOUT: Duration = Duration::from_secs(45);
+/// Maximum time allowed for the lifecycle memory consolidation provider call.
+const CONSOLIDATION_TIMEOUT: Duration = Duration::from_secs(120);
 const CONSOLIDATION_MAX_ENTRIES: usize = 40;
 const CONSOLIDATION_MAX_INPUT_BYTES: usize = 24 * 1024;
 const CONSOLIDATION_MAX_OUTPUT_TOKENS: u32 = 1_200;

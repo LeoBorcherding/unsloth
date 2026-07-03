@@ -419,11 +419,6 @@ impl App {
         let Some(plan) = self.state.plan.document() else {
             return input;
         };
-        let visible_text = input.visible_text().to_string();
-        let references = input.references().to_vec();
-        let skills = input.skills().to_vec();
-
-        let images = input.images().to_vec();
 
         let artifact = cersei_agent::PlanArtifactRef::new(
             plan.slug.clone(),
@@ -431,26 +426,20 @@ impl App {
             plan.slug.clone(),
             plan.display_name(),
         );
-        let input = if self.state.plan.is_implementing() {
-            cersei_agent::RunInput::plan_implementation_artifact(
-                visible_text,
-                plan.markdown.as_str(),
-                cersei_agent::AcceptedPlanContext::CurrentSession,
-                artifact,
-            )
+        if self.state.plan.is_implementing() {
+            input
+                .with_task_intent(cersei_agent::TaskIntent::PlanImplement {
+                    artifact,
+                    context: cersei_agent::AcceptedPlanContext::CurrentSession,
+                })
+                .with_plan_markdown(plan.markdown.as_str())
         } else if self.state.is_plan_mode() {
-            cersei_agent::RunInput::plan_refinement_artifact(
-                visible_text,
-                plan.markdown.as_str(),
-                artifact,
-            )
+            input
+                .with_task_intent(cersei_agent::TaskIntent::PlanRefine { artifact })
+                .with_plan_markdown(plan.markdown.as_str())
         } else {
-            return input;
-        };
-        input
-            .with_references(references)
-            .with_skills(skills)
-            .with_images(images)
+            input
+        }
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {

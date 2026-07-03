@@ -104,7 +104,7 @@ fn read_arboard_text() -> io::Result<String> {
     clipboard.get_text().map_err(io::Error::other)
 }
 
-pub(crate) fn read_image() -> Result<ClipboardImage, ImageReadError> {
+fn read_image() -> Result<ClipboardImage, ImageReadError> {
     read_arboard_image()
 }
 
@@ -146,10 +146,7 @@ fn encode_processed_image(image: &DynamicImage) -> Result<ClipboardImage, ImageR
         } else {
             image.resize_exact(width, height, FilterType::Lanczos3)
         };
-        if let Some(encoded) = encoded_candidates(&resized)?
-            .into_iter()
-            .find(|candidate| candidate.data.len() <= IMAGE_MAX_BASE64_BYTES)
-        {
+        if let Some(encoded) = first_encoded_candidate_within_limit(&resized)? {
             return Ok(ClipboardImage::new(encoded.media_type, encoded.data));
         }
 
@@ -201,12 +198,22 @@ fn next_downscaled_dimension(value: u32) -> u32 {
     }
 }
 
-fn encoded_candidates(image: &DynamicImage) -> Result<Vec<EncodedImage>, ImageReadError> {
-    let mut candidates = vec![encode_png(image)?];
-    for quality in JPEG_QUALITY_STEPS {
-        candidates.push(encode_jpeg(image, *quality)?);
+fn first_encoded_candidate_within_limit(
+    image: &DynamicImage,
+) -> Result<Option<EncodedImage>, ImageReadError> {
+    let png = encode_png(image)?;
+    if png.data.len() <= IMAGE_MAX_BASE64_BYTES {
+        return Ok(Some(png));
     }
-    Ok(candidates)
+
+    for quality in JPEG_QUALITY_STEPS {
+        let jpeg = encode_jpeg(image, *quality)?;
+        if jpeg.data.len() <= IMAGE_MAX_BASE64_BYTES {
+            return Ok(Some(jpeg));
+        }
+    }
+
+    Ok(None)
 }
 
 fn encode_png(image: &DynamicImage) -> Result<EncodedImage, ImageReadError> {
@@ -334,16 +341,6 @@ mod tests {
         assert_eq!(
             String::from_utf8(output).expect("OSC52 should be UTF-8"),
             "\x1b]52;c;Y29weSBtZQ==\x07"
-        );
-    }
-
-    #[test]
-    fn clipboard_image_returns_media_type_and_data() {
-        let image = ClipboardImage::new("image/png", "abc123");
-
-        assert_eq!(
-            image.into_parts(),
-            ("image/png".to_string(), "abc123".to_string())
         );
     }
 

@@ -270,7 +270,7 @@ impl PromptComposer {
     }
 
     pub fn image_count(&self) -> usize {
-        images_for_submission(&self.text(), &self.payloads).len()
+        image_count_for_submission(&self.text(), &self.payloads)
     }
 
     pub fn insert_newline(&mut self) {
@@ -545,17 +545,19 @@ impl PromptComposer {
     }
 
     fn next_image_placeholder(&self) -> String {
-        let next = self
-            .payloads
-            .iter()
-            .filter_map(|payload| match payload {
-                PromptPayload::LargePaste { .. } => None,
-                PromptPayload::Image(image) => image_placeholder_index(image.placeholder()),
-            })
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
-        format!("[Image #{next}]")
+        let text = self.text();
+        let mut next = 1usize;
+        loop {
+            let placeholder = format!("[Image #{next}]");
+            let conflicts_with_payload = self
+                .payloads
+                .iter()
+                .any(|payload| payload.placeholder() == placeholder);
+            if !conflicts_with_payload && !text.contains(&placeholder) {
+                return placeholder;
+            }
+            next = next.saturating_add(1);
+        }
     }
 
     fn prune_missing_payloads(&mut self) {
@@ -751,12 +753,13 @@ fn inline_payload_matches(text: &str, payloads: &[PromptPayload]) -> Vec<PromptP
     found
 }
 
-fn image_placeholder_index(placeholder: &str) -> Option<usize> {
-    placeholder
-        .strip_prefix("[Image #")?
-        .strip_suffix(']')?
-        .parse()
-        .ok()
+fn image_count_for_submission(text: &str, payloads: &[PromptPayload]) -> usize {
+    let mut seen_payloads = HashSet::new();
+    inline_payload_matches(text, payloads)
+        .into_iter()
+        .filter(|found| matches!(payloads[found.payload_index], PromptPayload::Image(_)))
+        .filter(|found| seen_payloads.insert(found.payload_index))
+        .count()
 }
 
 fn images_for_submission(text: &str, payloads: &[PromptPayload]) -> Vec<SubmittedImage> {

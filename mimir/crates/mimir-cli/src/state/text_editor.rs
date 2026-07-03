@@ -153,10 +153,6 @@ impl TextEditor {
         self.textarea.lines().join("\n")
     }
 
-    pub fn line_count(&self) -> usize {
-        self.textarea.lines().len()
-    }
-
     pub fn visual_line_count(&self, width: u16) -> usize {
         let width = usize::from(width.max(1));
         let DataCursor(cursor_row, cursor_col) = self.textarea.cursor();
@@ -182,10 +178,6 @@ impl TextEditor {
 
     pub fn insert_str(&mut self, text: &str) {
         self.textarea.insert_str(text);
-    }
-
-    pub fn insert_paste(&mut self, text: &str) {
-        self.textarea.insert_str(normalize_paste_newlines(text));
     }
 
     pub fn insert_newline(&mut self) {
@@ -376,15 +368,6 @@ const fn key_from_text_edit_key(key: TextEditKey) -> Key {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paste_normalizes_carriage_returns() {
-        let mut editor = TextEditor::new();
-
-        editor.insert_paste("first\rsecond\r\nthird");
-
-        assert_eq!(editor.text(), "first\nsecond\nthird");
-    }
 
     #[test]
     fn edit_supports_utf8_input() {

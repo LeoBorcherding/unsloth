@@ -235,7 +235,7 @@ fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
     for message in &request.messages {
         match message {
             Message::User(_) => {
-                input.push(user_message_item(message));
+                input.push(crate::multimodal::responses_user_message_item(message));
             }
             Message::System(_) => {
                 input.push(message_item("system", "input_text", &message.model_text()));
@@ -260,35 +260,6 @@ fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value
             "type": content_type,
             "text": text,
         }],
-    })
-}
-
-fn user_message_item(message: &Message) -> serde_json::Value {
-    let image_urls = match message.content() {
-        Some(MessageContent::Blocks(blocks)) => blocks
-            .iter()
-            .filter_map(crate::multimodal::image_block_data_url)
-            .collect(),
-        _ => Vec::new(),
-    };
-    if image_urls.is_empty() {
-        return message_item("user", "input_text", &message.model_text());
-    }
-
-    let mut content = Vec::new();
-    let text = message.model_text();
-    if !text.is_empty() {
-        content.push(serde_json::json!({ "type": "input_text", "text": text }));
-    }
-    content.extend(image_urls.into_iter().map(|url| {
-        serde_json::json!({
-            "type": "input_image",
-            "image_url": url,
-        })
-    }));
-    serde_json::json!({
-        "role": "user",
-        "content": content,
     })
 }
 

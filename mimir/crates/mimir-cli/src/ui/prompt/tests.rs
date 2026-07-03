@@ -72,7 +72,9 @@ async fn prompt_area_uses_prompt_background() {
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(buffer.content.iter().all(|cell| {
         cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
@@ -86,7 +88,9 @@ async fn prompt_textarea_cursor_uses_accent_background() {
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(prompt_or_cursor_background_fills(&buffer));
     assert!(
@@ -104,7 +108,9 @@ async fn prompt_cursor_stays_visible_on_second_text_row() {
     let area = Rect::new(0, 0, 40, 4);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_text(&buffer, area, 2).contains("second"));
     assert!(row_has_cursor_background(&buffer, area, 2));
@@ -117,7 +123,9 @@ async fn prompt_cursor_survives_wrapped_trailing_position() {
     let area = Rect::new(0, 0, 17, 5);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!((2..area.bottom()).any(|row| row_has_cursor_background(&buffer, area, row)));
 }
@@ -129,7 +137,9 @@ async fn prompt_cursor_tracks_wrapped_trailing_spaces() {
     let area = Rect::new(0, 0, 10, 5);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_text(&buffer, area, 2).contains("hello"));
     assert!(row_has_cursor_background(&buffer, area, 3));
@@ -148,7 +158,9 @@ async fn prompt_cursor_tracks_wrapped_inter_word_space() {
     let area = Rect::new(0, 0, 10, 5);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_text(&buffer, area, 2).contains("hello"));
     assert!(row_has_cursor_background(&buffer, area, 2));
@@ -186,7 +198,9 @@ async fn prompt_styles_selected_skill_mentions_only() {
     let area = Rect::new(0, 0, 80, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let skill_x = cell_x_for_text(&buffer, area, 1, "@deploy");
     assert_eq!(buffer[(skill_x, 1)].fg, super::super::theme::ACCENT);
@@ -211,7 +225,9 @@ async fn prompt_styles_tracked_large_paste_placeholder() {
     let area = Rect::new(0, 0, 100, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let tracked_x = cell_x_for_text(&buffer, area, 1, &tracked_placeholder);
     assert_eq!(buffer[(tracked_x, 1)].fg, super::super::theme::INFO);
@@ -227,13 +243,31 @@ async fn prompt_area_height_tracks_visible_prompt_rows() {
     let mut app = App::new();
     let width = prompt_area_width(80, false);
 
-    assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, width, &mut cache)
+        },
+        PROMPT_HEIGHT
+    );
 
     app.state.prompt.replace_text("one\ntwo\nthree");
-    assert_eq!(prompt_area_height(&app, width), 5);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, width, &mut cache)
+        },
+        5
+    );
 
     app.state.prompt.replace_text("one");
-    assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, width, &mut cache)
+        },
+        PROMPT_HEIGHT
+    );
 }
 
 #[tokio::test]
@@ -242,14 +276,26 @@ async fn prompt_area_height_uses_wrapped_rows_and_caps_height() {
     let narrow_width = prompt_area_width(12, false);
 
     app.state.prompt.replace_text("hello world");
-    assert_eq!(prompt_area_height(&app, narrow_width), 4);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, narrow_width, &mut cache)
+        },
+        4
+    );
 
     app.state.prompt.replace_text(
         &std::iter::repeat_n("line", 20)
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    assert_eq!(prompt_area_height(&app, narrow_width), PROMPT_MAX_HEIGHT);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, narrow_width, &mut cache)
+        },
+        PROMPT_MAX_HEIGHT
+    );
 }
 
 #[tokio::test]
@@ -258,10 +304,22 @@ async fn prompt_area_height_counts_trailing_spaces_and_cursor() {
     let narrow_width = prompt_area_width(12, false);
 
     app.state.insert_str("hello ");
-    assert_eq!(prompt_area_height(&app, narrow_width), 4);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, narrow_width, &mut cache)
+        },
+        4
+    );
 
     app.state.insert_str("      ");
-    assert_eq!(prompt_area_height(&app, narrow_width), 5);
+    assert_eq!(
+        {
+            let mut cache = PromptRenderCache::default();
+            prompt_area_height_cached(&app, narrow_width, &mut cache)
+        },
+        5
+    );
 }
 
 #[tokio::test]
@@ -285,7 +343,9 @@ async fn prompt_marker_has_left_padding() {
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
     assert_eq!(buffer[(0, 1)].fg, super::super::theme::BORDER);
@@ -302,7 +362,9 @@ async fn shell_prompt_marker_uses_warning() {
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(buffer[(2, 1)].symbol(), "S");
     assert_eq!(buffer[(2, 1)].fg, super::super::theme::WARNING);
@@ -315,7 +377,8 @@ async fn prompt_border_uses_mode_color() {
     let mut plan_app = App::new();
     plan_app.state.set_input_mode(InputMode::Plan);
     let mut plan_buffer = Buffer::empty(area);
-    render_prompt_area(&plan_app, area, &mut plan_buffer);
+    let mut cache = PromptRenderCache::default();
+    render_prompt_area_cached(&plan_app, area, &mut cache, &mut plan_buffer);
 
     assert_eq!(plan_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
     assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::ACCENT);
@@ -324,7 +387,8 @@ async fn prompt_border_uses_mode_color() {
     let mut shell_app = App::new();
     shell_app.state.set_input_mode(InputMode::Shell);
     let mut shell_buffer = Buffer::empty(area);
-    render_prompt_area(&shell_app, area, &mut shell_buffer);
+    let mut cache = PromptRenderCache::default();
+    render_prompt_area_cached(&shell_app, area, &mut cache, &mut shell_buffer);
 
     assert_eq!(shell_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
     assert_eq!(shell_buffer[(0, 1)].fg, super::super::theme::WARNING);
@@ -341,7 +405,9 @@ async fn plan_prompt_marker_stays_on_first_text_row() {
     let area = Rect::new(0, 0, 60, 4);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let first_row = row_text(&buffer, area, 1);
     let next_row = row_text(&buffer, area, 2);
@@ -357,7 +423,9 @@ async fn shell_prompt_wrapped_rows_do_not_keep_marker_gutter() {
     let area = Rect::new(0, 0, 17, 5);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let first_row = row_text(&buffer, area, 1);
     let next_row = row_text(&buffer, area, 2);
@@ -373,7 +441,9 @@ async fn inline_command_menu_filter_renders_in_prompt_area() {
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let text = buffer
         .content
@@ -392,7 +462,9 @@ async fn transcript_controls_replace_prompt_area() {
     let area = Rect::new(0, 0, 80, 3);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let text = buffer
         .content
@@ -427,7 +499,9 @@ async fn plan_review_actions_render_above_prompt_editor() {
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_is_blank(&buffer, area, 0));
     assert_eq!(
@@ -471,7 +545,9 @@ async fn plan_view_control_renders_above_prompt_editor() {
     let area = Rect::new(0, 0, 100, 8);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_is_blank(&buffer, area, 0));
     assert_eq!(row_text(&buffer, area, 1).trim(), "Plan view");
@@ -493,7 +569,9 @@ async fn tree_action_choices_render_inline_in_prompt_area() {
     let area = Rect::new(0, 0, 100, 7);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_is_blank(&buffer, area, 0));
     assert_eq!(row_text(&buffer, area, 1).trim(), "Tree action");
@@ -519,7 +597,9 @@ async fn tree_custom_summary_renders_prompt_editor_below_choices() {
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_text(&buffer, area, 5).starts_with("→ 3. Custom summary"));
     assert!(row_text(&buffer, area, 8).contains('>'));
@@ -548,7 +628,9 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
     let area = Rect::new(0, 0, 100, 9);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(row_is_blank(&buffer, area, 0));
     assert_eq!(
@@ -609,7 +691,9 @@ async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(
         row_text(&buffer, area, 1).trim_start().trim_end(),
@@ -655,7 +739,9 @@ async fn ask_user_multi_question_renders_current_question_and_navigation() {
     let area = Rect::new(0, 0, 120, 10);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(
         row_text(&buffer, area, 1).trim_start().trim_end(),
@@ -706,7 +792,9 @@ async fn ask_user_all_answered_renders_submit_all_state() {
     let area = Rect::new(0, 0, 120, 10);
     let mut buffer = Buffer::empty(area);
 
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(
         row_text(&buffer, area, 1).trim_start().trim_end(),
@@ -739,16 +827,23 @@ async fn ask_user_notes_height_stays_compact_for_empty_note() {
         ));
 
     let width = prompt_area_width(120, true);
-    let collapsed_height = prompt_area_height(&app, width);
+    let collapsed_height = {
+        let mut cache = PromptRenderCache::default();
+        prompt_area_height_cached(&app, width, &mut cache)
+    };
     app.state.transcript.show_user_request_notes();
-    let expanded_height = prompt_area_height(&app, width);
+    let expanded_height = {
+        let mut cache = PromptRenderCache::default();
+        prompt_area_height_cached(&app, width, &mut cache)
+    };
 
     assert_eq!(collapsed_height, 10);
     assert_eq!(expanded_height, 12);
 
     let area = Rect::new(0, 0, 120, expanded_height);
     let mut buffer = Buffer::empty(area);
-    render_prompt_area(&app, area, &mut buffer);
+    let mut cache = PromptRenderCache::default();
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let notes_row = row_text(&buffer, area, 9);
     assert!(notes_row.contains('>'));

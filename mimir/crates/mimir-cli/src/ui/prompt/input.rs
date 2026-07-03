@@ -7,9 +7,9 @@ use crate::{
 
 use super::{
     editor::{
-        PromptRenderCache, prompt_marker, prompt_marker_style_for, prompt_placeholder,
-        prompt_projection, prompt_uses_inline_marker, render_empty_prompt, render_prompt_border,
-        render_prompt_marker, render_prompt_projection, render_text_editor,
+        PromptProjection, PromptRenderCache, prompt_marker, prompt_marker_style_for,
+        prompt_placeholder, prompt_projection, prompt_uses_inline_marker, render_empty_prompt,
+        render_prompt_border, render_prompt_marker, render_prompt_projection, render_text_editor,
     },
     layout::{prompt_content_gutter_width, prompt_gutter_width},
     prompt_layout_with_gutter,
@@ -24,16 +24,28 @@ pub(super) fn render_prompt_input_cached(
     render_prompt_input_with_cursor(app, area, true, cache, buf);
 }
 
-pub(super) fn render_prompt_input_with_cursor(
+struct PreparedPromptInput {
+    inline_prompt: bool,
+    gutter_width: u16,
+    line_count: usize,
+    projection: Option<PromptProjection>,
+}
+
+pub(super) fn prompt_input_line_count_cached(
     app: &App,
-    area: Rect,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> usize {
+    prepare_prompt_input(app, prompt_width, true, cache).line_count
+}
+
+fn prepare_prompt_input(
+    app: &App,
+    prompt_width: u16,
     cursor_enabled: bool,
     cache: &mut PromptRenderCache,
-    buf: &mut Buffer,
-) {
+) -> PreparedPromptInput {
     let input_mode = app.state.input_mode();
-    render_prompt_border(area, input_mode, buf);
-    let marker = prompt_marker(input_mode);
     let inline_prompt = prompt_uses_inline_marker(input_mode)
         && !app.state.prompt.is_empty()
         && !app.state.view.is_streaming
@@ -43,7 +55,7 @@ pub(super) fn render_prompt_input_with_cursor(
     } else {
         prompt_gutter_width(input_mode)
     };
-    let editor_width = area.width.saturating_sub(gutter_width);
+    let editor_width = prompt_width.saturating_sub(gutter_width);
     let cursor_visible = cursor_enabled && !app.state.view.overlay.is_open();
     let projection = (!app.state.prompt.is_empty()
         && !matches!(app.state.view.overlay, Overlay::CommandMenu(_)))
@@ -63,12 +75,30 @@ pub(super) fn render_prompt_input_with_cursor(
     });
     let line_count = match &app.state.view.overlay {
         Overlay::CommandMenu(commands) => commands.filter.visual_line_count(editor_width),
-        _ => projection
-            .as_ref()
-            .map_or(1, super::editor::PromptProjection::line_count),
+        _ => projection.as_ref().map_or(1, PromptProjection::line_count),
     };
-    let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
-    if !inline_prompt {
+    PreparedPromptInput {
+        inline_prompt,
+        gutter_width,
+        line_count,
+        projection,
+    }
+}
+
+pub(super) fn render_prompt_input_with_cursor(
+    app: &App,
+    area: Rect,
+    cursor_enabled: bool,
+    cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
+    let input_mode = app.state.input_mode();
+    render_prompt_border(area, input_mode, buf);
+    let marker = prompt_marker(input_mode);
+    let prepared = prepare_prompt_input(app, area.width, cursor_enabled, cache);
+    let (marker_y, editor_area) =
+        prompt_layout_with_gutter(area, prepared.line_count, prepared.gutter_width);
+    if !prepared.inline_prompt {
         render_prompt_marker(
             area,
             marker_y,
@@ -85,6 +115,7 @@ pub(super) fn render_prompt_input_with_cursor(
     }
 
     if app.state.prompt.is_empty() {
+        let cursor_visible = cursor_enabled && !app.state.view.overlay.is_open();
         render_empty_prompt(
             editor_area,
             cursor_visible,
@@ -94,7 +125,7 @@ pub(super) fn render_prompt_input_with_cursor(
         return;
     }
 
-    if let Some(projection) = projection {
+    if let Some(projection) = prepared.projection {
         render_prompt_projection(&projection, editor_area, buf);
     }
 }

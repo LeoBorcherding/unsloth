@@ -102,7 +102,6 @@ pub(crate) enum PromptInputAction {
     OpenLatestTranscript,
 
     PasteClipboard,
-    PasteImage,
     PageDown,
     PageUp,
     Previous,
@@ -378,14 +377,8 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         (modifiers, KeyCode::Char('u' | 'U')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::ClearInput
         }
-        (modifiers, KeyCode::Char('v' | 'V'))
-            if modifiers.contains(KeyModifiers::CONTROL)
-                && !modifiers.contains(KeyModifiers::ALT) =>
-        {
+        (modifiers, KeyCode::Char('v' | 'V')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::PasteClipboard
-        }
-        (modifiers, KeyCode::Char('v' | 'V')) if modifiers.contains(KeyModifiers::ALT) => {
-            PromptInputAction::PasteImage
         }
 
         (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -539,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_v_pastes_clipboard_and_alt_v_pastes_prompt_image() {
+    fn ctrl_v_pastes_clipboard() {
         assert_eq!(
             UiAction::from_key(
                 InputSurface::Prompt,
@@ -559,17 +552,10 @@ mod tests {
                 InputSurface::Prompt,
                 modified_key(KeyCode::Char('v'), KeyModifiers::ALT)
             ),
-            UiAction::Prompt(PromptInputAction::PasteImage)
-        );
-        assert_eq!(
-            UiAction::from_key(
-                InputSurface::Prompt,
-                modified_key(
-                    KeyCode::Char('v'),
-                    KeyModifiers::CONTROL | KeyModifiers::ALT
-                ),
-            ),
-            UiAction::Prompt(PromptInputAction::PasteImage)
+            UiAction::Prompt(PromptInputAction::EditText(TextEdit::new(
+                TextEditKey::Char('v'),
+                TextEditModifiers::new(false, true, false),
+            )))
         );
     }
 

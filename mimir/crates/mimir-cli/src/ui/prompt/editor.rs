@@ -77,24 +77,6 @@ fn prompt_border_style_for(mode: InputMode) -> Style {
     }
 }
 
-pub(super) fn render_prompt_composer(
-    composer: &PromptComposer,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    let mut cache = PromptRenderCache::default();
-    render_prompt_lines(
-        &mut cache,
-        composer,
-        area,
-        InputMode::Chat,
-        false,
-        cursor_visible,
-        buf,
-    );
-}
-
 pub(super) fn render_text_editor(
     editor: &TextEditor,
     area: Rect,
@@ -120,30 +102,6 @@ fn render_textarea(
     (&prompt).render(area, buf);
 }
 
-fn render_prompt_lines(
-    cache: &mut PromptRenderCache,
-    composer: &PromptComposer,
-    area: Rect,
-    input_mode: InputMode,
-    include_marker: bool,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    if area.is_empty() {
-        return;
-    }
-
-    let projection = prompt_projection(
-        cache,
-        composer,
-        area.width,
-        input_mode,
-        include_marker,
-        cursor_visible,
-    );
-    render_prompt_projection(&projection, area, buf);
-}
-
 pub(super) fn render_prompt_projection(
     projection: &PromptProjection,
     area: Rect,
@@ -165,24 +123,6 @@ pub(super) fn render_prompt_projection(
             .collect::<Vec<_>>(),
     )
     .render(area, buf);
-}
-
-pub(super) fn prompt_line_count(
-    composer: &PromptComposer,
-    content_width: u16,
-    input_mode: InputMode,
-    include_marker: bool,
-) -> usize {
-    let mut cache = PromptRenderCache::default();
-    prompt_projection(
-        &mut cache,
-        composer,
-        content_width,
-        input_mode,
-        include_marker,
-        true,
-    )
-    .line_count()
 }
 
 #[derive(Debug, Default)]

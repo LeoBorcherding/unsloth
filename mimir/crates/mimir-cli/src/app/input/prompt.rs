@@ -135,7 +135,6 @@ impl App {
             Effect::Submit => self.submit_current_input(),
 
             Effect::PasteClipboard => self.paste_from_clipboard(),
-            Effect::PasteImage => self.paste_image_from_clipboard(),
             Effect::HistoryPrevious => {
                 self.disarm_quit();
                 self.state.history_previous();
@@ -170,14 +169,6 @@ impl App {
     }
 
     fn paste_from_clipboard(&mut self) {
-        self.start_clipboard_paste(ClipboardReadMode::TextOrImage);
-    }
-
-    fn paste_image_from_clipboard(&mut self) {
-        self.start_clipboard_paste(ClipboardReadMode::ImageOnly);
-    }
-
-    fn start_clipboard_paste(&mut self, mode: ClipboardReadMode) {
         self.disarm_quit();
         if self.pending_clipboard_paste.is_some() {
             self.state.set_status("Reading clipboard...");
@@ -189,14 +180,7 @@ impl App {
         self.state.set_status("Reading clipboard...");
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
-            let result = match mode {
-                ClipboardReadMode::TextOrImage => {
-                    clipboard::read_paste().map_err(|error| error.to_string())
-                }
-                ClipboardReadMode::ImageOnly => clipboard::read_image()
-                    .map(clipboard::ClipboardPaste::Image)
-                    .map_err(|error| error.to_string()),
-            };
+            let result = clipboard::read_paste().map_err(|error| error.to_string());
             let _ = sender.send(Event::App(AppEvent::ClipboardPasteFinished {
                 request_id,
                 result,
@@ -280,7 +264,6 @@ impl App {
             PromptInputAction::Interrupt
             | PromptInputAction::OpenLatestTranscript
             | PromptInputAction::PasteClipboard
-            | PromptInputAction::PasteImage
             | PromptInputAction::PageDown
             | PromptInputAction::PageUp
             | PromptInputAction::Home
@@ -452,12 +435,6 @@ impl DispatchState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClipboardReadMode {
-    TextOrImage,
-    ImageOnly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Idle,
     Streaming,
@@ -494,7 +471,6 @@ enum Effect {
 
     PasteClipboard,
 
-    PasteImage,
     OpenLatestTranscript,
     ScrollDown(u16),
     ScrollToBottom,
@@ -524,7 +500,6 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 
         PromptInputAction::PasteClipboard => Effect::PasteClipboard,
 
-        PromptInputAction::PasteImage => Effect::PasteImage,
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
         PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,

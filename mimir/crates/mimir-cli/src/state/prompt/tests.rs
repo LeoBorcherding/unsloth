@@ -165,6 +165,20 @@ fn image_placeholders_get_incrementing_numbers() {
     assert_eq!(submitted.images()[0].data(), "first");
     assert_eq!(submitted.images()[1].media_type(), "image/jpeg");
 }
+#[test]
+fn image_placeholder_skips_user_typed_placeholder_text() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_str("already [Image #1] ");
+    let placeholder = prompt.insert_image("image/png", "abc123");
+
+    assert_eq!(placeholder, "[Image #2]");
+    assert_eq!(prompt.image_count(), 1);
+    let submitted = prompt.submit().expect("image placeholder should submit");
+    assert_eq!(submitted.text(), "already [Image #1] [Image #2]");
+    assert_eq!(submitted.images().len(), 1);
+    assert_eq!(submitted.images()[0].placeholder(), "[Image #2]");
+}
 
 #[test]
 fn backspace_inside_image_placeholder_deletes_whole_attachment() {

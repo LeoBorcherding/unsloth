@@ -13,15 +13,20 @@ use crate::{
 
 use super::{
     PROMPT_HEIGHT, USER_REQUEST_MARKER_WIDTH, USER_REQUEST_ROW_OFFSET,
-    editor::{prompt_line_count, render_prompt_composer},
+    editor::{PromptRenderCache, prompt_projection, render_prompt_projection},
+    layout::prompt_composer_line_count_cached,
 };
 use crate::ui::theme::{ACCENT, SUBTLE_TEXT, TEXT, cursor_style, prompt_style};
 
-pub(super) fn user_request_area_height(app: &App, prompt_width: u16) -> u16 {
+pub(super) fn user_request_area_height(
+    app: &App,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     let Some(request) = app.state.transcript.active_user_request() else {
         return PROMPT_HEIGHT;
     };
-    let answer_rows = user_request_answer_rows(&app.state.prompt, prompt_width);
+    let answer_rows = user_request_answer_rows(&app.state.prompt, prompt_width, cache);
     if request.current_display_option_count() == 0 {
         return answer_rows.saturating_add(6);
     }
@@ -33,16 +38,27 @@ pub(super) fn user_request_area_height(app: &App, prompt_width: u16) -> u16 {
     }
 }
 
-fn user_request_answer_rows(prompt: &PromptComposer, prompt_width: u16) -> u16 {
+fn user_request_answer_rows(
+    prompt: &PromptComposer,
+    prompt_width: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
     let answer_width = prompt_width
         .saturating_sub(USER_REQUEST_ROW_OFFSET)
         .saturating_sub(USER_REQUEST_MARKER_WIDTH);
-    u16::try_from(prompt_line_count(prompt, answer_width, InputMode::Chat, false).max(1))
-        .unwrap_or(u16::MAX)
+    u16::try_from(
+        prompt_composer_line_count_cached(prompt, answer_width, InputMode::Chat, cache).max(1),
+    )
+    .unwrap_or(u16::MAX)
 }
 
-fn bounded_user_request_answer_rows(prompt: &PromptComposer, area: Rect, row: u16) -> u16 {
-    user_request_answer_rows(prompt, area.width)
+fn bounded_user_request_answer_rows(
+    prompt: &PromptComposer,
+    area: Rect,
+    row: u16,
+    cache: &mut PromptRenderCache,
+) -> u16 {
+    user_request_answer_rows(prompt, area.width, cache)
         .min(area.height.saturating_sub(row.saturating_add(1)))
 }
 
@@ -51,6 +67,7 @@ pub(super) fn render_user_request_action_chooser(
     prompt: &PromptComposer,
     cursor_visible: bool,
     area: Rect,
+    cache: &mut PromptRenderCache,
     buf: &mut Buffer,
 ) {
     render_user_request_text(
@@ -66,13 +83,17 @@ pub(super) fn render_user_request_action_chooser(
 
     let option_count = request.current_display_option_count();
     if option_count == 0 {
+        let answer_rows = bounded_user_request_answer_rows(prompt, area, 4, cache);
         render_user_request_answer_input(
-            prompt,
-            "Type your answer (optional)",
-            cursor_visible,
-            area,
-            4,
-            bounded_user_request_answer_rows(prompt, area, 4),
+            UserRequestAnswerInput {
+                prompt,
+                placeholder: "Type your answer (optional)",
+                cursor_visible,
+                area,
+                row: 4,
+                height: answer_rows,
+            },
+            cache,
             buf,
         );
         render_user_request_footer(request, area, buf);
@@ -84,13 +105,17 @@ pub(super) fn render_user_request_action_chooser(
         let notes_row = u16::try_from(option_count)
             .unwrap_or(u16::MAX)
             .saturating_add(5);
+        let answer_rows = bounded_user_request_answer_rows(prompt, area, notes_row, cache);
         render_user_request_answer_input(
-            prompt,
-            "Add notes",
-            cursor_visible,
-            area,
-            notes_row,
-            bounded_user_request_answer_rows(prompt, area, notes_row),
+            UserRequestAnswerInput {
+                prompt,
+                placeholder: "Add notes",
+                cursor_visible,
+                area,
+                row: notes_row,
+                height: answer_rows,
+            },
+            cache,
             buf,
         );
     }
@@ -202,15 +227,29 @@ fn render_user_request_option_row(
     render_user_request_line(line, area, row, buf);
 }
 
-fn render_user_request_answer_input(
-    prompt: &PromptComposer,
-    placeholder: &str,
+#[derive(Clone, Copy)]
+struct UserRequestAnswerInput<'a> {
+    prompt: &'a PromptComposer,
+    placeholder: &'a str,
     cursor_visible: bool,
     area: Rect,
     row: u16,
     height: u16,
+}
+
+fn render_user_request_answer_input(
+    input: UserRequestAnswerInput<'_>,
+    cache: &mut PromptRenderCache,
     buf: &mut Buffer,
 ) {
+    let UserRequestAnswerInput {
+        prompt,
+        placeholder,
+        cursor_visible,
+        area,
+        row,
+        height,
+    } = input;
     if row >= area.height || height == 0 {
         return;
     }
@@ -238,7 +277,15 @@ fn render_user_request_answer_input(
             buf,
         );
     } else {
-        render_prompt_composer(prompt, editor_area, cursor_visible, buf);
+        let projection = prompt_projection(
+            cache,
+            prompt,
+            editor_area.width,
+            InputMode::Chat,
+            false,
+            cursor_visible,
+        );
+        render_prompt_projection(&projection, editor_area, buf);
     }
 }
 
