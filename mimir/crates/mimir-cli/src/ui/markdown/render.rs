@@ -522,6 +522,68 @@ impl RenderState {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct StreamingMarkdownCache {
+    width: u16,
+    stable_prefix: String,
+    stable_lines: Vec<Line<'static>>,
+}
+
+impl StreamingMarkdownCache {
+    pub(crate) fn render(&mut self, text: &str, width: u16) -> Vec<Line<'static>> {
+        if self.width != width || !text.starts_with(&self.stable_prefix) {
+            self.clear_for_width(width);
+        }
+
+        let stable_end = stable_markdown_prefix_end(text);
+        if stable_end > self.stable_prefix.len() {
+            self.stable_prefix = text[..stable_end].to_string();
+            self.stable_lines = render_markdown(&self.stable_prefix, width);
+        }
+
+        if self.stable_prefix.is_empty() {
+            return render_markdown(text, width);
+        }
+
+        let suffix = &text[self.stable_prefix.len()..];
+        if suffix.trim().is_empty() {
+            return self.stable_lines.clone();
+        }
+
+        let mut lines = self.stable_lines.clone();
+        lines.extend(render_markdown(suffix, width));
+        lines
+    }
+
+    fn clear_for_width(&mut self, width: u16) {
+        self.width = width;
+        self.stable_prefix.clear();
+        self.stable_lines.clear();
+    }
+}
+
+fn stable_markdown_prefix_end(text: &str) -> usize {
+    let mut stable_end = 0;
+    for (index, _) in text.match_indices("\n\n") {
+        let candidate = index.saturating_add(2);
+        if candidate < text.len() && !has_unclosed_fence(&text[..candidate]) {
+            stable_end = candidate;
+        }
+    }
+    stable_end
+}
+
+fn has_unclosed_fence(text: &str) -> bool {
+    let mut fence_open = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence_open = !fence_open;
+        }
+    }
+    fence_open
+}
+
 pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
     let cache_key = MarkdownCacheKey::new(text, width);
     if let Some(cache_key) = &cache_key

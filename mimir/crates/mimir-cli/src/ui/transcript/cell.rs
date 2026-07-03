@@ -85,6 +85,20 @@ impl TranscriptCell<'_> {
             } => thinking_lines(content, width, *state, *expanded, *kind),
         }
     }
+
+    pub(super) fn display_lines_streaming(
+        &self,
+        width: u16,
+        cache: &mut markdown::StreamingMarkdownCache,
+    ) -> Vec<Line<'static>> {
+        match self {
+            Self::Assistant {
+                content,
+                show_marker,
+            } => assistant_message_lines_streaming(content, width, *show_marker, cache),
+            _ => self.display_lines(width),
+        }
+    }
 }
 
 fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>> {
@@ -265,12 +279,40 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
             assistant_event_marker_style(),
         ))];
     };
+    prefix_assistant_markdown_lines(
+        markdown::render_markdown(content, usize_to_u16_saturating(content_width)),
+        show_marker,
+    )
+}
+
+fn assistant_message_lines_streaming(
+    content: &str,
+    width: u16,
+    show_marker: bool,
+    cache: &mut markdown::StreamingMarkdownCache,
+) -> Vec<Line<'static>> {
+    if content.is_empty() {
+        return Vec::new();
+    }
+
+    let Some(content_width) = usable_content_width(width, 2) else {
+        return vec![Line::from(Span::styled(
+            "●",
+            assistant_event_marker_style(),
+        ))];
+    };
+    prefix_assistant_markdown_lines(
+        cache.render(content, usize_to_u16_saturating(content_width)),
+        show_marker,
+    )
+}
+
+fn prefix_assistant_markdown_lines(
+    lines: Vec<Line<'static>>,
+    show_marker: bool,
+) -> Vec<Line<'static>> {
     let mut output = Vec::new();
-    for (source_index, line) in
-        markdown::render_markdown(content, usize_to_u16_saturating(content_width))
-            .into_iter()
-            .enumerate()
-    {
+    for (source_index, line) in lines.into_iter().enumerate() {
         let prefix = if show_marker && source_index == 0 {
             Span::styled(ASSISTANT_MARKER, assistant_event_marker_style())
         } else {

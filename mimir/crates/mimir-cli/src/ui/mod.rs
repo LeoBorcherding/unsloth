@@ -21,7 +21,6 @@ use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     style::Style,
-    text::Line,
     widgets::{Paragraph, Widget},
 };
 
@@ -40,8 +39,11 @@ use self::prompt::{
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
-use self::theme::{APP_BG, TEXT};
-use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
+use self::theme::{APP_BG, TEXT, text_selection_style};
+use self::transcript::{
+    PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
+    transcript_total_height,
+};
 
 const WORKING_TOP_GAP_HEIGHT: u16 = 1;
 const WORKING_PROMPT_GAP_HEIGHT: u16 = 1;
@@ -57,14 +59,14 @@ pub(crate) fn plan_tab_at(
 
 pub(crate) struct AppView<'a> {
     app: &'a App,
-    prepared: PreparedAppFrame,
+    prepared: &'a PreparedAppFrame,
 
     prompt_cache: &'a mut PromptRenderCache,
 }
 
 pub(crate) fn app_view<'a>(
     app: &'a App,
-    prepared: PreparedAppFrame,
+    prepared: &'a PreparedAppFrame,
     prompt_cache: &'a mut PromptRenderCache,
 ) -> AppView<'a> {
     AppView {
@@ -91,7 +93,7 @@ pub(crate) struct PreparedAppFrame {
 
 enum PreparedContent {
     Plan(PreparedPlanView),
-    Transcript(Vec<Line<'static>>),
+    Transcript(PreparedTranscriptViewport),
 }
 
 impl Widget for &App {
@@ -106,7 +108,7 @@ impl Widget for &App {
 
 impl Widget for AppView<'_> {
     fn render(self, _area: Rect, buf: &mut Buffer) {
-        render_app(self.app, &self.prepared, self.prompt_cache, buf);
+        render_app(self.app, self.prepared, self.prompt_cache, buf);
     }
 }
 
@@ -139,12 +141,14 @@ pub(crate) fn prepare_app_view(
     let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))
     } else {
-        let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+        let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
         app.state
-            .update_transcript_scroll_dimensions(messages.len(), areas.messages.height);
+            .update_transcript_scroll_dimensions(total_height, areas.messages.height);
         let scroll_offset = app.state.transcript.transcript_scroll_offset();
-        PreparedContent::Transcript(visible_transcript_lines(
-            &messages,
+        PreparedContent::Transcript(prepare_transcript_viewport(
+            app,
+            areas.messages.width,
+            transcript_cache,
             scroll_offset,
             areas.messages.height,
         ))
@@ -153,20 +157,27 @@ pub(crate) fn prepare_app_view(
     PreparedAppFrame { areas, content }
 }
 
-pub(crate) fn update_selection_snapshot(app: &mut App, buffer: &mut Buffer) {
+pub(crate) fn update_selection_snapshot(
+    app: &mut App,
+    prepared: &PreparedAppFrame,
+    buffer: &mut Buffer,
+) {
     if !app.state.view.text_selection.is_active() {
         app.state.view.text_selection.clear_snapshot();
         return;
     }
 
-    let Some(area) = app.state.view.messages_area else {
-        app.state.view.text_selection.clear_snapshot();
-        return;
+    let snapshot = match &prepared.content {
+        PreparedContent::Plan(_) => SelectionSnapshot::from_buffer(buffer, prepared.areas.messages),
+        PreparedContent::Transcript(transcript) => {
+            transcript.selection_snapshot(prepared.areas.messages)
+        }
     };
-
-    let snapshot = SelectionSnapshot::from_buffer(buffer, area);
     app.state.view.text_selection.set_snapshot(snapshot);
-    app.state.view.text_selection.highlight(buffer);
+    app.state
+        .view
+        .text_selection
+        .highlight(buffer, text_selection_style());
 }
 
 fn render_app(
@@ -198,7 +209,7 @@ fn render_app(
             );
         }
         PreparedContent::Transcript(messages) => {
-            render_app_parts(app, messages.clone(), prepared.areas, prompt_cache, buf);
+            render_app_parts(app, messages, prepared.areas, prompt_cache, buf);
         }
     }
 }
@@ -231,13 +242,15 @@ fn prepare_app_view_readonly(
     let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
     } else {
-        let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+        let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
         let scroll_offset = app
             .state
             .transcript
-            .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
-        PreparedContent::Transcript(visible_transcript_lines(
-            &messages,
+            .transcript_scroll_offset_for_dimensions(total_height, areas.messages.height);
+        PreparedContent::Transcript(prepare_transcript_viewport(
+            app,
+            areas.messages.width,
+            transcript_cache,
             scroll_offset,
             areas.messages.height,
         ))
@@ -248,12 +261,12 @@ fn prepare_app_view_readonly(
 
 fn render_app_parts(
     app: &App,
-    messages: Vec<Line<'static>>,
+    messages: &PreparedTranscriptViewport,
     areas: AppAreas,
     prompt_cache: &mut PromptRenderCache,
     buf: &mut Buffer,
 ) {
-    Paragraph::new(messages)
+    Paragraph::new(messages.visible_lines.clone())
         .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);

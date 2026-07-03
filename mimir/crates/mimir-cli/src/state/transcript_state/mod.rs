@@ -39,6 +39,9 @@ pub struct TranscriptState {
     transcript_expansion: TranscriptExpansion,
     transcript_generation: u64,
     progressing_generation: u64,
+
+    turn_render_versions: Vec<u64>,
+    next_turn_render_version: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -328,6 +331,8 @@ impl TranscriptState {
         };
         let optimistic = self.optimistic_user_turns.remove(index);
         self.turns.push(optimistic.turn);
+
+        self.push_turn_render_version();
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         true
@@ -433,9 +438,10 @@ impl TranscriptState {
             return true;
         }
 
-        for turn in self.turns.iter_mut().rev() {
-            if let Some(tool) = find_tool_by_id_mut(&mut turn.parts, &tool_call_id) {
+        for index in (0..self.turns.len()).rev() {
+            if let Some(tool) = find_tool_by_id_mut(&mut self.turns[index].parts, &tool_call_id) {
                 tool.add_model_compaction(compaction);
+                self.mark_turn_render_changed(index);
                 self.mark_transcript_changed();
                 return true;
             }
@@ -463,6 +469,8 @@ impl TranscriptState {
             role: TurnRole::Assistant,
             parts,
         });
+
+        self.push_turn_render_version();
         self.mark_transcript_changed();
         true
     }
@@ -495,6 +503,8 @@ impl TranscriptState {
         }
 
         turn.parts.push(TurnPart::WorkDuration(duration));
+        let turn_index = self.turns.len().saturating_sub(1);
+        self.mark_turn_render_changed(turn_index);
         self.mark_transcript_changed();
         true
     }
@@ -504,6 +514,8 @@ impl TranscriptState {
         self.progressing.clear();
         self.optimistic_user_turns.clear();
         self.active_requests.clear();
+        self.reset_turn_render_versions();
+
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         self.close_expansion();
@@ -520,6 +532,8 @@ impl TranscriptState {
         self.progressing.clear();
         self.optimistic_user_turns.clear();
         self.active_requests.clear();
+        self.reset_turn_render_versions();
+
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         self.close_expansion();
@@ -536,10 +550,19 @@ impl TranscriptState {
         self.progressing.clear();
         self.optimistic_user_turns.clear();
         self.active_requests.clear();
+        self.reset_turn_render_versions();
+
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         self.close_expansion();
         self.reset_scrolls_to_bottom();
+    }
+
+    pub(crate) fn turn_render_version(&self, index: usize) -> u64 {
+        self.turn_render_versions
+            .get(index)
+            .copied()
+            .unwrap_or(self.transcript_generation)
     }
 
     pub(crate) const fn mark_transcript_changed(&mut self) {
@@ -602,7 +625,37 @@ impl TranscriptState {
 
     fn push_turn(&mut self, role: TurnRole, parts: Vec<TurnPart>) {
         self.turns.push(Turn { role, parts });
+
+        self.push_turn_render_version();
         self.mark_transcript_changed();
+    }
+
+    fn push_turn_render_version(&mut self) {
+        let version = self.allocate_turn_render_version();
+        self.turn_render_versions.push(version);
+    }
+
+    fn mark_turn_render_changed(&mut self, index: usize) {
+        let version = self.allocate_turn_render_version();
+        if let Some(slot) = self.turn_render_versions.get_mut(index) {
+            *slot = version;
+        } else {
+            self.reset_turn_render_versions();
+        }
+    }
+
+    fn reset_turn_render_versions(&mut self) {
+        self.turn_render_versions.clear();
+        for _ in 0..self.turns.len() {
+            let version = self.allocate_turn_render_version();
+            self.turn_render_versions.push(version);
+        }
+    }
+
+    fn allocate_turn_render_version(&mut self) -> u64 {
+        let version = self.next_turn_render_version;
+        self.next_turn_render_version = self.next_turn_render_version.saturating_add(1).max(1);
+        version
     }
 
     fn optimistic_user_index(&self, command_id: &str) -> Option<usize> {
@@ -687,6 +740,9 @@ impl Default for TranscriptState {
             transcript_expansion: TranscriptExpansion::None,
             transcript_generation: 0,
             progressing_generation: 0,
+
+            turn_render_versions: Vec::new(),
+            next_turn_render_version: 1,
         }
     }
 }

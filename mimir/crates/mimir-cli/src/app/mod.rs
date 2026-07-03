@@ -39,7 +39,8 @@ use tokio_util::sync::CancellationToken;
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // Keep the working footer timer/animation smooth without redrawing every event-loop tick.
 const STREAMING_STATUS_TICKS: u8 = 2;
-const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(33);
+// Virtualized transcript frames are cheap enough to target a 60 FPS ceiling while streaming.
+const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
@@ -661,6 +662,8 @@ impl App {
     pub fn tick(&mut self) {
         self.refresh_git_branch_if_due();
         self.tick_streaming_status();
+
+        self.tick_selection_autoscroll();
         if let Some(search) = &self.mention_file_search
             && let Some(snapshot) = search.drain_latest()
         {

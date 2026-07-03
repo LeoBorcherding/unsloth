@@ -5,8 +5,9 @@ mod transcript;
 mod tree_action;
 mod user_request;
 
-use crate::state::SelectionPoint;
-use crate::state::normalize_paste_newlines;
+use crate::state::{
+    SelectionPoint, SelectionScrollDirection, TranscriptPoint, normalize_paste_newlines,
+};
 use crate::ui::{clipboard, plan_tab_at};
 use ratatui::termina::event::{
     KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -117,7 +118,14 @@ impl App {
                     .messages_area
                     .is_some_and(|area| area.contains(point.into()))
                 {
-                    self.state.view.text_selection.begin(point);
+                    if let Some(transcript_point) = self.transcript_point_for_selection(point) {
+                        self.state
+                            .view
+                            .text_selection
+                            .begin_transcript(transcript_point);
+                    } else {
+                        self.state.view.text_selection.begin(point);
+                    }
                     self.state.request_redraw();
                     return true;
                 }
@@ -126,13 +134,30 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left)
                 if self.state.view.text_selection.is_active() =>
             {
-                self.state.view.text_selection.drag_to(point);
-                self.scroll_selection_at_viewport_edge(point);
+                if let Some(transcript_point) = self.transcript_point_for_selection(point) {
+                    self.state
+                        .view
+                        .text_selection
+                        .drag_transcript_to(transcript_point);
+                } else {
+                    self.state.view.text_selection.drag_to(point);
+                }
+                self.update_selection_autoscroll(point);
                 self.state.request_redraw();
                 true
             }
             MouseEventKind::Up(MouseButton::Left) if self.state.view.text_selection.is_active() => {
-                let Some(text) = self.state.view.text_selection.finish_at(point) else {
+                let text =
+                    if let Some(transcript_point) = self.transcript_point_for_selection(point) {
+                        self.state
+                            .view
+                            .text_selection
+                            .finish_transcript_at(transcript_point)
+                    } else {
+                        self.state.view.text_selection.finish_at(point)
+                    };
+                self.state.view.text_selection.set_autoscroll(None);
+                let Some(text) = text else {
                     self.state.request_redraw();
                     return true;
                 };
@@ -176,15 +201,77 @@ impl App {
         }
     }
 
-    fn scroll_selection_at_viewport_edge(&mut self, point: SelectionPoint) {
+    fn update_selection_autoscroll(&mut self, point: SelectionPoint) {
         let Some(area) = self.state.view.messages_area else {
+            self.state.view.text_selection.set_autoscroll(None);
             return;
         };
-        if point.row <= area.top() {
-            self.scroll_active_view_up();
+        let direction = if point.row <= area.top() {
+            Some(SelectionScrollDirection::Up)
         } else if point.row >= area.bottom().saturating_sub(1) {
-            self.scroll_active_view_down();
+            Some(SelectionScrollDirection::Down)
+        } else {
+            None
+        };
+        self.state.view.text_selection.set_autoscroll(direction);
+        if let Some(direction) = direction {
+            self.scroll_selection(direction);
         }
+    }
+
+    pub(super) fn tick_selection_autoscroll(&mut self) {
+        let Some(direction) = self.state.view.text_selection.autoscroll_direction() else {
+            return;
+        };
+        if !self.state.view.text_selection.is_active() {
+            self.state.view.text_selection.set_autoscroll(None);
+            return;
+        }
+        let Some(area) = self.state.view.messages_area else {
+            self.state.view.text_selection.set_autoscroll(None);
+            return;
+        };
+
+        self.scroll_selection(direction);
+        let edge_point = match direction {
+            SelectionScrollDirection::Up => SelectionPoint::new(area.left(), area.top()),
+            SelectionScrollDirection::Down => SelectionPoint::new(
+                area.right().saturating_sub(1),
+                area.bottom().saturating_sub(1),
+            ),
+        };
+        if let Some(transcript_point) = self.transcript_point_for_selection(edge_point) {
+            self.state
+                .view
+                .text_selection
+                .drag_transcript_to(transcript_point);
+        } else {
+            self.state.view.text_selection.drag_to(edge_point);
+        }
+    }
+
+    fn scroll_selection(&mut self, direction: SelectionScrollDirection) {
+        match direction {
+            SelectionScrollDirection::Up => self.scroll_active_view_up(),
+            SelectionScrollDirection::Down => self.scroll_active_view_down(),
+        }
+    }
+
+    fn transcript_point_for_selection(&self, point: SelectionPoint) -> Option<TranscriptPoint> {
+        if self.state.plan.is_view_open() {
+            return None;
+        }
+        let area = self.state.view.messages_area?;
+        if !area.contains(point.into()) {
+            return None;
+        }
+        let row_offset = usize::from(point.row.saturating_sub(area.top()));
+        Some(TranscriptPoint::new(
+            point.column,
+            self.state
+                .transcript_scroll_offset()
+                .saturating_add(row_offset),
+        ))
     }
 
     fn scroll_active_view_up(&mut self) {

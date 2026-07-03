@@ -1,4 +1,8 @@
-use std::{env, io};
+use std::{
+    collections::VecDeque,
+    env, io,
+    time::{Duration, Instant},
+};
 
 use ratatui::{
     Frame, Terminal,
@@ -18,7 +22,8 @@ use crate::{
     },
 };
 
-const ALTERNATE_SCROLL_MODE: u16 = 1007;
+const FRAME_METRICS_WINDOW: usize = 120;
+const FRAME_METRICS_REPORT_EVERY: u64 = 120;
 
 const KEYBOARD_ENHANCEMENT_STACK_DEPTH: u8 = 1;
 
@@ -32,6 +37,8 @@ pub struct TerminalHost {
     prompt_cache: PromptRenderCache,
     restored: bool,
     mouse_capture: bool,
+
+    frame_metrics: FrameMetrics,
 }
 
 impl TerminalHost {
@@ -60,6 +67,8 @@ impl TerminalHost {
             prompt_cache: PromptRenderCache::default(),
             restored: false,
             mouse_capture,
+
+            frame_metrics: FrameMetrics::from_env(),
         })
     }
 
@@ -77,6 +86,7 @@ impl TerminalHost {
             app,
             &mut self.transcript_cache,
             &mut self.prompt_cache,
+            &mut self.frame_metrics,
         )?;
         Ok(())
     }
@@ -111,8 +121,15 @@ fn draw_terminal<B: Backend<Error = io::Error>>(
     transcript_cache: &mut TranscriptRenderCache,
 
     prompt_cache: &mut PromptRenderCache,
+    frame_metrics: &mut FrameMetrics,
 ) -> io::Result<()> {
-    terminal.draw(|frame| render_frame(frame, app, transcript_cache, prompt_cache))?;
+    let total_start = Instant::now();
+    let mut timing = FrameTiming::default();
+    terminal.draw(|frame| {
+        timing = render_frame(frame, app, transcript_cache, prompt_cache);
+    })?;
+    timing.total = total_start.elapsed();
+    frame_metrics.record(timing);
     Ok(())
 }
 
@@ -122,11 +139,22 @@ fn render_frame(
     transcript_cache: &mut TranscriptRenderCache,
 
     prompt_cache: &mut PromptRenderCache,
-) {
+) -> FrameTiming {
+    let mut timing = FrameTiming::default();
     let area = frame.area();
+
+    let prepare_start = Instant::now();
     let prepared = prepare_app_view(app, area, transcript_cache, prompt_cache);
-    frame.render_widget(app_view(app, prepared, prompt_cache), area);
-    update_selection_snapshot(app, frame.buffer_mut());
+    timing.prepare = prepare_start.elapsed();
+
+    let render_start = Instant::now();
+    frame.render_widget(app_view(app, &prepared, prompt_cache), area);
+    timing.render = render_start.elapsed();
+
+    let selection_start = Instant::now();
+    update_selection_snapshot(app, &prepared, frame.buffer_mut());
+    timing.selection = selection_start.elapsed();
+    timing
 }
 
 fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
@@ -144,10 +172,7 @@ fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io
     if mouse_capture {
         write_dec_set(writer, csi::DecPrivateModeCode::MouseTracking)?;
         write_dec_set(writer, csi::DecPrivateModeCode::ButtonEventMouse)?;
-        write_dec_set(writer, csi::DecPrivateModeCode::AnyEventMouse)?;
-        write_dec_set(writer, csi::DecPrivateModeCode::RXVTMouse)?;
         write_dec_set(writer, csi::DecPrivateModeCode::SGRMouse)?;
-        write_dec_set_unspecified(writer, ALTERNATE_SCROLL_MODE)?;
     }
     writer.flush()
 }
@@ -160,10 +185,7 @@ fn disable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> i
 
     write_dec_reset(writer, csi::DecPrivateModeCode::BracketedPaste)?;
     if mouse_capture {
-        write_dec_reset_unspecified(writer, ALTERNATE_SCROLL_MODE)?;
         write_dec_reset(writer, csi::DecPrivateModeCode::SGRMouse)?;
-        write_dec_reset(writer, csi::DecPrivateModeCode::RXVTMouse)?;
-        write_dec_reset(writer, csi::DecPrivateModeCode::AnyEventMouse)?;
         write_dec_reset(writer, csi::DecPrivateModeCode::ButtonEventMouse)?;
         write_dec_reset(writer, csi::DecPrivateModeCode::MouseTracking)?;
     }
@@ -177,6 +199,78 @@ fn disable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> i
         csi::DecPrivateModeCode::ClearAndEnableAlternateScreen,
     )?;
     writer.flush()
+}
+
+#[derive(Debug)]
+struct FrameMetrics {
+    enabled: bool,
+    timings: VecDeque<FrameTiming>,
+    frames_seen: u64,
+}
+
+impl FrameMetrics {
+    fn from_env() -> Self {
+        Self {
+            enabled: env_flag_enabled("MIMIR_TUI_PROFILE"),
+            timings: VecDeque::new(),
+            frames_seen: 0,
+        }
+    }
+
+    fn record(&mut self, timing: FrameTiming) {
+        if !self.enabled {
+            return;
+        }
+
+        self.frames_seen = self.frames_seen.saturating_add(1);
+        self.timings.push_back(timing);
+        while self.timings.len() > FRAME_METRICS_WINDOW {
+            self.timings.pop_front();
+        }
+        if self.frames_seen % FRAME_METRICS_REPORT_EVERY == 0 {
+            eprintln!("{}", self.summary());
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "mimir tui profile frames={} total_us[p50={},p95={},max={}] prepare_p95={} render_p95={} selection_p95={}",
+            self.frames_seen,
+            percentile_us(self.timings.iter().map(|timing| timing.total), 50),
+            percentile_us(self.timings.iter().map(|timing| timing.total), 95),
+            max_us(self.timings.iter().map(|timing| timing.total)),
+            percentile_us(self.timings.iter().map(|timing| timing.prepare), 95),
+            percentile_us(self.timings.iter().map(|timing| timing.render), 95),
+            percentile_us(self.timings.iter().map(|timing| timing.selection), 95),
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct FrameTiming {
+    prepare: Duration,
+    render: Duration,
+    selection: Duration,
+    total: Duration,
+}
+
+fn percentile_us(values: impl Iterator<Item = Duration>, percentile: usize) -> u128 {
+    let mut values = values
+        .map(|duration| duration.as_micros())
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    let index = values.len().saturating_sub(1).saturating_mul(percentile) / 100;
+    values[index]
+}
+
+fn max_us(values: impl Iterator<Item = Duration>) -> u128 {
+    values
+        .map(|duration| duration.as_micros())
+        .max()
+        .unwrap_or(0)
 }
 
 fn keyboard_enhancement_flags() -> KittyKeyboardFlags {
@@ -199,26 +293,6 @@ fn write_dec_reset(writer: &mut impl io::Write, code: csi::DecPrivateModeCode) -
     )
 }
 
-fn write_dec_set_unspecified(writer: &mut impl io::Write, code: u16) -> io::Result<()> {
-    write_csi(
-        writer,
-        &dec_mode(
-            csi::Mode::SetDecPrivateMode,
-            csi::DecPrivateMode::Unspecified(code),
-        ),
-    )
-}
-
-fn write_dec_reset_unspecified(writer: &mut impl io::Write, code: u16) -> io::Result<()> {
-    write_csi(
-        writer,
-        &dec_mode(
-            csi::Mode::ResetDecPrivateMode,
-            csi::DecPrivateMode::Unspecified(code),
-        ),
-    )
-}
-
 fn dec_code(code: csi::DecPrivateModeCode) -> csi::DecPrivateMode {
     csi::DecPrivateMode::Code(code)
 }
@@ -235,9 +309,16 @@ fn mouse_capture_enabled() -> bool {
     !env_flag_disabled("MIMIR_MOUSE_CAPTURE")
 }
 
+fn env_flag_enabled(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| !is_disabled_flag(&value))
+}
+
 fn env_flag_disabled(name: &str) -> bool {
-    env::var(name)
-        .is_ok_and(|value| matches!(value.as_str(), "0" | "false" | "FALSE" | "off" | "OFF"))
+    env::var(name).is_ok_and(|value| is_disabled_flag(&value))
+}
+
+fn is_disabled_flag(value: &str) -> bool {
+    matches!(value, "0" | "false" | "FALSE" | "off" | "OFF")
 }
 
 #[cfg(test)]
@@ -258,10 +339,10 @@ mod tests {
         assert!(output.contains("\x1b[>3u"));
         assert!(output.contains("\x1b[?1000h"));
         assert!(output.contains("\x1b[?1002h"));
-        assert!(output.contains("\x1b[?1003h"));
-        assert!(output.contains("\x1b[?1015h"));
         assert!(output.contains("\x1b[?1006h"));
-        assert!(output.contains("\x1b[?1007h"));
+        assert!(!output.contains("\x1b[?1003h"));
+        assert!(!output.contains("\x1b[?1015h"));
+        assert!(!output.contains("\x1b[?1007h"));
         assert!(!output.contains("\x1b[?25h"));
     }
 
@@ -295,8 +376,12 @@ mod tests {
         assert!(output.contains("\x1b[<1u"));
 
         assert!(output.contains("\x1b[?2004l"));
-        assert!(output.contains("\x1b[?1007l"));
+        assert!(output.contains("\x1b[?1006l"));
+        assert!(output.contains("\x1b[?1002l"));
         assert!(output.contains("\x1b[?1000l"));
+        assert!(!output.contains("\x1b[?1003l"));
+        assert!(!output.contains("\x1b[?1015l"));
+        assert!(!output.contains("\x1b[?1007l"));
         assert!(output.contains("\x1b[0 q"));
         assert!(output.contains("\x1b[?25h"));
         assert!(output.contains("\x1b[?1049l"));

@@ -11,7 +11,7 @@ use crate::ui::clipboard::ClipboardPaste;
 use crate::state::SubmittedPrompt;
 use cersei_provider::registry::ProviderCredential;
 
-const TICK_FPS: f64 = 30.0;
+const TICK_FPS: f64 = 60.0;
 const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]

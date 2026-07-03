@@ -42,7 +42,10 @@ pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};
 pub(crate) use prompt::LARGE_PASTE_CHAR_THRESHOLD;
 pub use prompt::PromptComposer;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
-pub(crate) use selection::{SelectionPoint, SelectionSnapshot, TextSelection};
+pub(crate) use selection::{
+    SelectionPoint, SelectionScrollDirection, SelectionSnapshot, TextSelection, TranscriptPoint,
+    TranscriptSelectionSegment,
+};
 pub use stats_state::{CumulativeUsage, StatsState};
 pub use status::StatusState;
 pub use text_editor::TextEditor;

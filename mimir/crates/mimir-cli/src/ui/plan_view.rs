@@ -13,11 +13,12 @@ use super::{
     layout::pad_to_width,
     markdown,
     theme::{ACCENT, APP_BG, MUTED_TEXT, PLAN_TAB_BG, SUBTLE_TEXT, TEXT},
-    transcript::visible_transcript_lines,
 };
 
 const HEADER_HEIGHT: u16 = 3;
 const FOOTER_HEIGHT: u16 = 1;
+
+const PLAN_VIEW_OVERSCAN_ROWS: usize = 2;
 
 pub(super) struct PreparedPlanView {
     area: Rect,
@@ -94,11 +95,26 @@ fn render_plan_view_parts(
     buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
 
     render_header(app, layout.header, buf);
-    let visible_lines = visible_transcript_lines(body_lines, scroll_offset, layout.body.height);
+    let visible_lines = visible_plan_lines(body_lines, scroll_offset, layout.body.height);
     Paragraph::new(visible_lines)
         .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(layout.body, buf);
     render_footer(layout.footer, buf);
+}
+
+fn visible_plan_lines(
+    lines: &[Line<'static>],
+    scroll_offset: usize,
+    viewport_height: u16,
+) -> Vec<Line<'static>> {
+    if viewport_height == 0 {
+        return Vec::new();
+    }
+
+    let start = scroll_offset.min(lines.len());
+    let visible_len = usize::from(viewport_height).saturating_add(PLAN_VIEW_OVERSCAN_ROWS);
+    let end = start.saturating_add(visible_len).min(lines.len());
+    lines[start..end].to_vec()
 }
 
 #[derive(Debug, Clone, Copy)]

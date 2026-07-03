@@ -165,6 +165,9 @@ pub(super) fn reference_mention_style() -> Style {
     Style::default().fg(LINK).add_modifier(Modifier::ITALIC)
 }
 
+pub(super) fn text_selection_style() -> Style {
+    Style::default().fg(TEXT).bg(HIGHLIGHT_BG)
+}
 pub(super) fn cursor_style() -> Style {
     Style::default()
         .fg(APP_BG)
@@ -217,6 +220,9 @@ mod tests {
         assert_eq!(table_border_style().fg, Some(BORDER));
         assert_eq!(table_header_style().fg, Some(TEXT));
         assert_eq!(table_cell_style().fg, Some(TEXT));
+
+        assert_eq!(text_selection_style().fg, Some(TEXT));
+        assert_eq!(text_selection_style().bg, Some(HIGHLIGHT_BG));
         assert!(user_marker_style().add_modifier.contains(Modifier::BOLD));
         assert!(table_header_style().add_modifier.contains(Modifier::BOLD));
     }

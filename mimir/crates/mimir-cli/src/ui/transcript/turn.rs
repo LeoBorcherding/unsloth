@@ -3,10 +3,7 @@ use std::time::Duration;
 use cersei_types::ThinkingKind;
 use ratatui::text::{Line, Span};
 
-use crate::{
-    app::App,
-    state::{ToolStatus, Turn, TurnPart, TurnRole},
-};
+use crate::state::{ToolStatus, Turn, TurnPart, TurnRole};
 
 use super::{
     super::theme,
@@ -15,32 +12,12 @@ use super::{
     tool::{ToolOutputMode, grouped_exploration_lines, tool_is_groupable_exploration},
 };
 
-pub(super) fn committed_turn_lines(
-    app: &App,
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-
-    for (index, turn) in app.state.transcript.turns.iter().enumerate() {
-        let start_len = lines.len();
-        lines.extend(turn_lines_with_mode(turn, width, output_mode));
-        let rendered_turn = lines.len() > start_len;
-        if let Some(next_turn) = app.state.transcript.turns.get(index + 1)
-            && rendered_turn
-        {
-            if assistant_turns_connect(turn, next_turn) {
-                push_rail_gap_if_needed(&mut lines);
-            } else {
-                lines.push(Line::default());
-            }
-        }
-    }
-
-    lines
+#[derive(Debug, Default, Clone)]
+pub(super) struct LivePartsRenderCache {
+    assistant_markdown: super::super::markdown::StreamingMarkdownCache,
 }
 
-fn assistant_turns_connect(current: &Turn, next: &Turn) -> bool {
+pub(super) fn assistant_turns_connect(current: &Turn, next: &Turn) -> bool {
     current.role == TurnRole::Assistant
         && next.role == TurnRole::Assistant
         && !assistant_turn_closes_rail(current)
@@ -137,6 +114,16 @@ pub(super) fn render_parts(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
 ) -> Vec<Line<'static>> {
+    render_parts_with_live_cache(parts, width, output_mode, thinking_state, None)
+}
+
+fn render_parts_with_live_cache(
+    parts: &[TurnPart],
+    width: u16,
+    output_mode: ToolOutputMode,
+    thinking_state: ThinkingState,
+    mut live_cache: Option<&mut LivePartsRenderCache>,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut rendered_part = false;
     let mut index = 0usize;
@@ -154,10 +141,24 @@ pub(super) fn render_parts(
             continue;
         }
 
+        let render_active_text = matches!(thinking_state, ThinkingState::Streaming)
+            && matches!(part, TurnPart::Text(_))
+            && index + 1 == parts.len();
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(_))
             && index + 1 == parts.len();
         let part_lines = match part {
+            TurnPart::Text(content) if render_active_text => {
+                let cell = TranscriptCell::Assistant {
+                    content,
+                    show_marker: true,
+                };
+                if let Some(cache) = live_cache.as_deref_mut() {
+                    cell.display_lines_streaming(width, &mut cache.assistant_markdown)
+                } else {
+                    cell.display_lines(width)
+                }
+            }
             TurnPart::Text(content) => TranscriptCell::Assistant {
                 content,
                 show_marker: true,
@@ -200,13 +201,14 @@ pub(super) fn render_parts(
     lines
 }
 
-pub(super) fn render_live_parts(
+pub(super) fn render_live_parts_with_cache(
     parts: &[TurnPart],
     width: u16,
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
+    cache: &mut LivePartsRenderCache,
 ) -> Vec<Line<'static>> {
-    render_parts(parts, width, output_mode, thinking_state)
+    render_parts_with_live_cache(parts, width, output_mode, thinking_state, Some(cache))
 }
 
 fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {

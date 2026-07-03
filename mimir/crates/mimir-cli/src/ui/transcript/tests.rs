@@ -23,11 +23,18 @@ use crate::{
 use super::{
     TranscriptRenderCache,
     cell::ThinkingState,
+    prepare_transcript_viewport,
     tool::ToolOutputMode,
-    transcript_lines,
-    turn::{committed_turn_lines, render_live_parts, turn_lines},
-    visible_transcript_lines,
+    turn::{render_parts, turn_lines},
 };
+
+fn all_viewport_lines(
+    app: &App,
+    width: u16,
+    cache: &mut TranscriptRenderCache,
+) -> Vec<Line<'static>> {
+    prepare_transcript_viewport(app, width, cache, 0, u16::MAX).visible_lines
+}
 
 fn rendered_text(lines: &[Line<'_>]) -> String {
     lines
@@ -236,22 +243,22 @@ fn compaction_outcome() -> ContextCompactionOutcome {
 }
 
 #[tokio::test]
-async fn transcript_cache_reuses_committed_lines_while_streaming() {
+async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     app.state.push_user("hello");
 
-    let _ = transcript_lines(&app, 40, &mut cache);
-    assert_eq!(cache.rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 40, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 1);
 
     app.state.begin_stream();
     stream_text(&mut app, 0, "a");
-    let _ = transcript_lines(&app, 40, &mut cache);
-    assert_eq!(cache.rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 40, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 1);
 
     stream_text(&mut app, 0, "b");
-    let lines = transcript_lines(&app, 40, &mut cache);
-    assert_eq!(cache.rebuild_count(), 1);
+    let lines = all_viewport_lines(&app, 40, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 1);
     assert!(rendered_text(&lines).contains("ab"));
 }
 
@@ -261,25 +268,25 @@ async fn transcript_cache_invalidates_on_width_or_generation_change() {
     let mut cache = TranscriptRenderCache::default();
     app.state.push_user("hello");
 
-    let _ = transcript_lines(&app, 40, &mut cache);
-    let _ = transcript_lines(&app, 40, &mut cache);
-    assert_eq!(cache.rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 40, &mut cache);
+    let _ = all_viewport_lines(&app, 40, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 1);
 
-    let _ = transcript_lines(&app, 41, &mut cache);
-    assert_eq!(cache.rebuild_count(), 2);
+    let _ = all_viewport_lines(&app, 41, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 2);
 
     app.state.push_system("changed");
-    let _ = transcript_lines(&app, 41, &mut cache);
-    assert_eq!(cache.rebuild_count(), 3);
+    let _ = all_viewport_lines(&app, 41, &mut cache);
+    assert_eq!(cache.committed_preview_render_count(), 3);
 }
 
 #[tokio::test]
-async fn transcript_lines_render_streaming_thinking_disclosure() {
+async fn transcript_viewport_renders_streaming_thinking_disclosure() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
     stream_thinking(&mut app, 0, "checking context", ThinkingKind::Hidden);
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -331,7 +338,7 @@ async fn active_user_request_is_not_rendered_inline() {
     ));
     app.state.view.finish_stream("Ready");
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -404,7 +411,7 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
         TurnPart::Thinking(ThinkingPart::hidden("**Active thought**\n\nstill checking")),
     ];
 
-    let rendered = render_live_parts(
+    let rendered = render_parts(
         &parts,
         80,
         ToolOutputMode::Preview,
@@ -848,7 +855,7 @@ fn full_mode_keeps_group_header_and_adds_tool_details() {
         TurnPart::Tool(search_tool("search-1", "render", "src")),
     ];
 
-    let rendered = render_live_parts(&parts, 100, ToolOutputMode::Full, ThinkingState::Complete)
+    let rendered = render_parts(&parts, 100, ToolOutputMode::Full, ThinkingState::Complete)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -899,7 +906,7 @@ async fn final_work_duration_footer_is_added_only_after_one_minute() {
     short_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_mins(1));
     short_app.finish_agent_turn_for_test();
 
-    let short_rendered = transcript_lines(&short_app, 80, &mut short_cache)
+    let short_rendered = all_viewport_lines(&short_app, 80, &mut short_cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -915,7 +922,7 @@ async fn final_work_duration_footer_is_added_only_after_one_minute() {
     long_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
     long_app.finish_agent_turn_for_test();
 
-    let long_rendered = transcript_lines(&long_app, 80, &mut long_cache)
+    let long_rendered = all_viewport_lines(&long_app, 80, &mut long_cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -943,7 +950,7 @@ fn work_duration_footer_closes_rail_before_next_assistant_turn() {
         parts: vec![TurnPart::Text("new turn".to_string())],
     });
 
-    let rendered = committed_turn_lines(&app, 80, ToolOutputMode::Preview)
+    let rendered = all_viewport_lines(&app, 80, &mut TranscriptRenderCache::default())
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -980,7 +987,7 @@ fn committed_assistant_turns_share_rail_until_user_turn() {
         parts: vec![TurnPart::Text("new turn".to_string())],
     });
 
-    let rendered = committed_turn_lines(&app, 80, ToolOutputMode::Preview)
+    let rendered = all_viewport_lines(&app, 80, &mut TranscriptRenderCache::default())
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1017,7 +1024,7 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
     });
     stream_text(&mut app, 0, "continuing");
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1042,7 +1049,7 @@ async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
     });
     stream_text(&mut app, 0, "continuing");
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1075,7 +1082,7 @@ async fn progressing_lines_preserve_tool_call_location() {
     ));
     stream_text(&mut app, 2, "after");
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1120,7 +1127,7 @@ async fn optimistic_user_turn_renders_after_live_progress() {
     app.state
         .push_optimistic_user("prompt-1", "steer with DRY and Rust idioms");
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1150,7 +1157,7 @@ async fn latest_assistant_transcript_includes_optimistic_user_without_live_assis
     app.state.push_optimistic_user("prompt-1", "queued steer");
     app.state.open_latest_assistant_transcript();
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1168,7 +1175,7 @@ async fn full_session_transcript_includes_optimistic_user_without_live_assistant
     app.state.open_latest_assistant_transcript();
     app.state.show_full_session_transcript();
 
-    let rendered = transcript_lines(&app, 80, &mut cache)
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1210,14 +1217,14 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
     ));
     app.state.commit_assistant();
 
-    let normal = transcript_lines(&app, 80, &mut cache)
+    let normal = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     assert!(!normal.iter().any(|line| line.contains("line-59")));
 
     app.state.open_latest_assistant_transcript();
-    let expanded = transcript_lines(&app, 80, &mut cache)
+    let expanded = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1270,7 +1277,7 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
     ));
     app.state.commit_assistant();
 
-    let normal = transcript_lines(&app, 100, &mut cache)
+    let normal = all_viewport_lines(&app, 100, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1279,7 +1286,7 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
     assert!(!normal.iter().any(|line| line.contains("fn main() {}")));
 
     app.state.open_latest_assistant_transcript();
-    let expanded = transcript_lines(&app, 100, &mut cache)
+    let expanded = all_viewport_lines(&app, 100, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1318,7 +1325,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
         parts: vec![TurnPart::Text("new answer".to_string())],
     });
 
-    let normal = transcript_lines(&app, 100, &mut cache)
+    let normal = all_viewport_lines(&app, 100, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1332,7 +1339,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     assert!(!normal.iter().any(|line| line.contains("strategy:")));
 
     app.state.open_latest_assistant_transcript();
-    let expanded = transcript_lines(&app, 100, &mut cache)
+    let expanded = all_viewport_lines(&app, 100, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1355,7 +1362,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     );
 
     app.state.show_full_session_transcript();
-    let full = transcript_lines(&app, 100, &mut cache)
+    let full = all_viewport_lines(&app, 100, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1384,12 +1391,12 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
         parts: vec![TurnPart::Compaction(compaction_outcome())],
     });
 
-    let normal = rendered_text(&transcript_lines(&app, 100, &mut cache));
+    let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
     assert!(normal.contains("● Compacted context: 233,509 -> 21,004 tokens"));
     assert!(!normal.contains("strategy:"));
 
     app.state.open_latest_assistant_transcript();
-    let expanded = rendered_text(&transcript_lines(&app, 100, &mut cache));
+    let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
 
     assert!(!expanded.contains("old answer"));
     assert!(expanded.contains("status: succeeded"));
@@ -1410,7 +1417,7 @@ async fn full_session_transcript_includes_previous_turns() {
     app.state.commit_assistant();
 
     app.state.open_latest_assistant_transcript();
-    let latest = transcript_lines(&app, 80, &mut cache)
+    let latest = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1418,7 +1425,7 @@ async fn full_session_transcript_includes_previous_turns() {
     assert!(latest.iter().any(|line| line.contains("second answer")));
 
     app.state.show_full_session_transcript();
-    let full = transcript_lines(&app, 80, &mut cache)
+    let full = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1432,7 +1439,7 @@ async fn transcript_expansion_header_rule_uses_full_width() {
     let mut cache = TranscriptRenderCache::default();
 
     app.state.open_latest_assistant_transcript();
-    let rendered = transcript_lines(&app, 32, &mut cache)
+    let rendered = all_viewport_lines(&app, 32, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -1441,7 +1448,7 @@ async fn transcript_expansion_header_rule_uses_full_width() {
 }
 
 #[tokio::test]
-async fn latest_transcript_cache_reuses_committed_lines_until_source_changes() {
+async fn latest_transcript_cache_reuses_committed_segments_until_source_changes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
@@ -1449,21 +1456,21 @@ async fn latest_transcript_cache_reuses_committed_lines_until_source_changes() {
     app.state.commit_assistant();
     app.state.open_latest_assistant_transcript();
 
-    let _ = transcript_lines(&app, 80, &mut cache);
-    let _ = transcript_lines(&app, 80, &mut cache);
-    assert_eq!(cache.expanded_rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.committed_full_render_count(), 1);
 
     stream_text(&mut app, 0, "streaming");
-    let _ = transcript_lines(&app, 80, &mut cache);
-    assert_eq!(cache.expanded_rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.committed_full_render_count(), 1);
 
     app.state.commit_assistant();
-    let _ = transcript_lines(&app, 80, &mut cache);
-    assert_eq!(cache.expanded_rebuild_count(), 2);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.committed_full_render_count(), 2);
 }
 
 #[tokio::test]
-async fn full_session_streaming_reuses_committed_full_lines() {
+async fn full_session_streaming_reuses_committed_full_segments() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
@@ -1473,40 +1480,21 @@ async fn full_session_streaming_reuses_committed_full_lines() {
     app.state.open_latest_assistant_transcript();
     app.state.show_full_session_transcript();
 
-    let _ = transcript_lines(&app, 80, &mut cache);
-    assert_eq!(cache.expanded_rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.committed_full_render_count(), 1);
 
     stream_text(&mut app, 0, "a");
-    let _ = transcript_lines(&app, 80, &mut cache);
-    assert_eq!(cache.expanded_rebuild_count(), 1);
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.committed_full_render_count(), 1);
 
     stream_text(&mut app, 0, "b");
-    let lines = transcript_lines(&app, 80, &mut cache);
+    let lines = all_viewport_lines(&app, 80, &mut cache);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    assert_eq!(cache.expanded_rebuild_count(), 1);
+    assert_eq!(cache.committed_full_render_count(), 1);
     assert!(rendered_text(&lines).contains("ab"));
     let live = rendered
         .iter()
         .position(|line| line.contains("ab"))
         .expect("live assistant text should render in full transcript");
     assert_eq!(rendered[live - 1], "│");
-}
-
-#[test]
-fn visible_transcript_lines_returns_only_view_window() {
-    let lines = (0..20)
-        .map(|index| Line::from(format!("line-{index}")))
-        .collect::<Vec<_>>();
-
-    let visible = visible_transcript_lines(&lines, 10, 4)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        visible,
-        [
-            "line-10", "line-11", "line-12", "line-13", "line-14", "line-15"
-        ]
-    );
 }
