@@ -11,8 +11,6 @@ mod cost;
 pub mod effort;
 pub mod events;
 mod output;
-#[cfg(test)]
-mod plan_mode;
 pub mod plan_worker;
 mod run_input;
 mod runner;
