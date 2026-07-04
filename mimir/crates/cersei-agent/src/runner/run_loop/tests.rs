@@ -2283,7 +2283,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(cersei_tools::code_search::CodeSearchTool::new())
         .tool(cersei_tools::file_create::CreateFileTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
-        .tool(cersei_tools::replace_symbol::ReplaceSymbolTool)
         .tool(cersei_tools::shell::ShellTool)
         .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit::SubmitTool)
@@ -2316,7 +2315,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
     assert!(default_tools.contains(&cersei_tools::tool_names::CREATE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
-    assert!(default_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
     assert!(default_tools.contains(&cersei_tools::tool_names::SHELL));
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT));
@@ -2337,7 +2335,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(plan_tools.contains(&cersei_tools::tool_names::SHELL));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::CREATE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
-    assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
 
     let plan_read = requests[1]
         .tools

@@ -638,13 +638,12 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     let has_create = tools
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::CREATE);
-    let has_edit = tools.iter().any(|tool| {
-        tool.name == cersei_tools::tool_names::EDIT_FILE
-            || tool.name == cersei_tools::tool_names::REPLACE_SYMBOL
-    });
+    let has_edit = tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::EDIT_FILE);
     if has_create && has_edit {
         text.push_str(
-            "\n- Use create only for new files with complete final content. For existing source edits, prefer edit_file with visible anchors or replace_symbol.",
+            "\n- Use create only for new files with complete final content. For existing source edits, use edit_file with visible anchors.",
         );
     }
     if tools
@@ -1040,7 +1039,6 @@ mod tests {
             vec![
                 tool(cersei_tools::tool_names::CREATE),
                 tool(cersei_tools::tool_names::EDIT_FILE),
-                tool(cersei_tools::tool_names::REPLACE_SYMBOL),
             ],
         );
 
@@ -1052,7 +1050,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("For existing source edits, prefer edit_file")
+                .contains("For existing source edits, use edit_file with visible anchors")
         );
     }
 

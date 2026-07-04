@@ -1044,14 +1044,14 @@ fn created_and_deleted_file_change_profiles_keep_status_labels() {
 }
 
 #[test]
-fn replace_symbol_profile_renders_semantic_file_change() {
+fn edit_file_profile_renders_file_change() {
     let mut tool = tool_with_input_kind(
-        "replace_symbol",
+        "edit_file",
         ToolDisplayKind::FileChange,
         json!({
-            "replacements": [{"path": "README.md", "symbol": "title", "text": "new\n"}]
+            "files": [{"path": "README.md", "edits": [{"anchor": "old", "text": "new\\n"}]}]
         }),
-        Some("Replaced 1 symbol(s) across 1 file(s):\n  README.md: title"),
+        Some("Applied 1/1 edit(s) successfully (+1, -1 lines)."),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
         FileChangeFile::from_text_diff(
@@ -1072,26 +1072,26 @@ fn replace_symbol_profile_renders_semantic_file_change() {
     assert_eq!(rendered[1], "│ README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
     assert!(rendered.iter().any(|line| line.contains("+1  new")));
-    assert!(!rendered.iter().any(|line| line.contains("replacements")));
+    assert!(!rendered.iter().any(|line| line.contains("edits")));
     assert!(
         !rendered
             .iter()
-            .any(|line| line.contains("Replaced 1 symbol"))
+            .any(|line| line.contains("Applied 1/1 edit"))
     );
 }
 
 #[test]
-fn replace_symbol_lead_is_plural_for_multi_file_change() {
+fn edit_file_lead_is_plural_for_multi_file_change() {
     let mut tool = tool_with_input_kind(
-        "replace_symbol",
+        "edit_file",
         ToolDisplayKind::FileChange,
         json!({
-            "replacements": [
-                {"path": "README.md", "symbol": "title", "text": "new\n"},
-                {"path": "Cargo.toml", "symbol": "package", "text": "new\n"}
+            "files": [
+                {"path": "README.md", "edits": [{"anchor": "old", "text": "new\\n"}]},
+                {"path": "Cargo.toml", "edits": [{"anchor": "old", "text": "new\\n"}]}
             ]
         }),
-        Some("Replaced 2 symbol(s) across 2 file(s):\n  README.md: title\n  Cargo.toml: package"),
+        Some("Applied 2/2 edit(s) successfully (+2, -2 lines)."),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
         files: vec![

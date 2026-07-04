@@ -4,7 +4,6 @@
 pub const READ_FILE: &str = "read_file";
 pub const CREATE: &str = "create";
 pub const EDIT_FILE: &str = "edit_file";
-pub const REPLACE_SYMBOL: &str = "replace_symbol";
 pub const GLOB: &str = "search_paths_by_glob";
 pub const GREP: &str = "search_contents_by_grep";
 pub const CODE_SEARCH: &str = "search_code";

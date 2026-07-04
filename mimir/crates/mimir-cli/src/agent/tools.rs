@@ -14,7 +14,6 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         Box::new(cersei_tools::file_read::ReadFileTool) as Box<dyn cersei_tools::Tool>,
         Box::new(cersei_tools::file_create::CreateFileTool),
         Box::new(cersei_tools::anchor_edit::EditFileTool),
-        Box::new(cersei_tools::replace_symbol::ReplaceSymbolTool),
         Box::new(cersei_tools::glob_tool::GlobTool),
         Box::new(cersei_tools::grep_tool::GrepTool),
         Box::new(cersei_tools::code_search::CodeSearchTool::new()),

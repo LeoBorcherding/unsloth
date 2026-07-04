@@ -341,7 +341,6 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 
     assert!(available_tools.contains(&cersei_tools::tool_names::CREATE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL.to_string()));
 }
 
 #[test]
@@ -398,7 +397,6 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::READ_FILE,
         cersei_tools::tool_names::CREATE,
         cersei_tools::tool_names::EDIT_FILE,
-        cersei_tools::tool_names::REPLACE_SYMBOL,
         cersei_tools::tool_names::GLOB,
         cersei_tools::tool_names::GREP,
         cersei_tools::tool_names::CODE_SEARCH,

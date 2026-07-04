@@ -264,15 +264,36 @@ impl App {
         Ok(())
     }
 
+    fn attach_rebuilt_agent(&mut self, rebuilt: RebuiltAgent) {
+        self.session.attach_agent(rebuilt.agent);
+        self.sync_agent_mode();
+        self.sync_runtime_plan_artifact();
+        self.connected_provider = Some(rebuilt.connection);
+        self.connected_model_supports_thinking = rebuilt.supports_thinking;
+    }
+
+    async fn attach_agent_for_projection(
+        &mut self,
+        provider: &Connection,
+        projection: &SessionProjectionSnapshot,
+    ) -> color_eyre::Result<()> {
+        self.session_config
+            .model
+            .apply_configured_context_window(provider.configured_context_window_tokens());
+        let agent = self.build_agent_for_connection(provider).await?;
+        agent.restore_status_state(&projection.model_messages);
+        self.session.attach_agent(Arc::new(agent));
+        self.sync_agent_mode();
+        self.sync_runtime_plan_artifact();
+        self.start_next_follow_up_if_idle();
+        Ok(())
+    }
+
     fn apply_agent_rebuild_result(&mut self, result: Result<RebuiltAgent, String>) {
         self.pending_agent_rebuild = None;
         match result {
             Ok(rebuilt) => {
-                self.session.attach_agent(rebuilt.agent);
-                self.sync_agent_mode();
-                self.sync_runtime_plan_artifact();
-                self.connected_provider = Some(rebuilt.connection);
-                self.connected_model_supports_thinking = rebuilt.supports_thinking;
+                self.attach_rebuilt_agent(rebuilt);
                 self.state.set_status("Settings applied");
             }
             Err(error) => {
@@ -318,11 +339,7 @@ impl App {
         }
         match result {
             Ok(rebuilt) => {
-                self.session.attach_agent(rebuilt.agent);
-                self.sync_agent_mode();
-                self.sync_runtime_plan_artifact();
-                self.connected_provider = Some(rebuilt.connection);
-                self.connected_model_supports_thinking = rebuilt.supports_thinking;
+                self.attach_rebuilt_agent(rebuilt);
                 self.state.set_status("New session");
             }
             Err(error) => {
@@ -664,15 +681,8 @@ impl App {
         self.apply_session_projection(&projection)?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.session_config
-                .model
-                .apply_configured_context_window(provider.configured_context_window_tokens());
-            let agent = self.build_agent_for_connection(&provider).await?;
-            agent.restore_status_state(&projection.model_messages);
-            self.session.attach_agent(Arc::new(agent));
-            self.sync_agent_mode();
-            self.sync_runtime_plan_artifact();
-            self.start_next_follow_up_if_idle();
+            self.attach_agent_for_projection(&provider, &projection)
+                .await?;
             "Session resumed"
         } else {
             "Session selected · connect a model"
@@ -797,15 +807,8 @@ impl App {
         self.apply_session_projection(&projection)?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.session_config
-                .model
-                .apply_configured_context_window(provider.configured_context_window_tokens());
-            let agent = self.build_agent_for_connection(&provider).await?;
-            agent.restore_status_state(&projection.model_messages);
-            self.session.attach_agent(Arc::new(agent));
-            self.sync_agent_mode();
-            self.sync_runtime_plan_artifact();
-            self.start_next_follow_up_if_idle();
+            self.attach_agent_for_projection(&provider, &projection)
+                .await?;
             "Forked session"
         } else {
             self.session.detach_agent();

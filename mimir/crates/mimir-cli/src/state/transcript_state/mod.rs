@@ -510,16 +510,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
-        self.turns = turns_from_messages(messages);
-        self.progressing.clear();
-        self.optimistic_user_turns.clear();
-        self.active_requests.clear();
-        self.reset_turn_render_versions();
-
-        self.mark_transcript_changed();
-        self.mark_progressing_changed();
-        self.close_expansion();
-        self.reset_scrolls_to_bottom();
+        self.replace_history_turns(turns_from_messages(messages));
     }
 
     #[cfg(test)]
@@ -528,16 +519,7 @@ impl TranscriptState {
         transcript: &cersei_memory::SessionTranscript,
         target: &SessionLeafTarget,
     ) -> cersei_types::Result<()> {
-        self.turns = turns_from_transcript_target(transcript, target)?;
-        self.progressing.clear();
-        self.optimistic_user_turns.clear();
-        self.active_requests.clear();
-        self.reset_turn_render_versions();
-
-        self.mark_transcript_changed();
-        self.mark_progressing_changed();
-        self.close_expansion();
-        self.reset_scrolls_to_bottom();
+        self.replace_history_turns(turns_from_transcript_target(transcript, target)?);
         Ok(())
     }
 
@@ -546,7 +528,11 @@ impl TranscriptState {
         session_id: &str,
         items: &[cersei_memory::SessionDisplayItem],
     ) {
-        self.turns = turns_from_display_items(session_id, items);
+        self.replace_history_turns(turns_from_display_items(session_id, items));
+    }
+
+    fn replace_history_turns(&mut self, turns: Vec<Turn>) {
+        self.turns = turns;
         self.progressing.clear();
         self.optimistic_user_turns.clear();
         self.active_requests.clear();

@@ -84,9 +84,9 @@ impl Tool for CreateFileTool {
         crate::explicit_contract(
             self,
             "Create a new regular file.",
-            "Use create only for new files with complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, use edit_file with visible anchors or replace_symbol; do not use create for overwrites or rewrites. Do not use anchors for addressing with create; provide raw final content.",
+            "Use create only for new files with complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, use edit_file with visible anchors; do not use create for overwrites or rewrites. Do not use anchors for addressing with create; provide raw final content.",
             &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
-            "If the target already exists, use edit_file or replace_symbol instead. If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path.",
+            "If the target already exists, use edit_file instead. If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path.",
         )
     }
 
@@ -106,7 +106,7 @@ impl Tool for CreateFileTool {
         if path.exists() {
             let target = if path.is_dir() { "directory" } else { "file" };
             return ToolResult::error(format!(
-                "create creates new regular files only; target {target} already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file or replace_symbol for existing files.",
+                "create creates new regular files only; target {target} already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file for existing files.",
                 input.path,
                 path.display(),
                 ctx.working_dir.display()
@@ -141,7 +141,7 @@ impl Tool for CreateFileTool {
                     )))
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ToolResult::error(format!(
-                "create creates new regular files only; target already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file or replace_symbol for existing files.",
+                "create creates new regular files only; target already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file for existing files.",
                 input.path,
                 path.display(),
                 ctx.working_dir.display()

@@ -1201,7 +1201,6 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::CREATE));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
     }
 
     #[test]
@@ -1267,7 +1266,6 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("[FAST_CODE]"));
         assert!(system.contains("no status updates"));

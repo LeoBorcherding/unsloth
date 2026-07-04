@@ -159,7 +159,6 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "intermediate_answer"
             | "read_file"
             | "read_skill"
-            | "replace_symbol"
             | "search_code"
             | "search_contents_by_grep"
             | "search_paths_by_glob"

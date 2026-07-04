@@ -6,10 +6,9 @@
 //! Tests:
 //! 1. `read_file`               — read a file range
 //! 2. `create`                   — create a temp file
-//! 3. `replace_symbol`           — whole-symbol source replacement
-//! 4. `search_paths_by_glob`     — find *.rs files
-//! 5. `search_contents_by_grep`  — search for a pattern
-//! 6. shell                    — execute a shell command
+//! 3. `search_paths_by_glob`     — find *.rs files
+//! 4. `search_contents_by_grep`  — search for a pattern
+//! 5. shell                    — execute a shell command
 //!
 //! ```bash
 //! cargo run --example benchmark_io --release
@@ -84,16 +83,11 @@ async fn bench_tool(
 }
 
 #[tokio::main]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Benchmark example is intentionally linear so timings stay easy to compare"
-)]
 async fn main() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
 
     // Create a test file for read/edit benchmarks
     let test_file = tmp.path().join("test_file.txt");
-    let symbol_file = tmp.path().join("symbol_file.rs");
     let test_content =
         "Hello, world!\nThis is a test file.\nLine three.\nLine four.\nLine five.\n".repeat(100);
     std::fs::write(&test_file, &test_content)?;
@@ -170,45 +164,7 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 3. replace_symbol ────────────────────────────────────────────────
-    // Re-create the file each iteration since replacement modifies it.
-    let edit_tool = find_tool(cersei::tools::tool_names::REPLACE_SYMBOL);
-    {
-        let mut total = Duration::ZERO;
-        let mut min = Duration::MAX;
-        let mut max = Duration::ZERO;
-        for _ in 0..ITERATIONS {
-            std::fs::write(
-                &symbol_file,
-                "fn greeting() -> &'static str {\n    \"old\"\n}\n",
-            )?;
-            let input = serde_json::json!({
-                "replacements": [{
-                    "path": symbol_file.display().to_string(),
-                    "symbol": "greeting",
-                    "type": "function",
-                    "text": "fn greeting() -> &'static str {\n    \"new\"\n}\n"
-                }],
-            });
-            let start = Instant::now();
-            edit_tool.execute(input, &ctx).await;
-            let elapsed = start.elapsed();
-            total += elapsed;
-            min = min.min(elapsed);
-            max = max.max(elapsed);
-        }
-        let r = BenchResult {
-            name: "replace_symbol".into(),
-            total,
-            min,
-            max,
-            iters: ITERATIONS,
-        };
-        r.print();
-        results.push(r);
-    }
-
-    // ── 4. search_paths_by_glob ──────────────────────────────────────────
+    // ── 3. search_paths_by_glob ──────────────────────────────────────────
     let r = bench_tool(
         "search_paths_by_glob",
         find_tool(cersei::tools::tool_names::GLOB),
@@ -223,7 +179,7 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 5. search_contents_by_grep ───────────────────────────────────────
+    // ── 4. search_contents_by_grep ───────────────────────────────────────
     let r = bench_tool(
         "search_contents_by_grep",
         find_tool(cersei::tools::tool_names::GREP),
@@ -238,7 +194,7 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 6. shell ──────────────────────────────────────────────────────────
+    // ── 5. shell ──────────────────────────────────────────────────────────
     let r = bench_tool(
         "shell",
         find_tool(cersei::tools::tool_names::SHELL),

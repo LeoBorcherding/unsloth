@@ -38,7 +38,6 @@ mod path_guidance;
 pub mod permissions;
 mod registry;
 pub mod remote_trigger;
-pub mod replace_symbol;
 mod result;
 mod runtime_state;
 pub mod send_message;
