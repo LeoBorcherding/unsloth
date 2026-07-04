@@ -1,3 +1,4 @@
+use ratatui::buffer::CellWidth;
 use ratatui::style::Modifier;
 use ratatui::text::Line;
 
@@ -311,15 +312,23 @@ fn inline_code_inside_table_keeps_inline_code_color() {
 }
 
 #[test]
-fn renders_fenced_code_block_without_wrapping_code() {
-    let lines = render_markdown("```rust\nfn main() {}\n```", 8);
-    let rendered: String = lines
-        .iter()
-        .flat_map(|line| line.spans.iter())
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert!(rendered.contains("rust"));
-    assert!(rendered.contains("fn main"));
+fn wraps_long_fenced_code_block_lines_to_available_width() {
+    let lines = render_markdown(
+        "```bash\n/usr/bin/mimir --version --very-long-argument-that-wraps\n```",
+        24,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "┌─ bash");
+    assert_eq!(rendered.last().map(String::as_str), Some("└─"));
+    assert!(rendered.iter().all(|line| line.as_str().cell_width() <= 24));
+    assert!(
+        rendered
+            .iter()
+            .filter(|line| line.starts_with("  "))
+            .count()
+            > 1
+    );
 }
 
 #[test]

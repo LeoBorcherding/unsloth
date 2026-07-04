@@ -643,20 +643,27 @@ fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static
             push_list_separator_if_needed(&mut wrapped, current_list_item, list_item);
         }
         let before = wrapped.len();
-        if matches!(
-            line.kind,
-            MarkdownLineKind::Preformatted | MarkdownLineKind::Table
-        ) {
-            wrapped.push(line.line);
-        } else {
-            let continuation_indent = line_list_item.map_or_else(
-                || wrap::leading_whitespace(&line.line),
-                list_continuation_indent,
-            );
-            wrapped.extend(wrap::adaptive_wrap_line(
-                &line.line,
-                &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
-            ));
+        match line.kind {
+            MarkdownLineKind::Table => wrapped.push(line.line),
+            MarkdownLineKind::Preformatted => {
+                let continuation_indent = wrap::leading_whitespace(&line.line);
+                wrapped.extend(wrap::adaptive_wrap_line(
+                    &line.line,
+                    &wrap::WrapOptions::new(width)
+                        .subsequent_indent(continuation_indent)
+                        .preserve_break_spaces(),
+                ));
+            }
+            _ => {
+                let continuation_indent = line_list_item.map_or_else(
+                    || wrap::leading_whitespace(&line.line),
+                    list_continuation_indent,
+                );
+                wrapped.extend(wrap::adaptive_wrap_line(
+                    &line.line,
+                    &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
+                ));
+            }
         }
         current_list_item = current_list_item_after_line(
             current_list_item,
