@@ -729,6 +729,9 @@ fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {
                     cersei_tools::status_update::StatusItemStatus::Cancelled => {
                         StatusItemState::Cancelled
                     }
+                    cersei_tools::status_update::StatusItemStatus::Failed => {
+                        StatusItemState::Failed
+                    }
                 },
             })
             .collect(),

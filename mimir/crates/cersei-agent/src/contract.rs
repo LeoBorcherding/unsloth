@@ -85,7 +85,7 @@ impl ContractNudge {
     fn render_for_prompt(&self, update_status_available: bool) -> String {
         match self {
             Self::StaleStatus if update_status_available => {
-                "Refresh update_status if it is stale, keeping exactly one active item.".to_string()
+                "Refresh update_status if it is stale, sending the complete current snapshot with at most one in_progress item.".to_string()
             }
             Self::StaleStatus => String::new(),
             Self::RepeatedToolErrors => {
@@ -94,7 +94,7 @@ impl ContractNudge {
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
             Self::PreCompactionStatusRefresh if update_status_available => {
-                "Before context compaction, record any important current state with update_status."
+                "Before context compaction, record any important current work status with update_status."
                     .to_string()
             }
             Self::PreCompactionStatusRefresh => {
@@ -139,6 +139,8 @@ pub enum StatusItemState {
     InProgress,
     Completed,
     Cancelled,
+
+    Failed,
 }
 
 /// Options for rendering the complete agent contract.
@@ -789,8 +791,9 @@ fn git_status_block(opts: &AgentContractOptions) -> String {
 
 fn status_updates_block() -> String {
     String::from(
-        "- Use the `update_status` tool to keep the User informed about past and planned steps when the selected mode allows status updates.\n\
-         - Use `update_status` for non-trivial multi-step work, including publishing or updating the hidden initial plan after enough context has been gathered.\n\
+        "- Use the `update_status` tool as the single transient work-status surface for non-trivial multi-step Build/implementation work when the selected mode allows status updates.\n\
+         - Send a complete current snapshot on each call: concise analysis, all relevant items with step/status, and an optional next_step. Do not maintain a second todo list in plan/spec files unless that file is itself the requested deliverable.\n\
+         - Use `update_status` after enough context has been gathered to expose the current work outline/status; update it when the active step, blocker, failure, or verification result changes.\n\
          - Do not perform an extra status update when the task is completed; answer directly in the final assistant response.\n\
          - Do not use `update_status` for few-step tasks. If a quick mode evolves into multi-step work, use `update_status` to inform the User.\n\
          - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
@@ -969,7 +972,7 @@ mod tests {
                 .contains("Review the project codebase")
         );
         assert!(contract.system_prompt.contains("Define Test Strategy"));
-        assert!(contract.system_prompt.contains("hidden initial plan"));
+        assert!(contract.system_prompt.contains("private working outline"));
         assert!(contract.system_prompt.contains("[CODE]"));
         assert!(contract.system_prompt.contains("Selected-mode set: [CODE]"));
         assert!(contract.system_prompt.contains("<real_time_follow_up>"));
@@ -1092,7 +1095,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("Use the `update_status` tool to keep the User informed")
+                .contains("single transient work-status surface")
         );
         assert!(
             contract.system_prompt.contains(
@@ -1159,7 +1162,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("record any important current state with update_status")
+                .contains("record any important current work status with update_status")
         );
     }
 

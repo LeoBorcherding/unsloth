@@ -102,9 +102,17 @@ fn status_line(connector: &str, index: usize, status: &StatusItem) -> Line<'stat
         ),
         StatusItemStatus::Pending => ("○", Style::default().fg(SUBTLE_TEXT).bg(APP_BG)),
         StatusItemStatus::Cancelled => ("⊘", Style::default().fg(MUTED_TEXT).bg(APP_BG)),
+
+        StatusItemStatus::Failed => (
+            "!",
+            Style::default()
+                .fg(WARNING)
+                .bg(APP_BG)
+                .add_modifier(Modifier::BOLD),
+        ),
     };
     let text_style = match status.status {
-        StatusItemStatus::Completed | StatusItemStatus::Cancelled => {
+        StatusItemStatus::Completed | StatusItemStatus::Cancelled | StatusItemStatus::Failed => {
             Style::default().fg(MUTED_TEXT).bg(APP_BG)
         }
         StatusItemStatus::InProgress => Style::default().fg(TEXT).bg(APP_BG),
@@ -160,6 +168,13 @@ fn visible_rows(items: &[StatusItem], row_capacity: usize) -> Vec<StatusRow<'_>>
     push_matching(
         items,
         StatusItemStatus::Pending,
+        item_capacity,
+        &mut selected,
+    );
+
+    push_matching(
+        items,
+        StatusItemStatus::Failed,
         item_capacity,
         &mut selected,
     );
@@ -254,13 +269,15 @@ mod tests {
             status("Active", StatusItemStatus::InProgress),
             status("Pending", StatusItemStatus::Pending),
             status("Done B", StatusItemStatus::Completed),
+            status("Failed", StatusItemStatus::Failed),
         ];
 
-        let rows = visible_rows(&items, 3);
+        let rows = visible_rows(&items, 4);
 
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert!(matches!(rows[0], StatusRow::Item { index: 1, .. }));
         assert!(matches!(rows[1], StatusRow::Item { index: 2, .. }));
-        assert!(matches!(rows[2], StatusRow::Overflow { hidden: 2 }));
+        assert!(matches!(rows[2], StatusRow::Item { index: 4, .. }));
+        assert!(matches!(rows[3], StatusRow::Overflow { hidden: 2 }));
     }
 }

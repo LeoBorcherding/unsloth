@@ -1546,6 +1546,8 @@ fn plan_review_compaction_context_marks_highlighted_action_as_unaccepted() {
 
     assert!(context.contains("[CURRENT_PLAN_MODE_STATE]"));
     assert!(context.contains("submitted plan pending user review"));
+
+    assert!(context.contains("state metadata for compaction, not a user request"));
     assert!(context.contains("The user has not accepted this plan for implementation"));
     assert!(context.contains("Highlighted action: Implement (UI selection only"));
     assert!(context.contains("refinement prompt"));

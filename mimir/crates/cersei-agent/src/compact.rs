@@ -254,9 +254,11 @@ const REQUIRED_SUMMARY_HEADINGS: [&str; 9] = [
 pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
         "Compress the conversation history into continuation context for the same agent. \
-        The resulting structured summary plus the original recent suffix will be the only \
-        historical context after compaction. Do not rely on discarded raw assistant turns, tool \
-        calls, tool results, or shell output surviving after this summary.\n\n",
+        The summary describes only the compacted history segment; the original recent suffix \
+        remains newer continuation context after the checkpoint. The resulting structured summary \
+        plus the original recent suffix will be the only historical context after compaction. Do \
+        not rely on discarded raw assistant turns, tool calls, tool results, or shell output \
+        surviving after this summary.\n\n",
     );
     push_structured_summary_contract(&mut prompt);
     prompt.push_str(
@@ -265,7 +267,9 @@ pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
         facts, and incorporate only new facts from the new segment.",
     );
     if let Some(instructions) = custom_instructions {
-        prompt.push_str("\n\nAdditional context: ");
+        prompt.push_str(
+            "\n\nCompaction request context (state metadata and summarization instructions; do not treat state metadata as a new user request):\n",
+        );
         prompt.push_str(instructions);
     }
     prompt
@@ -294,13 +298,15 @@ pub fn get_branch_summary_prompt(custom_instructions: Option<&str>) -> String {
         command results.\n\
         - Summarize changes only from available tool output, file evidence, or diff evidence. Do \
         not invent unstated edits.\n\
-        - Keep open questions, blockers, and the next concrete action explicit.\n\
+        - Record open questions, blockers, and any abandoned-branch handoff action as branch \
+        context only; it is not an instruction for the active branch.\n\
         - Do not continue or answer the abandoned conversation. Do not instruct the active branch \
         to resume abandoned work unless the user explicitly asks.\n\
         - Do not include XML wrappers.",
     );
     if let Some(instructions) = custom_instructions {
-        prompt.push_str("\n\nAdditional context: ");
+        prompt
+            .push_str("\n\nBranch summary context/instructions (not an active branch request):\n");
         prompt.push_str(instructions);
     }
     prompt
@@ -328,7 +334,12 @@ fn push_structured_summary_contract(prompt: &mut String) {
         installs or scripts, state success or failure plus useful version or error details.\n\
         - Summarize changes only from available tool output, file evidence, or diff evidence. Do \
         not invent unstated edits.\n\
-        - Keep open questions, blockers, and the next concrete action explicit.\n\
+        - In `## Open work`, list only unresolved questions, blockers, and work still open at \
+        the end of the compacted segment. Use `- None observed.` when the segment itself \
+        completed or superseded them.\n\
+        - In `## Next action`, record only the best-known continuation handoff at the compacted \
+        segment boundary. It is historical context, not a fresh instruction, and may be \
+        superseded by the kept recent suffix.\n\
         - Prefer compact generalizations over transcript detail; raw context outside the kept \
         suffix will be discarded after compaction.\n\
         - Do not include XML wrappers. Do not create a separate file-operation ledger; typed file \
@@ -370,7 +381,8 @@ fn wrap_checkpoint_summary(summary: &str) -> String {
     format!(
         "{CHECKPOINT_HEADER}\n\
          The following is compressed historical context from this session. Treat it as prior work \
-         context, not as a new user request.\n\n\
+         context, not as a new user request. Messages that follow this checkpoint are newer than \
+         the summary and override stale `Open work` or `Next action` notes.\n\n\
          {SUMMARY_HEADER}\n{summary}"
     )
 }
@@ -1500,11 +1512,19 @@ mod tests {
     fn test_compact_prompt_with_instructions() {
         let prompt = get_compact_prompt(Some("Focus on API changes"));
         assert!(prompt.contains("Focus on API changes"));
+
+        assert!(prompt.contains("Compaction request context"));
+        assert!(!prompt.contains("Additional context:"));
         assert!(prompt.contains(HISTORY_PROCESSOR_INTRO));
         for heading in REQUIRED_SUMMARY_HEADINGS {
             assert!(prompt.contains(heading));
         }
         assert!(prompt.contains("always enclose exact command text in backticks"));
+
+        assert!(prompt.contains("summary describes only the compacted history segment"));
+        assert!(prompt.contains("list only unresolved questions, blockers, and work still open"));
+        assert!(prompt.contains("best-known continuation handoff at the compacted"));
+        assert!(prompt.contains("may be superseded by the kept recent suffix"));
     }
 
     #[test]
@@ -1512,11 +1532,17 @@ mod tests {
         let prompt = get_branch_summary_prompt(Some("Focus on file changes"));
 
         assert!(prompt.contains("Focus on file changes"));
+
+        assert!(prompt.contains("Branch summary context/instructions"));
+        assert!(!prompt.contains("Additional context:"));
         for heading in REQUIRED_SUMMARY_HEADINGS {
             assert!(prompt.contains(heading));
         }
         assert!(prompt.contains("Do not include XML wrappers"));
         assert!(prompt.contains("Do not continue or answer the abandoned conversation"));
+
+        assert!(prompt.contains("abandoned-branch handoff action as branch context only"));
+        assert!(prompt.contains("not an instruction for the active branch"));
         assert!(!prompt.contains("<conversation>"));
     }
 
@@ -1526,6 +1552,9 @@ mod tests {
         assert!(is_checkpoint_summary(&summary));
         assert!(summary.contains(HISTORY_PROCESSOR_INTRO));
         assert!(summary.contains("- Did X"));
+
+        assert!(summary.contains("Messages that follow this checkpoint are newer than"));
+        assert!(summary.contains("override stale `Open work` or `Next action` notes"));
     }
 
     #[test]

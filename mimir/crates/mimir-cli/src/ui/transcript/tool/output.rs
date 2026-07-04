@@ -194,6 +194,13 @@ fn status_update_text(tool: &ToolCall) -> Option<String> {
     }
     if items
         .iter()
+        .any(|item| item.status == StatusItemStatus::Failed)
+    {
+        return Some("! failed".to_string());
+    }
+
+    if items
+        .iter()
         .all(|item| item.status == StatusItemStatus::Cancelled)
     {
         return Some("⊘ cancelled".to_string());

@@ -335,9 +335,9 @@ const FAST_CODE_CONTRACT: &str = r"  [FAST_CODE] - Fast Code Mode (fast simple c
 
 fn code_contract(context: BuildPromptContext) -> String {
     let initial_plan = if context.update_status_available {
-        " Privately create a hidden initial plan that includes all necessary steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal or share this plan with the User during the first step of the current session. Instead, keep it hidden until you have gathered enough information about the issue. Once sufficient details are collected and the plan is ready to be shown, use the `update_status` tool to publish or update the plan for the User."
+        " Privately identify the necessary work steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal this private working outline during the first step of the current session. Once enough context has been gathered, use the `update_status` tool to publish or refresh the concise work status for the User."
     } else {
-        " Privately create a hidden initial plan that includes all necessary steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>."
+        " Privately identify the necessary work steps to resolve <issue_description> as a private working outline, using both the recommended steps provided below and any requirements from <issue_description>."
     };
     format!(
         r"  [CODE] - Code Mode (default for multi-step tasks requiring project changes):
@@ -469,7 +469,7 @@ mod tests {
 
         let code = build_mode_contract(BuildSubmode::Code, None, context);
         assert!(code.contains("Define Test Strategy"));
-        assert!(code.contains("hidden initial plan"));
+        assert!(code.contains("private working outline"));
         assert!(code.contains("update_status"));
         assert!(code.contains("NEVER bypass or weaken failed tests by:"));
         assert!(code.contains("@Ignored/@Disabled"));

@@ -308,7 +308,9 @@ impl App {
 
     pub(super) fn compaction_plan_mode_context(&self) -> Option<String> {
         let plan = self.compaction_plan_document();
-        let mut context = String::from("[CURRENT_PLAN_MODE_STATE]\n");
+        let mut context = String::from(
+            "[CURRENT_PLAN_MODE_STATE]\n- This is state metadata for compaction, not a user request.\n",
+        );
         match self.state.plan.workflow().compaction_state(plan.as_ref()) {
             PlanCompactionState::ReviewPending { chooser, .. } => {
                 let selected_action = plan_action_label(chooser.selected_action());

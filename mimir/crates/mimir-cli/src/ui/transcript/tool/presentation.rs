@@ -324,10 +324,12 @@ enum SearchPresentationKind {
 
 fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> String {
     match (tool.status, tool.presentation.result_state, kind) {
-        (ToolStatus::Preparing, _, SearchPresentationKind::Content)
-        | (ToolStatus::Running, _, SearchPresentationKind::Content) => "Searching text".to_string(),
-        (ToolStatus::Preparing, _, SearchPresentationKind::Path)
-        | (ToolStatus::Running, _, SearchPresentationKind::Path) => "Matching files".to_string(),
+        (ToolStatus::Preparing | ToolStatus::Running, _, SearchPresentationKind::Content) => {
+            "Searching text".to_string()
+        }
+        (ToolStatus::Preparing | ToolStatus::Running, _, SearchPresentationKind::Path) => {
+            "Matching files".to_string()
+        }
         (ToolStatus::Done, ToolResultState::Normal, _) => "Found".to_string(),
         (
             ToolStatus::Done,
@@ -459,6 +461,10 @@ fn status_inline_summary(tool: &ToolCall) -> Option<String> {
     if let Some(item) = first_status_item_with_status(items, StatusItemStatus::Pending) {
         return Some(format!("○ {}", item.step));
     }
+    if let Some(item) = first_status_item_with_status(items, StatusItemStatus::Failed) {
+        return Some(format!("! {}", item.step));
+    }
+
     if let Some(item) = first_status_item_with_status(items, StatusItemStatus::Cancelled) {
         return Some(format!("⊘ {}", item.step));
     }

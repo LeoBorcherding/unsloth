@@ -85,9 +85,10 @@ mod tests {
             item("B", StatusItemStatus::InProgress),
             item("C", StatusItemStatus::Pending),
             item("D", StatusItemStatus::Cancelled),
+            item("E", StatusItemStatus::Failed),
         ]);
 
-        assert_eq!(state.total_count(), 4);
+        assert_eq!(state.total_count(), 5);
         assert_eq!(state.completed_count(), 1);
         assert_eq!(state.incomplete_count(), 2);
     }

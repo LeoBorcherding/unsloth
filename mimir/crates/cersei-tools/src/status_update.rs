@@ -25,13 +25,15 @@ pub enum StatusItemStatus {
     InProgress,
     Completed,
     Cancelled,
+
+    Failed,
 }
 
 impl StatusItemStatus {
     /// Returns whether no further work is expected for this item.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Cancelled)
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
     }
 }
 
@@ -107,12 +109,14 @@ impl Tool for StatusUpdateTool {
     }
 
     fn description(&self) -> &str {
-        r"Maintain a concise structured status update for the current session.
+        r"Maintain a concise structured work-status snapshot for the current session.
 
-Use this for non-trivial, multi-step work. Send the complete current status on each call:
-analysis, items with step/status, and next_step. Keep analysis limited to critical findings,
-decisions, blockers, and verified outcomes; do not use it as a transcript. Keep exactly one
-item in_progress when work is actively underway; use pending, completed, or cancelled for the rest."
+Use this as the single transient progress surface for non-trivial, multi-step work.
+Send the complete current status on each call: analysis, items with step/status, and
+next_step. Keep analysis limited to critical findings, decisions, blockers, and verified
+outcomes; do not use it as a transcript or Plan Mode proposal. Keep exactly one item
+in_progress when work is actively underway; use pending, completed, failed, or cancelled
+for the rest."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -138,8 +142,8 @@ item in_progress when work is actively underway; use pending, completed, or canc
                             "step": { "type": "string", "description": "Concrete task step." },
                             "status": {
                                 "type": "string",
-                                "enum": ["pending", "in_progress", "completed", "cancelled"],
-                                "description": "Current state for this step."
+                                "enum": ["pending", "in_progress", "completed", "failed", "cancelled"],
+                                "description": "Current state for this step. Use failed for blocked or unsuccessful terminal work; use cancelled for intentionally abandoned work."
                             }
                         },
                         "required": ["step", "status"]
@@ -158,7 +162,7 @@ item in_progress when work is actively underway; use pending, completed, or canc
         crate::explicit_contract(
             self,
             "Update the current structured work status.",
-            "Send the complete current status snapshot for non-trivial multi-step work: optional concise analysis, items with step/status, and optional next_step. Analysis should contain only critical findings, decisions, blockers, and verified outcomes. Keep at most one item in_progress.",
+            "Send the complete current work-status snapshot for non-trivial multi-step work: optional concise analysis, items with step/status, and optional next_step. Analysis should contain only critical findings, decisions, blockers, and verified outcomes, not a transcript or Plan Mode proposal. Keep at most one item in_progress; use failed for unsuccessful terminal work and cancelled for intentionally abandoned work.",
             &[
                 r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#,
             ],
@@ -239,6 +243,7 @@ fn status_summary(snapshot: &StatusSnapshot) -> String {
                 StatusItemStatus::InProgress => "[>]",
                 StatusItemStatus::Pending => "[ ]",
                 StatusItemStatus::Cancelled => "[-]",
+                StatusItemStatus::Failed => "[!]",
             };
             format!("{}. {marker} {}", index + 1, item.step)
         })
@@ -268,6 +273,12 @@ fn status_details(snapshot: Option<&StatusSnapshot>, error: Option<&str>) -> Val
         .iter()
         .filter(|item| item.status == StatusItemStatus::Cancelled)
         .count();
+    let failed = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status == StatusItemStatus::Failed)
+        .count();
+
     let mut details = serde_json::json!({
         "tool": crate::tool_names::UPDATE_STATUS,
         "analysis": snapshot.analysis.clone(),
@@ -275,6 +286,8 @@ fn status_details(snapshot: Option<&StatusSnapshot>, error: Option<&str>) -> Val
         "next_step": snapshot.next_step.clone(),
         "completed": completed,
         "cancelled": cancelled,
+
+        "failed": failed,
         "total": snapshot.items.len(),
     });
     if let Some(error) = error {
@@ -328,6 +341,12 @@ mod tests {
                 .as_str()
                 .expect("analysis description should be a string")
                 .contains("Do not write a transcript")
+        );
+        assert!(description.contains("single transient progress surface"));
+        assert!(description.contains("Plan Mode proposal"));
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["status"]["enum"][3],
+            "failed"
         );
         assert!(
             contract
@@ -409,7 +428,8 @@ mod tests {
                 serde_json::json!({
                     "items": [
                         {"step": "Inspect code", "status": "completed"},
-                        {"step": "Run tests", "status": "cancelled"}
+                        {"step": "Run tests", "status": "failed"},
+                        {"step": "Skip optional docs", "status": "cancelled"}
                     ]
                 }),
                 &ctx,
@@ -421,7 +441,7 @@ mod tests {
                 .expect("status should exist")
                 .items
                 .len(),
-            2
+            3
         );
 
         let empty = tool.execute(serde_json::json!({ "items": [] }), &ctx).await;

@@ -86,15 +86,13 @@ const PLAN_REFINEMENT_PREFIX: &str = concat!(
 const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
 
 [ACCEPTED_PLAN_EXECUTION_RULES]
-Treat the accepted plan file as the primary execution guide.
+Treat the accepted plan file as the primary execution guide and reviewed design artifact.
 - Execute the `# Delivery Plan` stages strictly in order.
-- Do not skip, reorder, or parallelize stages.
-- Keep the accepted plan file status current by editing only the Delivery Plan numbered stage markers.
-- Status markers are: `[ ]` pending, `[*]` in progress, `[x]` done, `[!]` failed.
-- Before starting the first stage, mark it `[*]`.
-- After finishing a stage, edit the file once to mark the current stage `[x]` or `[!]` and the next stage `[*]`.
-- Never batch-mark multiple stages done.
-- Do not revise the accepted plan content during implementation unless the user explicitly asks.";
+- Do not skip, reorder, or parallelize stages unless the user explicitly changes the plan.
+- Do not edit the accepted plan file just to track implementation progress; `update_status` is the live work-status surface during implementation.
+- When `update_status` is available, initialize and refresh its complete snapshot from the accepted Delivery Plan stages: completed stages as `completed`, the current stage as `in_progress`, not-yet-started stages as `pending`, blocked unsuccessful stages as `failed`, and abandoned stages as `cancelled`.
+- Keep at most one item `in_progress`; before advancing, update the current stage to `completed` or `failed` and the next stage to `in_progress` in the same `update_status` snapshot.
+- Edit the accepted plan file only when the user explicitly asks to revise the plan itself; otherwise modify project files according to the plan.";
 
 impl RunInput {
     /// Visible user text persisted when a saved plan is accepted.
@@ -756,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_plan_artifact_guidance_requires_delivery_status_tracking() {
+    fn accepted_plan_artifact_guidance_uses_update_status_not_plan_markers() {
         let input = RunInput::accepted_plan_artifact(
             "Plan body",
             AcceptedPlanContext::CurrentSession,
@@ -766,8 +764,13 @@ mod tests {
         let guidance = input.plan_guidance().expect("plan guidance");
 
         assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
-        assert!(guidance.contains("Status markers are: `[ ]` pending, `[*]` in progress"));
-        assert!(guidance.contains("Do not revise the accepted plan content during implementation"));
+        assert!(guidance.contains("`update_status` is the live work-status surface"));
+        assert!(guidance.contains("Keep at most one item `in_progress`"));
+        assert!(
+            guidance.contains("Edit the accepted plan file only when the user explicitly asks")
+        );
+        assert!(!guidance.contains("Status markers are:"));
+        assert!(!guidance.contains("`[*]`"));
     }
 
     #[test]
