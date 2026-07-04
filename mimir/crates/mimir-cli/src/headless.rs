@@ -149,8 +149,13 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         args.mode,
         Some(trace_recorder.clone()),
         false,
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd),
-        mimir_memory,
+        agent::AgentMemoryStores {
+            session: cersei_memory::JsonlSessionStore::with_cwd(
+                session_config.dir.clone(),
+                &session_config.cwd,
+            ),
+            mimir: mimir_memory.clone(),
+        },
     )
     .await?;
 
@@ -186,23 +191,29 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(agent) = session.agent() {
-        match cersei_agent::session_memory::enqueue_consolidation(
+        match cersei_agent::session_memory::enqueue_summary(
             &agent,
-            cersei_memory::ConsolidationSource::SessionDrain,
+            cersei_memory::SummarySource::SessionDrain,
             3,
         )
         .await
         {
             Ok(record) if !record.job_id.is_empty() => {
-                if let Err(error) =
-                    cersei_agent::session_memory::process_consolidation_job(&agent, &record.job_id)
-                        .await
-                {
-                    eprintln!("Memory consolidation drain warning: {error}");
+                let worker_args = MemoryWorkerArgs {
+                    session_id: session_config.id.clone(),
+                    cwd: session_config.cwd.clone(),
+                    project_trusted: session_config.project_trusted,
+                    job_id: record.job_id,
+                    ack_file: memory_worker_ack_file(&session_config.id, 0),
+                    provider_id: connection.provider_id().to_string(),
+                    model: connection.model().to_string(),
+                };
+                if let Err(error) = spawn_memory_worker(&worker_args, Duration::ZERO).await {
+                    eprintln!("Memory summary drain warning: {error}");
                 }
             }
             Ok(_) => {}
-            Err(error) => eprintln!("Memory consolidation drain warning: {error}"),
+            Err(error) => eprintln!("Memory summary drain warning: {error}"),
         }
     }
     Ok(())
@@ -241,12 +252,12 @@ pub(crate) async fn run_memory_worker(args: MemoryWorkerArgs) -> Result<()> {
         .build()
         .await?;
 
-    let Some(job) = mimir_memory.claim_consolidation_job(&args.job_id)? else {
+    let Some(job) = mimir_memory.claim_summary_job(&args.job_id)? else {
         let _ = write_memory_worker_ack(&args.ack_file);
         return Ok(());
     };
     let _ = write_memory_worker_ack(&args.ack_file);
-    cersei_agent::session_memory::process_claimed_consolidation_job(&agent, &job).await?;
+    cersei_agent::session_memory::process_claimed_summary_job(&agent, &job).await?;
     Ok(())
 }
 
@@ -262,7 +273,7 @@ pub(crate) async fn spawn_memory_worker(
     let mut command = ProcessCommand::new(executable);
     command
         .arg("__memory-worker")
-        .arg("consolidate")
+        .arg("summarize")
         .arg("--session-id")
         .arg(&args.session_id)
         .arg("--cwd")
@@ -375,8 +386,8 @@ fn reject_extra_args(
 }
 
 fn parse_memory_worker_args(args: &[String]) -> Result<Command> {
-    if args.first().map(String::as_str) != Some("consolidate") {
-        return Err(eyre!("expected `mimir __memory-worker consolidate`"));
+    if args.first().map(String::as_str) != Some("summarize") {
+        return Err(eyre!("expected `mimir __memory-worker summarize`"));
     }
 
     let mut session_id = None;
@@ -634,33 +645,32 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
-    let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let tools = contract_dump_tools(&session_config, args.interactive, mimir_memory.clone());
+    let tools = contract_dump_tools(&session_config, args.interactive);
     let selection = contract_dump_selection(args, &session_config)?;
     let skills = crate::skills::skill_summaries_for_session(&session_config);
 
     let guideline_context = crate::agent::guideline_context(&session_config.cwd);
-    let memory_snapshot = crate::agent::session_memory_snapshot(&mimir_memory, &session_config)?;
     let tool_contracts = tools
         .iter()
         .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
+    let subordinate_guidelines = if guideline_context.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![cersei_agent::contract::ContractBlock::new(
+            "guidelines",
+            guideline_context,
+        )]
+    };
+
     let contract = cersei_agent::contract::render_agent_contract(
         &cersei_agent::contract::AgentContractOptions {
             mode_selection: selection,
             provider: Some(args.provider.clone()),
             working_directory: Some(session_config.cwd.display().to_string()),
 
-            subordinate_guidelines: (!guideline_context.trim().is_empty())
-                .then(|| {
-                    vec![cersei_agent::contract::ContractBlock::new(
-                        "guidelines",
-                        guideline_context,
-                    )]
-                })
-                .unwrap_or_default(),
-            memory_snapshot,
+            subordinate_guidelines,
             available_skills: skills,
             has_auto_compact: true,
             ..Default::default()
@@ -727,9 +737,8 @@ fn print_contract_json(contract: &cersei_agent::contract::AgentContract) -> Resu
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-    mimir_memory: cersei_memory::MimirMemory,
 ) -> Vec<Box<dyn cersei_tools::Tool>> {
-    crate::agent::tools::mimir_toolset(session, interactive, mimir_memory).tools
+    crate::agent::tools::mimir_toolset(session, interactive).tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -1000,11 +1009,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_memory_worker_consolidate_command() {
+    fn parse_memory_worker_summarize_command() {
         let command = parse_args([
             "mimir",
             "__memory-worker",
-            "consolidate",
+            "summarize",
             "--session-id",
             "session-a",
             "--cwd",
@@ -1039,7 +1048,7 @@ mod tests {
         let missing_model = parse_args([
             "mimir",
             "__memory-worker",
-            "consolidate",
+            "summarize",
             "--session-id",
             "session-a",
             "--cwd",
@@ -1059,7 +1068,7 @@ mod tests {
         let missing_provider = parse_args([
             "mimir",
             "__memory-worker",
-            "consolidate",
+            "summarize",
             "--session-id",
             "session-a",
             "--cwd",
@@ -1144,16 +1153,8 @@ mod tests {
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
         let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
-        let interactive = contract_dump_tools(
-            &session,
-            true,
-            cersei_memory::MimirMemory::for_agent_dir(tempdir.path()).unwrap(),
-        );
-        let headless = contract_dump_tools(
-            &session,
-            false,
-            cersei_memory::MimirMemory::for_agent_dir(tempdir.path()).unwrap(),
-        );
+        let interactive = contract_dump_tools(&session, true);
+        let headless = contract_dump_tools(&session, false);
 
         assert!(
             interactive
@@ -1179,15 +1180,11 @@ mod tests {
         };
         let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
         let selection = contract_dump_selection(&args, &session).unwrap();
-        let visible_names = contract_dump_tools(
-            &session,
-            false,
-            cersei_memory::MimirMemory::for_agent_dir(tempdir.path()).unwrap(),
-        )
-        .iter()
-        .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
-        .map(|tool| tool.name().to_string())
-        .collect::<Vec<_>>();
+        let visible_names = contract_dump_tools(&session, false)
+            .iter()
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>();
 
         assert!(visible_names.contains(&cersei_tools::tool_names::SHELL.to_string()));
         assert!(
@@ -1237,11 +1234,7 @@ mod tests {
                 format: ContractDumpFormat::Markdown,
             };
             let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
-            let tools = contract_dump_tools(
-                &session,
-                false,
-                cersei_memory::MimirMemory::for_agent_dir(tempdir.path()).unwrap(),
-            );
+            let tools = contract_dump_tools(&session, false);
             let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
@@ -1253,7 +1246,6 @@ mod tests {
                     mode_selection: selection,
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
-                    memory_snapshot: None,
                     available_skills: Vec::new(),
                     status_update: None,
                     nudges: Vec::new(),

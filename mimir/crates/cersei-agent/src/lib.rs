@@ -108,8 +108,6 @@ struct ModelSettings {
 struct PromptSettings {
     system_prompt: Option<String>,
     append_system_prompt: Option<String>,
-
-    memory_snapshot: Option<String>,
 }
 
 struct RuntimeSettings {

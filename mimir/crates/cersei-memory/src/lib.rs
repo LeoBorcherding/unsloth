@@ -1,4 +1,4 @@
-//! `cersei-memory`: Session persistence and `SQLite` long-term memory for Mimir.
+//! `cersei-memory`: Session persistence and Markdown long-term memory for Mimir.
 //!
 //! Session transcripts are handled by [`SessionStore`]. Durable user and
 //! project memory is handled by [`MimirMemory`].
@@ -23,11 +23,9 @@ pub use in_memory::InMemorySessionStore;
 pub use jsonl::JsonlSessionStore;
 #[doc(inline)]
 pub use long_term::{
-    ConsolidationExtraction, ConsolidationJobInput, ConsolidationJobRecord, ConsolidationSource,
-    ExtractedFact, ExtractedLesson, ForgetMemory, MemoryFact, MemoryLesson, MemoryOrigin,
-    MemoryScope, MemorySearchHit, MemorySearchKind, MemorySnapshot, MemoryStats,
-    MemoryWriteOutcome, MimirMemory, PendingConsolidationJob, ProjectIdentity, RememberFact,
-    SnapshotRequest, consolidation_system_prompt, parse_consolidation_extraction,
+    ForgetMemory, MemoryOrigin, MemoryRetrievalHit, MemoryScope, MemoryStats, MemoryWriteOutcome,
+    MemoryWriteRequest, MimirMemory, PendingSummaryJob, ProjectIdentity, SummaryJobInput,
+    SummaryJobRecord, SummarySource, summary_system_prompt,
 };
 #[doc(inline)]
 pub use paths::{

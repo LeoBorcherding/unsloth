@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Session persistence and SQLite long-term memory for Mimir"
+description = "Session persistence and Markdown long-term memory for Mimir"
 
 [dependencies]
 cersei-types = { workspace = true }
@@ -19,7 +19,6 @@ parking_lot = { workspace = true }
 dirs = { workspace = true }
 tempfile = { workspace = true }
 
-rusqlite = { workspace = true }
 sha2 = { workspace = true }
 
 [features]

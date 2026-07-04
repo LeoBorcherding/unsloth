@@ -17,7 +17,7 @@ use super::{
 };
 
 const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
-const MEMORY_WORKER_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const MEMORY_WORKER_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 enum AgentBuildDestination {
@@ -196,8 +196,10 @@ impl App {
                 mode,
                 trace_recorder,
                 true,
-                memory,
-                mimir_memory,
+                crate::agent::AgentMemoryStores {
+                    session: memory,
+                    mimir: mimir_memory,
+                },
             )
             .await
             .map(|agent| RebuiltAgent {
@@ -354,9 +356,9 @@ impl App {
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = async {
-                let record = cersei_agent::session_memory::enqueue_consolidation(
+                let record = cersei_agent::session_memory::enqueue_summary(
                     &agent,
-                    cersei_memory::ConsolidationSource::SessionDrain,
+                    cersei_memory::SummarySource::SessionDrain,
                     3,
                 )
                 .await
@@ -376,7 +378,7 @@ impl App {
                 crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT)
                     .await
                     .map_err(|error| error.to_string())?;
-                Ok(Some("Memory consolidation handed off".to_string()))
+                Ok(Some("Memory summary handed off".to_string()))
             }
             .await;
             let _ = sender.send(crate::app::events::Event::App(
@@ -403,7 +405,7 @@ impl App {
             Ok(None) => {}
             Err(error) => {
                 self.state
-                    .push_system(format!("Memory consolidation handoff error: {error}"));
+                    .push_system(format!("Memory summary handoff error: {error}"));
                 self.state.set_status("Memory error");
             }
         }
@@ -422,9 +424,9 @@ impl App {
         let provider_id = connection.provider_id().to_string();
         let model = connection.model().to_string();
 
-        let record = match cersei_agent::session_memory::enqueue_consolidation(
+        let record = match cersei_agent::session_memory::enqueue_summary(
             &agent,
-            cersei_memory::ConsolidationSource::SessionDrain,
+            cersei_memory::SummarySource::SessionDrain,
             3,
         )
         .await
@@ -433,7 +435,7 @@ impl App {
             Ok(_) => return,
             Err(error) => {
                 self.state
-                    .push_system(format!("Memory consolidation handoff error: {error}"));
+                    .push_system(format!("Memory summary handoff error: {error}"));
                 self.state.set_status("Memory error");
                 return;
             }
@@ -453,7 +455,7 @@ impl App {
             crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT).await
         {
             self.state
-                .push_system(format!("Memory consolidation handoff error: {error}"));
+                .push_system(format!("Memory summary handoff error: {error}"));
             self.state.set_status("Memory error");
         }
     }
@@ -788,7 +790,7 @@ impl App {
             SessionLeafTarget::Entry(id) => Some(id.as_str()),
             SessionLeafTarget::Default | SessionLeafTarget::Root => None,
         };
-        self.mimir_memory.inherit_consolidation_state(
+        self.mimir_memory.inherit_summary_state(
             &source_session_id,
             &self.session_config.id,
             &projected_entry_ids,

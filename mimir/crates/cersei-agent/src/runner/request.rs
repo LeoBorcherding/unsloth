@@ -100,7 +100,7 @@ pub(super) fn build_completion_request_with_nudges(
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, nudges, selection),
+        &contract_options_for_turn(agent, &messages, nudges, selection),
         tool_contracts,
     );
     let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
@@ -508,6 +508,7 @@ fn stream_event_has_model_progress(event: &ProviderStreamEvent) -> bool {
 
 fn contract_options_for_turn(
     agent: &Agent,
+    messages: &[Message],
     nudges: Vec<ContractNudge>,
     selection: &ModeSelection,
 ) -> AgentContractOptions {
@@ -524,7 +525,8 @@ fn contract_options_for_turn(
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         subordinate_guidelines: subordinate_guidelines(agent),
 
-        memory_snapshot: agent.prompts.memory_snapshot.clone(),
+        dynamic_context: memory_dynamic_context(agent, messages),
+
         status_update: status_update(agent, session_id),
         plan_context: plan_prompt_context(agent, session_id),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
@@ -533,6 +535,36 @@ fn contract_options_for_turn(
         available_skills: agent.runtime.available_skills.clone(),
         ..Default::default()
     }
+}
+
+fn memory_dynamic_context(agent: &Agent, messages: &[Message]) -> Vec<ContractBlock> {
+    if !memory_retrieval_enabled() || !agent.runtime.project_trusted {
+        return Vec::new();
+    }
+    let Some(memory) = &agent.integrations.mimir_memory else {
+        return Vec::new();
+    };
+    let Some(prompt) = latest_user_prompt(messages) else {
+        return Vec::new();
+    };
+    let project = cersei_memory::ProjectIdentity::for_cwd(&agent.runtime.working_dir);
+    match memory.context_for_prompt(&prompt, Some(&project), agent.runtime.project_trusted) {
+        Ok(Some(context)) => vec![ContractBlock::new("retrieved_memory", context)],
+        Ok(None) | Err(_) => Vec::new(),
+    }
+}
+
+fn memory_retrieval_enabled() -> bool {
+    std::env::var("MIMIR_MEMORY_RETRIEVAL")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("per-turn"))
+}
+
+fn latest_user_prompt(messages: &[Message]) -> Option<String> {
+    messages.iter().rev().find_map(|message| {
+        matches!(message.role(), cersei_types::Role::User)
+            .then(|| message.model_text())
+            .filter(|text| !text.trim().is_empty())
+    })
 }
 
 fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
@@ -935,6 +967,121 @@ mod tests {
             .cache_hints
             .cache_family
             .expect("cache family should be set")
+    }
+
+    static MEMORY_RETRIEVAL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            unsafe {
+                std::env::set_var(key, value);
+            }
+            Self { key, previous }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let previous = std::env::var(key).ok();
+            unsafe {
+                std::env::remove_var(key);
+            }
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn per_turn_memory_retrieval_is_env_gated_dynamic_context() {
+        let _lock = MEMORY_RETRIEVAL_ENV_LOCK.lock().expect("env lock");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+        memory
+            .write_memory(cersei_memory::MemoryWriteRequest::user(
+                "user.preference.editor",
+                "Prefers helix for Rust editing.",
+                cersei_memory::MemoryScope::Global,
+                None,
+                None,
+            ))
+            .expect("memory write succeeds");
+        memory
+            .write_memory(cersei_memory::MemoryWriteRequest::user(
+                "user.preference.formatter",
+                "Uses prettier for web formatting.",
+                cersei_memory::MemoryScope::Global,
+                None,
+                None,
+            ))
+            .expect("memory write succeeds");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .session_id("session-a")
+            .mimir_memory(memory)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent builds");
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+
+        let env_guard = EnvGuard::set("MIMIR_MEMORY_RETRIEVAL", "per-turn");
+        let editor = build_completion_request_with_nudges(
+            &agent,
+            vec![Message::user(
+                "which editor preference matters here: helix?",
+            )],
+            Vec::new(),
+            &selection,
+        );
+        let formatter = build_completion_request_with_nudges(
+            &agent,
+            vec![Message::user(
+                "which formatter preference matters here: prettier?",
+            )],
+            Vec::new(),
+            &selection,
+        );
+        let editor_system = editor.request.system.as_deref().expect("system prompt");
+        let formatter_system = formatter.request.system.as_deref().expect("system prompt");
+        assert!(editor_system.contains("<retrieved_memory>"));
+        assert!(editor_system.contains("helix"));
+        assert!(formatter_system.contains("prettier"));
+        assert_eq!(
+            editor.request.options.cache_hints.cache_family,
+            formatter.request.options.cache_hints.cache_family,
+            "retrieved memory must not change the stable cache family"
+        );
+        drop(env_guard);
+
+        let _env = EnvGuard::remove("MIMIR_MEMORY_RETRIEVAL");
+        let disabled = build_completion_request_with_nudges(
+            &agent,
+            vec![Message::user("helix")],
+            Vec::new(),
+            &selection,
+        );
+        assert!(
+            !disabled
+                .request
+                .system
+                .as_deref()
+                .unwrap_or_default()
+                .contains("<retrieved_memory>")
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus,
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
-use super::{AgentTurnInterruption, App};
+use super::{AgentTurnInterruption, App, session_flow::MEMORY_WORKER_HANDOFF_TIMEOUT};
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -492,8 +492,12 @@ impl App {
         if command.is_empty() || command == "stats" {
             match self.mimir_memory.stats() {
                 Ok(stats) => self.state.push_system(format!(
-                    "Memory: {} facts · {} lessons · {} tombstones · {} pending consolidations",
-                    stats.facts, stats.lessons, stats.tombstones, stats.pending_jobs
+                    "Memory: {} long-term blocks · {} daily summaries · {} open scratchpad items · {} tombstones · {} pending summaries",
+                    stats.long_term_blocks,
+                    stats.daily_blocks,
+                    stats.scratchpad_items,
+                    stats.tombstones,
+                    stats.pending_jobs
                 )),
                 Err(error) => self
                     .state
@@ -507,17 +511,17 @@ impl App {
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(verb, tail)| (verb, tail.trim()));
         match verb {
-            "search" => self.search_memory_command(tail),
+            "search" => self.memory_search_command(tail),
             "remember" => self.remember_memory_command(tail),
             "forget" => self.forget_memory_command(tail),
-            "consolidate" => self.consolidate_memory_command(),
+            "summarize" => self.summarize_memory_command(),
             _ => self.state.push_system(
-                "Usage: /memory [stats] | /memory search <query> | /memory remember [project] <text> | /memory forget <key-or-id> | /memory consolidate",
+                "Usage: /memory [stats] | /memory search <query> | /memory remember [project] <text> | /memory forget <key-or-id> | /memory summarize",
             ),
         }
     }
 
-    fn search_memory_command(&mut self, query: &str) {
+    fn memory_search_command(&mut self, query: &str) {
         if query.trim().is_empty() {
             self.state.push_system("Usage: /memory search <query>");
             return;
@@ -531,7 +535,7 @@ impl App {
         ) {
             Ok(hits) if hits.is_empty() => self.state.push_system("No matching memory found."),
             Ok(hits) => {
-                let mut text = String::from("Memory search results:");
+                let mut text = String::from("Memory retrieval diagnostics:");
                 for hit in hits {
                     let _ = write!(text, "\n{}: {}", hit.title, hit.content);
                 }
@@ -563,17 +567,14 @@ impl App {
         );
         match self
             .mimir_memory
-            .remember_fact(cersei_memory::RememberFact::user(
+            .write_memory(cersei_memory::MemoryWriteRequest::user(
                 key,
                 value,
                 scope,
                 project,
                 Some(self.session_config.id.clone()),
             )) {
-            Ok(
-                cersei_memory::MemoryWriteOutcome::Created { .. }
-                | cersei_memory::MemoryWriteOutcome::Updated { .. },
-            ) => {
+            Ok(cersei_memory::MemoryWriteOutcome::Created { .. }) => {
                 self.state.push_system("Memory saved for future sessions.");
                 self.state.set_status("Memory saved");
             }
@@ -604,7 +605,7 @@ impl App {
         }) {
             Ok(count) => {
                 self.state.push_system(format!(
-                    "Memory forget recorded ({count} matching live rows)."
+                    "Memory forget recorded ({count} matching Markdown blocks)."
                 ));
                 self.state.set_status("Memory forgotten");
             }
@@ -616,49 +617,74 @@ impl App {
         }
     }
 
-    fn consolidate_memory_command(&mut self) {
+    fn summarize_memory_command(&mut self) {
         let Some(agent) = self.session.agent() else {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
             return;
         };
+        let Some((provider_id, model)) = self.connected_provider.as_ref().map(|connection| {
+            (
+                connection.provider_id().to_string(),
+                connection.model().to_string(),
+            )
+        }) else {
+            self.state
+                .push_system("No model connection is available for memory summary.");
+            self.state.set_status("Memory summary skipped");
+            return;
+        };
+
         let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        let cwd = self.session_config.cwd.clone();
+        let project_trusted = self.session_config.project_trusted;
         let sender = self.events.sender();
-        self.state.set_status("Memory consolidating...");
+        self.state.set_status("Memory summary saving...");
         tokio::spawn(async move {
             let result = async {
-                let mut record = cersei_agent::session_memory::enqueue_consolidation(
+                let record = cersei_agent::session_memory::enqueue_summary(
                     &agent,
-                    cersei_memory::ConsolidationSource::Manual,
+                    cersei_memory::SummarySource::Manual,
                     2,
                 )
                 .await?;
-                if !record.job_id.is_empty()
-                    && cersei_agent::session_memory::process_consolidation_job(
-                        &agent,
-                        &record.job_id,
-                    )
-                    .await?
-                {
-                    record.status = "completed".to_string();
+                if record.job_id.is_empty() {
+                    return Ok::<_, cersei_types::CerseiError>(record);
                 }
-                Ok::<_, cersei_types::CerseiError>(record)
+                let args = crate::headless::MemoryWorkerArgs {
+                    session_id: session_id.clone(),
+                    cwd,
+                    project_trusted,
+                    job_id: record.job_id.clone(),
+                    ack_file: crate::headless::memory_worker_ack_file(&session_id, request_id),
+                    provider_id,
+                    model,
+                };
+                crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT)
+                    .await
+                    .map_err(|error| cersei_types::CerseiError::Config(error.to_string()))?;
+                Ok(record)
             }
             .await
             .map(|record| match record.status.as_str() {
-                "completed" => "Memory consolidation completed.".to_string(),
+                "pending" => "Memory summary handed off.".to_string(),
                 "skipped_low_activity" => {
-                    "Memory consolidation skipped: fewer than 2 new user messages since the last high-water.".to_string()
+                    "Memory summary skipped: fewer than 2 new user messages since the last high-water.".to_string()
                 }
                 "skipped_untrusted" => {
-                    "Memory consolidation skipped because this project is untrusted. Use /memory remember for explicit writes.".to_string()
+                    "Memory summary skipped because this project is untrusted. Use /memory remember for explicit writes.".to_string()
                 }
-                status => format!("Memory consolidation skipped: {status}."),
+                status => format!("Memory summary skipped: {status}."),
             })
             .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::MemoryConsolidationDrained { request_id, result },
+                AppEvent::MemorySummaryDrained {
+                    request_id,
+                    session_id,
+                    result,
+                },
             ));
         });
     }

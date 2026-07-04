@@ -2,10 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    util::{git_root, stable_hash},
-    validation::default_confidence,
-};
+use super::util::{git_root, stable_hash};
 
 /// Scope controlling where a memory is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +27,7 @@ impl MemoryScope {
 #[serde(rename_all = "snake_case")]
 pub enum MemoryOrigin {
     User,
-    Consolidation,
+    Summary,
 }
 
 impl MemoryOrigin {
@@ -38,7 +35,7 @@ impl MemoryOrigin {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
-            Self::Consolidation => "consolidation",
+            Self::Summary => "summary",
         }
     }
 }
@@ -71,20 +68,19 @@ impl ProjectIdentity {
     }
 }
 
-/// Request to remember or update a fact.
+/// Request to append a Markdown memory block.
 #[derive(Debug, Clone)]
-pub struct RememberFact {
+pub struct MemoryWriteRequest {
     pub key: String,
     pub value: String,
     pub scope: MemoryScope,
     pub project: Option<ProjectIdentity>,
     pub origin: MemoryOrigin,
-    pub confidence: f32,
     pub source_session_id: Option<String>,
 }
 
-impl RememberFact {
-    /// Creates a user-authored fact write.
+impl MemoryWriteRequest {
+    /// Creates a user-authored memory write.
     #[must_use]
     pub fn user(
         key: impl Into<String>,
@@ -99,44 +95,15 @@ impl RememberFact {
             scope,
             project,
             origin: MemoryOrigin::User,
-            confidence: 1.0,
             source_session_id,
         }
     }
-}
-
-/// Durable fact row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MemoryFact {
-    pub id: String,
-    pub key: String,
-    pub value: String,
-    pub scope: MemoryScope,
-    pub project_id: Option<String>,
-    pub project_label: Option<String>,
-    pub origin: MemoryOrigin,
-    pub confidence: f32,
-}
-
-/// Durable lesson row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MemoryLesson {
-    pub id: String,
-    pub rule: String,
-    pub category: String,
-    pub negative: bool,
-    pub scope: MemoryScope,
-    pub project_id: Option<String>,
-    pub project_label: Option<String>,
-    pub origin: MemoryOrigin,
-    pub confidence: f32,
 }
 
 /// Result of a memory write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryWriteOutcome {
     Created { id: String },
-    Updated { id: String },
     Rejected { reason: String },
 }
 
@@ -150,28 +117,9 @@ pub struct ForgetMemory {
     pub authoring_session_id: Option<String>,
 }
 
-/// Bounded memory block rendered for agent context.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemorySnapshot {
-    pub session_id: String,
-    pub rendered: String,
-    pub included_fact_ids: Vec<String>,
-    pub included_lesson_ids: Vec<String>,
-    pub renderer_version: i64,
-}
-
-/// Request to render a session memory block.
-#[derive(Debug, Clone)]
-pub struct SnapshotRequest {
-    pub session_id: String,
-    pub project: Option<ProjectIdentity>,
-    pub project_trusted: bool,
-}
-
-/// Search hit returned by long-term memory lookup.
+/// Retrieval hit returned by Markdown memory lookup.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MemorySearchHit {
-    pub kind: MemorySearchKind,
+pub struct MemoryRetrievalHit {
     pub id: String,
     pub title: String,
     pub content: String,
@@ -179,33 +127,28 @@ pub struct MemorySearchHit {
     pub project_label: Option<String>,
     pub origin: MemoryOrigin,
     pub score: f32,
-}
-
-/// Type of memory search hit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemorySearchKind {
-    Fact,
-    Lesson,
+    pub source_path: String,
 }
 
 /// Aggregate memory stats for UI and diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryStats {
-    pub facts: usize,
-    pub lessons: usize,
+    pub long_term_blocks: usize,
+    pub daily_blocks: usize,
+    pub scratchpad_items: usize,
     pub tombstones: usize,
     pub pending_jobs: usize,
 }
 
-/// Source of a durable consolidation queue request.
+/// Source of a durable summary queue request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ConsolidationSource {
+pub enum SummarySource {
     SessionDrain,
     Manual,
 }
 
-impl ConsolidationSource {
+impl SummarySource {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -216,7 +159,7 @@ impl ConsolidationSource {
 }
 
 #[derive(Debug, Clone)]
-pub struct ConsolidationJobInput {
+pub struct SummaryJobInput {
     pub session_id: String,
     pub project: Option<ProjectIdentity>,
     pub project_trusted: bool,
@@ -228,20 +171,20 @@ pub struct ConsolidationJobInput {
     /// Minimum new user messages required before a job becomes pending.
     pub min_new_user_messages: usize,
     pub request_id: String,
-    pub source: ConsolidationSource,
+    pub source: SummarySource,
 }
 
-/// Durable consolidation queue outcome.
+/// Durable summary queue outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConsolidationJobRecord {
+pub struct SummaryJobRecord {
     pub job_id: String,
     pub status: String,
     pub coalesced: bool,
 }
 
-/// Claimed consolidation job ready for processing.
+/// Claimed summary job ready for processing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingConsolidationJob {
+pub struct PendingSummaryJob {
     pub job_id: String,
     pub session_id: String,
     pub project: Option<ProjectIdentity>,
@@ -250,36 +193,5 @@ pub struct PendingConsolidationJob {
     pub projected_entry_hash: String,
     pub high_water_entry_ids: Vec<String>,
     pub request_id: String,
-    pub source: ConsolidationSource,
-}
-
-/// Strict LLM extraction document.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ConsolidationExtraction {
-    #[serde(default)]
-    pub facts: Vec<ExtractedFact>,
-    #[serde(default)]
-    pub lessons: Vec<ExtractedLesson>,
-}
-
-/// Fact candidate extracted by the LLM.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExtractedFact {
-    pub key: String,
-    pub value: String,
-    pub scope: MemoryScope,
-    #[serde(default = "default_confidence")]
-    pub confidence: f32,
-}
-
-/// Lesson candidate extracted by the LLM.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExtractedLesson {
-    pub rule: String,
-    pub category: String,
-    #[serde(default)]
-    pub negative: bool,
-    pub scope: MemoryScope,
-    #[serde(default = "default_confidence")]
-    pub confidence: f32,
+    pub source: SummarySource,
 }

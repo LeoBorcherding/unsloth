@@ -7,13 +7,13 @@ fn store() -> (tempfile::TempDir, MimirMemory) {
 }
 
 #[test]
-fn remember_search_and_snapshot_render_current_memory() {
+fn remember_and_search_current_memory() {
     let (temp, memory) = store();
     let project_dir = temp.path().join("repo");
     std::fs::create_dir_all(&project_dir).unwrap();
     let project = ProjectIdentity::for_cwd(&project_dir);
     memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "user.preference.style",
             "Prefers concise final answers.",
             MemoryScope::Global,
@@ -22,7 +22,7 @@ fn remember_search_and_snapshot_render_current_memory() {
         ))
         .unwrap();
     memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "project.pattern.tests",
             "Run focused package tests before workspace tests.",
             MemoryScope::Project,
@@ -36,20 +36,10 @@ fn remember_search_and_snapshot_render_current_memory() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].scope, MemoryScope::Project);
-
-    let snapshot = memory
-        .snapshot_for_session(SnapshotRequest {
-            session_id: "session-a".to_string(),
-            project: Some(project),
-            project_trusted: true,
-        })
-        .unwrap();
-    assert!(snapshot.rendered.contains("<memory>"));
-    assert!(snapshot.rendered.contains("Prefers concise final answers."));
-    assert!(snapshot.rendered.contains("Run focused package tests"));
+    assert!(hits[0].content.contains("Run focused package tests"));
 
     memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "user.preference.new",
             "This should affect future sessions only.",
             MemoryScope::Global,
@@ -57,47 +47,85 @@ fn remember_search_and_snapshot_render_current_memory() {
             None,
         ))
         .unwrap();
-    let reused = memory
-        .snapshot_for_session(SnapshotRequest {
-            session_id: "session-a".to_string(),
-            project: None,
-            project_trusted: true,
-        })
-        .unwrap();
-    assert_ne!(snapshot.rendered, reused.rendered);
-    assert!(reused.rendered.contains("future sessions only"));
+    let reused = memory.search("future sessions", 10, None, true).unwrap();
+    assert_eq!(reused.len(), 1);
+    assert!(reused[0].content.contains("future sessions only"));
 }
 
 #[test]
-fn untrusted_snapshot_does_not_expose_global_memory() {
-    let (_temp, memory) = store();
+fn project_memory_requires_matching_project_identity() {
+    let (temp, memory) = store();
+    let alpha_root = temp.path().join("repo-a");
+    let beta_root = temp.path().join("repo-b");
+    std::fs::create_dir_all(alpha_root.join(".git")).unwrap();
+    std::fs::create_dir_all(beta_root.join(".git")).unwrap();
+    let alpha_identity = ProjectIdentity::for_cwd(&alpha_root);
+    let beta_identity = ProjectIdentity::for_cwd(&beta_root);
+
+    assert_ne!(alpha_identity.project_id, beta_identity.project_id);
+
     memory
-        .remember_fact(RememberFact::user(
-            "user.preference.style",
-            "Prefers concise final answers.",
-            MemoryScope::Global,
+        .write_memory(MemoryWriteRequest::user(
+            "project.preference.alpha",
+            "Project alpha uses pnpm.",
+            MemoryScope::Project,
+            Some(alpha_identity.clone()),
             None,
-            Some("session-a".to_string()),
+        ))
+        .unwrap();
+    memory
+        .write_memory(MemoryWriteRequest::user(
+            "project.preference.beta",
+            "Project beta uses uv.",
+            MemoryScope::Project,
+            Some(beta_identity.clone()),
+            None,
         ))
         .unwrap();
 
-    let snapshot = memory
-        .snapshot_for_session(SnapshotRequest {
-            session_id: "session-a".to_string(),
-            project: None,
-            project_trusted: false,
-        })
-        .unwrap();
+    assert!(memory.search("pnpm", 10, None, true).unwrap().is_empty());
+    assert!(memory.search("pnpm", 10, None, true).unwrap().is_empty());
 
-    assert!(snapshot.rendered.is_empty());
-    assert!(snapshot.included_fact_ids.is_empty());
+    let beta_hits = memory
+        .search("beta", 10, Some(&beta_identity), true)
+        .unwrap();
+    assert_eq!(beta_hits.len(), 1);
+    assert!(
+        memory
+            .search("pnpm", 10, Some(&beta_identity), true)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn scratchpad_open_items_participate_in_retrieval() {
+    let (temp, memory) = store();
+    let scratchpad = temp.path().join("memory").join("SCRATCHPAD.md");
+    std::fs::write(
+        scratchpad,
+        "# Scratchpad\n\n- [ ] Investigate websocket retry backoff\n- [x] Closed item about old logs\n",
+    )
+    .unwrap();
+
+    let hits = memory.search("websocket retry", 10, None, true).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].source_path.ends_with("SCRATCHPAD.md"));
+    assert!(hits[0].content.contains("websocket retry"));
+
+    let context = memory
+        .context_for_prompt("What should I remember about websocket retry?", None, true)
+        .unwrap()
+        .expect("scratchpad should be relevant");
+    assert!(context.contains("SCRATCHPAD.md"));
+    assert!(!context.contains("Closed item"));
 }
 
 #[test]
 fn tombstone_blocks_automatic_resurrection() {
     let (_temp, memory) = store();
     memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "user.preference.editor",
             "Use vim keybindings.",
             MemoryScope::Global,
@@ -118,13 +146,12 @@ fn tombstone_blocks_automatic_resurrection() {
         1
     );
     let outcome = memory
-        .remember_fact(RememberFact {
+        .write_memory(MemoryWriteRequest {
             key: "user.preference.editor".to_string(),
             value: "Use vim keybindings.".to_string(),
             scope: MemoryScope::Global,
             project: None,
-            origin: MemoryOrigin::Consolidation,
-            confidence: 0.9,
+            origin: MemoryOrigin::Summary,
             source_session_id: Some("session-b".to_string()),
         })
         .unwrap();
@@ -132,10 +159,10 @@ fn tombstone_blocks_automatic_resurrection() {
 }
 
 #[test]
-fn consolidation_cannot_overwrite_user_fact_at_equal_confidence() {
+fn summary_cannot_overwrite_user_memory() {
     let (_temp, memory) = store();
     memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "user.preference.editor",
             "Use helix keybindings.",
             MemoryScope::Global,
@@ -145,13 +172,12 @@ fn consolidation_cannot_overwrite_user_fact_at_equal_confidence() {
         .unwrap();
 
     let outcome = memory
-        .remember_fact(RememberFact {
+        .write_memory(MemoryWriteRequest {
             key: "user.preference.editor".to_string(),
             value: "Use vim keybindings.".to_string(),
             scope: MemoryScope::Global,
             project: None,
-            origin: MemoryOrigin::Consolidation,
-            confidence: 1.0,
+            origin: MemoryOrigin::Summary,
             source_session_id: Some("session-b".to_string()),
         })
         .unwrap();
@@ -163,13 +189,13 @@ fn consolidation_cannot_overwrite_user_fact_at_equal_confidence() {
 }
 
 #[test]
-fn forget_by_project_fact_id_blocks_resurrection() {
+fn forget_by_project_memory_id_blocks_resurrection() {
     let (temp, memory) = store();
     let project_dir = temp.path().join("repo");
     std::fs::create_dir_all(&project_dir).unwrap();
     let project = ProjectIdentity::for_cwd(&project_dir);
     let id = match memory
-        .remember_fact(RememberFact::user(
+        .write_memory(MemoryWriteRequest::user(
             "project.preference.tests",
             "Use nextest for this repository.",
             MemoryScope::Project,
@@ -179,7 +205,9 @@ fn forget_by_project_fact_id_blocks_resurrection() {
         .unwrap()
     {
         MemoryWriteOutcome::Created { id } => id,
-        outcome => panic!("expected created fact, got {outcome:?}"),
+        outcome @ MemoryWriteOutcome::Rejected { .. } => {
+            panic!("expected created memory, got {outcome:?}")
+        }
     };
 
     assert_eq!(
@@ -195,13 +223,12 @@ fn forget_by_project_fact_id_blocks_resurrection() {
         1
     );
     let outcome = memory
-        .remember_fact(RememberFact {
+        .write_memory(MemoryWriteRequest {
             key: "project.preference.tests".to_string(),
             value: "Use nextest for this repository.".to_string(),
             scope: MemoryScope::Project,
             project: Some(project.clone()),
-            origin: MemoryOrigin::Consolidation,
-            confidence: 1.0,
+            origin: MemoryOrigin::Summary,
             source_session_id: Some("session-b".to_string()),
         })
         .unwrap();
@@ -216,10 +243,10 @@ fn forget_by_project_fact_id_blocks_resurrection() {
 }
 
 #[test]
-fn untrusted_consolidation_is_skipped() {
+fn untrusted_summary_is_skipped() {
     let (_temp, memory) = store();
     let job = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: false,
@@ -229,7 +256,7 @@ fn untrusted_consolidation_is_skipped() {
             user_message_entry_ids: vec!["entry-1".to_string()],
             min_new_user_messages: 1,
             request_id: "run-1".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     assert_eq!(job.status, "skipped_untrusted");
@@ -237,10 +264,10 @@ fn untrusted_consolidation_is_skipped() {
 }
 
 #[test]
-fn pending_consolidation_coalesces_by_session() {
+fn pending_summary_coalesces_by_session() {
     let (_temp, memory) = store();
     let first = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -250,11 +277,11 @@ fn pending_consolidation_coalesces_by_session() {
             user_message_entry_ids: vec!["entry-1".to_string()],
             min_new_user_messages: 1,
             request_id: "run-1".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     let second = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -264,7 +291,7 @@ fn pending_consolidation_coalesces_by_session() {
             user_message_entry_ids: vec!["entry-1".to_string(), "entry-2".to_string()],
             min_new_user_messages: 1,
             request_id: "run-2".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     assert_eq!(first.job_id, second.job_id);
@@ -273,10 +300,10 @@ fn pending_consolidation_coalesces_by_session() {
 }
 
 #[test]
-fn running_consolidation_queues_later_delta_separately() {
+fn running_summary_queues_later_delta_separately() {
     let (_temp, memory) = store();
     let first = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -285,16 +312,16 @@ fn running_consolidation_queues_later_delta_separately() {
             user_message_entry_ids: vec!["entry-1".to_string()],
             min_new_user_messages: 1,
             request_id: "run-1".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     let claimed = memory
-        .claim_consolidation_job(&first.job_id)
+        .claim_summary_job(&first.job_id)
         .unwrap()
         .expect("job should claim");
 
     let queued_delta = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -303,7 +330,7 @@ fn running_consolidation_queues_later_delta_separately() {
             user_message_entry_ids: vec!["entry-1".to_string(), "entry-2".to_string()],
             min_new_user_messages: 1,
             request_id: "run-2".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     assert_ne!(queued_delta.job_id, first.job_id);
@@ -311,7 +338,7 @@ fn running_consolidation_queues_later_delta_separately() {
     assert!(!queued_delta.coalesced);
 
     let repeat = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -328,14 +355,14 @@ fn running_consolidation_queues_later_delta_separately() {
             ],
             min_new_user_messages: 1,
             request_id: "run-3".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     assert_eq!(repeat.job_id, queued_delta.job_id);
     assert!(repeat.coalesced);
-    memory.complete_consolidation(&claimed, 0).unwrap();
+    memory.complete_summary(&claimed, 0).unwrap();
     let queued = memory
-        .claim_consolidation_job(&queued_delta.job_id)
+        .claim_summary_job(&queued_delta.job_id)
         .unwrap()
         .expect("queued delta should claim");
 
@@ -343,10 +370,10 @@ fn running_consolidation_queues_later_delta_separately() {
 }
 
 #[test]
-fn running_consolidation_failure_preserves_queued_delta() {
+fn running_summary_failure_preserves_queued_delta() {
     let (_temp, memory) = store();
     let first = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -355,16 +382,16 @@ fn running_consolidation_failure_preserves_queued_delta() {
             user_message_entry_ids: vec!["entry-1".to_string()],
             min_new_user_messages: 1,
             request_id: "run-1".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
     memory
-        .claim_consolidation_job(&first.job_id)
+        .claim_summary_job(&first.job_id)
         .unwrap()
         .expect("job should claim");
 
     let queued_delta = memory
-        .enqueue_consolidation(ConsolidationJobInput {
+        .enqueue_summary(SummaryJobInput {
             session_id: "session-a".to_string(),
             project: None,
             project_trusted: true,
@@ -373,15 +400,15 @@ fn running_consolidation_failure_preserves_queued_delta() {
             user_message_entry_ids: vec!["entry-1".to_string(), "entry-2".to_string()],
             min_new_user_messages: 1,
             request_id: "run-2".to_string(),
-            source: ConsolidationSource::SessionDrain,
+            source: SummarySource::SessionDrain,
         })
         .unwrap();
 
     memory
-        .fail_consolidation(&first.job_id, "provider failed")
+        .fail_summary(&first.job_id, "provider failed")
         .unwrap();
     let queued = memory
-        .claim_consolidation_job(&queued_delta.job_id)
+        .claim_summary_job(&queued_delta.job_id)
         .unwrap()
         .expect("queued delta should survive running failure");
 
@@ -389,27 +416,12 @@ fn running_consolidation_failure_preserves_queued_delta() {
 }
 
 #[test]
-fn extraction_parser_filters_bad_items_and_accepts_wrapped_json() {
-    let parsed = parse_consolidation_extraction(
-        r#"{"facts":[{"key":"tool.habit.tests","value":"Run cargo test -p cersei-memory","scope":"global","confidence":0.8}],"lessons":[]}"#,
-    )
-    .expect("strict extraction parses");
-    assert_eq!(parsed.facts[0].key, "tool.habit.tests");
+fn summary_prompt_requests_markdown_sections() {
+    let prompt = summary_system_prompt();
 
-    let mixed = parse_consolidation_extraction(
-        r#"Here:
-```json
-{"facts":[
-  {"key":"bad key","value":"x","scope":"global","confidence":0.8},
-  {"key":"tool.habit.focused_tests","value":"Run focused tests first.","scope":"global","confidence":0.9}
-],"lessons":[{"rule":"","category":"bad","scope":"global"}]}
-```
-"#,
-    )
-    .expect("wrapped extraction parses");
-    assert_eq!(mixed.facts.len(), 1);
-    assert_eq!(mixed.facts[0].key, "tool.habit.focused_tests");
-    assert!(mixed.lessons.is_empty());
-
-    assert!(parse_consolidation_extraction("not json").is_err());
+    assert!(prompt.contains("Markdown"));
+    assert!(prompt.contains("### Decisions"));
+    assert!(prompt.contains("### Project Patterns"));
+    assert!(prompt.contains("### Notes"));
+    assert!(prompt.contains("### Follow-ups"));
 }

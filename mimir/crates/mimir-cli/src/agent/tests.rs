@@ -61,7 +61,7 @@ fn custom_provider(
 }
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei_tools::Tool>> {
-    mimir_toolset(session, true, test_mimir_memory()).tools
+    mimir_toolset(session, true).tools
 }
 
 fn test_mimir_memory() -> MimirMemory {
@@ -234,8 +234,10 @@ async fn built_mimir_agent_traces_the_output_settings() {
         cersei_agent::SessionMode::Build,
         Some(trace_recorder),
         false,
-        cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd),
-        test_mimir_memory(),
+        super::AgentMemoryStores {
+            session: cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd),
+            mimir: test_mimir_memory(),
+        },
     )
     .await
     .expect("agent should build");
@@ -311,7 +313,7 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
 fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset(&session, true, test_mimir_memory());
+    let toolset = mimir_toolset(&session, true);
 
     assert!(
         toolset
@@ -332,7 +334,7 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
 fn build_mode_visible_tools_include_source_edit_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset(&session, true, test_mimir_memory());
+    let toolset = mimir_toolset(&session, true);
 
     let available_tools =
         model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
@@ -361,8 +363,8 @@ fn plan_delegate_is_not_in_mimir_toolset() {
 #[test]
 fn ask_user_is_interactive_only_in_mimir_toolset() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset(&session, true, test_mimir_memory());
-    let headless = mimir_toolset(&session, false, test_mimir_memory());
+    let interactive = mimir_toolset(&session, true);
+    let headless = mimir_toolset(&session, false);
 
     assert!(
         interactive
@@ -379,8 +381,8 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
 #[test]
 fn mimir_tool_catalog_names_match_product_contract() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset(&session, true, test_mimir_memory());
-    let headless = mimir_toolset(&session, false, test_mimir_memory());
+    let interactive = mimir_toolset(&session, true);
+    let headless = mimir_toolset(&session, false);
 
     let interactive_names = interactive
         .tools
@@ -408,7 +410,6 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         cersei_tools::tool_names::ASK_USER,
         cersei_tools::tool_names::SKILL,
-        cersei_tools::tool_names::MEMORY_SEARCH,
     ]
     .iter()
     .map(|name| (*name).to_string())
@@ -424,46 +425,12 @@ fn mimir_tool_catalog_names_match_product_contract() {
 }
 
 #[test]
-fn untrusted_tool_catalog_excludes_agent_visible_memory_search() {
-    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.project_trusted = false;
-    let toolset = mimir_toolset(&session, true, test_mimir_memory());
-
-    assert!(
-        !toolset
-            .installed_tool_names
-            .contains(&cersei_tools::tool_names::MEMORY_SEARCH.to_string())
-    );
-}
-
-#[test]
-fn untrusted_session_gets_no_agent_memory_snapshot() {
-    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.project_trusted = false;
-    let memory = test_mimir_memory();
-    memory
-        .remember_fact(cersei_memory::RememberFact::user(
-            "user.preference.style",
-            "Prefers concise final answers.",
-            cersei_memory::MemoryScope::Global,
-            None,
-            Some(session.id.clone()),
-        ))
-        .expect("memory write should succeed");
-
-    let snapshot =
-        super::session_memory_snapshot(&memory, &session).expect("snapshot lookup should succeed");
-
-    assert!(snapshot.is_none());
-}
-
-#[test]
 fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
         let selection = ModeSelection::single(mode);
-        let tools = mimir_toolset(&session, true, test_mimir_memory()).tools;
+        let tools = mimir_toolset(&session, true).tools;
         for tool in tools
             .iter()
             .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))

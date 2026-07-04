@@ -400,8 +400,10 @@ impl App {
             mode,
             trace_recorder,
             true,
-            self.memory.clone(),
-            self.mimir_memory.clone(),
+            agent::AgentMemoryStores {
+                session: self.memory.clone(),
+                mimir: self.mimir_memory.clone(),
+            },
         )
         .await
     }
@@ -617,20 +619,26 @@ impl App {
                 self.handle_lifecycle_memory_handed_off(request_id, &session_id, result);
             }
 
-            AppEvent::MemoryConsolidationDrained {
+            AppEvent::MemorySummaryDrained {
                 request_id: _,
+                session_id,
                 result,
-            } => match result {
-                Ok(message) => {
-                    self.state.push_system(message);
-                    self.state.set_status("Memory consolidated");
+            } => {
+                if session_id != self.session_config.id {
+                    return Ok(());
                 }
-                Err(error) => {
-                    self.state
-                        .push_system(format!("Memory consolidation error: {error}"));
-                    self.state.set_status("Memory error");
+                match result {
+                    Ok(message) => {
+                        self.state.push_system(message);
+                        self.state.set_status("Memory summarized");
+                    }
+                    Err(error) => {
+                        self.state
+                            .push_system(format!("Memory summary error: {error}"));
+                        self.state.set_status("Memory error");
+                    }
                 }
-            },
+            }
             AppEvent::TreeSnapshotLoaded {
                 request_id,
                 session_id,

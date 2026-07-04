@@ -156,16 +156,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Attach the fixed long-term memory snapshot for this session.
-    #[must_use]
-    pub fn memory_snapshot(mut self, snapshot: impl Into<String>) -> Self {
-        let snapshot = snapshot.into();
-        if !snapshot.trim().is_empty() {
-            self.prompts.memory_snapshot = Some(snapshot);
-        }
-        self
-    }
-
     #[must_use]
     pub fn model(mut self, m: impl Into<String>) -> Self {
         self.model.model = Some(m.into());

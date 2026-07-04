@@ -151,7 +151,6 @@ pub struct AgentContractOptions {
     pub effective_request: Option<String>,
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
-    pub memory_snapshot: Option<String>,
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
     pub status_update: Option<StatusUpdate>,
@@ -172,7 +171,6 @@ impl Default for AgentContractOptions {
             effective_request: None,
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
-            memory_snapshot: None,
             git_status: None,
             mcp_instructions: Vec::new(),
             status_update: None,
@@ -268,8 +266,6 @@ fn render_plan_system_prompt(
         "Guidelines",
         &static_guidelines_block(opts),
     );
-    push_markdown_section(&mut stable_blocks, "Memory", &memory_snapshot_block(opts));
-
     push_markdown_section(
         &mut stable_blocks,
         "Mode Contract",
@@ -362,11 +358,6 @@ fn build_stable_prompt_blocks(
         &mut stable_blocks,
         &guidelines_section_block(&static_guidelines_block(opts)),
     );
-    push_prompt_block(
-        &mut stable_blocks,
-        &memory_section_block(&memory_snapshot_block(opts)),
-    );
-
     push_prompt_block(
         &mut stable_blocks,
         &turn_mode_prompts::selection_contract(selection),
@@ -761,21 +752,6 @@ fn static_guidelines_block(opts: &AgentContractOptions) -> String {
         push_source_block(&mut text, &block.name, &block.content);
     }
     text
-}
-
-fn memory_snapshot_block(opts: &AgentContractOptions) -> String {
-    opts.memory_snapshot
-        .as_deref()
-        .filter(|snapshot| !snapshot.trim().is_empty())
-        .map_or_else(String::new, |snapshot| snapshot.trim().to_string())
-}
-
-fn memory_section_block(content: &str) -> String {
-    if content.trim().is_empty() {
-        String::new()
-    } else {
-        format!("### MEMORY\n{}", content.trim())
-    }
 }
 
 fn git_cleanup_block() -> String {
