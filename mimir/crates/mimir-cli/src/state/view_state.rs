@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
@@ -27,6 +27,21 @@ pub(crate) enum InputSurface {
     Prompt,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderRetryView {
+    pub(crate) attempt: u32,
+    pub(crate) max_attempts: u32,
+    pub(crate) delay: Duration,
+    pub(crate) scheduled_at: Instant,
+}
+
+impl ProviderRetryView {
+    pub(crate) fn remaining_delay(&self, now: Instant) -> Duration {
+        self.delay
+            .saturating_sub(now.saturating_duration_since(self.scheduled_at))
+    }
+}
+
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -43,6 +58,7 @@ pub struct ViewState {
     pub compacting_context: bool,
     pub(crate) cancelling_stream: bool,
     pub(crate) stream_started_at: Option<Instant>,
+    pub(crate) provider_retry: Option<ProviderRetryView>,
 }
 
 impl Default for ViewState {
@@ -58,6 +74,7 @@ impl Default for ViewState {
             compacting_context: false,
             cancelling_stream: false,
             stream_started_at: None,
+            provider_retry: None,
         }
     }
 }
@@ -74,6 +91,7 @@ impl ViewState {
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Streaming".to_string();
+        self.provider_retry = None;
         self.dirty = true;
     }
 
@@ -84,6 +102,7 @@ impl ViewState {
             self.stream_started_at = Some(Instant::now());
         }
         self.status = "Compacting context".to_string();
+        self.provider_retry = None;
         self.dirty = true;
     }
 
@@ -93,6 +112,7 @@ impl ViewState {
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Navigating tree".to_string();
+        self.provider_retry = None;
         self.dirty = true;
     }
 
@@ -104,12 +124,14 @@ impl ViewState {
         self.compacting_context = false;
         self.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
         self.status = "Streaming".to_string();
+        self.provider_retry = None;
         self.dirty = true;
     }
 
     pub(crate) fn mark_cancelling_stream(&mut self) {
         self.cancelling_stream = true;
         self.status = "Cancelling".to_string();
+        self.provider_retry = None;
         self.dirty = true;
     }
 
@@ -122,8 +144,27 @@ impl ViewState {
         self.compacting_context = false;
         self.cancelling_stream = false;
         self.stream_started_at = None;
+        self.provider_retry = None;
         self.status = status.into();
         self.dirty = true;
+    }
+
+    pub(crate) fn set_provider_retry(&mut self, attempt: u32, max_attempts: u32, delay: Duration) {
+        self.provider_retry = Some(ProviderRetryView {
+            attempt,
+            max_attempts,
+            delay,
+            scheduled_at: Instant::now(),
+        });
+        self.status = "Provider retry".to_string();
+        self.dirty = true;
+    }
+
+    pub(crate) fn clear_provider_retry(&mut self) {
+        if self.provider_retry.is_some() {
+            self.provider_retry = None;
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn input_surface(

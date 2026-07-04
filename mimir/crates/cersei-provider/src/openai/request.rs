@@ -95,6 +95,10 @@ pub(crate) fn build_body(
         body["temperature"] = serde_json::json!(temp);
     }
 
+    if let Some(service_tier) = request.options.openai.service_tier {
+        body["service_tier"] = serde_json::json!(service_tier.as_str());
+    }
+
     if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
         body["reasoning_effort"] = serde_json::json!(effort);
     }
@@ -391,6 +395,16 @@ mod tests {
         let body = build_body(&request, "gpt-5.5", false, None);
 
         assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn service_tier_is_sent_for_chat_completions() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.options.openai.service_tier = Some(crate::OpenAiServiceTier::Flex);
+
+        let body = build_body(&request, "gpt-5.5", false, None);
+
+        assert_eq!(body["service_tier"], "flex");
     }
 
     #[test]

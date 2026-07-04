@@ -55,6 +55,14 @@ fn working_line(app: &App) -> Line<'static> {
     let seconds = elapsed.as_secs().max(1);
     let message = if app.state.view.compacting_context {
         "Compacting context... (Esc to cancel)".to_string()
+    } else if let Some(retry) = &app.state.view.provider_retry {
+        let remaining = retry.remaining_delay(std::time::Instant::now());
+        format!(
+            "Retrying provider in {:.1}s ({}/{}) - esc to interrupt",
+            remaining.as_secs_f64(),
+            retry.attempt,
+            retry.max_attempts
+        )
     } else {
         format!("Working ({seconds}s - esc to interrupt)")
     };
@@ -489,6 +497,22 @@ mod tests {
         assert!(text.contains("Working ("));
         assert!(text.contains("esc to interrupt"));
         assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
+    }
+
+    #[tokio::test]
+    async fn working_status_line_shows_provider_retry() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state
+            .view
+            .set_provider_retry(1, 5, Duration::from_secs(10));
+
+        let text = line_text(&working_line(&app));
+
+        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(text.contains("Retrying provider in "));
+        assert!(text.contains("(1/5)"));
+        assert!(text.contains("esc to interrupt"));
     }
 
     #[tokio::test]

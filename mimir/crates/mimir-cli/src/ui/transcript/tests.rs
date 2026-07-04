@@ -324,6 +324,34 @@ async fn transcript_viewport_renders_streaming_thinking_disclosure() {
 }
 
 #[tokio::test]
+async fn transcript_viewport_expands_streaming_summary_thinking() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+
+    stream_thinking(
+        &mut app,
+        0,
+        "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
+        ThinkingKind::Summary,
+    );
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "- Thinking: Considering Cargo workspace")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("I might need a Cargo workspace."))
+    );
+}
+
+#[tokio::test]
 async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
@@ -445,6 +473,35 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
             .any(|line| line == "+ Thinking: Active thought")
     );
     assert_eq!(rendered.last().map(String::as_str), Some("│"));
+}
+
+#[test]
+fn live_turn_lines_expand_trailing_active_summary_thinking() {
+    let parts = vec![TurnPart::Thinking(ThinkingPart::new(
+        "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
+        ThinkingKind::Summary,
+    ))];
+
+    let rendered = render_parts(
+        &parts,
+        80,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+    )
+    .iter()
+    .map(line_text)
+    .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "- Thinking: Considering Cargo workspace")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("I might need a Cargo workspace."))
+    );
 }
 
 #[test]

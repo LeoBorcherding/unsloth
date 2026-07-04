@@ -102,6 +102,7 @@ struct ModelSettings {
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,
+    openai: cersei_provider::OpenAiProviderOptions,
 }
 
 #[derive(Default)]

@@ -382,6 +382,16 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
 fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
     match event {
         RunEvent::Status(status) => ("status", text_capture(status)),
+        RunEvent::ProviderRetryScheduled(retry) => (
+            "provider_retry_scheduled",
+            serde_json::json!({
+                "attempt": retry.attempt,
+                "maxAttempts": retry.max_attempts,
+                "delayMs": retry.delay.as_millis(),
+                "retryAfterMs": retry.retry_after.map(|delay| delay.as_millis()),
+                "reason": retry.reason,
+            }),
+        ),
         RunEvent::Error(message) => ("error", text_capture(message)),
         RunEvent::Complete(output) => ("complete", agent_output(output)),
     }

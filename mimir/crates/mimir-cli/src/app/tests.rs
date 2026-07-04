@@ -759,7 +759,9 @@ async fn second_cancel_while_cancelling_hard_aborts_active_stream() {
     app.handle_agent_event(Some(SessionEvent::Context(
         ContextEvent::CompactionCompleted(compacted_context_outcome()),
     )));
-    app.state.set_status("Provider error. Retrying in 1s");
+    app.state
+        .view
+        .set_provider_retry(1, 3, Duration::from_secs(1));
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
     assert!(!app.session.is_streaming());
     assert!(!app.state.view.is_streaming);

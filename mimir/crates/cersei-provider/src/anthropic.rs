@@ -178,30 +178,18 @@ impl Provider for AnthropicMessages {
             match client.execute(request).await {
                 Ok(response) => {
                     if !response.status().is_success() {
-                        let status = response.status().as_u16();
-                        let retry_after = retry_after_from_headers(response.headers());
-                        let body = response.text().await.unwrap_or_default();
-                        let _ = tx
-                            .send(StreamEvent::Error {
-                                message: format!("HTTP {status}: {body}"),
-                                retryable: is_retryable_provider_status(status),
-                                retry_after,
-                            })
-                            .await;
+                        crate::provider_http::send_http_error(
+                            &tx,
+                            response,
+                            crate::provider_http::retryable_provider_response,
+                        )
+                        .await;
                         return;
                     }
 
                     parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
                 }
-                Err(e) => {
-                    let _ = tx
-                        .send(StreamEvent::Error {
-                            message: e.to_string(),
-                            retryable: true,
-                            retry_after: None,
-                        })
-                        .await;
-                }
+                Err(error) => crate::provider_http::send_network_error(&tx, error).await,
             }
         });
 

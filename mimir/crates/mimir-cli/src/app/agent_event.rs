@@ -44,6 +44,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "event routing stays centralized to keep outcome handling exhaustive"
+    )]
     async fn handle_event_outcome(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
@@ -125,6 +129,11 @@ impl App {
             }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
             EventOutcome::RunStatus(status) => self.state.set_status(status),
+            EventOutcome::ProviderRetryScheduled(retry) => {
+                self.state
+                    .view
+                    .set_provider_retry(retry.attempt, retry.max_attempts, retry.delay);
+            }
             EventOutcome::RunError(message) => {
                 if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
                 {
@@ -135,9 +144,9 @@ impl App {
             EventOutcome::RunComplete(output) => {
                 self.handle_run_complete(stream_kind, output).await;
             }
+            EventOutcome::ModelResponseStarted { .. } => self.state.view.clear_provider_retry(),
             EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
-            | EventOutcome::ModelResponseStarted { .. }
             | EventOutcome::TokenWarning
             | EventOutcome::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },

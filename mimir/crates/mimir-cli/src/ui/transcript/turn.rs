@@ -163,7 +163,7 @@ fn render_parts_without_live_cache(
                 TranscriptCell::Thinking {
                     content: &thinking.content,
                     state: thinking_state,
-                    expanded: !render_active_thinking && thinking.kind == ThinkingKind::Summary,
+                    expanded: thinking.kind == ThinkingKind::Summary,
                     kind: thinking.kind,
                 }
                 .display_lines(width)
@@ -246,7 +246,7 @@ pub(super) fn render_live_parts_segments_with_cache(
                     TranscriptCell::Thinking {
                         content: &thinking.content,
                         state: thinking_state,
-                        expanded: !render_active_thinking && thinking.kind == ThinkingKind::Summary,
+                        expanded: thinking.kind == ThinkingKind::Summary,
                         kind: thinking.kind,
                     }
                     .display_lines(width),

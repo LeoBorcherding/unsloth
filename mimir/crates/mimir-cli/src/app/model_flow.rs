@@ -282,7 +282,7 @@ impl App {
         let providers = ProviderRegistry::builtin()
             .providers()
             .iter()
-            .filter(|entry| !entry.requires_key())
+            .filter(|entry| !entry.requires_auth())
             .cloned()
             .collect::<Vec<_>>();
         if providers.is_empty() {
@@ -545,7 +545,7 @@ impl App {
             let result = async {
                 let input = crate::oauth::chatgpt::wait_for_browser_callback_on_listener(
                     listener,
-                    std::time::Duration::from_secs(15 * 60),
+                    std::time::Duration::from_mins(15),
                     &cancellation,
                 )
                 .await?;

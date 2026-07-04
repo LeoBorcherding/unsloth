@@ -30,6 +30,7 @@ mod multimodal;
 
 mod chatgpt_responses;
 mod openai_responses;
+mod provider_http;
 pub mod registry;
 mod sse;
 mod stream;
@@ -204,6 +205,93 @@ pub struct ProviderOptions {
     pub thinking_budget: Option<u32>,
     /// Safe prompt-cache hints computed by Mimir for this request.
     pub cache_hints: PromptCacheHints,
+    /// OpenAI-family request options shared by Chat, Responses, and ChatGPT adapters.
+    pub openai: OpenAiProviderOptions,
+}
+
+/// OpenAI-family request options.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenAiProviderOptions {
+    /// Reasoning summary verbosity for Responses-compatible APIs.
+    pub reasoning_summary: Option<OpenAiReasoningSummary>,
+    /// Text verbosity for ChatGPT Responses and compatible APIs.
+    pub text_verbosity: Option<OpenAiTextVerbosity>,
+    /// OpenAI service tier for latency/cost routing.
+    pub service_tier: Option<OpenAiServiceTier>,
+    /// ChatGPT transport preference.
+    pub oauth_transport: Option<OpenAiOauthTransport>,
+}
+
+/// Reasoning summary verbosity for OpenAI-family Responses APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiReasoningSummary {
+    Auto,
+    Concise,
+    Detailed,
+    Off,
+    On,
+}
+
+impl OpenAiReasoningSummary {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Concise => "concise",
+            Self::Detailed => "detailed",
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+}
+
+/// Text verbosity for OpenAI-family APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiTextVerbosity {
+    Low,
+    Medium,
+    High,
+}
+
+impl OpenAiTextVerbosity {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// OpenAI service tier selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiServiceTier {
+    Auto,
+    Default,
+    Flex,
+    Priority,
+}
+
+impl OpenAiServiceTier {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Default => "default",
+            Self::Flex => "flex",
+            Self::Priority => "priority",
+        }
+    }
+}
+
+/// ChatGPT Responses transport preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiOauthTransport {
+    Auto,
+    WebSocket,
+    WebSocketCached,
+    Sse,
 }
 
 /// Automatic prompt-cache hints for provider adapters.

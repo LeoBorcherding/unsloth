@@ -320,13 +320,6 @@ impl ProviderSpec {
         matches!(self.auth, AuthRequirement::Required)
     }
 
-    /// Compatibility alias for callers that still use key-oriented naming.
-
-    #[must_use]
-    pub const fn requires_key(&self) -> bool {
-        self.requires_auth()
-    }
-
     /// Whether this provider can be probed without credentials.
     #[must_use]
     pub fn is_reachable(&self) -> bool {

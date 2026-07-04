@@ -486,6 +486,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "url",
+ "uuid",
+ "zstd",
 ]
 
 [[package]]

@@ -295,7 +295,10 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
         ))];
     };
     prefix_assistant_markdown_lines(
-        markdown::render_markdown(content, usize_to_u16_saturating(content_width)),
+        markdown::render_markdown_preserving_preformatted(
+            content,
+            usize_to_u16_saturating(content_width),
+        ),
         show_marker,
     )
 }
@@ -319,7 +322,7 @@ fn assistant_message_line_segments_streaming(
 
     let rendered = cache
         .markdown
-        .render_segments(content, usize_to_u16_saturating(content_width));
+        .render_segments_preserving_preformatted(content, usize_to_u16_saturating(content_width));
     let stable_key = StableAssistantMessageKey {
         width,
         show_marker,

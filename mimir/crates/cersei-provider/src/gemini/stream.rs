@@ -4,9 +4,7 @@ use crate::{
     sse::{SseByteStream, SseRead},
     tool_names::ProviderToolNameMapper,
 };
-use cersei_types::{
-    StopReason, StreamEvent, Usage, is_retryable_provider_status, retry_after_from_headers,
-};
+use cersei_types::{StopReason, StreamEvent, Usage};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -17,16 +15,12 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
         match client.execute(req).await {
             Ok(response) => {
                 if !response.status().is_success() {
-                    let status = response.status().as_u16();
-                    let retry_after = retry_after_from_headers(response.headers());
-                    let body = response.text().await.unwrap_or_default();
-                    let _ = tx
-                        .send(StreamEvent::Error {
-                            message: format!("HTTP {status}: {body}"),
-                            retryable: is_retryable_provider_status(status),
-                            retry_after,
-                        })
-                        .await;
+                    crate::provider_http::send_http_error(
+                        &tx,
+                        response,
+                        crate::provider_http::retryable_provider_response,
+                    )
+                    .await;
                     return;
                 }
 
@@ -38,15 +32,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                     .await;
                 parse_response(response, tx).await;
             }
-            Err(error) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: error.to_string(),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-            }
+            Err(error) => crate::provider_http::send_network_error(&tx, error).await,
         }
     });
 }

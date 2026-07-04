@@ -53,7 +53,7 @@ impl LoginOverlay {
         let providers = registry.providers().to_vec();
         let env_configured = providers
             .iter()
-            .filter(|entry| entry.requires_key() && entry.api_key_from_env().is_some())
+            .filter(|entry| entry.requires_auth() && entry.api_key_from_env().is_some())
             .map(|entry| entry.id.clone())
             .collect();
         Self {
@@ -339,7 +339,7 @@ impl LoginOverlay {
     }
 
     pub fn provider_status(&self, entry: &ProviderSpec) -> ProviderStatus {
-        if entry.requires_key() {
+        if entry.requires_auth() {
             if self.provider_configured(entry) {
                 ProviderStatus::Configured
             } else {
@@ -449,7 +449,7 @@ impl LoginOverlay {
     }
 
     fn provider_connection_draft(&self, entry: &ProviderSpec) -> Result<ConnectionDraft, String> {
-        let auth = if entry.requires_key() {
+        let auth = if entry.requires_auth() {
             if let Some(credential) = self.provider_credentials.get(entry.id.as_str()) {
                 let mut auth = AuthStore::no_credentials();
                 auth.insert_provider_credential(entry.id.clone(), credential.clone());

@@ -109,7 +109,7 @@ impl Provider for OpenAiResponses {
         }
         let req = req_builder.json(&body).build().map_err(CerseiError::Http)?;
 
-        spawn(self.client.clone(), req, tx);
+        spawn(self.client.clone(), req, tx, OpenAiResponsesParseOptions);
         Ok(CompletionStream::new(rx))
     }
 }
@@ -250,10 +250,19 @@ fn build_body(
         body["temperature"] = serde_json::json!(temp);
     }
 
+    if let Some(service_tier) = request.options.openai.service_tier {
+        body["service_tier"] = serde_json::json!(service_tier.as_str());
+    }
+
     if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
         body["reasoning"] = serde_json::json!({
             "effort": effort,
-            "summary": "auto",
+            "summary": request
+                .options
+                .openai
+                .reasoning_summary
+                .unwrap_or(OpenAiReasoningSummary::Auto)
+                .as_str(),
         });
         body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
@@ -400,34 +409,27 @@ fn raw_reasoning_effort_for_budget(budget: u32) -> &'static str {
     }
 }
 
-fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
+fn spawn(
+    client: reqwest::Client,
+    req: reqwest::Request,
+    tx: mpsc::Sender<StreamEvent>,
+    options: OpenAiResponsesParseOptions,
+) {
     tokio::spawn(async move {
         match client.execute(req).await {
             Ok(response) => {
                 if !response.status().is_success() {
-                    let status = response.status().as_u16();
-                    let retry_after = retry_after_from_headers(response.headers());
-                    let body = response.text().await.unwrap_or_default();
-                    let _ = tx
-                        .send(StreamEvent::Error {
-                            message: format!("HTTP {status}: {body}"),
-                            retryable: is_retryable_provider_status(status),
-                            retry_after,
-                        })
-                        .await;
+                    crate::provider_http::send_http_error(
+                        &tx,
+                        response,
+                        crate::provider_http::retryable_provider_response,
+                    )
+                    .await;
                     return;
                 }
-                parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
+                parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT, options).await;
             }
-            Err(error) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: error.to_string(),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-            }
+            Err(error) => crate::provider_http::send_network_error(&tx, error).await,
         }
     });
 }
@@ -436,8 +438,9 @@ async fn parse_response_with_idle_timeout(
     response: reqwest::Response,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
+    options: OpenAiResponsesParseOptions,
 ) {
-    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+    parse_byte_stream_with_options(response.bytes_stream(), tx, idle_timeout, options).await;
 }
 
 pub(crate) async fn parse_json_stream_event(
@@ -448,6 +451,7 @@ pub(crate) async fn parse_json_stream_event(
     handle_event(tx, json, state).await
 }
 
+#[cfg(test)]
 pub(crate) async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     stream: S,
     tx: mpsc::Sender<StreamEvent>,
@@ -457,17 +461,34 @@ pub(crate) async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
+    parse_byte_stream_with_options(stream, tx, idle_timeout, OpenAiResponsesParseOptions).await;
+}
+
+pub(crate) async fn parse_byte_stream_with_options<S, B, E>(
+    stream: S,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+    options: OpenAiResponsesParseOptions,
+) where
+    S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Responses");
-    let mut state = OpenAiResponsesStreamState::default();
+    let mut state = OpenAiResponsesStreamState::with_parse_options(options);
 
     loop {
         let data = match lines.next_data_line(&tx).await {
             SseRead::Item(data) => data,
-            SseRead::End | SseRead::Failed => return,
+            SseRead::End => {
+                send_missing_terminal_error(&tx).await;
+                return;
+            }
+            SseRead::Failed => return,
         };
 
         if data == "[DONE]" {
-            finish_stream(&tx, &mut state, StopReason::EndTurn).await;
+            send_missing_terminal_error(&tx).await;
             return;
         }
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data)
@@ -478,12 +499,30 @@ pub(crate) async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     }
 }
 
+async fn send_missing_terminal_error(tx: &mpsc::Sender<StreamEvent>) {
+    crate::provider_http::send_stream_error(
+        tx,
+        "OpenAI Responses stream ended before a terminal response event",
+        true,
+        None,
+    )
+    .await;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OpenAiResponsesParseOptions;
+
 #[derive(Default)]
 pub(crate) struct OpenAiResponsesStreamState {
     next_index: usize,
     slots: HashMap<String, ResponsesOutputSlot>,
     aliases: HashMap<String, String>,
     order: Vec<String>,
+    active_text_key: Option<String>,
+    active_thinking_key: Option<String>,
+    active_tool_key: Option<String>,
+    pub(crate) response_id: Option<String>,
+    pub(crate) completed_items: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -503,10 +542,16 @@ struct ResponsesOutputSlot {
     item_id: String,
     text: String,
     thinking_kind: Option<ThinkingKind>,
+    thinking_part_text: String,
+    pending_thinking_separator: bool,
     args: String,
 }
 
 impl OpenAiResponsesStreamState {
+    pub(crate) fn with_parse_options(_options: OpenAiResponsesParseOptions) -> Self {
+        Self::default()
+    }
+
     fn next_block_index(&mut self) -> usize {
         let index = self.next_index;
         self.next_index += 1;
@@ -525,6 +570,7 @@ impl OpenAiResponsesStreamState {
     fn ensure_slot(&mut self, kind: ResponsesSlotKind, keys: &[String]) -> String {
         if let Some(key) = self.slot_key(keys) {
             self.add_aliases(&key, keys);
+            self.set_active_key(kind, &key);
             return key;
         }
 
@@ -545,17 +591,37 @@ impl OpenAiResponsesStreamState {
                 item_id: String::new(),
                 text: String::new(),
                 thinking_kind: None,
+                thinking_part_text: String::new(),
+                pending_thinking_separator: false,
                 args: String::new(),
             },
         );
         self.order.push(key.clone());
         self.add_aliases(&key, keys);
+        self.set_active_key(kind, &key);
         key
     }
 
     fn add_aliases(&mut self, key: &str, aliases: &[String]) {
         for alias in aliases {
             self.aliases.insert(alias.clone(), key.to_string());
+        }
+    }
+
+    fn active_key(&self, kind: ResponsesSlotKind) -> Option<String> {
+        match kind {
+            ResponsesSlotKind::Text => self.active_text_key.clone(),
+            ResponsesSlotKind::Thinking => self.active_thinking_key.clone(),
+            ResponsesSlotKind::ToolCall => self.active_tool_key.clone(),
+        }
+    }
+
+    fn set_active_key(&mut self, kind: ResponsesSlotKind, key: &str) {
+        let active_key = Some(key.to_string());
+        match kind {
+            ResponsesSlotKind::Text => self.active_text_key = active_key,
+            ResponsesSlotKind::Thinking => self.active_thinking_key = active_key,
+            ResponsesSlotKind::ToolCall => self.active_tool_key = active_key,
         }
     }
 
@@ -578,6 +644,7 @@ async fn handle_event(
     match json["type"].as_str().unwrap_or_default() {
         "response.created" => {
             let response = &json["response"];
+            state.response_id = response["id"].as_str().map(str::to_string);
             let _ = tx
                 .send(StreamEvent::MessageStart {
                     id: response["id"].as_str().unwrap_or_default().to_string(),
@@ -618,22 +685,18 @@ async fn handle_event(
         }
         "response.reasoning_summary_text.done" => {
             if let Some(text) = final_text_from_event(json) {
-                send_thinking_done(tx, state, json, text, ThinkingKind::Summary).await;
+                send_summary_text_done(tx, state, json, text).await;
             }
             false
         }
         "response.reasoning_summary_part.added" => {
-            let keys = event_slot_keys(json);
+            let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
             let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
             start_slot(tx, state, &key).await;
             false
         }
         "response.reasoning_summary_part.done" => {
-            if let Some(text) = json["part"]["text"].as_str() {
-                send_thinking_done(tx, state, json, text, ThinkingKind::Summary).await;
-            } else {
-                send_thinking_delta(tx, state, json, "\n\n", ThinkingKind::Summary).await;
-            }
+            send_summary_part_done(tx, state, json).await;
             false
         }
         "response.output_item.added" | "response.output_item.done" => {
@@ -641,7 +704,7 @@ async fn handle_event(
             false
         }
         "response.function_call_arguments.delta" => {
-            let keys = event_slot_keys(json);
+            let keys = event_slot_keys(state, ResponsesSlotKind::ToolCall, json);
             let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
             if let Some(delta) = json["delta"].as_str() {
                 state.slot_mut(&key).args.push_str(delta);
@@ -649,7 +712,7 @@ async fn handle_event(
             false
         }
         "response.function_call_arguments.done" => {
-            let keys = event_slot_keys(json);
+            let keys = event_slot_keys(state, ResponsesSlotKind::ToolCall, json);
             let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
             if let Some(arguments) = json["arguments"].as_str() {
                 state.slot_mut(&key).args = arguments.to_string();
@@ -657,6 +720,9 @@ async fn handle_event(
             false
         }
         "response.completed" | "response.done" => {
+            if let Some(id) = json["response"]["id"].as_str() {
+                state.response_id = Some(id.to_string());
+            }
             send_usage(tx, &json["response"]).await;
             let stop = if state
                 .slots
@@ -671,6 +737,9 @@ async fn handle_event(
             true
         }
         "response.incomplete" => {
+            if let Some(id) = json["response"]["id"].as_str() {
+                state.response_id = Some(id.to_string());
+            }
             send_usage(tx, &json["response"]).await;
             let stop = match json["response"]["incomplete_details"]["reason"].as_str() {
                 Some("max_output_tokens") => StopReason::MaxTokens,
@@ -705,7 +774,7 @@ async fn send_text_delta(
     json: &serde_json::Value,
     text: &str,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Text, json);
     let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
     start_slot(tx, state, &key).await;
     let index = {
@@ -727,7 +796,7 @@ async fn send_text_done(
     json: &serde_json::Value,
     text: &str,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Text, json);
     let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
     start_slot(tx, state, &key).await;
     send_final_text_delta(tx, state, &key, text).await;
@@ -740,7 +809,7 @@ async fn send_thinking_delta(
     thinking: &str,
     kind: ThinkingKind,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
     let Some(delta) = append_thinking_delta(state.slot_mut(&key), thinking, kind) else {
@@ -763,10 +832,56 @@ async fn send_thinking_done(
     thinking: &str,
     kind: ThinkingKind,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
     send_final_thinking_delta(tx, state, &key, thinking, kind).await;
+}
+
+async fn send_summary_text_done(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiResponsesStreamState,
+    json: &serde_json::Value,
+    text: &str,
+) {
+    let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
+    let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+    start_slot(tx, state, &key).await;
+    send_summary_delta(tx, state, &key, finish_summary_text, text).await;
+}
+
+async fn send_summary_part_done(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiResponsesStreamState,
+    json: &serde_json::Value,
+) {
+    let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
+    let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+    start_slot(tx, state, &key).await;
+    if let Some(text) = non_empty_str(&json["part"]["text"]) {
+        send_summary_delta(tx, state, &key, finish_summary_part, text).await;
+    } else {
+        mark_summary_part_finished(state.slot_mut(&key));
+    }
+}
+async fn send_summary_delta(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiResponsesStreamState,
+    key: &str,
+    finish: fn(&mut ResponsesOutputSlot, &str) -> Option<String>,
+    text: &str,
+) {
+    let Some(delta) = finish(state.slot_mut(key), text) else {
+        return;
+    };
+    let index = state.slot_mut(key).block_index;
+    let _ = tx
+        .send(StreamEvent::ThinkingDelta {
+            index,
+            thinking: delta,
+            kind: ThinkingKind::Summary,
+        })
+        .await;
 }
 
 async fn handle_output_item(
@@ -775,6 +890,11 @@ async fn handle_output_item(
     json: &serde_json::Value,
 ) {
     let item = &json["item"];
+    if json["type"].as_str() == Some("response.output_item.done")
+        && item["type"].as_str() != Some("function_call_output")
+    {
+        state.completed_items.push(item.clone());
+    }
     match item["type"].as_str() {
         Some("message") => handle_message_item(tx, state, json, item).await,
         Some("reasoning") => handle_reasoning_item(tx, state, json, item).await,
@@ -789,7 +909,7 @@ async fn handle_message_item(
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Text, json);
     let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
     start_slot(tx, state, &key).await;
     if json["type"].as_str() == Some("response.output_item.done") {
@@ -805,7 +925,7 @@ async fn handle_reasoning_item(
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
     if json["type"].as_str() == Some("response.output_item.done") {
@@ -828,7 +948,7 @@ async fn handle_tool_call_item(
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
-    let keys = event_slot_keys(json);
+    let keys = event_slot_keys(state, ResponsesSlotKind::ToolCall, json);
     let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
     {
         let call = state.slot_mut(&key);
@@ -929,7 +1049,23 @@ async fn finish_slot(
         .await;
 }
 
-fn event_slot_keys(json: &serde_json::Value) -> Vec<String> {
+fn event_slot_keys(
+    state: &OpenAiResponsesStreamState,
+    kind: ResponsesSlotKind,
+    json: &serde_json::Value,
+) -> Vec<String> {
+    let mut keys = explicit_event_slot_keys(json);
+    if keys.is_empty() {
+        keys.push(
+            state
+                .active_key(kind)
+                .unwrap_or_else(|| fallback_slot_key(kind)),
+        );
+    }
+    keys
+}
+
+fn explicit_event_slot_keys(json: &serde_json::Value) -> Vec<String> {
     let mut keys = Vec::new();
     if let Some(output_index) = json["output_index"].as_u64() {
         keys.push(format!("output:{output_index}"));
@@ -943,24 +1079,7 @@ fn event_slot_keys(json: &serde_json::Value) -> Vec<String> {
     if let Some(id) = non_empty_str(&json["item"]["id"]) {
         keys.push(format!("item:{id}"));
     }
-    if keys.is_empty() {
-        keys.push(fallback_slot_key(event_fallback_kind(json)));
-    }
     keys
-}
-
-fn event_fallback_kind(json: &serde_json::Value) -> ResponsesSlotKind {
-    match json["type"].as_str().unwrap_or_default() {
-        "response.output_text.delta" | "response.refusal.delta" => ResponsesSlotKind::Text,
-        "response.output_text.done" | "response.refusal.done" => ResponsesSlotKind::Text,
-        "response.reasoning_text.delta"
-        | "response.reasoning_summary_text.delta"
-        | "response.reasoning_text.done"
-        | "response.reasoning_summary_text.done"
-        | "response.reasoning_summary_part.added"
-        | "response.reasoning_summary_part.done" => ResponsesSlotKind::Thinking,
-        _ => ResponsesSlotKind::ToolCall,
-    }
 }
 
 fn fallback_slot_key(kind: ResponsesSlotKind) -> String {
@@ -996,14 +1115,89 @@ fn append_thinking_delta(
         Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
             slot.text = thinking.to_string();
             slot.thinking_kind = Some(kind);
+            slot.thinking_part_text.clear();
+            slot.thinking_part_text.push_str(thinking);
+            slot.pending_thinking_separator = false;
             Some(thinking.to_string())
         }
         _ => {
-            slot.text.push_str(thinking);
+            let delta = thinking_delta_with_pending_separator(slot, thinking, kind);
+            slot.text.push_str(&delta);
             slot.thinking_kind.get_or_insert(kind);
-            Some(thinking.to_string())
+            Some(delta)
         }
     }
+}
+
+fn thinking_delta_with_pending_separator(
+    slot: &mut ResponsesOutputSlot,
+    thinking: &str,
+    kind: ThinkingKind,
+) -> String {
+    if kind != ThinkingKind::Summary {
+        return thinking.to_string();
+    }
+
+    let mut delta = String::new();
+    if slot.pending_thinking_separator && !slot.text.is_empty() {
+        delta.push_str("\n\n");
+    }
+    delta.push_str(thinking);
+    slot.pending_thinking_separator = false;
+    slot.thinking_part_text.push_str(thinking);
+    delta
+}
+
+fn finish_summary_text(slot: &mut ResponsesOutputSlot, text: &str) -> Option<String> {
+    if slot.stopped {
+        return None;
+    }
+    let delta = summary_part_text_delta(slot, text);
+    slot.thinking_kind = Some(ThinkingKind::Summary);
+    slot.thinking_part_text.clear();
+    slot.thinking_part_text.push_str(text);
+    slot.pending_thinking_separator = false;
+    if !delta.is_empty() {
+        slot.text.push_str(&delta);
+    }
+    (!delta.is_empty()).then_some(delta)
+}
+
+fn finish_summary_part(slot: &mut ResponsesOutputSlot, part_text: &str) -> Option<String> {
+    if slot.stopped {
+        return None;
+    }
+    let delta = summary_part_text_delta(slot, part_text);
+    slot.thinking_kind = Some(ThinkingKind::Summary);
+    slot.thinking_part_text.clear();
+    slot.pending_thinking_separator = false;
+    if !delta.is_empty() {
+        slot.text.push_str(&delta);
+    }
+    mark_summary_part_finished(slot);
+    (!delta.is_empty()).then_some(delta)
+}
+
+fn summary_part_text_delta(slot: &ResponsesOutputSlot, part_text: &str) -> String {
+    let suffix = part_text
+        .strip_prefix(&slot.thinking_part_text)
+        .unwrap_or(part_text);
+    let mut delta = String::new();
+    if slot.pending_thinking_separator && !slot.text.is_empty() {
+        delta.push_str("\n\n");
+    }
+    delta.push_str(suffix);
+    delta
+}
+
+fn mark_summary_part_finished(slot: &mut ResponsesOutputSlot) {
+    if slot.kind == ResponsesSlotKind::Thinking
+        && slot.thinking_kind == Some(ThinkingKind::Summary)
+        && !slot.text.is_empty()
+    {
+        slot.pending_thinking_separator = true;
+    }
+    slot.thinking_part_text.clear();
 }
 
 fn final_thinking_delta(
@@ -1011,23 +1205,36 @@ fn final_thinking_delta(
     final_text: &str,
     kind: ThinkingKind,
 ) -> Option<String> {
-    if slot.stopped || final_text.is_empty() || slot.text == final_text {
+    if slot.stopped || final_text.is_empty() {
         return None;
     }
     match slot.thinking_kind {
         Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => None,
         Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
-            slot.text = final_text.to_string();
             slot.thinking_kind = Some(kind);
+            slot.thinking_part_text.clear();
+            slot.pending_thinking_separator = false;
+            if slot.text == final_text {
+                return None;
+            }
+            slot.text = final_text.to_string();
             Some(final_text.to_string())
         }
         _ => {
+            if slot.text == final_text {
+                slot.thinking_kind.get_or_insert(kind);
+                slot.thinking_part_text.clear();
+                slot.pending_thinking_separator = false;
+                return None;
+            }
             let delta = final_text
                 .strip_prefix(&slot.text)
                 .unwrap_or(final_text)
                 .to_string();
             slot.text = final_text.to_string();
             slot.thinking_kind.get_or_insert(kind);
+            slot.thinking_part_text.clear();
+            slot.pending_thinking_separator = false;
             (!delta.is_empty()).then_some(delta)
         }
     }
@@ -1301,6 +1508,8 @@ mod tests {
         request.max_tokens = 2048;
         request.temperature = Some(0.2);
         request.options.thinking_budget = Some(32_768);
+        request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Concise);
+        request.options.openai.service_tier = Some(OpenAiServiceTier::Flex);
         request.tools.push(ToolDefinition {
             name: "Search-Files.v2".to_string(),
             description: "Search files".to_string(),
@@ -1315,7 +1524,8 @@ mod tests {
         assert_eq!(body["store"], false);
         assert!((body["temperature"].as_f64().unwrap_or_default() - 0.2).abs() < 0.000_001);
         assert_eq!(body["reasoning"]["effort"], "xhigh");
-        assert_eq!(body["reasoning"]["summary"], "auto");
+        assert_eq!(body["reasoning"]["summary"], "concise");
+        assert_eq!(body["service_tier"], "flex");
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
         assert_eq!(body["input"][0]["role"], "system");
         assert_eq!(body["input"][1]["content"][0]["text"], "Hello");
@@ -1521,6 +1731,10 @@ mod tests {
         assert_eq!(response.stop_reason, StopReason::ToolUse);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "This regression test keeps the Responses stream event order visible."
+    )]
     #[tokio::test]
     async fn reasoning_between_tool_calls_preserves_group_break_order() {
         let provider_name = ProviderToolNameMapper::to_provider_name("read_file");
@@ -1646,6 +1860,173 @@ mod tests {
             ContentBlock::ToolCall { id, provider_data, .. }
                 if id == "call-2"
                     && provider_data["openaiResponses"]["itemId"] == "fc_2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn reasoning_summary_deltas_without_indexes_use_active_reasoning_item() {
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp-1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": []
+                }
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.delta",
+                "delta": "Thinking: Inspecting"
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.delta",
+                "delta": " CLI modules"
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [
+                        {
+                            "type": "summary_text",
+                            "text": "Thinking: Inspecting CLI modules"
+                        }
+                    ],
+                    "encrypted_content": "encrypted"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            }),
+        ];
+        let stream = event_stream(events);
+        let (tx, rx) = mpsc::channel(64);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+                kind,
+            } if thinking == "Thinking: Inspecting CLI modules"
+                && signature.contains("\"encrypted_content\":\"encrypted\"")
+                && *kind == ThinkingKind::Summary
+        ));
+    }
+
+    #[tokio::test]
+    async fn reasoning_summary_part_done_streams_separator_without_final_duplicate() {
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp-1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": []
+                }
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.delta",
+                "output_index": 0,
+                "delta": "Thinking: Looking"
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.done",
+                "output_index": 0,
+                "text": "Thinking: Looking for memory file"
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_part.done",
+                "output_index": 0,
+                "part": {
+                    "type": "summary_text",
+                    "text": "Thinking: Looking for memory file"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_part.added",
+                "output_index": 0,
+                "part": { "type": "summary_text", "text": "" }
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.delta",
+                "output_index": 0,
+                "delta": "I need to avoid writing to a file."
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.done",
+                "output_index": 0,
+                "text": "I need to avoid writing to a file."
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_part.done",
+                "output_index": 0,
+                "part": {
+                    "type": "summary_text",
+                    "text": "I need to avoid writing to a file."
+                }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [
+                        {
+                            "type": "summary_text",
+                            "text": "Thinking: Looking for memory file"
+                        },
+                        {
+                            "type": "summary_text",
+                            "text": "I need to avoid writing to a file."
+                        }
+                    ],
+                    "encrypted_content": "encrypted"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            }),
+        ];
+        let stream = event_stream(events);
+        let (tx, rx) = mpsc::channel(64);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+                kind,
+            } if thinking == "Thinking: Looking for memory file\n\nI need to avoid writing to a file."
+                && signature.contains("\"encrypted_content\":\"encrypted\"")
+                && *kind == ThinkingKind::Summary
         ));
     }
 
@@ -1786,5 +2167,26 @@ mod tests {
             })
         ));
         assert!(matches!(rx.recv().await, Some(StreamEvent::MessageStop)));
+    }
+
+    #[tokio::test]
+    async fn stream_end_without_terminal_event_is_error() {
+        let stream = event_stream(vec![serde_json::json!({
+            "type": "response.created",
+            "response": { "id": "resp_1", "model": "gpt-5.5" }
+        })]);
+        let (tx, mut rx) = mpsc::channel(8);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::MessageStart { .. })
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::Error { message, retryable: true, .. })
+                if message == "OpenAI Responses stream ended before a terminal response event"
+        ));
     }
 }

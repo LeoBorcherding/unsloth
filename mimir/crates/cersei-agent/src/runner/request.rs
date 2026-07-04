@@ -118,6 +118,7 @@ pub(super) fn build_completion_request_with_nudges(
             options: cersei_provider::ProviderOptions {
                 thinking_budget: agent.model.thinking_budget,
                 cache_hints,
+                openai: agent.model.openai.clone(),
             },
         },
         model,
@@ -743,15 +744,6 @@ fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
     prompt.map(str::trim).filter(|prompt| !prompt.is_empty())
 }
 
-async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, status: String) {
-    emit_agent_event(
-        agent,
-        event_tx,
-        SessionEvent::Run(crate::events::RunEvent::Status(status)),
-    )
-    .await;
-}
-
 pub(super) fn can_retry_provider(retry_count: u32) -> bool {
     retry_count < PROVIDER_MAX_RETRIES
 }
@@ -779,13 +771,18 @@ pub(super) async fn wait_before_provider_retry(
         retry_delay_ms = delay.as_millis(),
         "provider request failed with retryable error; retrying"
     );
-    send_status(
+    emit_agent_event(
         agent,
         event_tx,
-        format!(
-            "Provider error. Retrying in {:.1}s... ({retry_count}/{PROVIDER_MAX_RETRIES})",
-            delay.as_secs_f64()
-        ),
+        SessionEvent::Run(crate::events::RunEvent::ProviderRetryScheduled(
+            crate::events::ProviderRetryScheduled {
+                attempt: retry_count,
+                max_attempts: PROVIDER_MAX_RETRIES,
+                delay,
+                retry_after: error.retry_after(),
+                reason: error.to_string(),
+            },
+        )),
     )
     .await;
     tokio::select! {

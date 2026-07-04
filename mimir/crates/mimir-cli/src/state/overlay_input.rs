@@ -319,7 +319,7 @@ fn handle_login_provider_list(
                 login.open_custom_connection();
                 OverlayEffect::None
             } else if let Some(entry) = login.selected_provider_entry() {
-                if entry.requires_key() && !login.provider_configured(entry) {
+                if entry.requires_auth() && !login.provider_configured(entry) {
                     if login.provider_uses_chatgpt_oauth(entry) {
                         login.open_oauth_method_picker();
                         OverlayEffect::None

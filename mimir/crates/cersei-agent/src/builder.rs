@@ -75,6 +75,7 @@ impl Default for AgentBuilder {
                 max_tokens: 16384,
                 temperature: None,
                 thinking_budget: None,
+                openai: cersei_provider::OpenAiProviderOptions::default(),
             },
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
@@ -183,6 +184,45 @@ impl AgentBuilder {
     #[must_use]
     pub fn thinking_budget(mut self, tokens: u32) -> Self {
         self.model.thinking_budget = Some(tokens);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_options(mut self, options: cersei_provider::OpenAiProviderOptions) -> Self {
+        self.model.openai = options;
+        self
+    }
+
+    #[must_use]
+    pub fn openai_reasoning_summary(
+        mut self,
+        summary: cersei_provider::OpenAiReasoningSummary,
+    ) -> Self {
+        self.model.openai.reasoning_summary = Some(summary);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_text_verbosity(
+        mut self,
+        verbosity: cersei_provider::OpenAiTextVerbosity,
+    ) -> Self {
+        self.model.openai.text_verbosity = Some(verbosity);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_service_tier(mut self, tier: cersei_provider::OpenAiServiceTier) -> Self {
+        self.model.openai.service_tier = Some(tier);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_oauth_transport(
+        mut self,
+        transport: cersei_provider::OpenAiOauthTransport,
+    ) -> Self {
+        self.model.openai.oauth_transport = Some(transport);
         self
     }
 

@@ -2104,17 +2104,15 @@ async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
 async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
-    let handler_statuses = Arc::new(Mutex::new(Vec::new()));
-    let recorded_statuses = Arc::clone(&handler_statuses);
+    let handler_retries = Arc::new(Mutex::new(Vec::new()));
+    let recorded_retries = Arc::clone(&handler_retries);
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
             .auto_compact(false)
             .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::Status(status)) = event
-                    && status.contains("Retrying")
-                {
-                    recorded_statuses.lock().unwrap().push(status.clone());
+                if let SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry)) = event {
+                    recorded_retries.lock().unwrap().push(retry.clone());
                 }
             })
             .build()
@@ -2128,13 +2126,14 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::Status(status))
-                if status.starts_with("Provider error. Retrying in ")
+            SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry))
+                if retry.attempt == 1 && retry.max_attempts == 5
         )
     }));
-    let statuses = handler_statuses.lock().unwrap();
-    assert_eq!(statuses.len(), 1);
-    assert!(statuses[0].starts_with("Provider error. Retrying in "));
+    let retries = handler_retries.lock().unwrap();
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0].attempt, 1);
+    assert_eq!(retries[0].max_attempts, 5);
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -2169,8 +2168,8 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
     wait_for_stream_event(&mut stream, "provider retry status", |event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::Status(status))
-                if status.starts_with("Provider error. Retrying in ")
+            SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry))
+                if retry.attempt == 1
         )
     })
     .await;
@@ -2221,8 +2220,7 @@ async fn retryable_stream_error_after_model_progress_does_not_replay() {
         !events.iter().any(|event| {
             matches!(
                 event,
-                SessionEvent::Run(RunEvent::Status(status))
-                    if status.starts_with("Provider error. Retrying in ")
+                SessionEvent::Run(RunEvent::ProviderRetryScheduled(_))
             )
         }),
         "retrying after streamed progress can duplicate model output"
@@ -3245,6 +3243,10 @@ async fn closed_control_channel_cancels_stream_collection() {
     assert!(run_cancel.is_cancelled());
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "integration-style stream collection regression keeps event ordering assertions together"
+)]
 #[tokio::test]
 async fn stream_collection_forwards_block_events_in_order() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);

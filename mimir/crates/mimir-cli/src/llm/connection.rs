@@ -101,7 +101,7 @@ pub fn environment_default_connection() -> Result<Connection, String> {
     let entry = registry
         .available_providers(&auth)
         .into_iter()
-        .find(|entry| entry.requires_key())
+        .find(|entry| entry.requires_auth())
         .or_else(|| registry.available_providers(&auth).into_iter().next())
         .ok_or_else(no_environment_default_message)?;
     let model = environment_default_model(entry);
