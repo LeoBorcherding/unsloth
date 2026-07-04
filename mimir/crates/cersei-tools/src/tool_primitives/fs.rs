@@ -1,10 +1,12 @@
 //! Async file operation primitives.
 //!
-//! Read, write, and diff files. All async via `tokio::fs`.
+//! Read, create, and diff files. All async via `tokio::fs`.
 
 use super::diff;
 use std::fmt::Write as _;
 use std::path::Path;
+
+use tokio::io::AsyncWriteExt;
 
 /// File content with metadata.
 #[derive(Debug, Clone)]
@@ -72,16 +74,25 @@ pub async fn read_file(
     })
 }
 
-/// Write content to a file, creating parent directories automatically.
+/// Create a new file, creating parent directories automatically.
 ///
 /// # Errors
 ///
-/// Returns any error produced while creating parent directories or writing the file.
-pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
+/// Returns an error if the file already exists, or if parent creation or writing fails.
+pub async fn create_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(path, content).await
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await?;
+    file.write_all(content.as_bytes()).await
 }
 
 /// Produce a unified diff between the file's current content and proposed new content.
@@ -144,11 +155,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_read_write() {
+    async fn test_read_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.txt");
 
-        write_file(&path, "line1\nline2\nline3\n").await.unwrap();
+        tokio::fs::write(&path, "line1\nline2\nline3\n")
+            .await
+            .unwrap();
         let fc = read_file(&path, 0, 0).await.unwrap();
         assert_eq!(fc.total_lines, 3);
         assert_eq!(fc.lines_returned, 3);
@@ -160,7 +173,7 @@ mod tests {
     async fn test_read_with_offset() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.txt");
-        write_file(&path, "a\nb\nc\nd\ne\n").await.unwrap();
+        tokio::fs::write(&path, "a\nb\nc\nd\ne\n").await.unwrap();
 
         let fc = read_file(&path, 2, 2).await.unwrap();
         assert_eq!(fc.lines_returned, 2);
@@ -178,7 +191,7 @@ mod tests {
             .map(|line| format!("line{line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        write_file(&path, &content).await.unwrap();
+        tokio::fs::write(&path, &content).await.unwrap();
 
         let fc = read_file(&path, 8, 3).await.unwrap();
 
@@ -189,7 +202,7 @@ mod tests {
     async fn test_diff_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.txt");
-        write_file(&path, "hello\nworld\n").await.unwrap();
+        tokio::fs::write(&path, "hello\nworld\n").await.unwrap();
 
         let d = diff_file(&path, "hello\nearth\n", 3).await.unwrap();
         assert!(d.contains("-world"));
@@ -200,7 +213,7 @@ mod tests {
     async fn test_file_metadata() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.txt");
-        write_file(&path, "content").await.unwrap();
+        tokio::fs::write(&path, "content").await.unwrap();
 
         let meta = file_metadata(&path).await.unwrap();
         assert!(meta.is_file);
@@ -214,7 +227,7 @@ mod tests {
         assert!(!file_exists(&tmp.path().join("nope")).await);
 
         let path = tmp.path().join("yes.txt");
-        write_file(&path, "").await.unwrap();
+        tokio::fs::write(&path, "").await.unwrap();
         assert!(file_exists(&path).await);
     }
 }

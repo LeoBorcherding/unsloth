@@ -874,11 +874,11 @@ fn wide_insert_only_diff_stays_unified() {
 }
 
 #[test]
-fn compact_file_write_preview_renders_created_file_diff() {
+fn compact_file_create_preview_renders_created_file_diff() {
     let mut tool = tool_with_input_presentation(
-        "write_to_file",
+        "create",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
-            .with_labels(ToolDisplayLabels::new().success("Wrote file"))
+            .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "sample.txt" }),
         Some("File created successfully at: /home/alice/code/cersei/sample.txt"),
@@ -903,7 +903,7 @@ fn compact_file_write_preview_renders_created_file_diff() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview[0], "● Wrote file");
+    assert_eq!(preview[0], "● Created file");
     assert!(
         preview
             .iter()
@@ -915,7 +915,7 @@ fn compact_file_write_preview_renders_created_file_diff() {
 }
 
 #[test]
-fn compact_file_write_preview_caps_large_created_file_diff() {
+fn compact_file_create_preview_caps_large_created_file_diff() {
     use std::fmt::Write as _;
 
     let mut content = String::new();
@@ -923,9 +923,9 @@ fn compact_file_write_preview_caps_large_created_file_diff() {
         writeln!(&mut content, "line-{line}").expect("writing test content should succeed");
     }
     let mut tool = tool_with_input_presentation(
-        "write_to_file",
+        "create",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
-            .with_labels(ToolDisplayLabels::new().success("Wrote file"))
+            .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "generated.txt" }),
         Some("File created successfully at: /home/alice/code/cersei/generated.txt"),
@@ -996,7 +996,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
 #[test]
 fn created_and_deleted_file_change_profiles_keep_status_labels() {
     let mut created = tool_with_input_kind(
-        "write_to_file",
+        "create",
         ToolDisplayKind::FileChange,
         json!({ "file_path": "new.txt" }),
         Some("created"),

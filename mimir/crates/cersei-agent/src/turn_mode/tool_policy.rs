@@ -134,7 +134,7 @@ mod tests {
             let selection = ModeSelection::single(TurnMode::Build(submode));
             assert!(model_visible_tool(
                 &selection,
-                &NamedTool::write(tool_names::WRITE),
+                &NamedTool::write(tool_names::CREATE),
                 false
             ));
             assert!(model_visible_tool(

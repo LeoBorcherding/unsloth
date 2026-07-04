@@ -215,7 +215,7 @@ fn edit_file_recovery_guidance(
     }
 
     if edit_file_anchor_schema_is_bad(tool_input, result) {
-        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a full rewrite, use write_to_file with complete final content; otherwise split the work into smaller anchored edits."
+        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a new file, use create with complete final content; otherwise split the work into smaller anchored edits."
             .to_string();
     }
 
@@ -224,7 +224,7 @@ fn edit_file_recovery_guidance(
             .to_string();
     }
 
-    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller anchored edits or use write_to_file for a complete file rewrite."
+    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller anchored edits or use create only when making a new file."
         .to_string()
 }
 

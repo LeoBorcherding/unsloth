@@ -33,7 +33,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &'static str {
-        "Find files matching a glob pattern. Searches from the workspace by default; copy returned paths exactly for later file tools."
+        "Find repository or workspace paths by glob pattern, with optional scoping and pagination."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -51,9 +51,11 @@ impl Tool for GlobTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "pattern": { "type": "string", "description": "Glob pattern (e.g. **/*.rs)" },
+                "pattern": { "type": "string", "description": "Glob pattern for paths or file names, for example **/*.rs, src/**/Test*, or *.md." },
                 "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
-                "limit": { "type": "integer", "description": "Max results to return (default 200)" }
+                "limit": { "type": "integer", "description": "Max results to return after skip (default 200)." },
+                "skip": { "type": "integer", "description": "Number of sorted matches to skip for pagination (default 0)." },
+                "case_sensitive": { "type": "boolean", "description": "Whether glob matching is case-sensitive (default false).", "default": false }
             },
             "required": ["pattern"]
         })
@@ -63,9 +65,12 @@ impl Tool for GlobTool {
         crate::explicit_contract(
             self,
             "Find files by glob pattern.",
-            "Use search_paths_by_glob when you need candidate paths by filename, extension, or directory pattern. Copy returned paths exactly into read_file or edit tools. Avoid broad `*` searches; scope by path, extension, or directory whenever possible.",
-            &[r#"{"pattern":"**/*.rs","path":"crates/mimir-cli/src","limit":100}"#],
-            "If there are no matches, broaden the pattern or search from the workspace root. If there are too many matches, add a narrower path or more specific glob.",
+            "Use search_paths_by_glob when you need candidate paths by filename, extension, or directory pattern. Scope with path for large repositories, use limit/skip for pagination, and copy returned paths exactly into read_file or edit tools. Avoid broad `*` searches from the workspace root unless you only need a quick top-level listing.",
+            &[
+                r#"{"pattern":"**/*.rs","path":"crates/mimir-cli/src","limit":100}"#,
+                r#"{"pattern":"*test*.rs","path":"crates","case_sensitive":true,"limit":50,"skip":0}"#,
+            ],
+            "If there are no matches, broaden the pattern, check case_sensitive, or search from the workspace root. If there are too many matches, add a narrower path, more specific glob, or use skip to page through sorted results.",
         )
     }
 
@@ -75,6 +80,8 @@ impl Tool for GlobTool {
             pattern: String,
             path: Option<String>,
             limit: Option<usize>,
+            skip: Option<usize>,
+            case_sensitive: Option<bool>,
         }
 
         let input: Input = match serde_json::from_value(input) {
@@ -82,30 +89,32 @@ impl Tool for GlobTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let max_results = input.limit.unwrap_or(200);
+        let limit = input.limit.unwrap_or(200);
+        let skip = input.skip.unwrap_or_default();
+        let case_sensitive = input.case_sensitive.unwrap_or(false);
 
+        let requested_path = input.path.as_deref().unwrap_or(".");
         let base_dir = input.path.as_ref().map_or_else(
             || ctx.working_dir.clone(),
             |path| crate::permissions::resolve_path(path, &ctx.working_dir),
         );
         if !base_dir.exists() {
-            let requested = input.path.as_deref().unwrap_or(".");
             return ToolResult::error(crate::path_guidance::missing_path_error(
                 "Search directory",
                 "path",
-                requested,
+                requested_path,
                 &base_dir,
                 &ctx.working_dir,
             ));
         }
 
-        match psearch::glob(&input.pattern, &base_dir).await {
-            Ok(mut paths) => {
-                paths.sort();
+        let opts = psearch::GlobOptions { case_sensitive };
+        match psearch::glob_with_options(&input.pattern, &base_dir, opts).await {
+            Ok(paths) => {
                 if paths.is_empty() {
                     ToolResult::success("No files matched.")
                     .with_model_guidance(format!(
-                        "Matched files for pattern `{}` in `{}`. Adjust the glob or search from the workspace root, then copy any returned path exactly.",
+                        "Matched files for pattern `{}` in `{}`. Adjust the glob, case_sensitive, or search from the workspace root, then copy any returned path exactly.",
                         input.pattern,
                         base_dir.display()
                     ))
@@ -115,27 +124,28 @@ impl Tool for GlobTool {
                     )
                 } else {
                     let total = paths.len();
-                    let truncated = total > max_results;
-                    let output: Vec<String> = paths
+                    let shown_paths = paths
                         .iter()
-                        .take(max_results)
-                        .map(|p| p.display().to_string())
-                        .collect();
-                    let mut result = output.join("\n");
-                    if truncated {
-                        write!(
-                            result,
-                            "\n\n[Showing {max_results} of {total} matches. Use a more specific pattern to narrow results.]"
-                        )
-                        .expect("writing to String should not fail");
-                    }
-                    ToolResult::success(result)
+                        .skip(skip)
+                        .take(limit)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let output = glob_output(
+                        &input.pattern,
+                        requested_path,
+                        case_sensitive,
+                        skip,
+                        total,
+                        &shown_paths,
+                        &ctx.working_dir,
+                    );
+                    ToolResult::success(output)
                         .with_output_profile(glob_output_profile(
                             &input.pattern,
                             &base_dir,
                             &ctx.working_dir,
-                            &paths,
-                            output.len(),
+                            total,
+                            &shown_paths,
                         ))
                         .with_presentation(
                             ToolPresentation::new(ToolDisplayKind::FilePathSearch)
@@ -144,7 +154,7 @@ impl Tool for GlobTool {
                 }
             }
             Err(e) => ToolResult::error(format!(
-                "search_paths_by_glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check the glob syntax and use a workspace-relative search path when possible.",
+                "search_paths_by_glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check glob syntax, case_sensitive, and use a workspace-relative search path when possible.",
                 input.pattern,
                 base_dir.display()
             )),
@@ -152,16 +162,64 @@ impl Tool for GlobTool {
     }
 }
 
+fn glob_output(
+    pattern: &str,
+    requested_path: &str,
+    case_sensitive: bool,
+    skip: usize,
+    total: usize,
+    shown_paths: &[std::path::PathBuf],
+    working_dir: &std::path::Path,
+) -> String {
+    let shown = shown_paths.len();
+    let remaining = total.saturating_sub(skip.saturating_add(shown));
+    let mut output = String::new();
+    writeln!(output, "Search Results").expect("writing to String should not fail");
+    writeln!(output, "Pattern: {pattern}").expect("writing to String should not fail");
+    writeln!(output, "Path: {requested_path}").expect("writing to String should not fail");
+    writeln!(output, "Case-sensitive: {case_sensitive}")
+        .expect("writing to String should not fail");
+    if skip > 0 {
+        writeln!(output, "Results {shown}/{total} (skipped: {skip})")
+            .expect("writing to String should not fail");
+    } else {
+        writeln!(output, "Results {shown}/{total}").expect("writing to String should not fail");
+    }
+    output.push('\n');
+
+    if shown_paths.is_empty() {
+        writeln!(
+            output,
+            "No files shown. Reduce skip or increase limit to view matches."
+        )
+        .expect("writing to String should not fail");
+    } else {
+        for path in shown_paths {
+            writeln!(output, "{}", display_path_hint(path, working_dir))
+                .expect("writing to String should not fail");
+        }
+    }
+
+    if remaining > 0 {
+        writeln!(
+            output,
+            "\nHidden by limit: {remaining}. Use a narrower pattern or increase skip."
+        )
+        .expect("writing to String should not fail");
+    }
+
+    output.trim_end().to_string()
+}
+
 fn glob_output_profile(
     pattern: &str,
     base_dir: &std::path::Path,
     working_dir: &std::path::Path,
-    paths: &[std::path::PathBuf],
-    shown: usize,
+    total: usize,
+    shown_paths: &[std::path::PathBuf],
 ) -> ToolOutputProfile {
-    let anchors = paths
+    let anchors = shown_paths
         .iter()
-        .take(shown)
         .map(|path| {
             let path = display_path_hint(path, working_dir);
             RetrievalAnchor {
@@ -178,8 +236,8 @@ fn glob_output_profile(
             "pattern=\"{pattern}\"; path=\"{}\"",
             display_path_hint(base_dir, working_dir)
         ),
-        total: Some(paths.len() as u64),
-        shown: Some(shown as u64),
+        total: Some(total as u64),
+        shown: Some(shown_paths.len() as u64),
         anchors,
     })
 }
@@ -282,5 +340,32 @@ mod tests {
                 .as_array()
                 .is_some_and(|anchors| anchors.len() == 2)
         );
+    }
+
+    #[tokio::test]
+    async fn limit_skip_and_case_sensitivity_shape_results() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("Alpha.RS"), "").expect("fixture should be written");
+        std::fs::write(temp.path().join("beta.rs"), "").expect("fixture should be written");
+        std::fs::write(temp.path().join("gamma.rs"), "").expect("fixture should be written");
+
+        let result = GlobTool
+            .execute(
+                serde_json::json!({
+                    "pattern": "*.rs",
+                    "limit": 1,
+                    "skip": 1
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Results 1/3 (skipped: 1)"));
+        assert!(result.content.contains("beta.rs"));
+        assert!(!result.content.contains("Alpha.RS\n"));
+        assert!(result.content.contains("Hidden by limit: 1"));
+        assert_eq!(result.details()["output_profile"]["total"], 3);
+        assert_eq!(result.details()["output_profile"]["shown"], 1);
     }
 }

@@ -39,7 +39,7 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search file contents using regex patterns. Searches from the workspace by default; copy returned paths exactly for later file tools."
+        "Search workspace file contents with regex or literal patterns, scoped by path and optional glob."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -57,9 +57,12 @@ impl Tool for GrepTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "pattern": { "type": "string", "description": "Regex pattern to search for" },
+                "pattern": { "type": "string", "description": "Regex pattern to search for. Plain text is valid regex when escaped as needed." },
                 "path": { "type": "string", "description": crate::path_guidance::SEARCH_PATH_DESCRIPTION },
-                "glob": { "type": "string", "description": "Glob pattern to filter files" },
+                "glob": { "type": "string", "description": "Glob pattern to filter files, for example *.rs or **/*.toml." },
+                "limit": { "type": "integer", "description": "Max matches to return after skip (default 250)." },
+                "skip": { "type": "integer", "description": "Number of sorted command matches to skip for pagination (default 0)." },
+                "case_sensitive": { "type": "boolean", "description": "Whether matching is case-sensitive (default false).", "default": false },
                 "context_lines": {
                     "type": "integer",
                     "minimum": 0,
@@ -80,12 +83,13 @@ impl Tool for GrepTool {
         crate::explicit_contract(
             self,
             "Search file contents with a regex.",
-            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path or glob filters and avoid broad `.*` patterns. Use context_lines for nearby code and include_anchors=true when the matched lines may be edited with edit_file.",
+            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path and glob filters, use limit/skip for pagination, and avoid broad `.*` patterns. Use context_lines for nearby code and include_anchors=true when the matched lines may be edited with edit_file.",
             &[
-                r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs"}"#,
+                r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs","limit":50}"#,
                 r#"{"pattern":"fn render","path":"src","context_lines":2,"include_anchors":true}"#,
+                r#"{"pattern":"authentication","path":"crates","case_sensitive":true,"skip":50}"#,
             ],
-            "If there are no matches, check escaping/case or broaden the path. If results are noisy, add a path or glob filter. If anchors are unavailable, read_file the exact returned range with include_anchors=true before editing.",
+            "If there are no matches, check escaping/case_sensitive or broaden the path. If results are noisy, add a path or glob filter. If anchors are unavailable, read_file the exact returned range with include_anchors=true before editing.",
         )
     }
 
@@ -95,6 +99,10 @@ impl Tool for GrepTool {
             pattern: String,
             path: Option<String>,
             glob: Option<String>,
+
+            limit: Option<usize>,
+            skip: Option<usize>,
+            case_sensitive: Option<bool>,
             context_lines: Option<usize>,
             #[serde(default)]
             include_anchors: bool,
@@ -120,10 +128,14 @@ impl Tool for GrepTool {
             ));
         }
 
+        let limit = input.limit.unwrap_or(250);
+        let skip = input.skip.unwrap_or_default();
+        let case_sensitive = input.case_sensitive.unwrap_or(false);
         let opts = psearch::GrepOptions {
-            glob_filter: input.glob,
-            max_results: Some(250),
-            case_insensitive: false,
+            glob_filter: input.glob.clone(),
+            max_results: None,
+            case_insensitive: !case_sensitive,
+            skip: 0,
         };
 
         match psearch::grep(&input.pattern, &search_path, opts).await {
@@ -131,7 +143,7 @@ impl Tool for GrepTool {
                 if matches.is_empty() {
                     ToolResult::success("No matches found.")
                     .with_model_guidance(format!(
-                        "Searched for pattern `{}` in `{}`. Try a broader regex or use search_paths_by_glob to locate candidate files, then copy returned paths exactly.",
+                        "Searched for pattern `{}` in `{}`. Try a broader regex, adjust case_sensitive, or use search_paths_by_glob to locate candidate files, then copy returned paths exactly.",
                         input.pattern,
                         search_path.display()
                     ))
@@ -140,24 +152,44 @@ impl Tool for GrepTool {
                             .with_summary(input.pattern),
                     )
                 } else {
+                    let total = matches.len();
+                    let shown_matches = matches
+                        .iter()
+                        .skip(skip)
+                        .take(limit)
+                        .cloned()
+                        .collect::<Vec<_>>();
                     let context_lines = input
                         .context_lines
                         .unwrap_or_default()
                         .min(MAX_GREP_CONTEXT_LINES);
-                    let output =
-                        grep_output(&matches, ctx, context_lines, input.include_anchors).await;
+                    let body =
+                        grep_output(&shown_matches, ctx, context_lines, input.include_anchors)
+                            .await;
+                    let output = grep_result_output(
+                        &input.pattern,
+                        requested_path,
+                        input.glob.as_deref(),
+                        case_sensitive,
+                        skip,
+                        total,
+                        shown_matches.len(),
+                        &body,
+                    );
                     ToolResult::success(output)
                         .with_output_profile(grep_output_profile(
                             &input.pattern,
                             requested_path,
                             &ctx.working_dir,
-                            &matches,
+                            total,
+                            &shown_matches,
                         ))
                         .with_model_guidance(format!(
-                            "Search completed for pattern `{}` in `{}` with {} matches.",
+                            "Search completed for pattern `{}` in `{}` with {} total matches and {} shown.",
                             input.pattern,
                             search_path.display(),
-                            matches.len()
+                            total,
+                            shown_matches.len()
                         ))
                         .with_presentation(
                             ToolPresentation::new(ToolDisplayKind::FileContentSearch)
@@ -166,7 +198,7 @@ impl Tool for GrepTool {
                 }
             }
             Err(e) => ToolResult::error(format!(
-                "Search failed: {e}\nPattern: {}\nSearch path: {}\nHint: Check the regex syntax and use a workspace-relative search path when possible.",
+                "Search failed: {e}\nPattern: {}\nSearch path: {}\nHint: Check the regex syntax, case_sensitive, and use a workspace-relative search path when possible.",
                 input.pattern,
                 search_path.display()
             )),
@@ -177,6 +209,48 @@ impl Tool for GrepTool {
 struct GrepFileContext {
     lines: Vec<String>,
     anchors: Option<Vec<String>>,
+}
+
+fn grep_result_output(
+    pattern: &str,
+    requested_path: &str,
+    glob: Option<&str>,
+    case_sensitive: bool,
+    skip: usize,
+    total: usize,
+    shown: usize,
+    body: &str,
+) -> String {
+    let remaining = total.saturating_sub(skip.saturating_add(shown));
+    let mut output = String::new();
+    output.push_str("Search Results\n");
+    output.push_str(&format!("Pattern: {pattern}\n"));
+    output.push_str(&format!("Path: {requested_path}\n"));
+    if let Some(glob) = glob {
+        output.push_str(&format!("Glob: {glob}\n"));
+    }
+    output.push_str(&format!("Case-sensitive: {case_sensitive}\n"));
+    if skip > 0 {
+        output.push_str(&format!("Results {shown}/{total} (skipped: {skip})\n"));
+    } else {
+        output.push_str(&format!("Results {shown}/{total}\n"));
+    }
+    output.push('\n');
+
+    if body.trim().is_empty() {
+        output.push_str("No matches shown. Reduce skip or increase limit to view matches.\n");
+    } else {
+        output.push_str(body.trim_end());
+        output.push('\n');
+    }
+
+    if remaining > 0 {
+        output.push_str(&format!(
+            "\nHidden by limit: {remaining}. Refine pattern/path/glob or increase skip.\n"
+        ));
+    }
+
+    output.trim_end().to_string()
 }
 
 async fn grep_output(
@@ -305,6 +379,8 @@ fn grep_output_profile(
     pattern: &str,
     requested_path: &str,
     working_dir: &std::path::Path,
+    total: usize,
+
     matches: &[psearch::SearchMatch],
 ) -> ToolOutputProfile {
     let anchors = matches
@@ -326,7 +402,7 @@ fn grep_output_profile(
 
     ToolOutputProfile::Retrieval(RetrievalProfile {
         subject: format!("pattern=\"{pattern}\"; path=\"{requested_path}\""),
-        total: Some(matches.len() as u64),
+        total: Some(total as u64),
         shown: Some(matches.len() as u64),
         anchors,
     })
@@ -482,5 +558,35 @@ mod tests {
             ctx.tool_runtime
                 .has_line_anchor_state(&ctx.session_id, &file)
         );
+    }
+
+    #[tokio::test]
+    async fn limit_skip_and_case_insensitive_search_shape_results() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("lib.rs"),
+            "Needle one\nneedle two\nneedle three\n",
+        )
+        .expect("fixture should be written");
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({
+                    "pattern": "needle",
+                    "path": "lib.rs",
+                    "limit": 1,
+                    "skip": 1
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Results 1/3 (skipped: 1)"));
+        assert!(result.content.contains("lib.rs:2:needle two"));
+        assert!(!result.content.contains("Needle one"));
+        assert!(result.content.contains("Hidden by limit: 1"));
+        assert_eq!(result.details()["output_profile"]["total"], 3);
+        assert_eq!(result.details()["output_profile"]["shown"], 1);
     }
 }

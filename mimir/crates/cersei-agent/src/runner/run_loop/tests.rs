@@ -2283,7 +2283,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(cersei_tools::glob_tool::GlobTool)
         .tool(cersei_tools::grep_tool::GrepTool)
         .tool(cersei_tools::code_search::CodeSearchTool::new())
-        .tool(cersei_tools::file_write::FileWriteTool)
+        .tool(cersei_tools::file_create::CreateFileTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
         .tool(cersei_tools::replace_symbol::ReplaceSymbolTool)
         .tool(cersei_tools::shell::ShellTool)
@@ -2316,7 +2316,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::GLOB));
     assert!(default_tools.contains(&cersei_tools::tool_names::GREP));
     assert!(default_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
-    assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
+    assert!(default_tools.contains(&cersei_tools::tool_names::CREATE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(default_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
     assert!(default_tools.contains(&cersei_tools::tool_names::SHELL));
@@ -2337,7 +2337,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT));
     assert!(plan_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SHELL));
-    assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
+    assert!(!plan_tools.contains(&cersei_tools::tool_names::CREATE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
 

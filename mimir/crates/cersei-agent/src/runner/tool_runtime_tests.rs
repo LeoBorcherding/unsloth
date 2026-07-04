@@ -397,7 +397,7 @@ mod tests {
             .as_deref()
             .expect("guidance should be present");
         assert!(guidance.contains("anchor/schema failure"));
-        assert!(guidance.contains("write_to_file"));
+        assert!(guidance.contains("create"));
         assert!(guidance.contains("smaller anchored edits"));
     }
 

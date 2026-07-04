@@ -12,7 +12,7 @@ pub(crate) struct MimirToolset {
 pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
     let mut tools = vec![
         Box::new(cersei_tools::file_read::ReadFileTool) as Box<dyn cersei_tools::Tool>,
-        Box::new(cersei_tools::file_write::FileWriteTool),
+        Box::new(cersei_tools::file_create::CreateFileTool),
         Box::new(cersei_tools::anchor_edit::EditFileTool),
         Box::new(cersei_tools::replace_symbol::ReplaceSymbolTool),
         Box::new(cersei_tools::glob_tool::GlobTool),

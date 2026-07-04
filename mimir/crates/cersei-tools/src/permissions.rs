@@ -210,7 +210,7 @@ mod tests {
             session_id: "session-1".into(),
             permission_scope_id: "scope-1".into(),
             working_dir: std::env::current_dir().unwrap_or_default(),
-            tool_name: crate::tool_names::WRITE.into(),
+            tool_name: crate::tool_names::CREATE.into(),
             tool_category: ToolCategory::FileSystem,
             permission_level: PermissionLevel::Write,
             tool_input: serde_json::json!({ "file_path": "src/main.rs" }),

@@ -2,7 +2,7 @@
 
 /// Built-in tool names used in policy and delegation filters.
 pub const READ_FILE: &str = "read_file";
-pub const WRITE: &str = "write_to_file";
+pub const CREATE: &str = "create";
 pub const EDIT_FILE: &str = "edit_file";
 pub const REPLACE_SYMBOL: &str = "replace_symbol";
 pub const GLOB: &str = "search_paths_by_glob";

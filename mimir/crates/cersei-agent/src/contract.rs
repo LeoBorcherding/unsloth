@@ -635,16 +635,16 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
          - Use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
     );
-    let has_write = tools
+    let has_create = tools
         .iter()
-        .any(|tool| tool.name == cersei_tools::tool_names::WRITE);
+        .any(|tool| tool.name == cersei_tools::tool_names::CREATE);
     let has_edit = tools.iter().any(|tool| {
         tool.name == cersei_tools::tool_names::EDIT_FILE
             || tool.name == cersei_tools::tool_names::REPLACE_SYMBOL
     });
-    if has_write && has_edit {
+    if has_create && has_edit {
         text.push_str(
-            "\n- Use write_to_file for new files, generated files, or deliberate full-file replacement. For existing source edits, prefer edit_file with visible anchors or replace_symbol.",
+            "\n- Use create only for new files with complete final content. For existing source edits, prefer edit_file with visible anchors or replace_symbol.",
         );
     }
     if tools
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn write_edit_contract_prefers_anchored_source_edits() {
+    fn create_edit_contract_prefers_anchored_source_edits() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             ..Default::default()
@@ -1038,7 +1038,7 @@ mod tests {
         let contract = render_agent_contract(
             &opts,
             vec![
-                tool(cersei_tools::tool_names::WRITE),
+                tool(cersei_tools::tool_names::CREATE),
                 tool(cersei_tools::tool_names::EDIT_FILE),
                 tool(cersei_tools::tool_names::REPLACE_SYMBOL),
             ],
@@ -1047,7 +1047,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("Use write_to_file for new files, generated files")
+                .contains("Use create only for new files with complete final content")
         );
         assert!(
             contract

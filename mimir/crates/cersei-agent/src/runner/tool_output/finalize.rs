@@ -153,6 +153,7 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
     matches!(tool_name, tool_names::WEB_SEARCH | tool_names::SYNTHETIC_OUTPUT) || !matches!(
         tool_name.trim().to_ascii_lowercase().as_str(),
         "ask_user"
+            | "create"
             | "edit_file"
             | "edit_notebook"
             | "intermediate_answer"
@@ -165,7 +166,6 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "submit"
             | "update_status"
             | "web_search"
-            | "write_to_file"
     )
 }
 

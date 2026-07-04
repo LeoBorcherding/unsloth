@@ -1202,7 +1202,7 @@ mod tests {
 
         let request = request_for(&agent);
 
-        assert!(has_tool(&request, cersei_tools::tool_names::WRITE));
+        assert!(has_tool(&request, cersei_tools::tool_names::CREATE));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
     }

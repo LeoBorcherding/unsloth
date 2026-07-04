@@ -16,6 +16,21 @@ pub struct GrepOptions {
     pub glob_filter: Option<String>,
     pub max_results: Option<usize>,
     pub case_insensitive: bool,
+
+    pub skip: usize,
+}
+/// Options for path globbing.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobOptions {
+    pub case_sensitive: bool,
+}
+
+impl Default for GlobOptions {
+    fn default() -> Self {
+        Self {
+            case_sensitive: false,
+        }
+    }
 }
 
 /// Search errors.
@@ -71,14 +86,6 @@ pub async fn grep(
         args.push("-i".to_string());
     }
 
-    if let Some(max) = opts.max_results {
-        if use_rg {
-            args.push(format!("--max-count={max}"));
-        } else {
-            args.push(format!("-m{max}"));
-        }
-    }
-
     if let Some(ref glob_filter) = opts.glob_filter {
         if use_rg {
             args.push(format!("--glob={glob_filter}"));
@@ -87,14 +94,15 @@ pub async fn grep(
         }
     }
 
-    args.push(pattern.to_string());
-    args.push(path.display().to_string());
-
     if use_rg {
         args.push("--no-heading".to_string());
     } else {
-        args.push("-r".to_string()); // recursive
+        args.push("-r".to_string());
     }
+
+    args.push("-e".to_string());
+    args.push(pattern.to_string());
+    args.push(path.display().to_string());
 
     let output = tokio::process::Command::new(&cmd)
         .args(&args)
@@ -122,6 +130,12 @@ pub async fn grep(
         }
     }
 
+    let matches = matches
+        .into_iter()
+        .skip(opts.skip)
+        .take(opts.max_results.unwrap_or(usize::MAX))
+        .collect();
+
     Ok(matches)
 }
 
@@ -143,23 +157,47 @@ fn parse_grep_line(line: &str) -> Option<SearchMatch> {
 
 /// Find files matching a glob pattern.
 pub async fn glob(pattern: &str, base_dir: &Path) -> Result<Vec<PathBuf>, SearchError> {
-    let full_pattern = base_dir.join(pattern).display().to_string();
+    glob_with_options(pattern, base_dir, GlobOptions::default()).await
+}
 
-    // glob::glob is synchronous — run on blocking thread
-    let paths = tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>, SearchError> {
+/// Find files matching a glob pattern with explicit matching options.
+pub async fn glob_with_options(
+    pattern: &str,
+    base_dir: &Path,
+    opts: GlobOptions,
+) -> Result<Vec<PathBuf>, SearchError> {
+    let pattern = pattern.to_string();
+    let base_dir = base_dir.to_path_buf();
+
+    tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>, SearchError> {
+        let compiled = ::glob::Pattern::new(&pattern)
+            .map_err(|e| SearchError::InvalidPattern(e.to_string()))?;
+        let match_options = ::glob::MatchOptions {
+            case_sensitive: opts.case_sensitive,
+            require_literal_separator: false,
+            require_literal_leading_dot: false,
+        };
         let mut results = Vec::new();
-        for path in ::glob::glob(&full_pattern)
-            .map_err(|e| SearchError::InvalidPattern(e.to_string()))?
-            .flatten()
+        for entry in walkdir::WalkDir::new(&base_dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
         {
-            results.push(path);
+            let path = entry.path();
+            let rel = path.strip_prefix(&base_dir).unwrap_or(path);
+            let name_matches = path
+                .file_name()
+                .is_some_and(|name| compiled.matches_path_with(Path::new(name), match_options));
+            if compiled.matches_path_with(rel, match_options) || name_matches {
+                results.push(path.to_path_buf());
+            }
         }
+        results.sort();
         Ok(results)
     })
     .await
-    .map_err(|e| SearchError::CommandFailed(e.to_string()))??;
-
-    Ok(paths)
+    .map_err(|e| SearchError::CommandFailed(e.to_string()))?
 }
 
 #[cfg(test)]

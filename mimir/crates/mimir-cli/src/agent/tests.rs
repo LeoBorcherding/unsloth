@@ -339,7 +339,7 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     let available_tools =
         model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei_tools::tool_names::WRITE.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::CREATE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL.to_string()));
 }
@@ -396,7 +396,7 @@ fn mimir_tool_catalog_names_match_product_contract() {
         .collect::<HashSet<_>>();
     let expected_interactive = [
         cersei_tools::tool_names::READ_FILE,
-        cersei_tools::tool_names::WRITE,
+        cersei_tools::tool_names::CREATE,
         cersei_tools::tool_names::EDIT_FILE,
         cersei_tools::tool_names::REPLACE_SYMBOL,
         cersei_tools::tool_names::GLOB,

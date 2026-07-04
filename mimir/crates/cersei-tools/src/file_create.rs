@@ -1,4 +1,4 @@
-//! Full-file write tool.
+//! Create-file tool.
 
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
@@ -10,14 +10,15 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub struct FileWriteTool;
+#[derive(Debug)]
+pub struct CreateFileTool;
 
 const FILE_CHANGE_CONTEXT_LINES: usize = 3;
 
 #[async_trait]
-impl Tool for FileWriteTool {
+impl Tool for CreateFileTool {
     fn name(&self) -> &str {
-        crate::tool_names::WRITE
+        crate::tool_names::CREATE
     }
 
     fn display_kind(&self) -> ToolDisplayKind {
@@ -28,18 +29,20 @@ impl Tool for FileWriteTool {
         ToolPresentation::new(self.display_kind())
             .with_labels(
                 ToolDisplayLabels::new()
-                    .success("Wrote file")
-                    .error("File write failed"),
+                    .success("Created file")
+                    .error("File create failed"),
             )
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
     fn description(&self) -> &'static str {
-        "Write the complete final content for a file, creating it when missing or overwriting it when present."
+        "Create a new file with complete content; fails if the target already exists."
     }
+
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
     }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }
@@ -71,7 +74,7 @@ impl Tool for FileWriteTool {
             "additionalProperties": false,
             "properties": {
                 "path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
-                "content": { "type": "string", "description": "Complete final content for the file. Anchor prefixes are stripped defensively; otherwise content is written exactly." }
+                "content": { "type": "string", "description": "Complete content for the new file. Anchor prefixes are stripped defensively; otherwise content is written exactly." }
             },
             "required": ["path", "content"]
         })
@@ -80,10 +83,10 @@ impl Tool for FileWriteTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Create files or deliberately replace complete files.",
-            "Use write_to_file for new files, generated files, or deliberate full-file replacement when you have complete final content. It creates missing parent directories, creates the file when missing, and can overwrite an existing regular file when a full replacement is intentional. For existing source edits, prefer edit_file with visible anchors or replace_symbol. Do not use anchors for addressing with write_to_file; provide raw final content.",
+            "Create a new regular file.",
+            "Use create only for new files with complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, use edit_file with visible anchors or replace_symbol; do not use create for overwrites or rewrites. Do not use anchors for addressing with create; provide raw final content.",
             &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
-            "If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path. Use edit_file later only with visible anchors that match the current relevant lines, from an anchored read or updated edit_file context.",
+            "If the target already exists, use edit_file or replace_symbol instead. If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path.",
         )
     }
 
@@ -100,9 +103,10 @@ impl Tool for FileWriteTool {
         };
 
         let path = crate::permissions::resolve_path(&input.path, &ctx.working_dir);
-        if path.is_dir() {
+        if path.exists() {
+            let target = if path.is_dir() { "directory" } else { "file" };
             return ToolResult::error(format!(
-                "write_to_file writes regular files only; directory paths are not valid.\nRequested path: {}\nResolved path: {}\nWorking directory: {}",
+                "create creates new regular files only; target {target} already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file or replace_symbol for existing files.",
                 input.path,
                 path.display(),
                 ctx.working_dir.display()
@@ -110,17 +114,12 @@ impl Tool for FileWriteTool {
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
             .with_presentation(self.presentation());
         }
-        let existed = path.exists();
+
         let content = line_anchors::strip_anchor_prefixes(&input.content);
-        let before = if existed {
-            tokio::fs::read_to_string(&path).await.ok()
-        } else {
-            Some(String::new())
-        };
         let _mimir_write = ctx
             .tool_runtime
             .begin_mimir_file_write(&ctx.session_id, &path);
-        match pfs::write_file(&path, &content).await {
+        match pfs::create_file(&path, &content).await {
             Ok(()) => {
                 ctx.tool_runtime.record_file_context(
                     &ctx.session_id,
@@ -128,33 +127,29 @@ impl Tool for FileWriteTool {
                     &content,
                     FileContextSource::MimirEdited,
                 );
-                let action = if existed { "overwritten" } else { "created" };
-                let result = ToolResult::success(format!(
-                    "File {action} successfully at: {}",
-                    path.display()
-                ))
-                .with_presentation(self.presentation());
-                if let Some(before) = before {
-                    result.with_output_profile(ToolOutputProfile::FileChange(
-                        FileChangeProfile::single(FileChangeFile::from_text_diff(
+                ToolResult::success(format!("File created successfully at: {}", path.display()))
+                    .with_presentation(self.presentation())
+                    .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
+                        FileChangeFile::from_text_diff(
                             &input.path,
-                            if existed {
-                                FileChangeStatus::Updated
-                            } else {
-                                FileChangeStatus::Created
-                            },
-                            &before,
+                            FileChangeStatus::Created,
+                            "",
                             &content,
                             None,
                             FILE_CHANGE_CONTEXT_LINES,
-                        )),
-                    ))
-                } else {
-                    result
-                }
+                        ),
+                    )))
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ToolResult::error(format!(
+                "create creates new regular files only; target already exists.\nRequested path: {}\nResolved path: {}\nWorking directory: {}\nHint: Use edit_file or replace_symbol for existing files.",
+                input.path,
+                path.display(),
+                ctx.working_dir.display()
+            ))
+            .with_retry_policy(ToolRetryPolicy::ContractRejected)
+            .with_presentation(self.presentation()),
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
-                "Failed to write file",
+                "Failed to create file",
                 &e,
                 "path",
                 &input.path,
@@ -172,7 +167,7 @@ mod tests {
 
     #[test]
     fn schema_prefers_workspace_relative_paths() {
-        let schema = FileWriteTool.input_schema();
+        let schema = CreateFileTool.input_schema();
         let description = schema["properties"]["path"]["description"]
             .as_str()
             .expect("path description should be a string");
@@ -183,22 +178,22 @@ mod tests {
     }
 
     #[test]
-    fn write_contract_prefers_edit_tools_for_existing_source() {
-        let contract = FileWriteTool.contract();
+    fn create_contract_rejects_existing_files() {
+        let contract = CreateFileTool.contract();
 
-        assert!(contract.summary.contains("deliberately replace"));
-        assert!(contract.usage.contains("new files, generated files"));
-        assert!(contract.usage.contains("For existing source edits"));
-        assert!(contract.usage.contains("prefer edit_file"));
+        assert!(contract.summary.contains("Create a new"));
+        assert!(contract.usage.contains("rejects existing files"));
+        assert!(contract.usage.contains("For existing files"));
+        assert!(contract.usage.contains("edit_file"));
     }
 
     #[tokio::test]
-    async fn write_to_file_creates_missing_parents() {
+    async fn create_creates_missing_parents() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("nested/sample.txt");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
-        let result = FileWriteTool
+        let result = CreateFileTool
             .execute(
                 serde_json::json!({
                     "path": "nested/sample.txt",
@@ -221,7 +216,7 @@ mod tests {
         assert!(!records[0].requires_reread);
         assert_eq!(records[0].path, path);
         let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
-            panic!("file write should return a file change profile");
+            panic!("create should return a file change profile");
         };
         let file = profile
             .files
@@ -234,7 +229,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_to_file_overwrites_existing_file() {
+    async fn create_rejects_existing_file() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         tokio::fs::write(&path, "old\n")
@@ -242,7 +237,7 @@ mod tests {
             .expect("fixture should be written");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
-        let result = FileWriteTool
+        let result = CreateFileTool
             .execute(
                 serde_json::json!({
                     "path": "sample.txt",
@@ -252,34 +247,28 @@ mod tests {
             )
             .await;
 
-        assert!(!result.is_error, "{}", result.content);
+        assert!(result.is_error);
+        assert!(result.content.contains("already exists"));
+        assert!(result.content.contains("edit_file"));
+        assert!(matches!(
+            result.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
         assert_eq!(
             tokio::fs::read_to_string(&path)
                 .await
                 .expect("file should be readable"),
-            "new\n"
+            "old\n"
         );
-        assert!(result.content.contains("overwritten"));
-        let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
-            panic!("file overwrite should return a file change profile");
-        };
-        let file = profile
-            .files
-            .first()
-            .expect("profile should include changed file");
-        assert_eq!(file.path, "sample.txt");
-        assert_eq!(file.status, FileChangeStatus::Updated);
-        assert_eq!(file.additions, 1);
-        assert_eq!(file.deletions, 1);
     }
 
     #[tokio::test]
-    async fn write_to_file_rejects_directories() {
+    async fn create_rejects_directories() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::create_dir(temp.path().join("src")).expect("fixture directory should be created");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
-        let result = FileWriteTool
+        let result = CreateFileTool
             .execute(
                 serde_json::json!({
                     "path": "src",
@@ -290,7 +279,7 @@ mod tests {
             .await;
 
         assert!(result.is_error);
-        assert!(result.content.contains("directory paths are not valid"));
+        assert!(result.content.contains("target directory already exists"));
         assert!(matches!(
             result.retry_policy,
             ToolRetryPolicy::ContractRejected
@@ -298,12 +287,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_to_file_strips_accidental_anchor_prefixes() {
+    async fn create_strips_accidental_anchor_prefixes() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
-        let result = FileWriteTool
+        let result = CreateFileTool
             .execute(
                 serde_json::json!({
                     "path": "sample.txt",
@@ -323,12 +312,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_to_file_does_not_create_runtime_anchor_state() {
+    async fn create_does_not_create_runtime_anchor_state() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
-        let result = FileWriteTool
+        let result = CreateFileTool
             .execute(
                 serde_json::json!({
                     "path": "sample.txt",
@@ -342,7 +331,7 @@ mod tests {
         assert!(
             !ctx.tool_runtime
                 .has_line_anchor_state(&ctx.session_id, &path),
-            "write_to_file should not mint model-visible anchors"
+            "create should not mint model-visible anchors"
         );
     }
 }
