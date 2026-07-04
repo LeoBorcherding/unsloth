@@ -63,6 +63,7 @@ fn prepare_prompt_input(
         prompt_projection(
             cache,
             &app.state.prompt,
+            app.session_id(),
             editor_width,
             if inline_prompt {
                 input_mode

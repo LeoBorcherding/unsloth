@@ -263,6 +263,22 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
 }
 
 #[tokio::test]
+async fn transcript_cache_does_not_reuse_turn_lines_across_sessions() {
+    let mut first = App::new();
+    let mut second = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    first.state.push_user("old session prompt");
+    second.state.push_user("new session prompt");
+
+    let _ = all_viewport_lines(&first, 40, &mut cache);
+    let lines = all_viewport_lines(&second, 40, &mut cache);
+    let rendered = rendered_text(&lines);
+
+    assert!(rendered.contains("new session prompt"));
+    assert!(!rendered.contains("old session prompt"));
+}
+
+#[tokio::test]
 async fn transcript_cache_invalidates_on_width_or_generation_change() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();

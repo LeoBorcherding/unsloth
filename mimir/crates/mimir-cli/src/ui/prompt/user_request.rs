@@ -26,7 +26,8 @@ pub(super) fn user_request_area_height(
     let Some(request) = app.state.transcript.active_user_request() else {
         return PROMPT_HEIGHT;
     };
-    let answer_rows = user_request_answer_rows(&app.state.prompt, prompt_width, cache);
+    let answer_rows =
+        user_request_answer_rows(&app.state.prompt, prompt_width, app.session_id(), cache);
     if request.current_display_option_count() == 0 {
         return answer_rows.saturating_add(6);
     }
@@ -41,13 +42,15 @@ pub(super) fn user_request_area_height(
 fn user_request_answer_rows(
     prompt: &PromptComposer,
     prompt_width: u16,
+    session_id: &str,
     cache: &mut PromptRenderCache,
 ) -> u16 {
     let answer_width = prompt_width
         .saturating_sub(USER_REQUEST_ROW_OFFSET)
         .saturating_sub(USER_REQUEST_MARKER_WIDTH);
     u16::try_from(
-        prompt_composer_line_count_cached(prompt, answer_width, InputMode::Chat, cache).max(1),
+        prompt_composer_line_count_cached(prompt, answer_width, session_id, InputMode::Chat, cache)
+            .max(1),
     )
     .unwrap_or(u16::MAX)
 }
@@ -55,16 +58,18 @@ fn user_request_answer_rows(
 fn bounded_user_request_answer_rows(
     prompt: &PromptComposer,
     area: Rect,
+    session_id: &str,
     row: u16,
     cache: &mut PromptRenderCache,
 ) -> u16 {
-    user_request_answer_rows(prompt, area.width, cache)
+    user_request_answer_rows(prompt, area.width, session_id, cache)
         .min(area.height.saturating_sub(row.saturating_add(1)))
 }
 
 pub(super) fn render_user_request_action_chooser(
     request: &ActiveRequest,
     prompt: &PromptComposer,
+    session_id: &str,
     cursor_visible: bool,
     area: Rect,
     cache: &mut PromptRenderCache,
@@ -83,10 +88,11 @@ pub(super) fn render_user_request_action_chooser(
 
     let option_count = request.current_display_option_count();
     if option_count == 0 {
-        let answer_rows = bounded_user_request_answer_rows(prompt, area, 4, cache);
+        let answer_rows = bounded_user_request_answer_rows(prompt, area, session_id, 4, cache);
         render_user_request_answer_input(
             UserRequestAnswerInput {
                 prompt,
+                session_id,
                 placeholder: "Type your answer (optional)",
                 cursor_visible,
                 area,
@@ -105,10 +111,12 @@ pub(super) fn render_user_request_action_chooser(
         let notes_row = u16::try_from(option_count)
             .unwrap_or(u16::MAX)
             .saturating_add(5);
-        let answer_rows = bounded_user_request_answer_rows(prompt, area, notes_row, cache);
+        let answer_rows =
+            bounded_user_request_answer_rows(prompt, area, session_id, notes_row, cache);
         render_user_request_answer_input(
             UserRequestAnswerInput {
                 prompt,
+                session_id,
                 placeholder: "Add notes",
                 cursor_visible,
                 area,
@@ -230,6 +238,7 @@ fn render_user_request_option_row(
 #[derive(Clone, Copy)]
 struct UserRequestAnswerInput<'a> {
     prompt: &'a PromptComposer,
+    session_id: &'a str,
     placeholder: &'a str,
     cursor_visible: bool,
     area: Rect,
@@ -244,6 +253,7 @@ fn render_user_request_answer_input(
 ) {
     let UserRequestAnswerInput {
         prompt,
+        session_id,
         placeholder,
         cursor_visible,
         area,
@@ -280,6 +290,7 @@ fn render_user_request_answer_input(
         let projection = prompt_projection(
             cache,
             prompt,
+            session_id,
             editor_area.width,
             InputMode::Chat,
             false,

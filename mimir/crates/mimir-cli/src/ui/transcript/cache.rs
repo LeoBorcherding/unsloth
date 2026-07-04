@@ -73,6 +73,8 @@ struct CachedTranscriptSegments {
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct TranscriptRenderKey {
+    session_scope: u64,
+
     width: u16,
     generation: u64,
     output_mode: ToolOutputMode,
@@ -87,6 +89,7 @@ struct CachedTranscriptLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TranscriptLayoutKey {
     view: TranscriptLayoutView,
+    session_scope: u64,
     width: u16,
     transcript_generation: u64,
     progressing_generation: u64,
@@ -116,17 +119,23 @@ enum TranscriptSegmentKey {
         rows: usize,
     },
     Turn {
+        session_scope: u64,
+
         index: usize,
         version: u64,
         width: u16,
         output_mode: ToolOutputMode,
     },
     Separator {
+        session_scope: u64,
+
         index: usize,
         current_version: u64,
         next_version: u64,
     },
     LiveSeparator {
+        session_scope: u64,
+
         transcript_generation: u64,
     },
     NoResponse {
@@ -134,6 +143,8 @@ enum TranscriptSegmentKey {
     },
 
     OptimisticTurn {
+        session_scope: u64,
+
         command_id: String,
         width: u16,
         output_mode: ToolOutputMode,
@@ -395,6 +406,7 @@ impl TranscriptRenderCache {
         let mut segments = Vec::new();
         for (index, optimistic) in turns.iter().enumerate() {
             let key = TranscriptSegmentKey::OptimisticTurn {
+                session_scope: transcript_session_scope(app),
                 command_id: optimistic.command_id().to_string(),
                 width,
                 output_mode,
@@ -443,6 +455,7 @@ impl TranscriptRenderCache {
         let version = app.state.transcript.turn_render_version(index);
         self.cached_segment(
             TranscriptSegmentKey::Turn {
+                session_scope: transcript_session_scope(app),
                 index,
                 version,
                 width,
@@ -466,6 +479,7 @@ impl TranscriptRenderCache {
             .turn_render_version(index.saturating_add(1));
         self.cached_segment(
             TranscriptSegmentKey::Separator {
+                session_scope: transcript_session_scope(app),
                 index,
                 current_version,
                 next_version,
@@ -483,6 +497,7 @@ impl TranscriptRenderCache {
     fn live_separator_segment(&mut self, app: &App) -> Arc<[Line<'static>]> {
         self.cached_segment(
             TranscriptSegmentKey::LiveSeparator {
+                session_scope: transcript_session_scope(app),
                 transcript_generation: app.state.transcript_generation(),
             },
             || {
@@ -509,7 +524,12 @@ impl TranscriptRenderCache {
 
     #[cfg(test)]
     fn note_committed_render_key(&mut self, app: &App, width: u16, output_mode: ToolOutputMode) {
-        let key = transcript_render_key(width, app.state.transcript_generation(), output_mode);
+        let key = transcript_render_key(
+            transcript_session_scope(app),
+            width,
+            app.state.transcript_generation(),
+            output_mode,
+        );
         let slot = match output_mode {
             ToolOutputMode::Preview => &mut self.committed_preview_render_key,
             ToolOutputMode::Full => &mut self.committed_full_render_key,
@@ -536,7 +556,12 @@ impl TranscriptRenderCache {
         width: u16,
         output_mode: ToolOutputMode,
     ) -> Vec<Arc<[Line<'static>]>> {
-        let key = transcript_render_key(width, app.state.progressing_generation(), output_mode);
+        let key = transcript_render_key(
+            transcript_session_scope(app),
+            width,
+            app.state.progressing_generation(),
+            output_mode,
+        );
         let cached = match output_mode {
             ToolOutputMode::Preview => &self.progressing_preview,
             ToolOutputMode::Full => &self.progressing_full,
@@ -672,11 +697,13 @@ pub(super) fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
 }
 
 const fn transcript_render_key(
+    session_scope: u64,
     width: u16,
     generation: u64,
     output_mode: ToolOutputMode,
 ) -> TranscriptRenderKey {
     TranscriptRenderKey {
+        session_scope,
         width,
         generation,
         output_mode,
@@ -686,6 +713,7 @@ const fn transcript_render_key(
 fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLayoutKey {
     TranscriptLayoutKey {
         view,
+        session_scope: transcript_session_scope(app),
         width,
         transcript_generation: app.state.transcript_generation(),
         progressing_generation: app.state.progressing_generation(),
@@ -694,6 +722,11 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
     }
 }
 
+fn transcript_session_scope(app: &App) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    app.session_id().hash(&mut hasher);
+    hasher.finish()
+}
 fn startup_splash_signature(app: &App) -> u64 {
     let mut hasher = DefaultHasher::new();
     app.startup_splash_info().cwd().hash(&mut hasher);

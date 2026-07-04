@@ -349,6 +349,10 @@ impl App {
         &self.startup_splash
     }
 
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_config.id
+    }
+
     pub(crate) fn footer_model_label(&self) -> Option<String> {
         self.connected_provider
             .as_ref()
@@ -565,9 +569,22 @@ impl App {
             AppEvent::SessionsLoaded { request_id, result } => {
                 self.handle_sessions_loaded(request_id, result);
             }
-            AppEvent::FollowUpPromptPersisted { command_id, result } => {
-                self.handle_follow_up_prompt_persisted(&command_id, result)
-                    .await;
+            AppEvent::FollowUpPromptPersisted {
+                request_id: _,
+                session_id,
+                command_id,
+                agent,
+                result,
+            } => {
+                self.handle_follow_up_prompt_persisted(&session_id, &command_id, agent.0, result);
+            }
+            AppEvent::FollowUpPromptStatusPersisted {
+                request_id: _,
+                session_id,
+                command_id,
+                result,
+            } => {
+                self.handle_follow_up_status_persisted(&session_id, &command_id, result);
             }
             AppEvent::SessionResumed {
                 request_id,
@@ -648,7 +665,7 @@ impl App {
             }
             AppEvent::NewSession => {
                 self.disarm_quit();
-                self.start_new_session().await?;
+                self.start_new_session()?;
             }
             AppEvent::OpenTree => {
                 self.disarm_quit();

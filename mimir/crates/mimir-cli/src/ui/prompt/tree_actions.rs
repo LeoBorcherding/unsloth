@@ -30,6 +30,7 @@ pub(super) fn tree_action_area_height(
         prompt_composer_line_count_cached(
             &app.state.prompt,
             prompt_width,
+            app.session_id(),
             app.state.input_mode(),
             cache,
         ),

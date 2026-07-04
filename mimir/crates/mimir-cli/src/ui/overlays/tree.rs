@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
@@ -55,7 +57,9 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     } else if tree.visible_len() == 0 {
         vec![empty_list_line("No entries in this session", area.width)]
     } else {
-        (0..tree.visible_len())
+        let window = tree_visible_window(tree.selected, tree.visible_len(), area.height);
+        window
+            .clone()
             .filter_map(|index| {
                 tree.visible_row(index)
                     .map(|row| tree_row_line(tree, index, row, area.width))
@@ -65,14 +69,33 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
 
     render_selectable_list(
         lines,
-        (tree.error.is_none() && !tree.is_loading() && tree.visible_len() > 0)
-            .then_some(tree.selected),
+        selected_tree_row(tree, area.height),
         "",
         area,
         Style::default().fg(TEXT).bg(MODAL_BG),
         selected_row_style().fg(ACCENT),
         buf,
     );
+}
+
+fn selected_tree_row(tree: &TreeOverlay, visible_height: u16) -> Option<usize> {
+    if tree.error.is_some() || tree.is_loading() || tree.visible_len() == 0 {
+        return None;
+    }
+    let window = tree_visible_window(tree.selected, tree.visible_len(), visible_height);
+    Some(tree.selected.saturating_sub(window.start))
+}
+
+fn tree_visible_window(selected: usize, len: usize, visible_height: u16) -> Range<usize> {
+    if len == 0 || visible_height == 0 {
+        return 0..0;
+    }
+    let visible_height = usize::from(visible_height).min(len);
+    let half = visible_height / 2;
+    let start = selected
+        .saturating_sub(half)
+        .min(len.saturating_sub(visible_height));
+    start..start.saturating_add(visible_height)
 }
 
 fn render_tree_panel(area: Rect, buf: &mut Buffer) {
@@ -240,6 +263,14 @@ mod tests {
         TreeOverlay::from_snapshot(&snapshot)
     }
 
+    #[test]
+    fn tree_visible_window_tracks_selected_row() {
+        assert_eq!(tree_visible_window(0, 20, 5), 0..5);
+        assert_eq!(tree_visible_window(10, 20, 5), 8..13);
+        assert_eq!(tree_visible_window(19, 20, 5), 15..20);
+        assert_eq!(tree_visible_window(2, 3, 10), 0..3);
+        assert_eq!(tree_visible_window(0, 0, 5), 0..0);
+    }
     #[test]
     fn tree_row_shows_connector_and_selected_marker() {
         let transcript = SessionTranscript {

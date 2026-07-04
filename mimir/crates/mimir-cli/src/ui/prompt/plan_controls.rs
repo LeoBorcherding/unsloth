@@ -23,6 +23,7 @@ pub(super) fn plan_review_area_height(
         prompt_height_for_text_rows(prompt_composer_line_count_cached(
             &app.state.prompt,
             prompt_width,
+            app.session_id(),
             app.state.input_mode(),
             cache,
         )),
@@ -38,6 +39,7 @@ pub(super) fn plan_view_control_area_height(
         prompt_composer_line_count_cached(
             &app.state.prompt,
             prompt_width,
+            app.session_id(),
             app.state.input_mode(),
             cache,
         ),

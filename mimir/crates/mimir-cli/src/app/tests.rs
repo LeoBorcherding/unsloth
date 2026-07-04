@@ -1447,6 +1447,83 @@ async fn new_session_with_saved_provider_resets_before_model_attach_finishes() {
 }
 
 #[tokio::test]
+async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory.clone());
+    let old_id = app.session_config.id.clone();
+
+    app.enqueue_realtime_follow_up(prompt_submission("steer this"));
+    assert_eq!(app.session.pending_follow_up_count(), 1);
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::OptimisticUserTurn::text_content),
+        Some("steer this".to_string())
+    );
+
+    app.handle_event(Event::App(AppEvent::NewSession))
+        .await
+        .unwrap();
+    let new_id = app.session_config.id.clone();
+
+    assert_ne!(new_id, old_id);
+    assert!(app.state.transcript.turns.is_empty());
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.view.status, "New session · connect a model");
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("old follow-up persistence event should arrive")
+        .expect("event channel should stay open");
+    match &event {
+        Event::App(AppEvent::FollowUpPromptPersisted {
+            session_id,
+            result: Ok(_),
+            ..
+        }) if session_id == &old_id => {}
+        other => panic!("unexpected follow-up persistence event: {other:?}"),
+    }
+    app.handle_event(event).await.unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("old follow-up cancellation event should arrive")
+        .expect("event channel should stay open");
+    match &event {
+        Event::App(AppEvent::FollowUpPromptStatusPersisted {
+            session_id,
+            result: Ok(()),
+            ..
+        }) if session_id == &old_id => {}
+        other => panic!("unexpected follow-up cancellation event: {other:?}"),
+    }
+    app.handle_event(event).await.unwrap();
+
+    assert_eq!(app.session_config.id, new_id);
+    assert!(app.state.transcript.turns.is_empty());
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.view.status, "New session · connect a model");
+
+    let active_leaf = cersei_memory::SessionStore::active_leaf_target(&memory, &old_id)
+        .await
+        .expect("old active leaf should load");
+    let transcript = memory
+        .load_transcript(&old_id)
+        .expect("old transcript should load");
+    assert!(
+        transcript
+            .pending_prompt_commands(&active_leaf)
+            .expect("pending command reducer should run")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn submitted_compact_starts_compaction_without_user_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
@@ -3026,6 +3103,12 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("cancellation event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
     let transcript = memory
         .load_transcript(&session_id)
         .expect("transcript should load");
@@ -3064,6 +3147,12 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("cancellation event should arrive")
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 

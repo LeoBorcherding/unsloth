@@ -50,6 +50,15 @@ pub enum AppEvent {
         result: Result<Vec<SessionListItem>, String>,
     },
     FollowUpPromptPersisted {
+        request_id: u64,
+        session_id: String,
+        command_id: String,
+        agent: FollowUpPromptAgent,
+        result: Result<String, String>,
+    },
+    FollowUpPromptStatusPersisted {
+        request_id: u64,
+        session_id: String,
         command_id: String,
         result: Result<(), String>,
     },
@@ -109,6 +118,17 @@ pub enum AppEvent {
     Quit,
 }
 
+#[derive(Clone)]
+pub struct FollowUpPromptAgent(pub Arc<cersei_agent::Agent>);
+
+impl fmt::Debug for FollowUpPromptAgent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("FollowUpPromptAgent")
+            .field(&"<agent>")
+            .finish()
+    }
+}
 pub struct RebuiltAgent {
     pub agent: Arc<cersei_agent::Agent>,
     pub connection: Connection,

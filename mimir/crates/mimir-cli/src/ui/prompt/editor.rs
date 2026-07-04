@@ -1,4 +1,10 @@
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    ops::Range,
+    sync::Arc,
+};
 
 use ratatui::{
     buffer::Buffer,
@@ -140,6 +146,8 @@ struct CachedPromptProjection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PromptProjectionKey {
+    session_scope: u64,
+
     revision: u64,
     cursor_row: usize,
     cursor_col: usize,
@@ -165,6 +173,8 @@ impl PromptRenderCache {
     fn projection(
         &mut self,
         composer: &PromptComposer,
+        session_id: &str,
+
         content_width: u16,
         input_mode: InputMode,
         include_marker: bool,
@@ -172,6 +182,8 @@ impl PromptRenderCache {
     ) -> PromptProjection {
         let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
         let key = PromptProjectionKey {
+            session_scope: prompt_session_scope(session_id),
+
             revision: composer.revision(),
             cursor_row,
             cursor_col,
@@ -213,6 +225,7 @@ impl PromptRenderCache {
 pub(super) fn prompt_projection(
     cache: &mut PromptRenderCache,
     composer: &PromptComposer,
+    session_id: &str,
     content_width: u16,
     input_mode: InputMode,
     include_marker: bool,
@@ -220,11 +233,18 @@ pub(super) fn prompt_projection(
 ) -> PromptProjection {
     cache.projection(
         composer,
+        session_id,
         content_width,
         input_mode,
         include_marker,
         cursor_visible,
     )
+}
+
+fn prompt_session_scope(session_id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    session_id.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn build_prompt_projection(
@@ -568,7 +588,15 @@ mod tests {
 
     fn projected_lines(prompt: &PromptComposer, width: u16) -> PromptProjection {
         let mut cache = PromptRenderCache::default();
-        prompt_projection(&mut cache, prompt, width, InputMode::Chat, false, true)
+        prompt_projection(
+            &mut cache,
+            prompt,
+            "session-a",
+            width,
+            InputMode::Chat,
+            false,
+            true,
+        )
     }
 
     fn line_text(line: &Line<'_>) -> String {

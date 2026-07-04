@@ -19,18 +19,29 @@ pub(super) fn prompt_height_for_text_rows(rows: usize) -> u16 {
 pub(super) fn prompt_composer_line_count_cached(
     composer: &PromptComposer,
     prompt_width: u16,
+    session_id: &str,
+
     input_mode: InputMode,
     cache: &mut PromptRenderCache,
 ) -> usize {
     if prompt_uses_inline_marker(input_mode) && !composer.is_empty() {
         let content_width = prompt_width.saturating_sub(prompt_content_gutter_width());
-        return prompt_projection(cache, composer, content_width, input_mode, true, true)
-            .line_count();
+        return prompt_projection(
+            cache,
+            composer,
+            session_id,
+            content_width,
+            input_mode,
+            true,
+            true,
+        )
+        .line_count();
     }
 
     prompt_projection(
         cache,
         composer,
+        session_id,
         prompt_text_width(prompt_width, input_mode),
         input_mode,
         false,

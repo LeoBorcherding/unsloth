@@ -117,7 +117,9 @@ impl App {
     }
 
     pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
-        let command_id = format!("prompt-{}", self.next_background_request_id());
+        let request_id = self.next_background_request_id();
+        let command_id = format!("prompt-{request_id}");
+        let session_id = self.session_config.id.clone();
         let input = self
             .agent_input_for_current_mode(prompt)
             .realtime_follow_up()
@@ -132,7 +134,7 @@ impl App {
         self.state
             .push_optimistic_user(command_id.clone(), input.visible_text());
         self.session.push_follow_up(QueuedFollowUp::new(
-            self.session_config.id.clone(),
+            session_id.clone(),
             command_id.clone(),
             input.clone(),
         ));
@@ -154,65 +156,74 @@ impl App {
         );
         let sender = self.events.sender();
         tokio::spawn(async move {
+            let event_agent = agent.clone();
+
             let result = agent
                 .append_prompt_command(command)
                 .await
-                .map(|_| ())
                 .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::FollowUpPromptPersisted { command_id, result },
+                AppEvent::FollowUpPromptPersisted {
+                    request_id,
+                    session_id,
+                    command_id,
+                    agent: crate::app::events::FollowUpPromptAgent(event_agent),
+                    result,
+                },
             ));
         });
     }
-
-    pub(super) async fn handle_follow_up_prompt_persisted(
+    pub(super) fn handle_follow_up_prompt_persisted(
         &mut self,
+        session_id: &str,
         command_id: &str,
-        result: Result<(), String>,
+        agent: std::sync::Arc<cersei_agent::Agent>,
+        result: Result<String, String>,
     ) {
+        let is_current_session = session_id == self.session_config.id;
         match result {
-            Ok(()) => match self.session.mark_follow_up_persisted(command_id) {
-                Some(QueuedFollowUpPersistence::Queued) => {
-                    self.state.set_status("Follow-up queued");
-                    if !self.state.view.is_streaming
-                        && !self.session.is_streaming()
-                        && self.pending_agent_rebuild.is_none()
-                    {
-                        self.start_next_follow_up_if_idle();
+            Ok(entry_id) => {
+                if let Some(persistence) = self.session.mark_follow_up_persisted(command_id) {
+                    match persistence {
+                        QueuedFollowUpPersistence::Queued if is_current_session => {
+                            self.state.set_status("Follow-up queued");
+                            if !self.state.view.is_streaming
+                                && !self.session.is_streaming()
+                                && self.pending_agent_rebuild.is_none()
+                            {
+                                self.start_next_follow_up_if_idle();
+                            }
+                        }
+                        QueuedFollowUpPersistence::Queued => {}
+                        QueuedFollowUpPersistence::CancelAfterPersist(follow_up) => {
+                            self.spawn_persist_follow_up_status(
+                                *follow_up,
+                                cersei_memory::PromptCommandStatus::Cancelled,
+                                cersei_memory::SessionAppendParent::Target(
+                                    cersei_memory::SessionLeafTarget::Entry(entry_id),
+                                ),
+                                Some(agent),
+                            );
+                        }
                     }
                 }
-                Some(QueuedFollowUpPersistence::CancelAfterPersist(follow_up)) => {
-                    if let Err(error) = self
-                        .persist_follow_up_status(
-                            follow_up.as_ref(),
-                            cersei_memory::PromptCommandStatus::Cancelled,
-                        )
-                        .await
-                    {
-                        self.state
-                            .push_system(format!("Error cancelling follow-up prompt: {error}"));
-                        self.state.set_status("Follow-up cancel not saved");
-                    }
-                }
-                None => {}
-            },
+            }
             Err(error) => {
-                if self.session.remove_follow_up(command_id).is_some() {
-                    self.state.discard_optimistic_user(command_id);
+                let removed = self.session.remove_follow_up(command_id).is_some();
+                if is_current_session {
+                    if removed {
+                        self.state.discard_optimistic_user(command_id);
+                    }
+                    self.state
+                        .push_system(format!("Error saving follow-up prompt: {error}"));
+                    self.state.set_status("Follow-up not saved");
                 }
-                self.state
-                    .push_system(format!("Error saving follow-up prompt: {error}"));
-                self.state.set_status("Follow-up not saved");
             }
         }
     }
-
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
-        let queued = self.session.drain_follow_ups_for_cancel();
+        let queued = self.drain_pending_follow_ups_for_cancel();
         for follow_up in queued {
-            if follow_up.displayed() {
-                self.state.discard_optimistic_user(follow_up.command_id());
-            }
             if !follow_up.persisted() {
                 self.session.retain_late_cancelled_follow_up(follow_up);
                 continue;
@@ -229,6 +240,83 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_pending_follow_ups_for_transition(&mut self) {
+        let queued = self.drain_pending_follow_ups_for_cancel();
+        for follow_up in queued {
+            if follow_up.persisted() {
+                self.spawn_persist_follow_up_status(
+                    follow_up,
+                    cersei_memory::PromptCommandStatus::Cancelled,
+                    cersei_memory::SessionAppendParent::Active,
+                    None,
+                );
+            } else {
+                self.session.retain_late_cancelled_follow_up(follow_up);
+            }
+        }
+    }
+
+    pub(super) fn handle_follow_up_status_persisted(
+        &mut self,
+        session_id: &str,
+        command_id: &str,
+        result: Result<(), String>,
+    ) {
+        if result.is_ok() {
+            return;
+        }
+        self.session.remove_follow_up(command_id);
+        if session_id != self.session_config.id {
+            return;
+        }
+        let error = result.expect_err("error branch should carry message");
+        self.state
+            .push_system(format!("Error cancelling follow-up prompt: {error}"));
+        self.state.set_status("Follow-up cancel not saved");
+    }
+
+    fn drain_pending_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
+        let queued = self.session.drain_follow_ups_for_cancel();
+        for follow_up in &queued {
+            if follow_up.displayed() {
+                self.state.discard_optimistic_user(follow_up.command_id());
+            }
+        }
+        queued
+    }
+
+    fn spawn_persist_follow_up_status(
+        &mut self,
+        follow_up: QueuedFollowUp,
+        status: cersei_memory::PromptCommandStatus,
+        parent: cersei_memory::SessionAppendParent,
+        agent: Option<std::sync::Arc<cersei_agent::Agent>>,
+    ) {
+        let request_id = self.next_background_request_id();
+        let session_id = follow_up.session_id().to_string();
+        let command_id = follow_up.command_id().to_string();
+        let agent = agent.or_else(|| {
+            (self.session_config.id == session_id)
+                .then(|| self.session.agent())
+                .flatten()
+        });
+        let memory = self.memory.clone();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result =
+                persist_follow_up_status_with_store(&memory, agent, &follow_up, status, parent)
+                    .await
+                    .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::FollowUpPromptStatusPersisted {
+                    request_id,
+                    session_id,
+                    command_id,
+                    result,
+                },
+            ));
+        });
+    }
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
             || self.session.is_streaming()
@@ -252,23 +340,18 @@ impl App {
         follow_up: &QueuedFollowUp,
         status: cersei_memory::PromptCommandStatus,
     ) -> color_eyre::Result<()> {
-        let command_id = follow_up.command_id().to_string();
-        let command = follow_up.input().prompt_command(command_id, status);
-        if self.session_config.id == follow_up.session_id() && self.session.has_agent() {
-            self.session.append_prompt_command(command).await?;
-        } else {
-            self.memory
-                .append_entries(
-                    follow_up.session_id(),
-                    cersei_memory::SessionAppendParent::Active,
-                    &[cersei_memory::SessionAppendItem::PromptCommand(command)],
-                )
-                .await
-                .map_err(color_eyre::Report::from)?;
-        }
-        Ok(())
+        let agent = (self.session_config.id == follow_up.session_id())
+            .then(|| self.session.agent())
+            .flatten();
+        persist_follow_up_status_with_store(
+            &self.memory,
+            agent,
+            follow_up,
+            status,
+            cersei_memory::SessionAppendParent::Active,
+        )
+        .await
     }
-
     pub(super) fn start_context_compaction_with_custom_instructions(
         &mut self,
         custom_instructions: Option<String>,
@@ -738,6 +821,32 @@ impl App {
             cersei_agent::SessionMode::Build
         }
     }
+}
+
+async fn persist_follow_up_status_with_store(
+    memory: &cersei_memory::JsonlSessionStore,
+    agent: Option<std::sync::Arc<cersei_agent::Agent>>,
+    follow_up: &QueuedFollowUp,
+    status: cersei_memory::PromptCommandStatus,
+    parent: cersei_memory::SessionAppendParent,
+) -> color_eyre::Result<()> {
+    let command = follow_up
+        .input()
+        .prompt_command(follow_up.command_id().to_string(), status);
+    if let Some(agent) = agent {
+        agent.append_prompt_command(command).await?;
+        return Ok(());
+    }
+
+    memory
+        .append_entries(
+            follow_up.session_id(),
+            parent,
+            &[cersei_memory::SessionAppendItem::PromptCommand(command)],
+        )
+        .await
+        .map_err(color_eyre::Report::from)?;
+    Ok(())
 }
 
 fn init_prompt_text(focus: &str) -> String {

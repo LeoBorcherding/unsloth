@@ -460,12 +460,11 @@ impl App {
         }
     }
 
-    pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
+    pub(super) fn start_new_session(&mut self) -> color_eyre::Result<()> {
         self.spawn_lifecycle_memory_handoff();
-        self.cancel_pending_follow_ups().await;
+        self.cancel_pending_follow_ups_for_transition();
         self.cancel_pending_agent_rebuild();
         self.pending_session_resume = None;
-        self.session.hard_cancel();
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
@@ -486,7 +485,6 @@ impl App {
         self.state.set_status(status);
         Ok(())
     }
-
     pub(super) fn arm_quit(&mut self) {
         if self.quit_armed {
             self.events.send(AppEvent::Quit);

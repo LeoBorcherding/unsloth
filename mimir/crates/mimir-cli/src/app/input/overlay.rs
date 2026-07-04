@@ -64,7 +64,7 @@ impl App {
                 self.state.view.overlay = Overlay::None;
                 self.start_context_compaction_with_custom_instructions(instructions);
             }
-            OverlayEffect::NewSession => self.start_new_session().await?,
+            OverlayEffect::NewSession => self.start_new_session()?,
             OverlayEffect::Quit => {
                 self.state.view.overlay = Overlay::None;
                 self.state.quit();

@@ -93,7 +93,15 @@ pub(super) fn render_prompt_area_cached(
     if let Some(request) = app.state.transcript.active_user_request()
         && user_request_action_chooser_is_visible(app)
     {
-        render_user_request_action_chooser(request, &app.state.prompt, true, area, cache, buf);
+        render_user_request_action_chooser(
+            request,
+            &app.state.prompt,
+            app.session_id(),
+            true,
+            area,
+            cache,
+            buf,
+        );
         return;
     }
 
