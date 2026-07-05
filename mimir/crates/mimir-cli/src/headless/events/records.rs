@@ -156,7 +156,6 @@ pub(in crate::headless) fn event_record(
             "output_token_estimate": snapshot.output_token_estimate,
             "context_window": snapshot.context_window,
             "tool_result_chars": snapshot.tool_result_chars,
-            "compression_level": snapshot.compression_level,
         }),
         EventOutcome::ContextCompactionStarted(start) => json!({
             "event": "context_compaction_started",

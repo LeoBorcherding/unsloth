@@ -475,7 +475,6 @@ mod tests {
                 output_token_estimate: 2_500,
                 context_window: 200_000,
                 tool_result_chars: 49_800,
-                compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
             },
         ))));
@@ -486,7 +485,6 @@ mod tests {
         assert_eq!(app.state.stats.context_message_count, 11);
         assert_eq!(app.state.stats.context_window, 200_000);
         assert_eq!(app.state.stats.tool_result_chars, 49_800);
-        assert_eq!(app.state.stats.compression_level, "off");
     }
 
     #[test]
@@ -579,7 +577,6 @@ mod tests {
                 output_token_estimate: 3_000,
                 context_window: 200_000,
                 tool_result_chars: 0,
-                compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
             },
         ))));

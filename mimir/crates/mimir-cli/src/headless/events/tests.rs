@@ -76,7 +76,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
-            compression_level: "off".to_string(),
             tool_results_by_tool: Vec::new(),
         })),
         SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
@@ -229,7 +228,6 @@ fn event_records_include_context_breakdown_fields() {
             output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
-            compression_level: "off".to_string(),
             tool_results_by_tool: Vec::new(),
         })),
         &state,

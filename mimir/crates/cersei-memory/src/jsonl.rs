@@ -3484,7 +3484,7 @@ mod tests {
             "path": "artifacts/tool-output/ab/hash.txt",
             "sha256": "hash",
             "bytes": 123_456,
-            "strategy": "llm-summary"
+            "strategy": "deterministic-fallback"
         });
         let tool_result = write_test_message_entry(
             &memory,

@@ -17,7 +17,6 @@ use std::path::Path;
 use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
 
-
 pub(crate) struct AgentMemoryStores {
     pub(crate) session: JsonlSessionStore,
     pub(crate) mimir: MimirMemory,
@@ -95,12 +94,7 @@ pub async fn build_agent(
     }
 
     if let Some(trace) = &trace_recorder {
-        let compression_level = "off".to_string();
-        trace.record_agent_rebuilt(
-            &compression_level,
-            &toolset.installed_tool_names,
-            &available_tools,
-        );
+        trace.record_agent_rebuilt(&toolset.installed_tool_names, &available_tools);
     }
 
     if let Some(trace) = trace_recorder {

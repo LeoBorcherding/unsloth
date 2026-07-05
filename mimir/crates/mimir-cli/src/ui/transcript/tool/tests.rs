@@ -508,11 +508,11 @@ fn full_output_keeps_artifact_compaction_note_compact() {
             "shell",
             120_000,
             1_200,
-            "llm-summary",
+            "deterministic-fallback",
             "generic",
         )
         .with_tool_call_id("tool-1")
-        .with_artifact(artifact_path, "llm-summary"),
+        .with_artifact(artifact_path, "deterministic-fallback"),
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)

@@ -120,7 +120,7 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
                     "path": "artifacts/tool-output/ab/missing.txt",
                     "sha256": "missing",
                     "bytes": 999,
-                    "strategy": "llm-summary"
+                    "strategy": "deterministic-fallback"
                 }
             }),
         ),

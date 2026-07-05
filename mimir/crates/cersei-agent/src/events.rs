@@ -386,6 +386,7 @@ impl ToolResultCompaction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolResultCompactionStage {
+    DeterministicCompression,
     OutputCap,
 }
 
@@ -393,6 +394,7 @@ impl ToolResultCompactionStage {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::DeterministicCompression => "deterministic_compression",
             Self::OutputCap => "output_cap",
         }
     }
@@ -416,7 +418,6 @@ pub struct ContextSnapshot {
     pub output_token_estimate: u64,
     pub context_window: u64,
     pub tool_result_chars: usize,
-    pub compression_level: String,
     pub tool_results_by_tool: Vec<ToolResultStats>,
 }
 

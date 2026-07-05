@@ -6,14 +6,14 @@ use crate::events::{ToolResultCompaction, ToolResultCompactionStage};
 #[derive(Debug)]
 pub(super) struct CompactedToolText {
     pub(super) content: String,
-    pub(super) compaction: Option<ToolResultCompaction>,
+    pub(super) compactions: Vec<ToolResultCompaction>,
 }
 
 impl CompactedToolText {
     fn unchanged(content: &str) -> Self {
         Self {
             content: content.to_string(),
-            compaction: None,
+            compactions: Vec::new(),
         }
     }
 
@@ -26,20 +26,24 @@ impl CompactedToolText {
         strategy: &'static str,
         profile_kind: &'static str,
     ) -> Self {
+        let compaction = ToolResultCompaction::new(
+            stage,
+            tool_name,
+            original.len(),
+            content.len(),
+            strategy,
+            profile_kind,
+        )
+        .with_tool_call_id(tool_call_id);
         Self {
-            compaction: Some(
-                ToolResultCompaction::new(
-                    stage,
-                    tool_name,
-                    original.len(),
-                    content.len(),
-                    strategy,
-                    profile_kind,
-                )
-                .with_tool_call_id(tool_call_id),
-            ),
             content,
+            compactions: vec![compaction],
         }
+    }
+
+    fn extend(&mut self, next: Self) {
+        self.content = next.content;
+        self.compactions.extend(next.compactions);
     }
 }
 

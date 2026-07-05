@@ -1,8 +1,10 @@
 use cersei_tools::{ToolOutputProfile, ToolResult, ToolRetryPolicy};
 
-use crate::{Agent, events::ToolResultCompactionStage};
-
 use super::{CompactedToolText, log_tool_result_compaction};
+use crate::{
+    Agent,
+    events::ToolResultCompactionStage,
+};
 
 const MAX_SINGLE_RESULT_CHARS: usize = 20_000;
 const STRUCTURED_CAP_ANCHORS: usize = 8;
@@ -24,15 +26,19 @@ pub(in crate::runner) fn cap_tool_result(
         return CompactedToolText::unchanged(&result.content);
     }
 
+    let mut output = CompactedToolText::unchanged(&result.content);
+
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
     let context_window = agent.provider.context_window(model);
-    cap_profiled_text(
+    let capped = cap_profiled_text(
         tool_call_id,
         tool_name,
         &result.output_profile,
-        &result.content,
+        &output.content,
         context_window,
-    )
+    );
+    output.extend(capped);
+    output
 }
 
 fn cap_profiled_text(
@@ -182,7 +188,7 @@ mod tests {
         }
     }
 
-    fn agent_for_output_tests() -> Agent {
+    fn agent() -> Agent {
         Agent::builder()
             .provider(NoopProvider)
             .build_sync()
@@ -237,7 +243,7 @@ mod tests {
 
     #[test]
     fn cap_tool_result_preserves_read_source_for_context_manager() {
-        let agent = agent_for_output_tests();
+        let agent = agent();
         let content = (1..=220)
             .flat_map(|line| {
                 [
@@ -261,12 +267,12 @@ mod tests {
         assert!(capped.content.contains("// comment 1"));
         assert!(capped.content.contains("let value_1 = 1;"));
         assert!(!capped.content.contains("lines omitted"));
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
     fn cap_tool_result_preserves_read_bodies_for_context_manager() {
-        let agent = agent_for_output_tests();
+        let agent = agent();
         let content = (1..=260)
             .map(|line| {
                 format!(
@@ -289,12 +295,12 @@ mod tests {
         assert!(capped.content.contains("fn demo_1"));
         assert!(capped.content.contains("hidden_value_"));
         assert!(!capped.content.contains("lines omitted"));
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
     fn cap_tool_result_keeps_numbered_crate_root_file_reads_nonempty() {
-        let agent = agent_for_output_tests();
+        let agent = agent();
         let content = "\
 1  //! # cersei-embeddings
 2  //! Provider-agnostic text embeddings.
@@ -332,12 +338,12 @@ mod tests {
         assert!(!capped.content.trim().is_empty());
         assert!(capped.content.contains("Provider-agnostic text embeddings"));
         assert!(capped.content.contains("pub use error::EmbeddingError"));
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
     fn cap_tool_result_still_char_caps_when_compression_leaves_output_unchanged() {
-        let agent = agent_for_output_tests();
+        let agent = agent();
         let result = cersei_tools::ToolResult::success(numbered_lines(3_000));
 
         let capped = cap_tool_result(
@@ -350,14 +356,14 @@ mod tests {
 
         assert!(capped.content.len() < numbered_lines(3_000).len());
         assert_eq!(
-            capped.compaction.as_ref().map(|event| event.stage),
+            capped.compactions.last().map(|event| event.stage),
             Some(ToolResultCompactionStage::OutputCap)
         );
     }
 
     #[test]
     fn contract_and_policy_errors_skip_compression_and_cap() {
-        let agent = agent_for_output_tests();
+        let agent = agent();
 
         for retry_policy in [
             cersei_tools::ToolRetryPolicy::ContractRejected,
@@ -375,7 +381,7 @@ mod tests {
             );
 
             assert_eq!(capped.content, numbered_lines(220));
-            assert!(capped.compaction.is_none());
+            assert!(capped.compactions.is_empty());
         }
     }
 
@@ -393,7 +399,7 @@ mod tests {
         );
 
         assert_eq!(capped.content, content);
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
@@ -411,13 +417,13 @@ mod tests {
         assert!(capped.content.contains("chars omitted"));
         assert!(capped.content.is_char_boundary(capped.content.len()));
         assert_eq!(
-            capped.compaction.as_ref().map(|event| event.stage),
+            capped.compactions.last().map(|event| event.stage),
             Some(ToolResultCompactionStage::OutputCap)
         );
         assert_eq!(
             capped
-                .compaction
-                .as_ref()
+                .compactions
+                .last()
                 .and_then(|event| event.tool_call_id.as_deref()),
             Some("tool-1")
         );
@@ -437,7 +443,7 @@ mod tests {
         );
 
         assert_eq!(capped.content, content);
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
@@ -454,7 +460,7 @@ mod tests {
         );
 
         assert_eq!(capped.content, content);
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
@@ -471,7 +477,7 @@ mod tests {
         );
 
         assert_eq!(capped.content, content);
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 
     #[test]
@@ -490,6 +496,6 @@ mod tests {
         );
 
         assert_eq!(capped.content, content);
-        assert!(capped.compaction.is_none());
+        assert!(capped.compactions.is_empty());
     }
 }

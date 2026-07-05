@@ -200,7 +200,7 @@ fn thinking_effort_sets_budget_only_when_supported() {
 }
 
 #[tokio::test]
-async fn built_mimir_agent_traces_the_output_settings() {
+async fn built_mimir_agent_records_tools_and_artifact_dir() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.dir = temp.path().join("sessions");
@@ -254,7 +254,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid trace record"))
         .find(|record| record["event"] == "agent_rebuilt")
         .expect("agent_rebuilt trace should be recorded");
-    assert_eq!(rebuilt["payload"]["compression_level"], "off");
+    assert!(rebuilt["payload"]["active_tools"].is_array());
 }
 
 #[test]
