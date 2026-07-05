@@ -18,8 +18,8 @@ use super::super::{
     },
 };
 use super::shell::{
-    DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, render_dialog_header,
-    render_modal_frame, render_selectable_list, selected_row_style,
+    DialogLayout, dialog_layout, empty_list_line, render_dialog_header, render_modal_frame,
+    render_selectable_list, selected_row_style,
 };
 
 const TREE_DIALOG_WIDTH: u16 = 92;
@@ -31,7 +31,7 @@ pub(super) fn render_tree_overlay(tree: &TreeOverlay, area: Rect, buf: &mut Buff
     let layout = tree_dialog_layout(area);
     render_modal_frame(layout.modal, buf);
 
-    render_dialog_header(TREE_HEADER_LABEL, SESSIONS_HEADER_RUNES, layout.header, buf);
+    render_dialog_header(TREE_HEADER_LABEL, layout.header, buf);
     render_tree_list(tree, layout.list, buf);
     render_tree_panel(layout.input, buf);
     render_footer(tree, layout.footer, buf);

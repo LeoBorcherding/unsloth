@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{
         Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph,
@@ -13,16 +13,12 @@ use crate::state::TextEditor;
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
-    theme::{
-        self, ACCENT, HIGHLIGHT_BG, INFO_HIGHLIGHT, LINK, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT,
-        WARNING, cursor_style,
-    },
+    theme::{self, ACCENT, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT, cursor_style},
 };
 
-pub(super) const COMMAND_HEADER_RUNES: &[char] = &['ᛝ', 'ᛟ', 'ᚱ', 'ᚾ'];
-pub(super) const LOGIN_HEADER_RUNES: &[char] = &['ᛚ', 'ᛟ', 'ᚷ', 'ᛁ', 'ᚾ'];
-pub(super) const MODEL_HEADER_RUNES: &[char] = &['ᛗ', 'ᛟ', 'ᛞ', 'ᛖ', 'ᛚ'];
-pub(super) const SESSIONS_HEADER_RUNES: &[char] = &['ᛋ', 'ᛖ', 'ᛊ', 'ᛁ', 'ᛟ'];
+// U+2571 keeps the dialog ornament geometric and terminal-native without the lore-heavy rune tone.
+const DIALOG_HEADER_ORNAMENT: &str = "╱";
+pub(super) const DIALOG_SELECTION_SYMBOL: &str = "→ ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DialogLayout {
@@ -63,22 +59,14 @@ pub(super) fn dialog_layout(
     }
 }
 
-pub(super) fn render_dialog_header(
-    label: &'static str,
-    runes: &'static [char],
-    area: Rect,
-    buf: &mut Buffer,
-) {
+pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Buffer) {
     let mut spans = vec![Span::styled(label, theme::dialog_title_style())];
 
     let label_width = usize::from(label.cell_width());
     let remaining_width = usize::from(area.width).saturating_sub(label_width);
     if remaining_width > 1 {
         spans.push(Span::styled(" ", Style::default().bg(MODAL_BG)));
-        spans.extend(header_ornament_spans(
-            remaining_width.saturating_sub(1),
-            runes,
-        ));
+        spans.extend(header_ornament_spans(remaining_width.saturating_sub(1)));
     }
 
     Paragraph::new(Line::from(spans))
@@ -213,19 +201,13 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
     format!("{left}{}{right}", " ".repeat(gap))
 }
 
-fn header_ornament_spans(width: usize, runes: &[char]) -> Vec<Span<'static>> {
-    const ORNAMENT_STOPS: [Color; 4] = [WARNING, ACCENT, LINK, INFO_HIGHLIGHT];
-    let runes = if runes.is_empty() {
-        COMMAND_HEADER_RUNES
-    } else {
-        runes
-    };
-
+fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
     (0..width)
-        .map(|index| {
-            let color = ORNAMENT_STOPS[index * ORNAMENT_STOPS.len() / width.max(1)];
-            let rune = runes[index % runes.len()];
-            Span::styled(rune.to_string(), Style::default().fg(color).bg(MODAL_BG))
+        .map(|_| {
+            Span::styled(
+                DIALOG_HEADER_ORNAMENT,
+                Style::default().fg(ACCENT).bg(MODAL_BG),
+            )
         })
         .collect()
 }

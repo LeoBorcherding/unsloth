@@ -36,9 +36,9 @@ const PROMPT_PLACEHOLDER: &str =
 const USER_REQUEST_PLACEHOLDER: &str = "Reply and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const SHELL_PLACEHOLDER: &str = "Type your command...";
-const PROMPT_BORDER_SYMBOL: &str = "▌";
-const PROMPT_BORDER_WIDTH: u16 = 1;
-const PROMPT_LEFT_PADDING: u16 = 1;
+pub(super) const PROMPT_BORDER_SYMBOL: &str = "▌";
+pub(super) const PROMPT_BORDER_WIDTH: u16 = 1;
+pub(super) const PROMPT_LEFT_PADDING: u16 = 1;
 const USER_REQUEST_ROW_OFFSET: u16 = 2;
 const USER_REQUEST_MARKER_WIDTH: u16 = 2;
 

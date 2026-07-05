@@ -89,27 +89,11 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
     let stats = &app.state.stats;
     let mut spans = Vec::new();
 
-    push_pipe_segment(
-        &mut spans,
-        vec![
-            Span::styled("↑", Style::default().fg(SUCCESS)),
-            value_span(compact_tokens(stats.context_input_token_estimate)),
-        ],
-    );
-    push_pipe_segment(
-        &mut spans,
-        vec![
-            Span::styled("↓", Style::default().fg(ERROR)),
-            value_span(compact_tokens(stats.context_output_token_estimate)),
-        ],
-    );
-    push_pipe_segment(
-        &mut spans,
-        vec![Span::styled(
-            format!("${}", format_cost_value(stats.cost_usd)),
-            Style::default().fg(WARNING),
-        )],
-    );
+    spans.extend(token_counter_spans(
+        stats.cumulative_input_tokens,
+        stats.cumulative_output_tokens,
+    ));
+
     if let Some(meter) = active_context_meter(app) {
         push_pipe_segment(
             &mut spans,
@@ -124,7 +108,7 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
         .saturating_add(stats.cache_write_tokens);
     if cache_tokens > 0 {
         let mut cache_segment = vec![
-            Span::styled("cache ", Style::default().fg(MUTED_TEXT)),
+            Span::styled("C ", Style::default().fg(MUTED_TEXT)),
             value_span(compact_tokens(cache_tokens)),
         ];
         if let Some(hit_rate) = stats.cache_hit_rate_percent_rounded() {
@@ -134,15 +118,6 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
             ));
         }
         push_pipe_segment(&mut spans, cache_segment);
-    }
-    if let Some(tokens_per_second) = stats.last_tokens_per_second {
-        push_pipe_segment(
-            &mut spans,
-            vec![
-                value_span(tokens_per_second.to_string()),
-                Span::styled(" t/s", Style::default().fg(MUTED_TEXT)),
-            ],
-        );
     }
 
     spans
@@ -170,6 +145,16 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
         );
     }
     spans
+}
+
+fn token_counter_spans(input_tokens: u64, output_tokens: u64) -> Vec<Span<'static>> {
+    vec![
+        Span::styled("↑", Style::default().fg(ACCENT)),
+        value_span(compact_tokens(input_tokens)),
+        Span::raw(" "),
+        Span::styled("↓", Style::default().fg(ACCENT)),
+        value_span(compact_tokens(output_tokens)),
+    ]
 }
 
 fn push_pipe_segment(spans: &mut Vec<Span<'static>>, parts: Vec<Span<'static>>) {
@@ -258,16 +243,11 @@ fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
     let tenths = ((u128::from(tokens) * 10) + (u128::from(unit) / 2)) / u128::from(unit);
     let whole = tenths / 10;
     let tenth = tenths % 10;
-    format!("{whole}.{tenth}{suffix}")
-}
-
-fn format_cost_value(cost_usd: f64) -> String {
-    let cost = if cost_usd.is_finite() {
-        cost_usd.max(0.0)
+    if tenth == 0 {
+        format!("{whole}{suffix}")
     } else {
-        0.0
-    };
-    format!("{cost:.3}")
+        format!("{whole}.{tenth}{suffix}")
+    }
 }
 
 fn value_span(text: String) -> Span<'static> {
@@ -355,12 +335,10 @@ mod tests {
         app.state.stats.cumulative_input_tokens = 3_200;
         app.state.stats.cumulative_output_tokens = 137;
         app.state.stats.cumulative_reasoning_tokens = 97;
-        app.state.stats.cost_usd = 0.0;
         app.state.stats.context_token_estimate = 2_880;
         app.state.stats.context_input_token_estimate = 2_800;
         app.state.stats.context_output_token_estimate = 80;
         app.state.stats.context_window = 32_000;
-        app.state.stats.last_tokens_per_second = Some(26);
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.set_footer_git_branch_for_test(Some("main".to_string()));
 
@@ -368,13 +346,9 @@ mod tests {
         let text = line_text(&line);
 
         let expected_order = [
-            "↑2.8k",
-            "│",
-            "↓80",
-            "$0.000",
-            "9.0%/32.0k",
-            "26 t/s",
-            "openrouter/anthropic/claude-sonnet-4.5",
+            "↑3.2k ↓137",
+            "9.0%/32k",
+            "claude-sonnet-4.5",
             "•",
             "● high",
             " main",
@@ -387,18 +361,22 @@ mod tests {
             position += found + needle.len();
         }
 
-        assert_eq!(span_exact(&line, "↑").style.fg, Some(SUCCESS));
-        assert_eq!(span_exact(&line, "2.8k").style.fg, Some(TEXT));
-        assert_eq!(span_exact(&line, "↓").style.fg, Some(ERROR));
-        assert_eq!(span_exact(&line, "80").style.fg, Some(TEXT));
-        assert!(!text.contains("3.2k"));
-        assert!(!text.contains("137"));
+        assert_eq!(span_exact(&line, "↑").style.fg, Some(ACCENT));
+        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, "↓").style.fg, Some(ACCENT));
+        assert_eq!(span_exact(&line, "137").style.fg, Some(TEXT));
+        assert!(!text.contains("↑3.2k │ ↓137"));
         assert!(!text.contains("R97"));
-        assert_eq!(span_exact(&line, "$0.000").style.fg, Some(WARNING));
+        assert!(!text.contains('$'));
         assert_eq!(span_exact(&line, "9.0%").style.fg, Some(SUCCESS));
-        assert_eq!(span_exact(&line, "/32.0k").style.fg, Some(MUTED_TEXT));
-        assert_eq!(span_exact(&line, "26").style.fg, Some(TEXT));
-        assert_eq!(span_exact(&line, " t/s").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "/32k").style.fg, Some(MUTED_TEXT));
+        assert_eq!(
+            span_exact(&line, "claude-sonnet-4.5").style.fg,
+            Some(ACCENT)
+        );
+        assert!(!text.contains("openrouter/"));
+        assert!(!text.contains("anthropic/"));
+        assert!(!text.contains("t/s"));
         assert_eq!(
             span_containing(&line, "● high").style.fg,
             Some(INFO_HIGHLIGHT)
@@ -415,7 +393,9 @@ mod tests {
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("↑0 │ ↓0 │ $0.000"));
+        assert!(text.contains("↑999 ↓1.2k"));
+        assert!(!text.contains("↑999 │ ↓1.2k"));
+        assert!(!text.contains('$'));
         assert!(text.contains("no model • ● off"));
         assert!(!text.contains('R'));
         assert!(!text.contains("t/s"));
@@ -428,7 +408,7 @@ mod tests {
 
         let empty = line_text(&footer_line(&app, 120));
         assert!(!empty.contains("cache"));
-        assert!(!empty.contains("cache 0"));
+        assert!(!empty.contains("C 0"));
 
         app.state.stats.cache_read_tokens = 40;
         app.state.stats.cache_write_tokens = 42;
@@ -437,10 +417,11 @@ mod tests {
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("cache 82"));
+        assert!(text.contains("C 82"));
         assert!(text.contains("40%"));
+        assert!(!text.contains("cache"));
         assert!(!text.contains("↔"));
-        assert_eq!(span_exact(&line, "cache ").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "C ").style.fg, Some(MUTED_TEXT));
         assert_eq!(span_exact(&line, "82").style.fg, Some(TEXT));
         assert_eq!(span_exact(&line, " 40%").style.fg, Some(MUTED_TEXT));
     }
@@ -453,7 +434,7 @@ mod tests {
 
         let safe_line = footer_line(&safe_app, 120);
         let safe_span = span_exact(&safe_line, "50.0%");
-        let safe_window_span = span_exact(&safe_line, "/1.0k");
+        let safe_window_span = span_exact(&safe_line, "/1k");
         assert_eq!(safe_span.style.fg, Some(SUCCESS));
         assert_eq!(safe_window_span.style.fg, Some(MUTED_TEXT));
 
@@ -530,6 +511,8 @@ mod tests {
     fn compact_tokens_matches_style_suffixes() {
         assert_eq!(compact_tokens(999), "999");
         assert_eq!(compact_tokens(1_234), "1.2k");
+        assert_eq!(compact_tokens(100_000), "100k");
+        assert_eq!(compact_tokens(1_000_000), "1M");
         assert_eq!(compact_tokens(1_250_000), "1.3M");
     }
 }

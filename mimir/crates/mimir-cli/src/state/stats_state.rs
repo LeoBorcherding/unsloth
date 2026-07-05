@@ -6,9 +6,6 @@ pub struct StatsState {
     pub cumulative_input_tokens: u64,
     pub cumulative_output_tokens: u64,
     pub cumulative_reasoning_tokens: u64,
-    pub last_input_tokens: u64,
-    pub last_output_tokens: u64,
-    pub last_tokens_per_second: Option<u64>,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cache_prompt_tokens: u64,
@@ -65,15 +62,6 @@ impl StatsState {
         });
     }
 
-    pub const fn update_last_turn_usage(&mut self, input_tokens: u64, output_tokens: u64) {
-        self.last_input_tokens = input_tokens;
-        self.last_output_tokens = output_tokens;
-    }
-
-    pub const fn update_last_tokens_per_second(&mut self, tokens_per_second: Option<u64>) {
-        self.last_tokens_per_second = tokens_per_second;
-    }
-
     pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
         self.context_token_estimate = snapshot.token_estimate;
         self.context_input_token_estimate = snapshot.input_token_estimate;
@@ -115,9 +103,6 @@ impl Default for StatsState {
             cumulative_input_tokens: 0,
             cumulative_output_tokens: 0,
             cumulative_reasoning_tokens: 0,
-            last_input_tokens: 0,
-            last_output_tokens: 0,
-            last_tokens_per_second: None,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_prompt_tokens: 0,

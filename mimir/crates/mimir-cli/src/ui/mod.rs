@@ -692,6 +692,27 @@ mod tests {
         assert!(row_is_blank(&buffer, area, gap_row));
     }
 
+    #[tokio::test]
+    async fn render_app_keeps_footer_separate_from_prompt_surface() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        let mut prompt_cache = PromptRenderCache::default();
+        let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        let status = prepared.areas.status;
+        assert_eq!(status.y, prepared.areas.input.bottom());
+        assert_eq!(status.bottom(), area.bottom());
+        assert_eq!(buffer[(status.x, status.y)].bg, APP_BG);
+        assert!((status.x..status.right()).all(|column| buffer[(column, status.y)].bg == APP_BG));
+        assert_ne!(buffer[(status.x, status.y)].symbol(), "▌");
+        assert!(row_text(&buffer, area, status.y).contains("↑0 ↓0"));
+        assert!(row_text(&buffer, area, status.y).contains("no model"));
+    }
+
     #[test]
     fn app_areas_place_status_below_prompt_without_gap() {
         let areas = app_areas(

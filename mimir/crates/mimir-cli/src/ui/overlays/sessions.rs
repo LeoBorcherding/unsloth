@@ -17,9 +17,8 @@ use super::super::{
     theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, justify_between,
-    render_dialog_header, render_inline_editor, render_modal_frame, render_selectable_list,
-    selected_row_style,
+    DialogLayout, dialog_layout, empty_list_line, justify_between, render_dialog_header,
+    render_inline_editor, render_modal_frame, render_selectable_list, selected_row_style,
 };
 
 const SESSIONS_DIALOG_WIDTH: u16 = 64;
@@ -36,12 +35,7 @@ pub(super) fn render_sessions_overlay(
     let layout = sessions_dialog_layout(area);
     render_modal_frame(layout.modal, buf);
 
-    render_dialog_header(
-        SESSIONS_HEADER_LABEL,
-        SESSIONS_HEADER_RUNES,
-        layout.header,
-        buf,
-    );
+    render_dialog_header(SESSIONS_HEADER_LABEL, layout.header, buf);
     render_inline_editor(&sessions.filter, layout.input, cursor_visible, buf);
 
     let filtered_sessions = sessions.filtered_sessions();
@@ -150,7 +144,7 @@ fn session_row_text(
 mod tests {
     use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
-    use super::super::shell::{SESSIONS_HEADER_RUNES, test_support::buffer_row};
+    use super::super::shell::test_support::buffer_row;
     use super::*;
 
     #[test]
@@ -196,7 +190,7 @@ mod tests {
         let header_row = buffer_row(&buffer, area, layout.header.y);
         let input_row = buffer_row(&buffer, area, layout.input.y);
         assert!(header_row.contains(SESSIONS_HEADER_LABEL));
-        assert!(header_row.contains(SESSIONS_HEADER_RUNES[0]));
+        assert!(header_row.contains('╱'));
         assert!(input_row.contains('>'));
     }
 

@@ -14,8 +14,8 @@ use super::super::{
     theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    COMMAND_HEADER_RUNES, DialogLayout, dialog_layout, render_dialog_header, render_inline_editor,
-    render_modal_frame, render_selectable_list,
+    DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
+    render_inline_editor, render_modal_frame, render_selectable_list,
 };
 
 const COMMAND_DIALOG_WIDTH: u16 = 62;
@@ -24,7 +24,7 @@ const COMMAND_VISIBLE_ROWS: u16 = 6;
 const COMMAND_MENU_MAX_ROWS: u16 = 8;
 const COMMAND_DESCRIPTION_GAP: usize = 4;
 const COMMAND_HEADER_LABEL: &str = "Commands";
-const COMMAND_HIGHLIGHT_SYMBOL: &str = "→ ";
+const COMMAND_HIGHLIGHT_SYMBOL: &str = DIALOG_SELECTION_SYMBOL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandRows {
@@ -41,12 +41,7 @@ pub(super) fn render_command_palette(
     let layout = command_dialog_layout(area);
     render_modal_frame(layout.modal, buf);
 
-    render_dialog_header(
-        COMMAND_HEADER_LABEL,
-        COMMAND_HEADER_RUNES,
-        layout.header,
-        buf,
-    );
+    render_dialog_header(COMMAND_HEADER_LABEL, layout.header, buf);
     render_inline_editor(&commands.filter, layout.input, cursor_visible, buf);
 
     let filtered_commands = commands.filtered_commands();
@@ -225,7 +220,7 @@ fn command_text_style(fg: Color, bg: Option<Color>) -> Style {
 mod tests {
     use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
-    use super::super::shell::{COMMAND_HEADER_RUNES, test_support::buffer_row};
+    use super::super::shell::test_support::buffer_row;
     use super::*;
     use crate::ui::theme::input_border_style;
 
@@ -242,7 +237,7 @@ mod tests {
         let header_row = buffer_row(&buffer, area, layout.header.y);
         assert!(!top_row.contains(COMMAND_HEADER_LABEL));
         assert!(header_row.contains(COMMAND_HEADER_LABEL));
-        assert!(header_row.contains(COMMAND_HEADER_RUNES[0]));
+        assert!(header_row.contains('╱'));
     }
 
     #[test]

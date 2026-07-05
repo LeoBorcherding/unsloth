@@ -13,8 +13,8 @@ use super::super::{
     theme::{ACCENT, ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    MODEL_HEADER_RUNES, empty_list_line, render_dialog_header, render_editor, render_field_label,
-    render_modal_frame, render_selectable_list, selected_row_style,
+    DIALOG_SELECTION_SYMBOL, empty_list_line, render_dialog_header, render_editor,
+    render_field_label, render_modal_frame, render_selectable_list, selected_row_style,
 };
 
 const MODEL_DIALOG_WIDTH: u16 = 84;
@@ -23,7 +23,7 @@ const EMPTY_MODEL_DIALOG_WIDTH: u16 = 64;
 const EMPTY_MODEL_DIALOG_HEIGHT: u16 = 8;
 const CONTENT_INSET_X: u16 = 2;
 const MODEL_HEADER_LABEL: &str = "Select model";
-const MODEL_HIGHLIGHT_SYMBOL: &str = "-> ";
+const MODEL_HIGHLIGHT_SYMBOL: &str = DIALOG_SELECTION_SYMBOL;
 const MODEL_ROWS: u16 = 11;
 
 pub(super) fn render_model_overlay(
@@ -122,7 +122,7 @@ fn render_model_shell(
         ModelOverlayMode::Select => MODEL_HEADER_LABEL,
         ModelOverlayMode::Manage => "Manage models",
     };
-    render_dialog_header(label, MODEL_HEADER_RUNES, content_row(inner, 0), buf);
+    render_dialog_header(label, content_row(inner, 0), buf);
     inner
 }
 

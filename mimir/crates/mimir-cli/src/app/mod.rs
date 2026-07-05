@@ -354,9 +354,14 @@ impl App {
     }
 
     pub(crate) fn footer_model_label(&self) -> Option<String> {
-        self.connected_provider
-            .as_ref()
-            .map(Connection::display_label)
+        self.connected_provider.as_ref().map(|connection| {
+            connection
+                .model()
+                .rsplit('/')
+                .next()
+                .unwrap_or_else(|| connection.model())
+                .to_string()
+        })
     }
 
     pub(crate) fn footer_model_name(&self) -> Option<&str> {

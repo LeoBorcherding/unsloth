@@ -13,8 +13,8 @@ use super::super::{
     theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    COMMAND_HEADER_RUNES, justify_between, render_dialog_header, render_modal_frame,
-    render_selectable_list, selected_row_style,
+    justify_between, render_dialog_header, render_modal_frame, render_selectable_list,
+    selected_row_style,
 };
 
 const SETTINGS_DIALOG_WIDTH: u16 = 52;
@@ -28,7 +28,6 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
 
     render_dialog_header(
         "Settings",
-        COMMAND_HEADER_RUNES,
         Rect::new(content_x, inner.y, content_width, 1),
         buf,
     );

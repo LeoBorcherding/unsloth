@@ -16,9 +16,8 @@ use super::super::{
     theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    LOGIN_HEADER_RUNES, MODEL_HEADER_RUNES, empty_list_line, justify_between, render_dialog_header,
-    render_editor, render_field_label, render_inline_editor, render_modal_frame,
-    render_selectable_list, selected_row_style,
+    empty_list_line, justify_between, render_dialog_header, render_editor, render_field_label,
+    render_inline_editor, render_modal_frame, render_selectable_list, selected_row_style,
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
@@ -75,7 +74,6 @@ fn render_provider_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
         LOGIN_DIALOG_WIDTH,
         PROVIDER_PICKER_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     let provider_area = Rect::new(
@@ -114,7 +112,6 @@ fn render_provider_api_key(
         LOGIN_DIALOG_WIDTH,
         LOGIN_CREDENTIALS_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     let provider_name = login
@@ -148,7 +145,6 @@ fn render_custom_credentials(
         LOGIN_DIALOG_WIDTH,
         LOGIN_CREDENTIALS_HEIGHT,
         CUSTOM_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
 
@@ -207,7 +203,6 @@ fn render_login_validating(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
         LOGIN_DIALOG_WIDTH,
         LOGIN_VALIDATING_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     Paragraph::new(Span::styled(
@@ -224,7 +219,6 @@ fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer
         LOGIN_DIALOG_WIDTH,
         LOGIN_VALIDATING_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     Paragraph::new(Span::styled(
@@ -270,7 +264,6 @@ fn render_oauth_browser_code(
         LOGIN_DIALOG_WIDTH,
         LOGIN_CREDENTIALS_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     Paragraph::new(Span::styled(
@@ -307,7 +300,6 @@ fn render_oauth_device_code(login: &LoginOverlay, area: Rect, buf: &mut Buffer) 
         LOGIN_DIALOG_WIDTH,
         LOGIN_OAUTH_HEIGHT,
         LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
         buf,
     );
     let (url, code) = login
@@ -346,7 +338,6 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
         LOGIN_DIALOG_WIDTH,
         MODEL_PICKER_HEIGHT,
         MODEL_HEADER_LABEL,
-        MODEL_HEADER_RUNES,
         buf,
     );
 
@@ -382,12 +373,11 @@ fn render_modal_shell(
     width: u16,
     height: u16,
     label: &'static str,
-    runes: &'static [char],
     buf: &mut Buffer,
 ) -> Rect {
     let modal = centered_rect(area, width, height);
     let inner = render_modal_frame(modal, buf);
-    render_dialog_header(label, runes, content_row(inner, 0), buf);
+    render_dialog_header(label, content_row(inner, 0), buf);
     inner
 }
 
@@ -534,7 +524,7 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains(CUSTOM_HEADER_LABEL));
-        assert!(text.contains(super::super::shell::LOGIN_HEADER_RUNES[0]));
+        assert!(text.contains('╱'));
         assert!(text.contains("Name"));
         assert!(text.contains("Base URL"));
         assert!(text.contains("API Key"));
@@ -572,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn model_picker_uses_own_header_pattern_and_openrouter_display() {
+    fn model_picker_uses_diagonal_header_and_openrouter_display() {
         let mut login = LoginOverlay::new(1);
         let provider = login
             .providers()
@@ -591,7 +581,7 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains(MODEL_HEADER_LABEL));
-        assert!(text.contains(super::super::shell::MODEL_HEADER_RUNES[0]));
+        assert!(text.contains('╱'));
         assert!(text.contains("openrouter/anthropic/claude-sonnet-4.5"));
         assert!(!text.contains("Select Model"));
     }
