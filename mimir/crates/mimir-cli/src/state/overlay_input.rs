@@ -38,6 +38,8 @@ pub(crate) enum OverlayEffect {
     TogglePlanMode,
     SetModelSettings(ModelSettings),
     SetWebSearchProvider(WebSearchProvider),
+
+    SetTheme(String),
     CompactContext(Option<String>),
     NewSession,
     Quit,
@@ -222,6 +224,7 @@ fn settings_effect(settings: &SettingsOverlay, change: Option<SettingsChange>) -
         Some(SettingsChange::WebSearchProvider) => {
             OverlayEffect::SetWebSearchProvider(settings.web_search_provider)
         }
+        Some(SettingsChange::Theme) => OverlayEffect::SetTheme(settings.theme_name.clone()),
         None => OverlayEffect::None,
     }
 }
@@ -570,6 +573,8 @@ mod tests {
                 ..ModelSettings::default()
             },
             WebSearchProvider::Auto,
+            "silkcircuit-neon",
+            vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
         let effect = overlay.handle_input(OverlayInputAction::MoveRight);
@@ -596,6 +601,8 @@ mod tests {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             ModelSettings::default(),
             WebSearchProvider::Auto,
+            "silkcircuit-neon",
+            vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
         assert_eq!(
@@ -618,6 +625,8 @@ mod tests {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             ModelSettings::default(),
             WebSearchProvider::Auto,
+            "silkcircuit-neon",
+            vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
         assert_eq!(

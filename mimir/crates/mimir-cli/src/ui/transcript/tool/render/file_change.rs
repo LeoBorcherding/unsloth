@@ -112,12 +112,12 @@ fn push_separator(spans: &mut Vec<Span<'static>>, style: Style) {
 fn push_change_stats(spans: &mut Vec<Span<'static>>, additions: u64, deletions: u64) {
     spans.push(Span::styled(
         format!("+{}", format_count(additions)),
-        Style::default().fg(theme::SUCCESS),
+        Style::default().fg(theme::success_color()),
     ));
     spans.push(Span::styled(" ", theme::body_style()));
     spans.push(Span::styled(
         format!("-{}", format_count(deletions)),
-        Style::default().fg(theme::ERROR),
+        Style::default().fg(theme::error_color()),
     ));
 }
 

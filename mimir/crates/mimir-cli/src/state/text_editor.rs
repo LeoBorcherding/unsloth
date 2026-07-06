@@ -7,7 +7,8 @@ use ratatui::{
 use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea, WrapMode};
 use textwrap::Options;
 
-// Keep this in sync with ui::theme::ACCENT without making state depend on UI.
+// Text state cannot depend on the active UI theme; these colors are only fallbacks for
+// ratatui-textarea internals before render-time theme styling is applied.
 const CURSOR_ACCENT: Color = Color::Rgb(0x27, 0xE8, 0xA7);
 const CURSOR_TEXT: Color = Color::Rgb(0x24, 0x29, 0x38);
 

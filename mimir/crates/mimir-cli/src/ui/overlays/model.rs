@@ -10,7 +10,7 @@ use crate::state::{ModelChoice, ModelOverlay, ModelOverlayMode};
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
-    theme::{ACCENT, ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{accent_color, error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, empty_list_line, render_dialog_header, render_editor,
@@ -49,7 +49,7 @@ pub(super) fn render_model_overlay(
                 content_width(inner),
                 2,
             ),
-            Style::default().fg(TEXT).bg(MODAL_BG),
+            Style::default().fg(text_color()).bg(modal_bg()),
             selected_row_style(),
             buf,
         );
@@ -74,8 +74,8 @@ pub(super) fn render_model_overlay(
             ModelOverlayMode::Manage => "Manage models",
         },
         Style::default()
-            .fg(ACCENT)
-            .bg(MODAL_BG)
+            .fg(accent_color())
+            .bg(modal_bg())
             .add_modifier(Modifier::BOLD),
     ))
     .render(content_row(inner, 5), buf);
@@ -91,7 +91,7 @@ pub(super) fn render_model_overlay(
         selected,
         MODEL_HIGHLIGHT_SYMBOL,
         model_area,
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
     );
@@ -128,17 +128,23 @@ fn render_model_shell(
 
 fn render_status(model: &ModelOverlay, inner: Rect, row: u16, buf: &mut Buffer) {
     let (text, style) = if let Some(error) = model.errors.last() {
-        (error.clone(), Style::default().fg(ERROR).bg(MODAL_BG))
+        (
+            error.clone(),
+            Style::default().fg(error_color()).bg(modal_bg()),
+        )
     } else if let Some(message) = &model.message {
         (
             message.clone(),
             Style::default()
-                .fg(ACCENT)
-                .bg(MODAL_BG)
+                .fg(accent_color())
+                .bg(modal_bg())
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        (String::new(), Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG))
+        (
+            String::new(),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
+        )
     };
     Paragraph::new(Span::styled(text, style)).render(content_row(inner, row), buf);
 }
@@ -146,7 +152,7 @@ fn render_status(model: &ModelOverlay, inner: Rect, row: u16, buf: &mut Buffer) 
 fn render_footer(inner: Rect, buf: &mut Buffer) {
     Paragraph::new(Span::styled(
         "type filter | up/down choose | enter select | esc back",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(footer_row(inner), buf);
 }
@@ -159,7 +165,7 @@ fn model_lines(model: &ModelOverlay, row_width: u16) -> (Vec<Line<'static>>, Opt
 }
 
 fn selector_lines(model: &ModelOverlay, row_width: u16) -> (Vec<Line<'static>>, Option<usize>) {
-    let mut lines = vec![text_line("+ Connect provider", row_width, TEXT)];
+    let mut lines = vec![text_line("+ Connect provider", row_width, text_color())];
     let mut selected = (model.selected == 0).then_some(0);
     let choices = model.visible_choices();
     if model.choices.is_empty() {
@@ -189,7 +195,7 @@ fn manage_line(
     row_width: u16,
 ) -> Option<usize> {
     let line_index = lines.len();
-    lines.push(text_line("Manage models", row_width, TEXT));
+    lines.push(text_line("Manage models", row_width, text_color()));
     (selected == visible_choices.saturating_add(1)).then_some(line_index)
 }
 
@@ -224,7 +230,7 @@ fn append_grouped_choice_lines(
     let mut last_provider = None::<&str>;
     for (choice_index, choice) in choices.iter().enumerate() {
         if last_provider != Some(choice.provider_id.as_str()) {
-            lines.push(text_line(&choice.provider_name, row_width, SUBTLE_TEXT));
+            lines.push(text_line(&choice.provider_name, row_width, subtle_color()));
             last_provider = Some(choice.provider_id.as_str());
         }
         let line_index = lines.len();
@@ -249,13 +255,13 @@ fn choice_line(
     } else {
         ""
     };
-    text_line(&format!("  {model_name}{marker}"), row_width, TEXT)
+    text_line(&format!("  {model_name}{marker}"), row_width, text_color())
 }
 
 fn text_line(text: &str, row_width: u16, color: ratatui::style::Color) -> Line<'static> {
     Line::from(Span::styled(
         pad_to_width(text.to_string(), row_width),
-        Style::default().fg(color).bg(MODAL_BG),
+        Style::default().fg(color).bg(modal_bg()),
     ))
 }
 

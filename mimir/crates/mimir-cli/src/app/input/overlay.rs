@@ -39,6 +39,9 @@ impl App {
             OverlayEffect::SetWebSearchProvider(provider) => {
                 self.set_web_search_provider(provider);
             }
+            OverlayEffect::SetTheme(theme_name) => {
+                self.set_theme(&theme_name);
+            }
             OverlayEffect::SubmitInitPrompt(focus) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_init_prompt(&focus);

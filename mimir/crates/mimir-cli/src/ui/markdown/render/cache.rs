@@ -3,6 +3,8 @@ use std::sync::{Mutex, OnceLock};
 
 use ratatui::text::Line;
 
+use crate::ui::theme;
+
 static MARKDOWN_CACHE: OnceLock<Mutex<MarkdownCache>> = OnceLock::new();
 
 const MAX_CACHED_MARKDOWN_BYTES: usize = 256 * 1024;
@@ -12,6 +14,8 @@ const MARKDOWN_CACHE_LIMIT: usize = 128;
 pub(super) struct MarkdownCacheKey {
     text: String,
     width: u16,
+
+    theme_revision: u64,
 }
 
 impl MarkdownCacheKey {
@@ -23,6 +27,8 @@ impl MarkdownCacheKey {
         Some(Self {
             text: text.to_string(),
             width,
+
+            theme_revision: theme::theme_revision(),
         })
     }
 }

@@ -16,7 +16,7 @@ use super::{
     editor::{PromptRenderCache, prompt_projection, render_prompt_projection},
     layout::prompt_composer_line_count_cached,
 };
-use crate::ui::theme::{ACCENT, SUBTLE_TEXT, TEXT, cursor_style, prompt_style};
+use crate::ui::theme::{accent_color, cursor_style, prompt_style, subtle_color, text_color};
 
 pub(super) fn user_request_area_height(
     app: &App,
@@ -83,7 +83,7 @@ pub(super) fn render_user_request_action_chooser(
         buf,
     );
     if let Some(question) = request.current_question_prompt() {
-        render_user_request_text(question, area, 2, prompt_style().fg(TEXT), buf);
+        render_user_request_text(question, area, 2, prompt_style().fg(text_color()), buf);
     }
 
     let option_count = request.current_display_option_count();
@@ -209,17 +209,17 @@ fn render_user_request_option_row(
     let marker_style = if option.highlighted || option.selected {
         request_title_style()
     } else {
-        prompt_style().fg(TEXT)
+        prompt_style().fg(text_color())
     };
     let label_style = if option.highlighted {
         request_title_style()
     } else {
-        prompt_style().fg(TEXT)
+        prompt_style().fg(text_color())
     };
     let description_style = if option.highlighted {
-        prompt_style().fg(ACCENT)
+        prompt_style().fg(accent_color())
     } else {
-        prompt_style().fg(SUBTLE_TEXT)
+        prompt_style().fg(subtle_color())
     };
     let numbered = numbered_label(option.display_index, option.label);
     let padding = option
@@ -277,7 +277,7 @@ fn render_user_request_answer_input(
             Paragraph::new(Span::styled(" ", cursor_style()))
                 .render(Rect::new(editor_area.x, editor_area.y, 1, 1), buf);
         }
-        Paragraph::new(Span::styled(placeholder, prompt_style().fg(SUBTLE_TEXT))).render(
+        Paragraph::new(Span::styled(placeholder, prompt_style().fg(subtle_color()))).render(
             Rect::new(
                 editor_area.x.saturating_add(1),
                 editor_area.y,
@@ -364,7 +364,7 @@ fn user_request_footer_line(footer: &str) -> Line<'static> {
             if plain_start < index {
                 spans.push(Span::styled(
                     footer[plain_start..index].to_string(),
-                    prompt_style().fg(SUBTLE_TEXT),
+                    prompt_style().fg(subtle_color()),
                 ));
             }
             spans.push(Span::styled(key.to_string(), style));
@@ -382,7 +382,7 @@ fn user_request_footer_line(footer: &str) -> Line<'static> {
     if plain_start < footer.len() {
         spans.push(Span::styled(
             footer[plain_start..].to_string(),
-            prompt_style().fg(SUBTLE_TEXT),
+            prompt_style().fg(subtle_color()),
         ));
     }
 
@@ -410,11 +410,15 @@ fn footer_key_boundary(ch: Option<char>) -> bool {
 }
 
 fn footer_key_style() -> Style {
-    prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+    prompt_style()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 fn request_title_style() -> Style {
-    prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+    prompt_style()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 fn display_option_label(label: &str, index: usize) -> String {

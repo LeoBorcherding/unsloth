@@ -14,7 +14,7 @@ use crate::{
 use super::super::{
     layout::pad_to_width,
     text::width::truncate_to_width_with_ellipsis,
-    theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     DialogLayout, dialog_layout, empty_list_line, justify_between, render_dialog_header,
@@ -54,14 +54,14 @@ pub(super) fn render_sessions_overlay(
         ),
         "",
         layout.list,
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
     );
 
     Paragraph::new(Span::styled(
         "↑/↓ choose · enter resume · esc back",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(layout.footer, buf);
 }
@@ -84,14 +84,14 @@ fn session_lines(
     if loading {
         return vec![Line::from(Span::styled(
             pad_to_width("Loading sessions...".to_string(), row_width),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
         ))];
     }
 
     if let Some(error) = error {
         return vec![Line::from(Span::styled(
             pad_to_width(error.to_string(), row_width),
-            Style::default().fg(ERROR).bg(MODAL_BG),
+            Style::default().fg(error_color()).bg(modal_bg()),
         ))];
     }
 
@@ -105,7 +105,7 @@ fn session_lines(
         .map(|session| {
             Line::from(Span::styled(
                 session_row_text(session, now, row_width),
-                Style::default().fg(TEXT).bg(MODAL_BG),
+                Style::default().fg(text_color()).bg(modal_bg()),
             ))
         })
         .collect()

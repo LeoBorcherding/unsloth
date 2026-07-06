@@ -53,17 +53,19 @@ fn prompt_background_fills(buffer: &Buffer) -> bool {
     buffer
         .content
         .iter()
-        .all(|cell| cell.bg == super::super::theme::PROMPT_BG)
+        .all(|cell| cell.bg == super::super::theme::prompt_bg())
 }
 
 fn prompt_or_cursor_background_fills(buffer: &Buffer) -> bool {
     buffer.content.iter().all(|cell| {
-        cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+        cell.bg == super::super::theme::prompt_bg()
+            || cell.bg == super::super::theme::accent_color()
     })
 }
 
 fn row_has_cursor_background(buffer: &Buffer, area: Rect, row: u16) -> bool {
-    (area.x..area.right()).any(|column| buffer[(column, row)].bg == super::super::theme::ACCENT)
+    (area.x..area.right())
+        .any(|column| buffer[(column, row)].bg == super::super::theme::accent_color())
 }
 
 #[tokio::test]
@@ -77,7 +79,8 @@ async fn prompt_area_uses_prompt_background() {
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(buffer.content.iter().all(|cell| {
-        cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+        cell.bg == super::super::theme::prompt_bg()
+            || cell.bg == super::super::theme::accent_color()
     }));
 }
 
@@ -97,7 +100,7 @@ async fn prompt_textarea_cursor_uses_accent_background() {
         buffer
             .content
             .iter()
-            .any(|cell| cell.bg == super::super::theme::ACCENT)
+            .any(|cell| cell.bg == super::super::theme::accent_color())
     );
 }
 
@@ -203,15 +206,15 @@ async fn prompt_styles_selected_skill_mentions_only() {
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let skill_x = cell_x_for_text(&buffer, area, 1, "@deploy");
-    assert_eq!(buffer[(skill_x, 1)].fg, super::super::theme::ACCENT);
+    assert_eq!(buffer[(skill_x, 1)].fg, super::super::theme::accent_color());
     assert!(buffer[(skill_x, 1)].modifier.contains(Modifier::BOLD));
 
     let file_x = cell_x_for_text(&buffer, area, 1, "@main.rs");
-    assert_eq!(buffer[(file_x, 1)].fg, super::super::theme::TEXT);
+    assert_eq!(buffer[(file_x, 1)].fg, super::super::theme::text_color());
     assert!(!buffer[(file_x, 1)].modifier.contains(Modifier::BOLD));
 
     let raw_x = cell_x_for_text(&buffer, area, 1, "@todo");
-    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::TEXT);
+    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::text_color());
     assert!(!buffer[(raw_x, 1)].modifier.contains(Modifier::BOLD));
 }
 
@@ -230,11 +233,11 @@ async fn prompt_styles_tracked_large_paste_placeholder() {
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     let tracked_x = cell_x_for_text(&buffer, area, 1, &tracked_placeholder);
-    assert_eq!(buffer[(tracked_x, 1)].fg, super::super::theme::INFO);
+    assert_eq!(buffer[(tracked_x, 1)].fg, super::super::theme::info_color());
     assert!(buffer[(tracked_x, 1)].modifier.contains(Modifier::ITALIC));
 
     let raw_x = cell_x_for_text(&buffer, area, 1, "[Pasted Content 10 chars]");
-    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::TEXT);
+    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::text_color());
     assert!(!buffer[(raw_x, 1)].modifier.contains(Modifier::ITALIC));
 }
 
@@ -368,11 +371,11 @@ async fn prompt_marker_has_left_padding() {
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(buffer[(0, 1)].fg, super::super::theme::BORDER);
-    assert_eq!(buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    assert_eq!(buffer[(0, 1)].fg, super::super::theme::border_color());
+    assert_eq!(buffer[(0, 1)].bg, super::super::theme::prompt_bg());
     assert_eq!(buffer[(1, 1)].symbol(), " ");
     assert_eq!(buffer[(2, 1)].symbol(), ">");
-    assert_eq!(buffer[(4, 1)].bg, super::super::theme::ACCENT);
+    assert_eq!(buffer[(4, 1)].bg, super::super::theme::accent_color());
 }
 
 #[tokio::test]
@@ -387,7 +390,7 @@ async fn shell_prompt_marker_uses_warning() {
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert_eq!(buffer[(2, 1)].symbol(), "S");
-    assert_eq!(buffer[(2, 1)].fg, super::super::theme::WARNING);
+    assert_eq!(buffer[(2, 1)].fg, super::super::theme::warning_color());
 }
 
 #[tokio::test]
@@ -401,8 +404,8 @@ async fn prompt_border_uses_mode_color() {
     render_prompt_area_cached(&plan_app, area, &mut cache, &mut plan_buffer);
 
     assert_eq!(plan_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::ACCENT);
-    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::accent_color());
+    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::prompt_bg());
 
     let mut shell_app = App::new();
     shell_app.state.set_input_mode(InputMode::Shell);
@@ -411,8 +414,11 @@ async fn prompt_border_uses_mode_color() {
     render_prompt_area_cached(&shell_app, area, &mut cache, &mut shell_buffer);
 
     assert_eq!(shell_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(shell_buffer[(0, 1)].fg, super::super::theme::WARNING);
-    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    assert_eq!(
+        shell_buffer[(0, 1)].fg,
+        super::super::theme::warning_color()
+    );
+    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::prompt_bg());
 }
 
 #[tokio::test]
@@ -498,7 +504,7 @@ async fn transcript_controls_replace_prompt_area() {
         buffer
             .content
             .iter()
-            .all(|cell| cell.bg == super::super::theme::APP_BG)
+            .all(|cell| cell.bg == super::super::theme::app_bg())
     );
 }
 
@@ -545,7 +551,7 @@ async fn plan_review_actions_render_above_prompt_editor() {
         buffer
             .content
             .iter()
-            .all(|cell| cell.bg != super::super::theme::ACCENT)
+            .all(|cell| cell.bg != super::super::theme::accent_color())
     );
     assert!(prompt_or_cursor_background_fills(&buffer));
 }
@@ -687,9 +693,15 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
     assert!(footer_row.contains("tab to add notes"));
     assert!(footer_row.contains("enter to submit answer"));
     assert!(footer_row.contains("esc to interrupt"));
-    assert_bold_key_cell(&buffer, area, 8, "tab", super::super::theme::ACCENT);
-    assert_bold_key_cell(&buffer, area, 8, "enter", super::super::theme::ACCENT);
-    assert_bold_key_cell(&buffer, area, 8, "esc", super::super::theme::ACCENT);
+    assert_bold_key_cell(&buffer, area, 8, "tab", super::super::theme::accent_color());
+    assert_bold_key_cell(
+        &buffer,
+        area,
+        8,
+        "enter",
+        super::super::theme::accent_color(),
+    );
+    assert_bold_key_cell(&buffer, area, 8, "esc", super::super::theme::accent_color());
     assert!(prompt_background_fills(&buffer));
 }
 

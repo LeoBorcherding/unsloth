@@ -13,7 +13,7 @@ use crate::{
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
-    theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     empty_list_line, justify_between, render_dialog_header, render_editor, render_field_label,
@@ -88,7 +88,7 @@ fn render_provider_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
         Some(login.selected_provider),
         "",
         provider_area,
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
     );
@@ -119,7 +119,7 @@ fn render_provider_api_key(
         .map_or("Provider", |entry| entry.name.as_str());
     Paragraph::new(Span::styled(
         format!("{provider_name} API Key"),
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, API_KEY_LABEL_ROW), buf);
     render_editor(
@@ -207,7 +207,7 @@ fn render_login_validating(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
     );
     Paragraph::new(Span::styled(
         format!("Fetching models from {}...", validating_label(login)),
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
     ))
     .alignment(Alignment::Center)
     .render(content_row(inner, VALIDATING_ROW), buf);
@@ -223,7 +223,7 @@ fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer
     );
     Paragraph::new(Span::styled(
         "Choose ChatGPT login method",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, 2), buf);
     let lines = [OAuthLoginMethod::BrowserCode, OAuthLoginMethod::DeviceCode]
@@ -236,7 +236,7 @@ fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer
             };
             Line::from(Span::styled(
                 format!("{marker} {}", method.label()),
-                Style::default().fg(TEXT).bg(MODAL_BG),
+                Style::default().fg(text_color()).bg(modal_bg()),
             ))
         })
         .collect::<Vec<_>>();
@@ -268,18 +268,21 @@ fn render_oauth_browser_code(
     );
     Paragraph::new(Span::styled(
         "A browser window should open. If not, use this URL:",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, 2), buf);
     let url = login
         .oauth_authorization_url
         .as_deref()
         .unwrap_or("Starting browser login...");
-    Paragraph::new(Span::styled(url, Style::default().fg(TEXT).bg(MODAL_BG)))
-        .render(content_row(inner, 3), buf);
+    Paragraph::new(Span::styled(
+        url,
+        Style::default().fg(text_color()).bg(modal_bg()),
+    ))
+    .render(content_row(inner, 3), buf);
     Paragraph::new(Span::styled(
         "Paste callback URL or code:",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, 6), buf);
     render_editor(
@@ -310,22 +313,28 @@ fn render_oauth_device_code(login: &LoginOverlay, area: Rect, buf: &mut Buffer) 
         });
     Paragraph::new(Span::styled(
         "Open this URL in your browser:",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, 2), buf);
-    Paragraph::new(Span::styled(url, Style::default().fg(TEXT).bg(MODAL_BG)))
-        .render(content_row(inner, 3), buf);
+    Paragraph::new(Span::styled(
+        url,
+        Style::default().fg(text_color()).bg(modal_bg()),
+    ))
+    .render(content_row(inner, 3), buf);
     Paragraph::new(Span::styled(
         "Enter this code:",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(content_row(inner, 5), buf);
-    Paragraph::new(Span::styled(code, Style::default().fg(TEXT).bg(MODAL_BG)))
-        .alignment(Alignment::Center)
-        .render(content_row(inner, 6), buf);
+    Paragraph::new(Span::styled(
+        code,
+        Style::default().fg(text_color()).bg(modal_bg()),
+    ))
+    .alignment(Alignment::Center)
+    .render(content_row(inner, 6), buf);
     Paragraph::new(Span::styled(
         "Waiting for ChatGPT approval...",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .alignment(Alignment::Center)
     .render(content_row(inner, 8), buf);
@@ -360,7 +369,7 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
         selected_model_index(filtered_models.len(), login.selected_model),
         "",
         model_area,
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
     );
@@ -402,7 +411,7 @@ fn footer_row(inner: Rect) -> Rect {
 fn render_footer(text: &str, inner: Rect, buf: &mut Buffer) {
     Paragraph::new(Span::styled(
         text.to_string(),
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(footer_row(inner), buf);
 }
@@ -411,7 +420,7 @@ fn render_error(login: &LoginOverlay, inner: Rect, row: u16, buf: &mut Buffer) {
     if let Some(error) = &login.error {
         Paragraph::new(Span::styled(
             error.clone(),
-            Style::default().fg(ERROR).bg(MODAL_BG),
+            Style::default().fg(error_color()).bg(modal_bg()),
         ))
         .render(content_row(inner, row), buf);
     }
@@ -427,12 +436,15 @@ fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
                 login.provider_status_label(entry),
                 row_width,
             );
-            Line::from(Span::styled(row, Style::default().fg(TEXT).bg(MODAL_BG)))
+            Line::from(Span::styled(
+                row,
+                Style::default().fg(text_color()).bg(modal_bg()),
+            ))
         })
         .collect::<Vec<_>>();
     lines.push(Line::from(Span::styled(
         pad_to_width("+ Custom provider".to_string(), row_width),
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
     )));
     lines
 }
@@ -457,7 +469,7 @@ fn model_lines(login: &LoginOverlay, models: &[&str], row_width: u16) -> Vec<Lin
         .map(|model| {
             Line::from(Span::styled(
                 pad_to_width(login.model_display(model), row_width),
-                Style::default().fg(TEXT).bg(MODAL_BG),
+                Style::default().fg(text_color()).bg(modal_bg()),
             ))
         })
         .collect()

@@ -9,7 +9,9 @@ use ratatui::{
 
 use crate::state::StatusState;
 
-use super::theme::{ACCENT, APP_BG, MUTED_TEXT, SUBTLE_TEXT, SUCCESS, TEXT, WARNING};
+use super::theme::{
+    accent_color, app_bg, muted_color, subtle_color, success_color, text_color, warning_color,
+};
 
 pub(super) const MAX_STATUS_HEIGHT: u16 = 6;
 
@@ -18,7 +20,7 @@ pub(super) fn render_status_band(state: &StatusState, area: Rect, buf: &mut Buff
         return;
     }
 
-    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
     render_header(state, area, buf);
 
     let row_capacity = usize::from(area.height.saturating_sub(1));
@@ -57,18 +59,21 @@ fn render_header(state: &StatusState, area: Rect, buf: &mut Buffer) {
         Span::styled(
             "●",
             Style::default()
-                .fg(ACCENT)
-                .bg(APP_BG)
+                .fg(accent_color())
+                .bg(app_bg())
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             title,
             Style::default()
-                .fg(TEXT)
-                .bg(APP_BG)
+                .fg(text_color())
+                .bg(app_bg())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" ".repeat(padding), Style::default().fg(TEXT).bg(APP_BG)),
+        Span::styled(
+            " ".repeat(padding),
+            Style::default().fg(text_color()).bg(app_bg()),
+        ),
     ]))
     .render(Rect::new(area.x, area.y, area.width, 1), buf);
 }
@@ -79,11 +84,11 @@ fn render_row(connector: &str, row: &StatusRow<'_>, area: Rect, y: u16, buf: &mu
         StatusRow::Overflow { hidden } => Line::from(vec![
             Span::styled(
                 connector.to_string(),
-                Style::default().fg(MUTED_TEXT).bg(APP_BG),
+                Style::default().fg(muted_color()).bg(app_bg()),
             ),
             Span::styled(
                 format!("... {hidden} more"),
-                Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+                Style::default().fg(subtle_color()).bg(app_bg()),
             ),
         ]),
     };
@@ -92,43 +97,43 @@ fn render_row(connector: &str, row: &StatusRow<'_>, area: Rect, y: u16, buf: &mu
 
 fn status_line(connector: &str, index: usize, status: &StatusItem) -> Line<'static> {
     let (icon, style) = match status.status {
-        StatusItemStatus::Completed => ("✓", Style::default().fg(SUCCESS).bg(APP_BG)),
+        StatusItemStatus::Completed => ("✓", Style::default().fg(success_color()).bg(app_bg())),
         StatusItemStatus::InProgress => (
             "◐",
             Style::default()
-                .fg(WARNING)
-                .bg(APP_BG)
+                .fg(warning_color())
+                .bg(app_bg())
                 .add_modifier(Modifier::BOLD),
         ),
-        StatusItemStatus::Pending => ("○", Style::default().fg(SUBTLE_TEXT).bg(APP_BG)),
-        StatusItemStatus::Cancelled => ("⊘", Style::default().fg(MUTED_TEXT).bg(APP_BG)),
+        StatusItemStatus::Pending => ("○", Style::default().fg(subtle_color()).bg(app_bg())),
+        StatusItemStatus::Cancelled => ("⊘", Style::default().fg(muted_color()).bg(app_bg())),
 
         StatusItemStatus::Failed => (
             "!",
             Style::default()
-                .fg(WARNING)
-                .bg(APP_BG)
+                .fg(warning_color())
+                .bg(app_bg())
                 .add_modifier(Modifier::BOLD),
         ),
     };
     let text_style = match status.status {
         StatusItemStatus::Completed | StatusItemStatus::Cancelled | StatusItemStatus::Failed => {
-            Style::default().fg(MUTED_TEXT).bg(APP_BG)
+            Style::default().fg(muted_color()).bg(app_bg())
         }
-        StatusItemStatus::InProgress => Style::default().fg(TEXT).bg(APP_BG),
-        StatusItemStatus::Pending => Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+        StatusItemStatus::InProgress => Style::default().fg(text_color()).bg(app_bg()),
+        StatusItemStatus::Pending => Style::default().fg(subtle_color()).bg(app_bg()),
     };
 
     Line::from(vec![
         Span::styled(
             connector.to_string(),
-            Style::default().fg(MUTED_TEXT).bg(APP_BG),
+            Style::default().fg(muted_color()).bg(app_bg()),
         ),
         Span::styled(icon.to_string(), style),
         Span::raw(" "),
         Span::styled(
             format!("#{} ", index + 1),
-            Style::default().fg(ACCENT).bg(APP_BG),
+            Style::default().fg(accent_color()).bg(app_bg()),
         ),
         Span::styled(status.step.clone(), text_style),
     ])
@@ -258,8 +263,8 @@ mod tests {
         assert!(text.contains("✓ #1 Map repository"));
         assert!(text.contains("◐ #2 Inspect package"));
         assert!(text.contains("○ #3 Summarize findings"));
-        assert_eq!(buffer[(0, 0)].fg, ACCENT);
-        assert_eq!(buffer[(2, 0)].fg, TEXT);
+        assert_eq!(buffer[(0, 0)].fg, accent_color());
+        assert_eq!(buffer[(2, 0)].fg, text_color());
     }
 
     #[test]

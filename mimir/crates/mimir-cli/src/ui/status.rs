@@ -12,7 +12,8 @@ use tui_shimmer::shimmer_spans_with_style;
 use crate::app::App;
 
 use super::theme::{
-    ACCENT, APP_BG, ERROR, INFO, INFO_HIGHLIGHT, MUTED_TEXT, SUCCESS, TEXT, WARNING,
+    accent_color, app_bg, error_color, info_color, info_highlight_color, muted_color,
+    success_color, text_color, warning_color,
 };
 
 const SPINNER_FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
@@ -22,13 +23,13 @@ const GIT_BRANCH_ICON: &str = "";
 
 pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(footer_line(app, area.width))
-        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
 }
 
 pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(working_line(app))
-        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
 }
 
@@ -68,12 +69,12 @@ fn working_line(app: &App) -> Line<'static> {
     };
 
     let mut spans = vec![
-        Span::styled(spinner_frame(elapsed), Style::default().fg(ACCENT)),
+        Span::styled(spinner_frame(elapsed), Style::default().fg(accent_color())),
         Span::raw("  "),
     ];
     spans.extend(shimmer_spans_with_style(
         &message,
-        Style::default().fg(TEXT),
+        Style::default().fg(text_color()),
     ));
     Line::from(spans)
 }
@@ -99,7 +100,10 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
             &mut spans,
             vec![
                 Span::styled(meter.used, meter.style),
-                Span::styled(format!("/{}", meter.limit), Style::default().fg(MUTED_TEXT)),
+                Span::styled(
+                    format!("/{}", meter.limit),
+                    Style::default().fg(muted_color()),
+                ),
             ],
         );
     }
@@ -108,13 +112,13 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
         .saturating_add(stats.cache_write_tokens);
     if cache_tokens > 0 {
         let mut cache_segment = vec![
-            Span::styled("C ", Style::default().fg(MUTED_TEXT)),
+            Span::styled("C ", Style::default().fg(muted_color())),
             value_span(compact_tokens(cache_tokens)),
         ];
         if let Some(hit_rate) = stats.cache_hit_rate_percent_rounded() {
             cache_segment.push(Span::styled(
                 format!(" {hit_rate}%"),
-                Style::default().fg(MUTED_TEXT),
+                Style::default().fg(muted_color()),
             ));
         }
         push_pipe_segment(&mut spans, cache_segment);
@@ -129,7 +133,7 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
         &mut spans,
         app.footer_model_label()
             .unwrap_or_else(|| "no model".to_string()),
-        Style::default().fg(ACCENT),
+        Style::default().fg(accent_color()),
     );
     let effort = app.footer_thinking_effort_label();
     push_dot_segment(
@@ -141,7 +145,7 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
         push_dot_segment(
             &mut spans,
             format!("{GIT_BRANCH_ICON} {branch}"),
-            Style::default().fg(SUCCESS),
+            Style::default().fg(success_color()),
         );
     }
     spans
@@ -149,24 +153,24 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
 
 fn token_counter_spans(input_tokens: u64, output_tokens: u64) -> Vec<Span<'static>> {
     vec![
-        Span::styled("↑", Style::default().fg(ACCENT)),
+        Span::styled("↑", Style::default().fg(accent_color())),
         value_span(compact_tokens(input_tokens)),
         Span::raw(" "),
-        Span::styled("↓", Style::default().fg(ACCENT)),
+        Span::styled("↓", Style::default().fg(accent_color())),
         value_span(compact_tokens(output_tokens)),
     ]
 }
 
 fn push_pipe_segment(spans: &mut Vec<Span<'static>>, parts: Vec<Span<'static>>) {
     if !spans.is_empty() {
-        spans.push(Span::styled(" │ ", Style::default().fg(MUTED_TEXT)));
+        spans.push(Span::styled(" │ ", Style::default().fg(muted_color())));
     }
     spans.extend(parts);
 }
 
 fn push_dot_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
     if !spans.is_empty() {
-        spans.push(Span::styled(" • ", Style::default().fg(MUTED_TEXT)));
+        spans.push(Span::styled(" • ", Style::default().fg(muted_color())));
     }
     spans.push(Span::styled(text, style));
 }
@@ -213,19 +217,19 @@ fn context_severity(tenths: u128) -> ContextSeverity {
 
 fn context_severity_color(severity: ContextSeverity) -> ratatui::style::Color {
     match severity {
-        ContextSeverity::Normal => SUCCESS,
-        ContextSeverity::Warning => WARNING,
-        ContextSeverity::Critical => ERROR,
+        ContextSeverity::Normal => success_color(),
+        ContextSeverity::Warning => warning_color(),
+        ContextSeverity::Critical => error_color(),
     }
 }
 
 fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
     match effort {
-        "low" => ACCENT,
-        "medium" => INFO,
-        "high" => INFO_HIGHLIGHT,
-        "xhigh" => ERROR,
-        _ => MUTED_TEXT,
+        "low" => accent_color(),
+        "medium" => info_color(),
+        "high" => info_highlight_color(),
+        "xhigh" => error_color(),
+        _ => muted_color(),
     }
 }
 
@@ -251,7 +255,7 @@ fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
 }
 
 fn value_span(text: String) -> Span<'static> {
-    Span::styled(text, Style::default().fg(TEXT))
+    Span::styled(text, Style::default().fg(text_color()))
 }
 
 fn truncate_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
@@ -361,27 +365,30 @@ mod tests {
             position += found + needle.len();
         }
 
-        assert_eq!(span_exact(&line, "↑").style.fg, Some(ACCENT));
-        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(TEXT));
-        assert_eq!(span_exact(&line, "↓").style.fg, Some(ACCENT));
-        assert_eq!(span_exact(&line, "137").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, "↑").style.fg, Some(accent_color()));
+        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(text_color()));
+        assert_eq!(span_exact(&line, "↓").style.fg, Some(accent_color()));
+        assert_eq!(span_exact(&line, "137").style.fg, Some(text_color()));
         assert!(!text.contains("↑3.2k │ ↓137"));
         assert!(!text.contains("R97"));
         assert!(!text.contains('$'));
-        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(SUCCESS));
-        assert_eq!(span_exact(&line, "/32k").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(success_color()));
+        assert_eq!(span_exact(&line, "/32k").style.fg, Some(muted_color()));
         assert_eq!(
             span_exact(&line, "claude-sonnet-4.5").style.fg,
-            Some(ACCENT)
+            Some(accent_color())
         );
         assert!(!text.contains("openrouter/"));
         assert!(!text.contains("anthropic/"));
         assert!(!text.contains("t/s"));
         assert_eq!(
             span_containing(&line, "● high").style.fg,
-            Some(INFO_HIGHLIGHT)
+            Some(info_highlight_color())
         );
-        assert_eq!(span_containing(&line, " main").style.fg, Some(SUCCESS));
+        assert_eq!(
+            span_containing(&line, " main").style.fg,
+            Some(success_color())
+        );
     }
 
     #[tokio::test]
@@ -421,9 +428,9 @@ mod tests {
         assert!(text.contains("40%"));
         assert!(!text.contains("cache"));
         assert!(!text.contains("↔"));
-        assert_eq!(span_exact(&line, "C ").style.fg, Some(MUTED_TEXT));
-        assert_eq!(span_exact(&line, "82").style.fg, Some(TEXT));
-        assert_eq!(span_exact(&line, " 40%").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "C ").style.fg, Some(muted_color()));
+        assert_eq!(span_exact(&line, "82").style.fg, Some(text_color()));
+        assert_eq!(span_exact(&line, " 40%").style.fg, Some(muted_color()));
     }
 
     #[tokio::test]
@@ -435,8 +442,8 @@ mod tests {
         let safe_line = footer_line(&safe_app, 120);
         let safe_span = span_exact(&safe_line, "50.0%");
         let safe_window_span = span_exact(&safe_line, "/1k");
-        assert_eq!(safe_span.style.fg, Some(SUCCESS));
-        assert_eq!(safe_window_span.style.fg, Some(MUTED_TEXT));
+        assert_eq!(safe_span.style.fg, Some(success_color()));
+        assert_eq!(safe_window_span.style.fg, Some(muted_color()));
 
         let mut warning_app = App::new();
         warning_app.state.stats.context_token_estimate = 501;
@@ -444,7 +451,7 @@ mod tests {
 
         let warning_line = footer_line(&warning_app, 120);
         let warning_span = span_exact(&warning_line, "50.1%");
-        assert_eq!(warning_span.style.fg, Some(WARNING));
+        assert_eq!(warning_span.style.fg, Some(warning_color()));
 
         let mut critical_app = App::new();
         critical_app.state.stats.context_token_estimate = 801;
@@ -452,7 +459,7 @@ mod tests {
 
         let critical_line = footer_line(&critical_app, 120);
         let critical_span = span_exact(&critical_line, "80.1%");
-        assert_eq!(critical_span.style.fg, Some(ERROR));
+        assert_eq!(critical_span.style.fg, Some(error_color()));
     }
 
     #[tokio::test]

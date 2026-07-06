@@ -14,7 +14,7 @@ mod status;
 mod status_band;
 pub(crate) mod terminal;
 mod text;
-mod theme;
+pub(crate) mod theme;
 mod transcript;
 
 use ratatui::{
@@ -39,7 +39,7 @@ use self::prompt::{
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
-use self::theme::{APP_BG, TEXT, text_selection_style};
+use self::theme::{app_bg, text_color, text_selection_style};
 use self::transcript::{
     PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
     transcript_total_height,
@@ -186,7 +186,10 @@ fn render_app(
     prompt_cache: &mut PromptRenderCache,
     buf: &mut Buffer,
 ) {
-    buf.set_style(prepared.areas.root, Style::default().fg(TEXT).bg(APP_BG));
+    buf.set_style(
+        prepared.areas.root,
+        Style::default().fg(text_color()).bg(app_bg()),
+    );
 
     match &prepared.content {
         PreparedContent::Plan(plan) => {
@@ -267,7 +270,7 @@ fn render_app_parts(
     buf: &mut Buffer,
 ) {
     Paragraph::new(messages.visible_lines.clone())
-        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
@@ -482,11 +485,36 @@ mod tests {
         }
         assert_eq!(buffer[(1, 1)].symbol(), " ");
         assert_eq!(buffer[(5, 1)].symbol(), "/");
-        assert_eq!(buffer[(5, 1)].fg, theme::ACCENT);
-        assert!(has_cell_with_fg(&buffer, "/", theme::INFO_HIGHLIGHT));
+        assert_eq!(buffer[(5, 1)].fg, theme::accent_color());
+        assert!(has_cell_with_fg(
+            &buffer,
+            "/",
+            theme::info_highlight_color()
+        ));
         for symbol in ["/", "@", "!", "?"] {
-            assert!(has_cell_with_fg(&buffer, symbol, theme::LINK));
+            assert!(has_cell_with_fg(&buffer, symbol, theme::link_color()));
         }
+    }
+
+    #[tokio::test]
+    async fn startup_splash_cache_refreshes_after_theme_switch() {
+        theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 100, 26);
+
+        let mut default_buffer = Buffer::empty(area);
+        render_app_for_test(&mut app, area, &mut default_buffer, &mut cache);
+        let default_slash_fg = default_buffer[(5, 1)].fg;
+
+        theme::set_active_theme("github-light").expect("builtin theme should load");
+        let mut themed_buffer = Buffer::empty(area);
+        render_app_for_test(&mut app, area, &mut themed_buffer, &mut cache);
+
+        assert_eq!(themed_buffer[(5, 1)].fg, theme::accent_color());
+        assert_ne!(themed_buffer[(5, 1)].fg, default_slash_fg);
+
+        theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
     }
 
     #[tokio::test]
@@ -494,7 +522,7 @@ mod tests {
         let mut app = App::new();
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         let mut cache = TranscriptRenderCache::default();
-        let area = Rect::new(0, 0, 120, 26);
+        let area = Rect::new(0, 0, 180, 26);
         let mut buffer = Buffer::empty(area);
 
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
@@ -600,9 +628,9 @@ mod tests {
 
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
-        assert!(buffer.content.iter().all(|cell| cell.bg == APP_BG
-            || cell.bg == theme::PROMPT_BG
-            || cell.bg == theme::ACCENT));
+        assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()
+            || cell.bg == theme::prompt_bg()
+            || cell.bg == theme::accent_color()));
     }
 
     #[tokio::test]
@@ -706,8 +734,8 @@ mod tests {
         let status = prepared.areas.status;
         assert_eq!(status.y, prepared.areas.input.bottom());
         assert_eq!(status.bottom(), area.bottom());
-        assert_eq!(buffer[(status.x, status.y)].bg, APP_BG);
-        assert!((status.x..status.right()).all(|column| buffer[(column, status.y)].bg == APP_BG));
+        assert_eq!(buffer[(status.x, status.y)].bg, app_bg());
+        assert!((status.x..status.right()).all(|column| buffer[(column, status.y)].bg == app_bg()));
         assert_ne!(buffer[(status.x, status.y)].symbol(), "▌");
         assert!(row_text(&buffer, area, status.y).contains("↑0 ↓0"));
         assert!(row_text(&buffer, area, status.y).contains("no model"));

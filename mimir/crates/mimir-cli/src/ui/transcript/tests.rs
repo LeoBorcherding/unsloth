@@ -18,6 +18,7 @@ use crate::{
     state::{
         ThinkingPart, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole,
     },
+    ui::theme,
 };
 
 use super::{
@@ -294,6 +295,35 @@ async fn transcript_cache_invalidates_on_width_or_generation_change() {
     app.state.push_system("changed");
     let _ = all_viewport_lines(&app, 41, &mut cache);
     assert_eq!(cache.committed_preview_render_count(), 3);
+}
+
+#[tokio::test]
+async fn transcript_cache_invalidates_styled_turn_lines_on_theme_change() {
+    theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("cached assistant answer".to_string())],
+    });
+
+    let default_lines = all_viewport_lines(&app, 80, &mut cache);
+    let default_marker = default_lines
+        .iter()
+        .find_map(|line| span_fg(line, "● "))
+        .expect("assistant marker should render");
+
+    theme::set_active_theme("github-light").expect("builtin theme should load");
+    let themed_lines = all_viewport_lines(&app, 80, &mut cache);
+    let themed_marker = themed_lines
+        .iter()
+        .find_map(|line| span_fg(line, "● "))
+        .expect("assistant marker should render");
+
+    assert_eq!(themed_marker, theme::assistant_marker_style().fg.unwrap());
+    assert_ne!(themed_marker, default_marker);
+
+    theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
 }
 
 #[tokio::test]

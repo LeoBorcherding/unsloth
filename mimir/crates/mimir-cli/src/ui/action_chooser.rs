@@ -11,7 +11,7 @@ use ratatui::{
 
 use super::{
     layout::pad_to_width,
-    theme::{ACCENT, SUBTLE_TEXT, TEXT, prompt_style},
+    theme::{accent_color, prompt_style, subtle_color, text_color},
 };
 
 const CHOOSER_DESCRIPTION_GAP: usize = 4;
@@ -69,7 +69,9 @@ fn render_title(title: &str, area: Rect, row: u16, buf: &mut Buffer) {
     let width = area.width.saturating_sub(x_offset);
     Paragraph::new(Span::styled(
         pad_to_width(title.to_string(), width),
-        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
+        prompt_style()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD),
     ))
     .render(
         Rect::new(
@@ -88,17 +90,19 @@ fn choice_line(
     label_width: usize,
     width: u16,
 ) -> Line<'static> {
-    let selected_style = prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD);
-    let selected_description_style = prompt_style().fg(ACCENT);
+    let selected_style = prompt_style()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD);
+    let selected_description_style = prompt_style().fg(accent_color());
     let label_style = if choice.selected {
         selected_style
     } else {
-        prompt_style().fg(TEXT)
+        prompt_style().fg(text_color())
     };
     let description_style = if choice.selected {
         selected_description_style
     } else {
-        prompt_style().fg(SUBTLE_TEXT)
+        prompt_style().fg(subtle_color())
     };
     let prefix = if choice.selected { "→ " } else { "  " };
     let label = numbered_label(index, choice.label);
@@ -128,9 +132,11 @@ fn choice_line(
 
 fn selected_marker_style(selected: bool) -> Style {
     if selected {
-        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+        prompt_style()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
     } else {
-        prompt_style().fg(TEXT)
+        prompt_style().fg(text_color())
     }
 }
 
@@ -217,7 +223,7 @@ mod tests {
         render_action_chooser("Choose one", &choices, area, &mut buffer);
 
         assert_eq!(buffer[(0, 4)].symbol(), "→");
-        assert_eq!(buffer[(0, 4)].fg, super::super::theme::ACCENT);
+        assert_eq!(buffer[(0, 4)].fg, super::super::theme::accent_color());
         assert!(
             buffer[(0, 4)]
                 .modifier
@@ -227,7 +233,7 @@ mod tests {
             buffer
                 .content
                 .iter()
-                .all(|cell| cell.bg != super::super::theme::HIGHLIGHT_BG)
+                .all(|cell| cell.bg != super::super::theme::highlight_bg())
         );
     }
 

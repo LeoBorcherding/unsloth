@@ -78,6 +78,8 @@ struct TranscriptRenderKey {
     width: u16,
     generation: u64,
     output_mode: ToolOutputMode,
+
+    theme_revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +97,8 @@ struct TranscriptLayoutKey {
     progressing_generation: u64,
     has_live_parts: bool,
     splash_signature: u64,
+
+    theme_revision: u64,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -109,45 +113,48 @@ enum TranscriptSegmentKey {
     StartupSplash {
         width: u16,
         signature: u64,
+        theme_revision: u64,
     },
 
     Header {
         view: TranscriptLayoutView,
         width: u16,
+        theme_revision: u64,
     },
     Blank {
         rows: usize,
     },
     Turn {
         session_scope: u64,
-
         index: usize,
         version: u64,
         width: u16,
         output_mode: ToolOutputMode,
+        theme_revision: u64,
     },
     Separator {
         session_scope: u64,
-
         index: usize,
         current_version: u64,
         next_version: u64,
+        theme_revision: u64,
     },
     LiveSeparator {
         session_scope: u64,
-
         transcript_generation: u64,
+        theme_revision: u64,
     },
     NoResponse {
         width: u16,
+        theme_revision: u64,
     },
 
     OptimisticTurn {
         session_scope: u64,
-
         command_id: String,
         width: u16,
         output_mode: ToolOutputMode,
+        theme_revision: u64,
     },
 }
 
@@ -331,20 +338,29 @@ impl TranscriptRenderCache {
         subtitle: &'static str,
         width: u16,
     ) -> Vec<Arc<[Line<'static>]>> {
-        vec![
-            self.cached_segment(TranscriptSegmentKey::Header { view, width }, || {
-                transcript_mode_header_lines(title, subtitle, width)
-            }),
-        ]
+        vec![self.cached_segment(
+            TranscriptSegmentKey::Header {
+                view,
+                width,
+                theme_revision: theme::theme_revision(),
+            },
+            || transcript_mode_header_lines(title, subtitle, width),
+        )]
     }
 
     fn no_response_segment(&mut self, width: u16) -> Arc<[Line<'static>]> {
-        self.cached_segment(TranscriptSegmentKey::NoResponse { width }, || {
-            vec![Line::from(Span::styled(
-                "No response transcript yet",
-                theme::muted_style(),
-            ))]
-        })
+        self.cached_segment(
+            TranscriptSegmentKey::NoResponse {
+                width,
+                theme_revision: theme::theme_revision(),
+            },
+            || {
+                vec![Line::from(Span::styled(
+                    "No response transcript yet",
+                    theme::muted_style(),
+                ))]
+            },
+        )
     }
 
     fn committed_turn_segments(
@@ -410,6 +426,8 @@ impl TranscriptRenderCache {
                 command_id: optimistic.command_id().to_string(),
                 width,
                 output_mode,
+
+                theme_revision: theme::theme_revision(),
             };
             let lines = self.cached_segment(key, || {
                 turn_lines_with_mode(optimistic.turn(), width, output_mode)
@@ -427,7 +445,11 @@ impl TranscriptRenderCache {
     fn startup_splash_segment(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
         let signature = startup_splash_signature(app);
         self.cached_segment(
-            TranscriptSegmentKey::StartupSplash { width, signature },
+            TranscriptSegmentKey::StartupSplash {
+                width,
+                signature,
+                theme_revision: theme::theme_revision(),
+            },
             || {
                 startup_splash_transcript_lines(
                     app.startup_splash_info(),
@@ -460,6 +482,8 @@ impl TranscriptRenderCache {
                 version,
                 width,
                 output_mode,
+
+                theme_revision: theme::theme_revision(),
             },
             || turn_lines_with_mode(turn, width, output_mode),
         )
@@ -483,6 +507,8 @@ impl TranscriptRenderCache {
                 index,
                 current_version,
                 next_version,
+
+                theme_revision: theme::theme_revision(),
             },
             || {
                 if assistant_turns_connect(current, next) {
@@ -499,6 +525,8 @@ impl TranscriptRenderCache {
             TranscriptSegmentKey::LiveSeparator {
                 session_scope: transcript_session_scope(app),
                 transcript_generation: app.state.transcript_generation(),
+
+                theme_revision: theme::theme_revision(),
             },
             || {
                 vec![separator_before_live_turn(
@@ -696,7 +724,7 @@ pub(super) fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
     Arc::from(lines.into_boxed_slice())
 }
 
-const fn transcript_render_key(
+fn transcript_render_key(
     session_scope: u64,
     width: u16,
     generation: u64,
@@ -707,6 +735,8 @@ const fn transcript_render_key(
         width,
         generation,
         output_mode,
+
+        theme_revision: theme::theme_revision(),
     }
 }
 
@@ -719,6 +749,8 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
         progressing_generation: app.state.progressing_generation(),
         has_live_parts: app.state.transcript.has_live_parts(),
         splash_signature: startup_splash_signature(app),
+
+        theme_revision: theme::theme_revision(),
     }
 }
 

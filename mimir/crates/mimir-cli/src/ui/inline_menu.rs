@@ -4,7 +4,7 @@ use ratatui::{
     widgets::{Block, Borders},
 };
 
-use super::theme::{TEXT, input_border_style};
+use super::theme::{input_border_style, text_color};
 
 pub(super) fn inline_menu_block() -> Block<'static> {
     Block::default()
@@ -14,5 +14,5 @@ pub(super) fn inline_menu_block() -> Block<'static> {
             ..border::PLAIN
         })
         .border_style(input_border_style())
-        .style(Style::default().fg(TEXT))
+        .style(Style::default().fg(text_color()))
 }

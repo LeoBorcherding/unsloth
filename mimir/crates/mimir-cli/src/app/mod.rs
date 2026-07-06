@@ -21,6 +21,8 @@ use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
 use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
+use crate::ui::theme;
+
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
 use cersei_memory::{
@@ -235,12 +237,16 @@ impl App {
 
     pub(crate) fn new_with_config_store(
         events: EventHandler,
-        session_config: SessionConfig,
+        mut session_config: SessionConfig,
         config_store: ConfigStore,
         mut warnings: Vec<String>,
     ) -> Self {
         let (provider_credentials, auth_warnings) = config_store.load_auth();
         warnings.extend(auth_warnings);
+
+        if let Some(warning) = Self::apply_configured_theme(&mut session_config) {
+            warnings.push(warning);
+        }
         let mut app = Self::from_session_config_with_store(events, session_config, config_store);
         app.provider_credentials = provider_credentials;
         #[cfg(not(test))]
@@ -262,11 +268,22 @@ impl App {
         Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
     }
 
+    fn apply_configured_theme(session_config: &mut SessionConfig) -> Option<String> {
+        theme::set_active_theme_or_default(&session_config.theme_name)
+            .err()
+            .map(|error| {
+                session_config.theme_name = theme::active_theme_name();
+                format!("Ignoring configured UI theme: {error}")
+            })
+    }
+
     fn from_session_config_with_store(
         events: EventHandler,
-        session_config: SessionConfig,
+        mut session_config: SessionConfig,
         config_store: ConfigStore,
     ) -> Self {
+        let _ = Self::apply_configured_theme(&mut session_config);
+
         let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
 
         let mimir_memory = MimirMemory::for_agent_dir(config_store.agent_dir())

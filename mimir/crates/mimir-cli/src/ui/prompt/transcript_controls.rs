@@ -7,11 +7,11 @@ use ratatui::{
 };
 
 use crate::state::TranscriptExpansion;
-use crate::ui::theme::{APP_BG, SUBTLE_TEXT};
+use crate::ui::theme::{app_bg, subtle_color};
 
 pub(super) fn render_transcript_controls(mode: TranscriptExpansion, area: Rect, buf: &mut Buffer) {
     let rule = "─".repeat(usize::from(area.width));
-    let control_style = Style::default().fg(SUBTLE_TEXT).bg(APP_BG);
+    let control_style = Style::default().fg(subtle_color()).bg(app_bg());
     Paragraph::new(Line::from(Span::styled(rule, control_style)))
         .render(Rect::new(area.x, area.y, area.width, 1), buf);
 
@@ -33,7 +33,7 @@ fn render_centered_control(text: &str, area: Rect, row: u16, buf: &mut Buffer) {
         .saturating_add(area.width.saturating_sub(text_width) / 2);
     Paragraph::new(Span::styled(
         text.to_string(),
-        Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+        Style::default().fg(subtle_color()).bg(app_bg()),
     ))
     .render(
         Rect::new(

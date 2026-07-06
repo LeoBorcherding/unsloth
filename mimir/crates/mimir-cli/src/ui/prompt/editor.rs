@@ -27,8 +27,8 @@ use super::{
 use crate::ui::{
     text::wrap::{WrapOptions, adaptive_wrap_line_with_ranges},
     theme::{
-        ACCENT, INFO, PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style, input_border_style,
-        prompt_marker_style, prompt_style, shell_prompt_marker_style,
+        accent_color, cursor_style, info_color, input_border_style, prompt_bg, prompt_marker_style,
+        prompt_style, shell_prompt_marker_style, subtle_color, text_color, theme_revision,
     },
 };
 
@@ -37,7 +37,7 @@ pub(super) fn render_prompt_border(area: Rect, input_mode: InputMode, buf: &mut 
         return;
     }
 
-    let style = prompt_border_style_for(input_mode).bg(PROMPT_BG);
+    let style = prompt_border_style_for(input_mode).bg(prompt_bg());
     for y in area.y..area.bottom() {
         buf[(area.x, y)].set_symbol(PROMPT_BORDER_SYMBOL);
         buf[(area.x, y)].set_style(style);
@@ -99,7 +99,7 @@ fn render_textarea(
     buf: &mut Buffer,
 ) {
     let mut prompt = editor.clone();
-    prompt.set_style(prompt_style().fg(TEXT));
+    prompt.set_style(prompt_style().fg(text_color()));
     if cursor_visible {
         prompt.set_cursor_style(cursor_style());
     } else {
@@ -146,6 +146,7 @@ struct CachedPromptProjection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PromptProjectionKey {
+    theme_revision: u64,
     session_scope: u64,
 
     revision: u64,
@@ -183,6 +184,8 @@ impl PromptRenderCache {
         let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
         let key = PromptProjectionKey {
             session_scope: prompt_session_scope(session_id),
+
+            theme_revision: theme_revision(),
 
             revision: composer.revision(),
             cursor_row,
@@ -452,7 +455,10 @@ fn prompt_source_line(
     }
     spans.extend(prompt_text_spans(text, style_ranges));
     if include_cursor_cell {
-        spans.push(Span::styled(" ".to_string(), prompt_style().fg(TEXT)));
+        spans.push(Span::styled(
+            " ".to_string(),
+            prompt_style().fg(text_color()),
+        ));
     }
     Line::from(spans)
 }
@@ -464,7 +470,7 @@ struct StyledTextRange {
 }
 
 fn prompt_text_spans(text: &str, style_ranges: &[StyledTextRange]) -> Vec<Span<'static>> {
-    let style = prompt_style().fg(TEXT);
+    let style = prompt_style().fg(text_color());
 
     if style_ranges.is_empty() {
         return vec![Span::styled(text.to_string(), style)];
@@ -510,11 +516,15 @@ fn prompt_segment_style(
 }
 
 fn skill_mention_style() -> Style {
-    prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+    prompt_style()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 fn paste_placeholder_style() -> Style {
-    prompt_style().fg(INFO).add_modifier(Modifier::ITALIC)
+    prompt_style()
+        .fg(info_color())
+        .add_modifier(Modifier::ITALIC)
 }
 
 fn byte_index_for_char(text: &str, col: usize) -> usize {
@@ -537,7 +547,7 @@ pub(super) fn render_empty_prompt(
         Paragraph::new(Span::styled(" ", cursor_style()))
             .render(Rect::new(area.x, area.y, 1, 1), buf);
     }
-    Paragraph::new(Span::styled(placeholder, prompt_style().fg(SUBTLE_TEXT))).render(
+    Paragraph::new(Span::styled(placeholder, prompt_style().fg(subtle_color()))).render(
         Rect::new(
             area.x.saturating_add(1),
             area.y,

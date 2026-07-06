@@ -14,7 +14,8 @@ use super::super::{
     layout::pad_to_width,
     text::width::truncate_to_width_with_ellipsis,
     theme::{
-        ACCENT, ERROR, INFO, INFO_HIGHLIGHT, LINK, MODAL_BG, SUBTLE_TEXT, SUCCESS, TEXT, WARNING,
+        accent_color, error_color, info_color, info_highlight_color, link_color, modal_bg,
+        subtle_color, success_color, text_color, warning_color,
     },
 };
 use super::shell::{
@@ -50,7 +51,7 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     let lines = if let Some(error) = tree.error.as_deref() {
         vec![Line::from(Span::styled(
             pad_to_width(error.to_string(), area.width),
-            Style::default().fg(ERROR).bg(MODAL_BG),
+            Style::default().fg(error_color()).bg(modal_bg()),
         ))]
     } else if tree.is_loading() {
         vec![empty_list_line("Loading session tree...", area.width)]
@@ -72,8 +73,8 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
         selected_tree_row(tree, area.height),
         "",
         area,
-        Style::default().fg(TEXT).bg(MODAL_BG),
-        selected_row_style().fg(ACCENT),
+        Style::default().fg(text_color()).bg(modal_bg()),
+        selected_row_style().fg(accent_color()),
         buf,
     );
 }
@@ -99,10 +100,10 @@ fn tree_visible_window(selected: usize, len: usize, visible_height: u16) -> Rang
 }
 
 fn render_tree_panel(area: Rect, buf: &mut Buffer) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(MODAL_BG));
+    buf.set_style(area, Style::default().fg(text_color()).bg(modal_bg()));
     Paragraph::new(Span::styled(
         "Enter opens inline actions",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(area, buf);
 }
@@ -117,7 +118,7 @@ fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     };
     Paragraph::new(Span::styled(
         help,
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(area, buf);
 }
@@ -139,13 +140,13 @@ fn tree_row_line(
     push_span(
         &mut spans,
         " ",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
         &mut used_width,
     );
     push_span(
         &mut spans,
         tree.visible_prefix(visible_index),
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
         &mut used_width,
     );
     push_span(
@@ -153,14 +154,14 @@ fn tree_row_line(
         row_label(tree, row),
         Style::default()
             .fg(kind_color(row.kind))
-            .bg(MODAL_BG)
+            .bg(modal_bg())
             .add_modifier(Modifier::BOLD),
         &mut used_width,
     );
     push_span(
         &mut spans,
         " ",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
         &mut used_width,
     );
 
@@ -169,14 +170,14 @@ fn tree_row_line(
     push_span(
         &mut spans,
         snippet,
-        Style::default().fg(TEXT).bg(MODAL_BG),
+        Style::default().fg(text_color()).bg(modal_bg()),
         &mut used_width,
     );
     if used_width < usize::from(row_width) {
         push_span(
             &mut spans,
             " ".repeat(usize::from(row_width) - used_width),
-            Style::default().fg(TEXT).bg(MODAL_BG),
+            Style::default().fg(text_color()).bg(modal_bg()),
             &mut used_width,
         );
     }
@@ -204,11 +205,11 @@ fn selected_marker(tree: &TreeOverlay, visible_index: usize) -> &'static str {
 
 fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
     let color = if tree.selected == visible_index {
-        ACCENT
+        accent_color()
     } else {
-        SUBTLE_TEXT
+        subtle_color()
     };
-    Style::default().fg(color).bg(MODAL_BG)
+    Style::default().fg(color).bg(modal_bg())
 }
 
 fn row_label(tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String {
@@ -227,14 +228,14 @@ fn row_label(tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String 
     }
 }
 
-const fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
+fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
     match kind {
-        cersei_memory::SessionTreeRowKind::User => SUCCESS,
-        cersei_memory::SessionTreeRowKind::Assistant => INFO_HIGHLIGHT,
-        cersei_memory::SessionTreeRowKind::Tool => LINK,
-        cersei_memory::SessionTreeRowKind::System => WARNING,
-        cersei_memory::SessionTreeRowKind::Compaction => INFO,
-        cersei_memory::SessionTreeRowKind::BranchSummary => ACCENT,
+        cersei_memory::SessionTreeRowKind::User => success_color(),
+        cersei_memory::SessionTreeRowKind::Assistant => info_highlight_color(),
+        cersei_memory::SessionTreeRowKind::Tool => link_color(),
+        cersei_memory::SessionTreeRowKind::System => warning_color(),
+        cersei_memory::SessionTreeRowKind::Compaction => info_color(),
+        cersei_memory::SessionTreeRowKind::BranchSummary => accent_color(),
     }
 }
 

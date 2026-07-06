@@ -11,7 +11,7 @@ use crate::commands::{CommandItem, CommandPalette};
 use super::super::{
     inline_menu::inline_menu_block,
     layout::pad_to_width,
-    theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{accent_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
@@ -49,21 +49,21 @@ pub(super) fn render_command_palette(
         &filtered_commands,
         command_content_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Dialog,
-        Some(MODAL_BG),
+        Some(modal_bg()),
     );
     render_selectable_list(
         command_lines,
         selected_command_index(filtered_commands.len(), commands.selected),
         COMMAND_HIGHLIGHT_SYMBOL,
         layout.list,
-        Style::default().fg(TEXT).bg(MODAL_BG),
-        command_row_style(Some(MODAL_BG)),
+        Style::default().fg(text_color()).bg(modal_bg()),
+        command_row_style(Some(modal_bg())),
         buf,
     );
 
     Paragraph::new(Span::styled(
         "↑/↓ choose · enter confirm · esc cancel",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(layout.footer, buf);
 }
@@ -102,7 +102,7 @@ pub(super) fn render_command_menu(
         selected_command_index(filtered_commands.len(), commands.selected),
         COMMAND_HIGHLIGHT_SYMBOL,
         list_area,
-        Style::default().fg(TEXT),
+        Style::default().fg(text_color()),
         command_row_style(None),
         buf,
     );
@@ -143,7 +143,7 @@ fn command_lines(
         .map(|command| {
             Line::from(Span::styled(
                 command_row_text(command, row_width, rows, name_width),
-                command_text_style(TEXT, bg),
+                command_text_style(text_color(), bg),
             ))
         })
         .collect()
@@ -199,12 +199,12 @@ fn inline_name_width(commands: &[CommandItem]) -> usize {
 fn empty_command_line(message: &str, row_width: u16, bg: Option<Color>) -> Line<'static> {
     Line::from(Span::styled(
         pad_to_width(message.to_string(), row_width),
-        command_text_style(SUBTLE_TEXT, bg),
+        command_text_style(subtle_color(), bg),
     ))
 }
 
 fn command_row_style(bg: Option<Color>) -> Style {
-    command_text_style(ACCENT, bg).add_modifier(Modifier::BOLD)
+    command_text_style(accent_color(), bg).add_modifier(Modifier::BOLD)
 }
 
 fn command_text_style(fg: Color, bg: Option<Color>) -> Style {
@@ -291,7 +291,7 @@ mod tests {
     fn selected_command_rows_use_accent_style() {
         let style = command_row_style(None);
 
-        assert_eq!(style.fg, Some(ACCENT));
+        assert_eq!(style.fg, Some(accent_color()));
         assert_eq!(style.bg, None);
         assert!(style.add_modifier.contains(Modifier::BOLD));
     }

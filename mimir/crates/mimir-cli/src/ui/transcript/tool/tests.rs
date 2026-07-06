@@ -618,7 +618,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("addition count should render")
             .style
             .fg,
-        Some(theme::SUCCESS)
+        Some(theme::success_color())
     );
     assert_eq!(
         lines[1]
@@ -628,7 +628,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("deletion count should render")
             .style
             .fg,
-        Some(theme::ERROR)
+        Some(theme::error_color())
     );
     assert!(!rendered.iter().any(|line| line.contains("--- old")));
     assert!(!rendered.iter().any(|line| line.contains("+++ new")));
@@ -643,7 +643,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("deletion gutter should render")
             .style
             .bg,
-        Some(theme::DIFF_DELETION_BG)
+        Some(theme::diff_deletion_bg())
     );
     assert_eq!(
         added
@@ -653,7 +653,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("addition gutter should render")
             .style
             .bg,
-        Some(theme::DIFF_ADDITION_BG)
+        Some(theme::diff_addition_bg())
     );
     assert_eq!(
         removed
@@ -662,7 +662,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("deletion line should have padded background")
             .style
             .bg,
-        Some(theme::DIFF_DELETION_BG)
+        Some(theme::diff_deletion_bg())
     );
     assert_eq!(
         added
@@ -671,7 +671,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("addition line should have padded background")
             .style
             .bg,
-        Some(theme::DIFF_ADDITION_BG)
+        Some(theme::diff_addition_bg())
     );
 }
 
@@ -746,7 +746,7 @@ fn wrapped_diff_rows_paint_continuation_indent_background() {
         .expect("wrapped addition continuation should render");
 
     for span in continuation.spans.iter().skip(1) {
-        assert_eq!(span.style.bg, Some(theme::DIFF_ADDITION_BG));
+        assert_eq!(span.style.bg, Some(theme::diff_addition_bg()));
     }
 }
 

@@ -13,7 +13,10 @@ use crate::state::TextEditor;
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
-    theme::{self, ACCENT, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT, cursor_style},
+    theme::{
+        self, accent_color, cursor_style, highlight_bg, modal_bg, muted_color, subtle_color,
+        text_color,
+    },
 };
 
 // U+2571 keeps the dialog ornament geometric and terminal-native without the lore-heavy rune tone.
@@ -65,23 +68,23 @@ pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Bu
     let label_width = usize::from(label.cell_width());
     let remaining_width = usize::from(area.width).saturating_sub(label_width);
     if remaining_width > 1 {
-        spans.push(Span::styled(" ", Style::default().bg(MODAL_BG)));
+        spans.push(Span::styled(" ", Style::default().bg(modal_bg())));
         spans.extend(header_ornament_spans(remaining_width.saturating_sub(1)));
     }
 
     Paragraph::new(Line::from(spans))
-        .style(Style::default().bg(MODAL_BG))
+        .style(Style::default().bg(modal_bg()))
         .render(area, buf);
 }
 
 pub(super) fn render_field_label(label: &'static str, active: bool, area: Rect, buf: &mut Buffer) {
     let style = if active {
         Style::default()
-            .fg(ACCENT)
-            .bg(MODAL_BG)
+            .fg(accent_color())
+            .bg(modal_bg())
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(MUTED_TEXT).bg(MODAL_BG)
+        Style::default().fg(muted_color()).bg(modal_bg())
     };
     Paragraph::new(Span::styled(label, style)).render(area, buf);
 }
@@ -93,15 +96,18 @@ pub(super) fn render_inline_editor(
     buf: &mut Buffer,
 ) {
     let mut spans = vec![
-        Span::styled("> ", Style::default().fg(ACCENT).bg(MODAL_BG)),
-        Span::styled(editor.text(), Style::default().fg(TEXT).bg(MODAL_BG)),
+        Span::styled("> ", Style::default().fg(accent_color()).bg(modal_bg())),
+        Span::styled(
+            editor.text(),
+            Style::default().fg(text_color()).bg(modal_bg()),
+        ),
     ];
     if cursor_visible {
         spans.push(Span::styled(" ", cursor_style()));
     }
 
     Paragraph::new(Line::from(spans))
-        .style(Style::default().bg(MODAL_BG))
+        .style(Style::default().bg(modal_bg()))
         .render(area, buf);
 }
 
@@ -113,9 +119,12 @@ pub(super) fn render_editor(
     placeholder: Option<&str>,
     buf: &mut Buffer,
 ) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(MODAL_BG));
-    Paragraph::new(Span::styled(">", Style::default().fg(ACCENT).bg(MODAL_BG)))
-        .render(Rect::new(area.x.saturating_add(1), area.y, 2, 1), buf);
+    buf.set_style(area, Style::default().fg(text_color()).bg(modal_bg()));
+    Paragraph::new(Span::styled(
+        ">",
+        Style::default().fg(accent_color()).bg(modal_bg()),
+    ))
+    .render(Rect::new(area.x.saturating_add(1), area.y, 2, 1), buf);
     let input_area = Rect::new(
         area.x.saturating_add(3),
         area.y,
@@ -128,20 +137,20 @@ pub(super) fn render_editor(
     }
 
     let mut textarea = editor.textarea().clone();
-    textarea.set_style(Style::default().fg(TEXT).bg(MODAL_BG));
+    textarea.set_style(Style::default().fg(text_color()).bg(modal_bg()));
     if !active || !cursor_visible {
-        textarea.set_cursor_style(Style::default().fg(TEXT).bg(MODAL_BG));
+        textarea.set_cursor_style(Style::default().fg(text_color()).bg(modal_bg()));
     }
     (&textarea).render(input_area, buf);
 }
 
 pub(super) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
     Clear.render(modal, buf);
-    buf.set_style(modal, Style::default().fg(TEXT).bg(MODAL_BG));
+    buf.set_style(modal, Style::default().fg(text_color()).bg(modal_bg()));
     let block = modal_block();
     let inner = block.inner(modal);
     block.render(modal, buf);
-    buf.set_style(inner, Style::default().fg(TEXT).bg(MODAL_BG));
+    buf.set_style(inner, Style::default().fg(text_color()).bg(modal_bg()));
     inner
 }
 
@@ -171,20 +180,20 @@ pub(super) fn modal_block() -> Block<'static> {
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(theme::modal_border_style())
-        .style(Style::default().fg(TEXT).bg(MODAL_BG))
+        .style(Style::default().fg(text_color()).bg(modal_bg()))
 }
 
 pub(super) fn empty_list_line(message: &str, row_width: u16) -> Line<'static> {
     Line::from(Span::styled(
         pad_to_width(message.to_string(), row_width),
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
 }
 
 pub(super) fn selected_row_style() -> Style {
     Style::default()
-        .fg(TEXT)
-        .bg(HIGHLIGHT_BG)
+        .fg(text_color())
+        .bg(highlight_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -206,7 +215,7 @@ fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
         .map(|_| {
             Span::styled(
                 DIALOG_HEADER_ORNAMENT,
-                Style::default().fg(ACCENT).bg(MODAL_BG),
+                Style::default().fg(accent_color()).bg(modal_bg()),
             )
         })
         .collect()
@@ -225,7 +234,7 @@ fn render_empty_editor(
     if let Some(placeholder) = placeholder {
         Paragraph::new(Span::styled(
             placeholder.to_string(),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
         ))
         .render(
             Rect::new(
@@ -276,16 +285,16 @@ mod tests {
 
         assert_eq!(inner, Rect::new(4, 3, 8, 2));
         for x in modal.x..modal.right() {
-            assert_eq!(buffer[(x, modal.y)].bg, MODAL_BG);
-            assert_eq!(buffer[(x, modal.bottom().saturating_sub(1))].bg, MODAL_BG);
+            assert_eq!(buffer[(x, modal.y)].bg, modal_bg());
+            assert_eq!(buffer[(x, modal.bottom().saturating_sub(1))].bg, modal_bg());
         }
         for y in modal.y..modal.bottom() {
-            assert_eq!(buffer[(modal.x, y)].bg, MODAL_BG);
-            assert_eq!(buffer[(modal.right().saturating_sub(1), y)].bg, MODAL_BG);
+            assert_eq!(buffer[(modal.x, y)].bg, modal_bg());
+            assert_eq!(buffer[(modal.right().saturating_sub(1), y)].bg, modal_bg());
         }
         for y in inner.y..inner.bottom() {
             for x in inner.x..inner.right() {
-                assert_eq!(buffer[(x, y)].bg, MODAL_BG);
+                assert_eq!(buffer[(x, y)].bg, modal_bg());
             }
         }
     }

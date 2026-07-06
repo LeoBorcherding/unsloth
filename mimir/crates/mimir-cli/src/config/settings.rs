@@ -60,6 +60,10 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     if let Some(enabled) = value.get("brainstormModeEnabled").and_then(Value::as_bool) {
         settings.brainstorm_mode_enabled = enabled;
     }
+    if let Some(theme_name) = value.pointer("/ui/theme").and_then(non_empty_string) {
+        settings.theme_name = theme_name;
+    }
+
     if let Some(provider) = value
         .pointer("/runtime/webSearchProvider")
         .and_then(Value::as_str)

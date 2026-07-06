@@ -260,22 +260,22 @@ fn shorten_cwd(path: &Path) -> String {
 
 fn banner_style() -> Style {
     Style::default()
-        .fg(theme::INFO_HIGHLIGHT)
-        .bg(theme::APP_BG)
+        .fg(theme::info_highlight_color())
+        .bg(theme::app_bg())
         .add_modifier(Modifier::BOLD)
 }
 
 fn logo_style() -> Style {
     Style::default()
-        .fg(theme::ACCENT)
-        .bg(theme::APP_BG)
+        .fg(theme::accent_color())
+        .bg(theme::app_bg())
         .add_modifier(Modifier::BOLD)
 }
 
 fn product_name_style() -> Style {
     Style::default()
-        .fg(theme::INFO_HIGHLIGHT)
-        .bg(theme::APP_BG)
+        .fg(theme::info_highlight_color())
+        .bg(theme::app_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -285,14 +285,14 @@ fn metadata_label_style() -> Style {
 
 fn command_symbol_style() -> Style {
     Style::default()
-        .fg(theme::LINK)
-        .bg(theme::APP_BG)
+        .fg(theme::link_color())
+        .bg(theme::app_bg())
         .add_modifier(Modifier::BOLD)
 }
 fn section_label_style() -> Style {
     Style::default()
-        .fg(theme::ACCENT)
-        .bg(theme::APP_BG)
+        .fg(theme::accent_color())
+        .bg(theme::app_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -301,11 +301,11 @@ fn item_text_style() -> Style {
 }
 
 fn body_style() -> Style {
-    theme::body_style().bg(theme::APP_BG)
+    theme::body_style().bg(theme::app_bg())
 }
 
 fn muted_style() -> Style {
-    theme::muted_style().bg(theme::APP_BG)
+    theme::muted_style().bg(theme::app_bg())
 }
 
 #[cfg(test)]

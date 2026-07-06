@@ -6,6 +6,8 @@ use cersei_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
 use crate::session::{ModelSettings, QueuedFollowUp, SessionListItem, load_sessions};
+use crate::ui::theme;
+
 use crate::state::{
     Overlay, SessionsOverlay, SettingsOverlay, TreeForkSelection, TreeNavigationSelection,
     TreeOverlay,
@@ -78,6 +80,8 @@ impl App {
         self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             self.session_config.model.clone(),
             self.session_config.web_search_provider,
+            self.session_config.theme_name.clone(),
+            theme::available_theme_names(),
         )));
         self.state.set_status("Settings");
     }
@@ -98,6 +102,27 @@ impl App {
                 model.thinking_effort.as_str(),
                 model.context_window_label()
             ));
+        }
+    }
+
+    pub(super) fn set_theme(&mut self, theme_name: &str) {
+        match theme::set_active_theme(theme_name) {
+            Ok(()) => {
+                self.session_config.theme_name = theme::active_theme_name();
+                let save_result = self
+                    .config_store
+                    .save_global_theme(&self.session_config.theme_name);
+                if let Err(error) = save_result {
+                    self.state
+                        .set_status(format!("Settings · save error: {error}"));
+                } else {
+                    self.state.set_status(format!(
+                        "Settings · theme {}",
+                        self.session_config.theme_name
+                    ));
+                }
+            }
+            Err(error) => self.state.set_status(format!("Settings · {error}")),
         }
     }
 

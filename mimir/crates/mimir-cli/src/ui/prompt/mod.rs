@@ -29,7 +29,7 @@ use user_request::{
 pub(super) use super::layout::{
     PROMPT_HEIGHT, PROMPT_MAX_HEIGHT, PROMPT_VERTICAL_PADDING, prompt_layout_with_gutter,
 };
-use super::theme::{APP_BG, TEXT, prompt_style};
+use super::theme::{app_bg, prompt_style, text_color};
 
 const PROMPT_PLACEHOLDER: &str =
     "Type a prompt and press Enter · paste text normally · Ctrl+Alt+V attach images";
@@ -85,7 +85,7 @@ pub(super) fn render_prompt_area_cached(
     buf.set_style(area, prompt_style);
 
     if app.state.transcript.transcript_expansion_is_open() {
-        buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+        buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
         render_transcript_controls(app.state.transcript.transcript_expansion(), area, buf);
         return;
     }

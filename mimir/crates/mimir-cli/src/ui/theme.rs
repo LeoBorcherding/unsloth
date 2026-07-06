@@ -1,178 +1,457 @@
+#[cfg(not(test))]
+use std::sync::OnceLock;
+use std::sync::RwLock;
+
+use opaline::{
+    OpalineColor, OpalineStyle, Theme, ThemeInfo, list_available_themes, load_by_name,
+    names::{styles, tokens},
+};
 use ratatui::style::{Color, Modifier, Style};
+use syntect::highlighting::Theme as SyntectTheme;
 
-// Blueberry-backed roles. Keep callers on semantic names so the palette can
-// change without leaking terminal color-family names through the UI.
-pub(super) const APP_BG: Color = Color::Rgb(0x24, 0x29, 0x38);
-pub(super) const CHROME_BG: Color = Color::Rgb(0x1D, 0x21, 0x2F);
-pub(super) const MODAL_BG: Color = CHROME_BG;
-pub(super) const PROMPT_BG: Color = Color::Rgb(0x2A, 0x30, 0x40);
-pub(super) const HIGHLIGHT_BG: Color = Color::Rgb(0x3C, 0x43, 0x5F);
-pub(super) const BORDER: Color = Color::Rgb(0x39, 0x3F, 0x59);
-pub(super) const TEXT: Color = Color::Rgb(0xE4, 0xF0, 0xFB);
-pub(super) const MUTED_TEXT: Color = Color::Rgb(0x73, 0x90, 0xAA);
-pub(super) const SUBTLE_TEXT: Color = Color::Rgb(0x50, 0x64, 0x77);
-pub(super) const ACCENT: Color = Color::Rgb(0x27, 0xE8, 0xA7);
-pub(super) const LINK: Color = Color::Rgb(0x32, 0xAE, 0x85);
-pub(super) const INFO: Color = Color::Rgb(0x91, 0xB4, 0xD5);
-pub(super) const INFO_HIGHLIGHT: Color = Color::Rgb(0xAD, 0xD7, 0xFF);
-pub(super) const WARNING: Color = Color::Rgb(0xFF, 0xCB, 0x6B);
-pub(super) const ERROR: Color = Color::Rgb(0xDF, 0x45, 0x76);
-pub(super) const SUCCESS: Color = ACCENT;
-pub(super) const PLAN_TAB_BG: Color = HIGHLIGHT_BG;
-pub(super) const TOOL_LEAD: Color = MUTED_TEXT;
-pub(super) const TOOL_ACTIVITY_DETAIL: Color = MUTED_TEXT;
-pub(super) const DIFF_ADDITION_TEXT: Color = ACCENT;
-pub(super) const DIFF_DELETION_TEXT: Color = ERROR;
-pub(super) const DIFF_ADDITION_BG: Color = Color::Rgb(0x24, 0x40, 0x45);
-pub(super) const DIFF_DELETION_BG: Color = Color::Rgb(0x3A, 0x2C, 0x3F);
+pub(crate) const DEFAULT_THEME_NAME: &str = "silkcircuit-neon";
 
-const PROMPT_MARKER: Color = ACCENT;
-const SHELL_PROMPT_MARKER: Color = WARNING;
-const USER_MARKER: Color = SUCCESS;
-const ASSISTANT_MARKER: Color = INFO_HIGHLIGHT;
-const HEADING: Color = INFO_HIGHLIGHT;
-const INLINE_CODE: Color = ACCENT;
-const QUOTE: Color = MUTED_TEXT;
+const PROMPT_BG_TOKEN: &str = "mimir.prompt.bg";
+const PROMPT_MARKER_TOKEN: &str = "mimir.prompt.marker";
+const SHELL_PROMPT_MARKER_TOKEN: &str = "mimir.prompt.shell_marker";
+const USER_MARKER_TOKEN: &str = "mimir.transcript.user_marker";
+const ASSISTANT_MARKER_TOKEN: &str = "mimir.transcript.assistant_marker";
+const HEADING_TOKEN: &str = "mimir.markdown.heading";
+const INLINE_CODE_TOKEN: &str = "mimir.markdown.inline_code";
+const QUOTE_TOKEN: &str = "mimir.markdown.quote";
+const DIFF_ADDITION_BG_TOKEN: &str = "mimir.diff.addition.bg";
+const DIFF_DELETION_BG_TOKEN: &str = "mimir.diff.deletion.bg";
+
+#[derive(Debug, Clone)]
+struct ActiveTheme {
+    name: String,
+    theme: Theme,
+    revision: u64,
+}
+
+impl ActiveTheme {
+    fn default() -> Self {
+        Self {
+            name: DEFAULT_THEME_NAME.to_string(),
+            theme: app_theme(DEFAULT_THEME_NAME).unwrap_or_else(Theme::default),
+            revision: 0,
+        }
+    }
+}
+
+#[cfg(not(test))]
+static ACTIVE_THEME: OnceLock<RwLock<ActiveTheme>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static ACTIVE_THEME: RwLock<ActiveTheme> = RwLock::new(ActiveTheme::default());
+}
+
+#[cfg(not(test))]
+fn active_theme() -> &'static RwLock<ActiveTheme> {
+    ACTIVE_THEME.get_or_init(|| RwLock::new(ActiveTheme::default()))
+}
+
+pub(crate) fn available_themes() -> Vec<ThemeInfo> {
+    list_available_themes()
+}
+
+pub(crate) fn available_theme_names() -> Vec<String> {
+    let mut names = available_themes()
+        .into_iter()
+        .map(|theme| theme.name)
+        .filter(|name| app_theme(name).is_some_and(|theme| !theme.is_light()))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        names.push(DEFAULT_THEME_NAME.to_string());
+    }
+    names
+}
+
+#[cfg(test)]
+pub(crate) fn load_theme(name: &str) -> Option<Theme> {
+    app_theme(name)
+}
+
+pub(crate) fn active_theme_name() -> String {
+    read_active(|active| active.name.clone())
+}
+
+pub(crate) fn theme_revision() -> u64 {
+    read_active(|active| active.revision)
+}
+
+pub(crate) fn set_active_theme(name: &str) -> Result<(), String> {
+    let normalized = normalize_theme_name(name);
+
+    if active_theme_name() == normalized {
+        return Ok(());
+    }
+    let Some(theme) = app_theme(&normalized) else {
+        return Err(format!("unknown theme {name:?}"));
+    };
+
+    write_active(|active| {
+        active.name = normalized;
+        active.theme = theme;
+        active.revision = active.revision.saturating_add(1);
+    });
+    Ok(())
+}
+
+pub(crate) fn set_active_theme_or_default(name: &str) -> Result<(), String> {
+    match set_active_theme(name) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = set_active_theme(DEFAULT_THEME_NAME);
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn syntect_theme() -> SyntectTheme {
+    read_active(|active| opaline::adapters::syntect::to_syntect_theme(&active.theme))
+}
+
+pub(super) fn app_bg() -> Color {
+    color(tokens::BG_BASE)
+}
+
+pub(super) fn chrome_bg() -> Color {
+    color(tokens::BG_PANEL)
+}
+
+pub(super) fn modal_bg() -> Color {
+    chrome_bg()
+}
+
+pub(super) fn prompt_bg() -> Color {
+    color(PROMPT_BG_TOKEN)
+}
+
+pub(super) fn highlight_bg() -> Color {
+    color(tokens::BG_HIGHLIGHT)
+}
+
+#[cfg(test)]
+pub(super) fn border_color() -> Color {
+    color(tokens::BORDER_UNFOCUSED)
+}
+
+pub(super) fn text_color() -> Color {
+    color(tokens::TEXT_PRIMARY)
+}
+
+pub(super) fn muted_color() -> Color {
+    color(tokens::TEXT_MUTED)
+}
+
+pub(super) fn subtle_color() -> Color {
+    color(tokens::TEXT_DIM)
+}
+
+pub(super) fn accent_color() -> Color {
+    color(tokens::ACCENT_PRIMARY)
+}
+
+pub(super) fn link_color() -> Color {
+    color(tokens::ACCENT_SECONDARY)
+}
+
+pub(super) fn info_color() -> Color {
+    color(tokens::INFO)
+}
+
+pub(super) fn info_highlight_color() -> Color {
+    color(tokens::ACCENT_SECONDARY)
+}
+
+pub(super) fn warning_color() -> Color {
+    color(tokens::WARNING)
+}
+
+pub(super) fn error_color() -> Color {
+    color(tokens::ERROR)
+}
+
+pub(super) fn success_color() -> Color {
+    color(tokens::SUCCESS)
+}
+
+pub(super) fn plan_tab_bg() -> Color {
+    highlight_bg()
+}
+
+pub(super) fn diff_addition_text() -> Color {
+    success_color()
+}
+
+pub(super) fn diff_deletion_text() -> Color {
+    error_color()
+}
+
+pub(super) fn diff_addition_bg() -> Color {
+    color(DIFF_ADDITION_BG_TOKEN)
+}
+
+pub(super) fn diff_deletion_bg() -> Color {
+    color(DIFF_DELETION_BG_TOKEN)
+}
 
 pub(super) fn prompt_style() -> Style {
-    Style::default().fg(TEXT).bg(PROMPT_BG)
+    Style::default().fg(text_color()).bg(prompt_bg())
 }
 
 pub(super) fn prompt_marker_style() -> Style {
     Style::default()
-        .fg(PROMPT_MARKER)
+        .fg(color(PROMPT_MARKER_TOKEN))
         .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn shell_prompt_marker_style() -> Style {
     Style::default()
-        .fg(SHELL_PROMPT_MARKER)
+        .fg(color(SHELL_PROMPT_MARKER_TOKEN))
         .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn input_border_style() -> Style {
-    Style::default().fg(BORDER)
+    style(styles::UNFOCUSED_BORDER)
 }
 
 pub(super) fn modal_border_style() -> Style {
-    Style::default().fg(BORDER).bg(MODAL_BG)
+    style(styles::UNFOCUSED_BORDER).bg(modal_bg())
 }
 
 pub(super) fn dialog_title_style() -> Style {
     Style::default()
-        .fg(ACCENT)
-        .bg(MODAL_BG)
+        .fg(accent_color())
+        .bg(modal_bg())
         .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn user_marker_style() -> Style {
     Style::default()
-        .fg(USER_MARKER)
+        .fg(color(USER_MARKER_TOKEN))
         .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn assistant_marker_style() -> Style {
     Style::default()
-        .fg(ASSISTANT_MARKER)
+        .fg(color(ASSISTANT_MARKER_TOKEN))
         .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn system_marker_style() -> Style {
-    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn muted_style() -> Style {
-    Style::default().fg(MUTED_TEXT)
+    style(styles::MUTED)
 }
 
 pub(super) fn body_style() -> Style {
-    Style::default().fg(TEXT)
+    Style::default().fg(text_color())
 }
 
 pub(super) fn thinking_label_style() -> Style {
     Style::default()
-        .fg(INFO)
+        .fg(info_color())
         .add_modifier(Modifier::ITALIC | Modifier::BOLD | Modifier::DIM)
 }
 
 pub(super) fn thinking_body_style() -> Style {
     Style::default()
-        .fg(MUTED_TEXT)
-        .add_modifier(Modifier::ITALIC | Modifier::DIM)
+        .fg(muted_color())
+        .add_modifier(Modifier::ITALIC)
 }
 
 pub(super) fn block_border_style() -> Style {
-    Style::default().fg(BORDER)
+    style(styles::UNFOCUSED_BORDER)
 }
 
 pub(super) fn running_style() -> Style {
-    Style::default().fg(WARNING).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(warning_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn error_style() -> Style {
-    Style::default().fg(ERROR).add_modifier(Modifier::BOLD)
+    style(styles::ERROR_STYLE).add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn heading_style(_level: u8) -> Style {
-    Style::default().fg(HEADING).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(color(HEADING_TOKEN))
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn inline_code_style() -> Style {
-    Style::default().fg(INLINE_CODE)
+    style(styles::INLINE_CODE).fg(color(INLINE_CODE_TOKEN))
 }
 
 pub(super) fn link_style() -> Style {
-    Style::default().fg(LINK).add_modifier(Modifier::UNDERLINED)
+    Style::default()
+        .fg(link_color())
+        .add_modifier(Modifier::UNDERLINED)
 }
 
 pub(super) fn list_marker_style() -> Style {
-    Style::default().fg(LINK).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(link_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn blockquote_style() -> Style {
-    Style::default().fg(QUOTE).add_modifier(Modifier::ITALIC)
+    Style::default()
+        .fg(color(QUOTE_TOKEN))
+        .add_modifier(Modifier::ITALIC)
 }
 
 pub(super) fn code_block_border_style() -> Style {
-    Style::default().fg(BORDER)
+    block_border_style()
 }
 
 pub(super) fn table_border_style() -> Style {
-    Style::default().fg(BORDER)
+    block_border_style()
 }
 
 pub(super) fn table_header_style() -> Style {
-    Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(text_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn table_cell_style() -> Style {
-    Style::default().fg(TEXT)
+    body_style()
 }
 
 pub(super) fn tool_name_style() -> Style {
-    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(accent_color())
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn tool_lead_style() -> Style {
-    Style::default().fg(TOOL_LEAD)
+    muted_style()
 }
 
 pub(super) fn tool_activity_detail_style() -> Style {
-    Style::default().fg(TOOL_ACTIVITY_DETAIL)
+    body_style()
 }
 
 pub(super) fn reference_mention_style() -> Style {
-    Style::default().fg(LINK).add_modifier(Modifier::ITALIC)
+    Style::default()
+        .fg(link_color())
+        .add_modifier(Modifier::ITALIC)
 }
 
 pub(super) fn text_selection_style() -> Style {
-    Style::default().fg(TEXT).bg(HIGHLIGHT_BG)
+    Style::default().fg(text_color()).bg(highlight_bg())
 }
+
 pub(super) fn cursor_style() -> Style {
     Style::default()
-        .fg(APP_BG)
-        .bg(ACCENT)
+        .fg(app_bg())
+        .bg(accent_color())
         .add_modifier(Modifier::BOLD)
+}
+
+pub(super) fn style(name: &str) -> Style {
+    read_active(|active| active.theme.style(name).into())
+}
+
+fn color(name: &str) -> Color {
+    read_active(|active| opaline_color_to_ratatui(active.theme.color(name)))
+}
+
+#[cfg(not(test))]
+fn read_active<T>(read: impl FnOnce(&ActiveTheme) -> T) -> T {
+    let guard = active_theme()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    read(&guard)
+}
+
+#[cfg(test)]
+fn read_active<T>(read: impl FnOnce(&ActiveTheme) -> T) -> T {
+    ACTIVE_THEME.with(|theme| {
+        let guard = theme
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&guard)
+    })
+}
+
+#[cfg(not(test))]
+fn write_active<T>(write: impl FnOnce(&mut ActiveTheme) -> T) -> T {
+    let mut guard = active_theme()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write(&mut guard)
+}
+
+#[cfg(test)]
+fn write_active<T>(write: impl FnOnce(&mut ActiveTheme) -> T) -> T {
+    ACTIVE_THEME.with(|theme| {
+        let mut guard = theme
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write(&mut guard)
+    })
+}
+
+fn app_theme(name: &str) -> Option<Theme> {
+    let mut theme = load_by_name(&normalize_theme_name(name))?;
+    register_mimir_roles(&mut theme);
+    Some(theme)
+}
+
+fn normalize_theme_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == "default" {
+        DEFAULT_THEME_NAME.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn register_mimir_roles(theme: &mut Theme) {
+    let base = theme.color(tokens::BG_BASE);
+    let panel = theme.color(tokens::BG_PANEL);
+    let accent = theme.color(tokens::ACCENT_PRIMARY);
+    let secondary = theme.color(tokens::ACCENT_SECONDARY);
+    let success = theme.color(tokens::SUCCESS);
+    let error = theme.color(tokens::ERROR);
+
+    theme.register_default_token(PROMPT_BG_TOKEN, mix(base, panel, 0.65));
+    theme.register_default_token(PROMPT_MARKER_TOKEN, accent);
+    theme.register_default_token(SHELL_PROMPT_MARKER_TOKEN, theme.color(tokens::WARNING));
+    theme.register_default_token(USER_MARKER_TOKEN, success);
+    theme.register_default_token(ASSISTANT_MARKER_TOKEN, secondary);
+    theme.register_default_token(HEADING_TOKEN, secondary);
+    theme.register_default_token(INLINE_CODE_TOKEN, accent);
+    theme.register_default_token(QUOTE_TOKEN, theme.color(tokens::TEXT_MUTED));
+    theme.register_default_token(DIFF_ADDITION_BG_TOKEN, mix(base, success, diff_mix(theme)));
+    theme.register_default_token(DIFF_DELETION_BG_TOKEN, mix(base, error, diff_mix(theme)));
+
+    theme.register_default_style(
+        styles::INLINE_CODE,
+        OpalineStyle::fg(theme.color(INLINE_CODE_TOKEN)),
+    );
+}
+
+fn diff_mix(theme: &Theme) -> f32 {
+    if theme.is_light() { 0.12 } else { 0.20 }
+}
+
+fn mix(base: OpalineColor, accent: OpalineColor, amount: f32) -> OpalineColor {
+    base.lerp(accent, amount)
+}
+
+fn opaline_color_to_ratatui(color: OpalineColor) -> Color {
+    Color::Rgb(color.r, color.g, color.b)
 }
 
 #[cfg(test)]
@@ -180,58 +459,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blueberry_roles_use_expected_rgb_values() {
-        assert_eq!(APP_BG, Color::Rgb(0x24, 0x29, 0x38));
-        assert_eq!(CHROME_BG, Color::Rgb(0x1D, 0x21, 0x2F));
-        assert_eq!(MODAL_BG, CHROME_BG);
-        assert_eq!(PROMPT_BG, Color::Rgb(0x2A, 0x30, 0x40));
-        assert_eq!(HIGHLIGHT_BG, Color::Rgb(0x3C, 0x43, 0x5F));
-        assert_eq!(BORDER, Color::Rgb(0x39, 0x3F, 0x59));
-        assert_eq!(TEXT, Color::Rgb(0xE4, 0xF0, 0xFB));
-        assert_eq!(MUTED_TEXT, Color::Rgb(0x73, 0x90, 0xAA));
-        assert_eq!(SUBTLE_TEXT, Color::Rgb(0x50, 0x64, 0x77));
-        assert_eq!(ACCENT, Color::Rgb(0x27, 0xE8, 0xA7));
-        assert_eq!(LINK, Color::Rgb(0x32, 0xAE, 0x85));
-        assert_eq!(INFO, Color::Rgb(0x91, 0xB4, 0xD5));
-        assert_eq!(INFO_HIGHLIGHT, Color::Rgb(0xAD, 0xD7, 0xFF));
-        assert_eq!(WARNING, Color::Rgb(0xFF, 0xCB, 0x6B));
-        assert_eq!(ERROR, Color::Rgb(0xDF, 0x45, 0x76));
-        assert_eq!(SUCCESS, ACCENT);
-        assert_eq!(PLAN_TAB_BG, HIGHLIGHT_BG);
-        assert_eq!(TOOL_ACTIVITY_DETAIL, MUTED_TEXT);
-        assert_eq!(DIFF_ADDITION_BG, Color::Rgb(0x24, 0x40, 0x45));
-        assert_eq!(DIFF_DELETION_BG, Color::Rgb(0x3A, 0x2C, 0x3F));
+    fn default_theme_is_opaline_builtin() {
+        assert_eq!(active_theme_name(), DEFAULT_THEME_NAME);
+        assert!(!available_themes().is_empty());
+        assert!(load_theme(DEFAULT_THEME_NAME).is_some());
     }
 
     #[test]
-    fn role_styles_map_to_blueberry_semantics() {
-        assert_eq!(prompt_style().fg, Some(TEXT));
-        assert_eq!(prompt_style().bg, Some(PROMPT_BG));
-        assert_eq!(prompt_marker_style().fg, Some(ACCENT));
-        assert_eq!(shell_prompt_marker_style().fg, Some(WARNING));
-        assert_eq!(input_border_style().fg, Some(BORDER));
-        assert_eq!(user_marker_style().fg, Some(SUCCESS));
-        assert_eq!(assistant_marker_style().fg, Some(INFO_HIGHLIGHT));
-        assert_eq!(system_marker_style().fg, Some(ACCENT));
-        assert_eq!(inline_code_style().fg, Some(ACCENT));
-        assert_eq!(tool_name_style().fg, Some(ACCENT));
-        assert_eq!(tool_lead_style().fg, Some(TOOL_LEAD));
-        assert_eq!(tool_activity_detail_style().fg, Some(TOOL_ACTIVITY_DETAIL));
-        assert_eq!(table_border_style().fg, Some(BORDER));
-        assert_eq!(table_header_style().fg, Some(TEXT));
-        assert_eq!(table_cell_style().fg, Some(TEXT));
+    fn role_styles_map_to_opaline_semantics() {
+        assert_eq!(prompt_style().fg, Some(text_color()));
+        assert_eq!(prompt_style().bg, Some(prompt_bg()));
+        assert_eq!(prompt_marker_style().fg, Some(accent_color()));
+        assert_eq!(shell_prompt_marker_style().fg, Some(warning_color()));
+        assert_eq!(input_border_style().fg, Some(border_color()));
+        assert_eq!(user_marker_style().fg, Some(success_color()));
+        assert_eq!(system_marker_style().fg, Some(accent_color()));
+        assert_eq!(inline_code_style().fg, Some(accent_color()));
+        assert_eq!(tool_name_style().fg, Some(accent_color()));
+        assert_eq!(table_border_style().fg, Some(border_color()));
+        assert_eq!(table_header_style().fg, Some(text_color()));
+        assert_eq!(table_cell_style().fg, Some(text_color()));
+        assert_eq!(text_selection_style().fg, Some(text_color()));
+        assert_eq!(text_selection_style().bg, Some(highlight_bg()));
+        assert_eq!(tool_activity_detail_style().fg, Some(text_color()));
+        assert_eq!(thinking_body_style().fg, Some(muted_color()));
+        assert!(!thinking_body_style().add_modifier.contains(Modifier::DIM));
 
-        assert_eq!(text_selection_style().fg, Some(TEXT));
-        assert_eq!(text_selection_style().bg, Some(HIGHLIGHT_BG));
         assert!(user_marker_style().add_modifier.contains(Modifier::BOLD));
         assert!(table_header_style().add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn theme_picker_excludes_light_themes() {
+        let names = available_theme_names();
+        assert!(!names.is_empty());
+        assert!(names.iter().all(|name| {
+            app_theme(name)
+                .map(|theme| !theme.is_light())
+                .unwrap_or_default()
+        }));
+    }
+
+    #[test]
+    fn theme_switch_updates_revision_and_roles() {
+        let before_revision = theme_revision();
+        set_active_theme("catppuccin-mocha").expect("builtin theme should load");
+        let mocha_accent = accent_color();
+        assert_eq!(active_theme_name(), "catppuccin-mocha");
+        assert!(theme_revision() > before_revision);
+
+        set_active_theme("github-light").expect("builtin theme should load");
+        assert_ne!(accent_color(), mocha_accent);
+
+        set_active_theme(DEFAULT_THEME_NAME).expect("default theme should load");
     }
 
     #[test]
     fn heading_levels_share_one_visual_style() {
         let heading = heading_style(1);
 
-        assert_eq!(heading.fg, Some(INFO_HIGHLIGHT));
+        assert_eq!(heading.fg, Some(info_highlight_color()));
         assert!(heading.add_modifier.contains(Modifier::BOLD));
         assert!(!heading.add_modifier.contains(Modifier::ITALIC));
         for level in 2..=6 {

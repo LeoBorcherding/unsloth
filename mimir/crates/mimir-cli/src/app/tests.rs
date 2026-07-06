@@ -1904,6 +1904,8 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
@@ -3862,6 +3864,8 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -4366,6 +4370,8 @@ async fn enter_on_session_resumes_active_branch_projection() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let content = [
@@ -4452,6 +4458,8 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
@@ -4541,6 +4549,8 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -4671,6 +4681,8 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);

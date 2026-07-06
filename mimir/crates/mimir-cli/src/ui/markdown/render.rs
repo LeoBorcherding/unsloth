@@ -529,6 +529,8 @@ pub(crate) struct StreamingMarkdownCache {
     stable_prefix: String,
     stable_lines: Arc<[Line<'static>]>,
     stable_revision: u64,
+
+    theme_revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -559,6 +561,11 @@ impl StreamingMarkdownCache {
         width: u16,
         render: fn(&str, u16) -> Vec<Line<'static>>,
     ) -> StreamingMarkdownSegments {
+        let theme_revision = theme::theme_revision();
+        if self.theme_revision != theme_revision {
+            self.clear_for_width(width);
+            self.theme_revision = theme_revision;
+        }
         if self.width != width || !text.starts_with(&self.stable_prefix) {
             self.clear_for_width(width);
         }

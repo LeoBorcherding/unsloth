@@ -302,13 +302,13 @@ fn diff_code_content(line: &DiffRenderLine) -> Option<&str> {
 fn diff_line_style(kind: DiffLineKind) -> Style {
     match kind {
         DiffLineKind::Header => theme::muted_style(),
-        DiffLineKind::Hunk => Style::default().fg(theme::INFO),
+        DiffLineKind::Hunk => Style::default().fg(theme::info_color()),
         DiffLineKind::Insert => Style::default()
-            .fg(theme::DIFF_ADDITION_TEXT)
-            .bg(theme::DIFF_ADDITION_BG),
+            .fg(theme::diff_addition_text())
+            .bg(theme::diff_addition_bg()),
         DiffLineKind::Delete => Style::default()
-            .fg(theme::DIFF_DELETION_TEXT)
-            .bg(theme::DIFF_DELETION_BG),
+            .fg(theme::diff_deletion_text())
+            .bg(theme::diff_deletion_bg()),
         DiffLineKind::Context | DiffLineKind::Plain => theme::body_style(),
     }
 }
@@ -329,8 +329,8 @@ fn with_diff_background(mut span: Span<'static>, kind: DiffLineKind) -> Span<'st
 
 fn diff_line_background(kind: DiffLineKind) -> Option<Color> {
     match kind {
-        DiffLineKind::Insert => Some(theme::DIFF_ADDITION_BG),
-        DiffLineKind::Delete => Some(theme::DIFF_DELETION_BG),
+        DiffLineKind::Insert => Some(theme::diff_addition_bg()),
+        DiffLineKind::Delete => Some(theme::diff_deletion_bg()),
         DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Context | DiffLineKind::Plain => {
             None
         }

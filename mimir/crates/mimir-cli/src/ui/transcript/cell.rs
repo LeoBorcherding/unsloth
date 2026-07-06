@@ -77,6 +77,8 @@ struct StableAssistantMessageKey {
     show_marker: bool,
     stable_prefix_len: usize,
     stable_revision: u64,
+
+    theme_revision: u64,
 }
 
 impl TranscriptCell<'_> {
@@ -210,7 +212,7 @@ fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
     for span in line.spans.drain(..) {
         spans.push(Span::styled(
             span.content.into_owned(),
-            span.style.bg(theme::PROMPT_BG),
+            span.style.bg(theme::prompt_bg()),
         ));
     }
     if used_width < usize::from(width) {
@@ -328,6 +330,8 @@ fn assistant_message_line_segments_streaming(
         show_marker,
         stable_prefix_len: rendered.stable_prefix_len,
         stable_revision: rendered.stable_revision,
+
+        theme_revision: theme::theme_revision(),
     };
     if cache.stable_key != Some(stable_key) {
         cache.stable_key = Some(stable_key);
@@ -655,7 +659,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(line_text(&lines[0]), "> hello");
         assert_eq!(lines[0].style.bg, None);
-        assert_eq!(lines[0].spans[0].style.fg, Some(theme::SUCCESS));
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::success_color()));
         assert_eq!(lines[0].spans[0].style.bg, None);
     }
 
@@ -671,7 +675,7 @@ mod tests {
             .iter()
             .find(|span| span.content.as_ref() == "@docs/content/docs/api-types.mdx")
             .expect("reference mention span");
-        assert_eq!(mention.style.fg, Some(theme::LINK));
+        assert_eq!(mention.style.fg, Some(theme::link_color()));
         assert!(
             mention
                 .style
@@ -694,11 +698,11 @@ mod tests {
         for row in area.y..area.bottom() {
             assert!(
                 (area.x..area.right())
-                    .all(|column| { buffer[(column, row)].bg == theme::PROMPT_BG })
+                    .all(|column| { buffer[(column, row)].bg == theme::prompt_bg() })
             );
         }
         assert_eq!(buffer[(2, 0)].symbol(), "[");
-        assert_eq!(buffer[(2, 0)].bg, theme::PROMPT_BG);
+        assert_eq!(buffer[(2, 0)].bg, theme::prompt_bg());
     }
 
     #[test]

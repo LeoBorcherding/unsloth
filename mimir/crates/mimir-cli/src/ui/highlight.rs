@@ -6,18 +6,17 @@
 //! Ratatui spans.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock};
 
+use super::theme;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{FontStyle, Style as SyntectStyle, Theme};
+use syntect::highlighting::{FontStyle, Style as SyntectStyle};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
-use two_face::theme::EmbeddedThemeName;
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static THEME: OnceLock<RwLock<Theme>> = OnceLock::new();
 static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
 
 // Large generated blocks should stay responsive, so they render as plain code.
@@ -27,12 +26,13 @@ const MAX_CACHED_CODE_BYTES: usize = MAX_HIGHLIGHT_BYTES;
 // A short chat history can contain several code blocks; this bounds memory use.
 const HIGHLIGHT_CACHE_LIMIT: usize = 64;
 const CODE_BODY_INDENT: &str = "  ";
-const DEFAULT_THEME: EmbeddedThemeName = EmbeddedThemeName::CatppuccinMacchiato;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct HighlightCacheKey {
     code: String,
     lang: String,
+
+    theme_revision: u64,
 }
 
 impl HighlightCacheKey {
@@ -44,6 +44,8 @@ impl HighlightCacheKey {
         Some(Self {
             code: code.to_string(),
             lang: lang.to_string(),
+
+            theme_revision: theme::theme_revision(),
         })
     }
 }
@@ -77,10 +79,6 @@ impl HighlightCache {
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
-}
-
-fn theme() -> &'static RwLock<Theme> {
-    THEME.get_or_init(|| RwLock::new(two_face::theme::extra().get(DEFAULT_THEME).clone()))
 }
 
 fn highlight_cache() -> &'static Mutex<HighlightCache> {
@@ -117,10 +115,7 @@ pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<
 
     let syntax = find_syntax(lang)?;
 
-    let selected_theme = match theme().read() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
+    let selected_theme = theme::syntect_theme();
     let mut highlighter = HighlightLines::new(syntax, &selected_theme);
     let mut highlighted_lines = Vec::new();
 
@@ -249,6 +244,8 @@ mod tests {
         let key = HighlightCacheKey {
             code: code.to_string(),
             lang: "typescript".to_string(),
+
+            theme_revision: theme::theme_revision(),
         };
 
         let _ = highlight_code_to_lines(code, "typescript");

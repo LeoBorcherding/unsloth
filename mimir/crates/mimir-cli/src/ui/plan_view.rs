@@ -12,7 +12,7 @@ use crate::{app::App, plan::PlanSection, state::PlanState};
 use super::{
     layout::pad_to_width,
     markdown,
-    theme::{ACCENT, APP_BG, MUTED_TEXT, PLAN_TAB_BG, SUBTLE_TEXT, TEXT},
+    theme::{accent_color, app_bg, muted_color, plan_tab_bg, subtle_color, text_color},
 };
 
 const HEADER_HEIGHT: u16 = 3;
@@ -92,12 +92,12 @@ fn render_plan_view_parts(
     scroll_offset: usize,
     buf: &mut Buffer,
 ) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
 
     render_header(app, layout.header, buf);
     let visible_lines = visible_plan_lines(body_lines, scroll_offset, layout.body.height);
     Paragraph::new(visible_lines)
-        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(layout.body, buf);
     render_footer(layout.footer, buf);
 }
@@ -151,8 +151,8 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(Line::from(Span::styled(
         title,
         Style::default()
-            .fg(ACCENT)
-            .bg(APP_BG)
+            .fg(accent_color())
+            .bg(app_bg())
             .add_modifier(Modifier::BOLD),
     )))
     .alignment(Alignment::Center)
@@ -168,7 +168,7 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
     if area.height > 2 {
         Paragraph::new(Span::styled(
             "─".repeat(usize::from(area.width)),
-            Style::default().fg(MUTED_TEXT).bg(APP_BG),
+            Style::default().fg(muted_color()).bg(app_bg()),
         ))
         .render(
             Rect::new(area.x, area.y.saturating_add(2), area.width, 1),
@@ -190,7 +190,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     if sections.is_empty() {
         spans.push(Span::styled(
             "No submitted plan yet",
-            Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+            Style::default().fg(subtle_color()).bg(app_bg()),
         ));
         return Line::from(spans);
     }
@@ -198,11 +198,11 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     for span in tab_spans(sections, width) {
         let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
-                .fg(TEXT)
-                .bg(PLAN_TAB_BG)
+                .fg(text_color())
+                .bg(plan_tab_bg())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(TEXT).bg(APP_BG)
+            Style::default().fg(text_color()).bg(app_bg())
         };
         spans.push(Span::styled(span.label, style));
         spans.push(Span::raw(" "));
@@ -243,7 +243,7 @@ fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let Some(document) = app.state.plan.document() else {
         return vec![Line::from(Span::styled(
             "No submitted plan yet",
-            Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+            Style::default().fg(subtle_color()).bg(app_bg()),
         ))];
     };
     let Some(section) = document.selected_section(app.state.plan.selected_tab()) else {
@@ -268,7 +268,7 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
     let text = "Back to the chat Ctrl+P · Tab/←/→ tabs";
     Paragraph::new(Span::styled(
         pad_to_width(text.to_string(), area.width),
-        Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+        Style::default().fg(subtle_color()).bg(app_bg()),
     ))
     .render(Rect::new(area.x, area.y, area.width, 1), buf);
 }
@@ -313,10 +313,10 @@ mod tests {
         assert!(text.contains("Plan · ship-feature"));
         assert!(text.contains("Requirements"));
         assert!(text.contains("Back to the chat Ctrl+P"));
-        assert_eq!(buffer[(1, 1)].fg, TEXT);
-        assert_eq!(buffer[(1, 1)].bg, PLAN_TAB_BG);
-        assert_eq!(buffer[(16, 1)].fg, TEXT);
-        assert_eq!(buffer[(16, 1)].bg, APP_BG);
+        assert_eq!(buffer[(1, 1)].fg, text_color());
+        assert_eq!(buffer[(1, 1)].bg, plan_tab_bg());
+        assert_eq!(buffer[(16, 1)].fg, text_color());
+        assert_eq!(buffer[(16, 1)].bg, app_bg());
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
     }

@@ -11,7 +11,7 @@ use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSea
 use super::{
     inline_menu::inline_menu_block,
     layout::pad_to_width,
-    theme::{ACCENT, LINK, SUBTLE_TEXT, TEXT},
+    theme::{accent_color, link_color, subtle_color, text_color},
 };
 
 const MENTION_MENU_MAX_ROWS: u16 = 8;
@@ -133,7 +133,7 @@ fn mention_lines(
         };
         return vec![Line::from(Span::styled(
             pad_to_width(label.to_string(), row_width),
-            Style::default().fg(SUBTLE_TEXT),
+            Style::default().fg(subtle_color()),
         ))];
     }
 
@@ -173,9 +173,11 @@ fn mention_line(
         "  "
     };
     let marker_style = if selected {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(SUBTLE_TEXT)
+        Style::default().fg(subtle_color())
     };
     spans.push(Span::styled(marker, marker_style));
 
@@ -185,14 +187,16 @@ fn mention_line(
     }
 
     let primary_style = if selected {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(TEXT)
+        Style::default().fg(text_color())
     };
     let detail_style = if selected {
         primary_style
     } else {
-        Style::default().fg(SUBTLE_TEXT)
+        Style::default().fg(subtle_color())
     };
     let tag =
         (mode != MentionSearchMode::Filesystem).then_some(mention_kind_label(mention_match.kind));
@@ -321,12 +325,14 @@ fn mention_kind_label(kind: MentionKind) -> &'static str {
 
 fn kind_style(kind: MentionKind, selected: bool) -> Style {
     if selected {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
     } else {
         match kind {
-            MentionKind::Skill => Style::default().fg(SUBTLE_TEXT),
-            MentionKind::File => Style::default().fg(LINK),
-            MentionKind::Directory => Style::default().fg(TEXT),
+            MentionKind::Skill => Style::default().fg(subtle_color()),
+            MentionKind::File => Style::default().fg(link_color()),
+            MentionKind::Directory => Style::default().fg(text_color()),
         }
     }
 }
@@ -350,9 +356,11 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
             label.to_string()
         };
         let style = if mode == active {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(accent_color())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(SUBTLE_TEXT)
+            Style::default().fg(subtle_color())
         };
         mode_spans.push(Span::styled(label, style));
     }
@@ -365,7 +373,7 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
 
     let mut spans = Vec::new();
     if !hint.is_empty() {
-        spans.push(Span::styled(hint, Style::default().fg(SUBTLE_TEXT)));
+        spans.push(Span::styled(hint, Style::default().fg(subtle_color())));
     }
     let padding = row_width.saturating_sub(hint_width.saturating_add(mode_width));
     spans.push(Span::raw(" ".repeat(padding)));
@@ -416,9 +424,11 @@ fn render_scroll_indicators(picker: &MentionPicker, area: Rect, buf: &mut Buffer
 
 fn scroll_indicator_style(active: bool) -> Style {
     if active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(SUBTLE_TEXT)
+        Style::default().fg(subtle_color())
     }
 }
 
@@ -472,13 +482,11 @@ mod tests {
         assert!(!text.contains("sample-6.txt"));
         assert!(!text.contains("files more"));
         assert!(lines[0].spans.iter().any(|span| {
-            span.content.contains("sample-0.txt") && span.style.fg == Some(ACCENT)
+            span.content.contains("sample-0.txt") && span.style.fg == Some(accent_color())
         }));
-        assert!(
-            lines[1].spans.iter().any(|span| {
-                span.content.contains("sample-1.txt") && span.style.fg == Some(TEXT)
-            })
-        );
+        assert!(lines[1].spans.iter().any(|span| {
+            span.content.contains("sample-1.txt") && span.style.fg == Some(text_color())
+        }));
     }
 
     #[test]
@@ -518,7 +526,7 @@ mod tests {
         assert!(skill_text.ends_with("Skill"));
         assert!(!skill_text.starts_with("  Skill"));
         assert!(skill_line.spans.iter().any(|span| {
-            span.content.as_ref() == "Skill" && span.style.fg == Some(SUBTLE_TEXT)
+            span.content.as_ref() == "Skill" && span.style.fg == Some(subtle_color())
         }));
 
         let truncated_skill_line = mention_line(&skill, false, 20, MentionSearchMode::All);
@@ -536,14 +544,11 @@ mod tests {
 
         let selected_skill_line = mention_line(&skill, true, 48, MentionSearchMode::All);
         assert!(selected_skill_line.spans.iter().any(|span| {
-            span.content.contains("Deploy application") && span.style.fg == Some(ACCENT)
+            span.content.contains("Deploy application") && span.style.fg == Some(accent_color())
         }));
-        assert!(
-            selected_skill_line
-                .spans
-                .iter()
-                .any(|span| { span.content.as_ref() == "Skill" && span.style.fg == Some(ACCENT) })
-        );
+        assert!(selected_skill_line.spans.iter().any(|span| {
+            span.content.as_ref() == "Skill" && span.style.fg == Some(accent_color())
+        }));
 
         let file_match = FileReferenceMatch {
             score: 10,
@@ -636,7 +641,7 @@ mod tests {
         assert!(!text.contains("sample-0.txt"));
         assert!(text.contains("sample-8.txt"));
         assert!(lines[6].spans.iter().any(|span| {
-            span.content.contains("sample-8.txt") && span.style.fg == Some(ACCENT)
+            span.content.contains("sample-8.txt") && span.style.fg == Some(accent_color())
         }));
     }
 
@@ -669,9 +674,9 @@ mod tests {
         let x = 29;
         let y = 2;
         assert_eq!(buffer[(x, y)].symbol(), "↑");
-        assert_eq!(buffer[(x, y)].style().fg, Some(SUBTLE_TEXT));
+        assert_eq!(buffer[(x, y)].style().fg, Some(subtle_color()));
         assert_eq!(buffer[(x, y + 1)].symbol(), "↓");
-        assert_eq!(buffer[(x, y + 1)].style().fg, Some(ACCENT));
+        assert_eq!(buffer[(x, y + 1)].style().fg, Some(accent_color()));
     }
 
     #[test]

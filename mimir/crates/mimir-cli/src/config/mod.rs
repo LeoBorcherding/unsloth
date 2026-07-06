@@ -38,6 +38,8 @@ pub struct MimirSettings {
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
+
+    pub theme_name: String,
 }
 
 impl Default for MimirSettings {
@@ -52,6 +54,8 @@ impl Default for MimirSettings {
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
+
+            theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         }
     }
 }
@@ -149,6 +153,12 @@ impl ConfigStore {
                 "webSearchProvider".to_string(),
                 Value::String(provider.as_str().to_string()),
             );
+        })
+    }
+    pub fn save_global_theme(&self, theme_name: &str) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let ui_json = object_field(root, "ui");
+            ui_json.insert("theme".to_string(), Value::String(theme_name.to_string()));
         })
     }
 

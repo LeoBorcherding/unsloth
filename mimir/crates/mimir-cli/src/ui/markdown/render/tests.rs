@@ -625,7 +625,7 @@ fn styles_inline_code_with_theme_roles() {
         .expect("inline code span should render");
 
     assert_eq!(code.style.fg, theme::inline_code_style().fg);
-    assert_eq!(code.style.bg, None);
+    assert_eq!(code.style.bg, theme::inline_code_style().bg);
 }
 
 #[test]
