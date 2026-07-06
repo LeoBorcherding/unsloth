@@ -91,11 +91,6 @@ pub enum AppEvent {
         request_id: u64,
         result: Box<Result<RebuiltAgent, String>>,
     },
-    MemorySummaryDrained {
-        request_id: u64,
-        session_id: String,
-        result: Result<String, String>,
-    },
     LifecycleMemoryHandedOff {
         request_id: u64,
         session_id: String,

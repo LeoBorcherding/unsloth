@@ -7,7 +7,7 @@ use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus,
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
-use super::{AgentTurnInterruption, App, session_flow::MEMORY_WORKER_HANDOFF_TIMEOUT};
+use super::{AgentTurnInterruption, App};
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -594,12 +594,8 @@ impl App {
         if command.is_empty() || command == "stats" {
             match self.mimir_memory.stats() {
                 Ok(stats) => self.state.push_system(format!(
-                    "Memory: {} long-term blocks · {} daily summaries · {} open scratchpad items · {} tombstones · {} pending summaries",
-                    stats.long_term_blocks,
-                    stats.daily_blocks,
-                    stats.scratchpad_items,
-                    stats.tombstones,
-                    stats.pending_jobs
+                    "Memory: {} long-term blocks · {} daily log blocks",
+                    stats.long_term_blocks, stats.daily_blocks
                 )),
                 Err(error) => self
                     .state
@@ -614,12 +610,9 @@ impl App {
             .map_or((command, ""), |(verb, tail)| (verb, tail.trim()));
         match verb {
             "search" => self.memory_search_command(tail),
-            "remember" => self.remember_memory_command(tail),
-            "forget" => self.forget_memory_command(tail),
-            "summarize" => self.summarize_memory_command(),
-            _ => self.state.push_system(
-                "Usage: /memory [stats] | /memory search <query> | /memory remember [project] <text> | /memory forget <key-or-id> | /memory summarize",
-            ),
+            _ => self
+                .state
+                .push_system("Usage: /memory [stats] | /memory search <query>"),
         }
     }
 
@@ -648,147 +641,6 @@ impl App {
                 .push_system(format!("Memory search error: {error}")),
         }
         self.state.set_status("Memory search");
-    }
-
-    fn remember_memory_command(&mut self, tail: &str) {
-        let (scope, value) = tail
-            .strip_prefix("project ")
-            .map_or((cersei_memory::MemoryScope::Global, tail.trim()), |value| {
-                (cersei_memory::MemoryScope::Project, value.trim())
-            });
-        if value.is_empty() {
-            self.state
-                .push_system("Usage: /memory remember [project] <text>");
-            return;
-        }
-        let project = (scope == cersei_memory::MemoryScope::Project)
-            .then(|| cersei_memory::ProjectIdentity::for_cwd(&self.session_config.cwd));
-        let key = format!(
-            "user.note.{}",
-            chrono::Utc::now().timestamp_millis().unsigned_abs()
-        );
-        match self
-            .mimir_memory
-            .write_memory(cersei_memory::MemoryWriteRequest::user(
-                key,
-                value,
-                scope,
-                project,
-                Some(self.session_config.id.clone()),
-            )) {
-            Ok(cersei_memory::MemoryWriteOutcome::Created { .. }) => {
-                self.state.push_system("Memory saved for future sessions.");
-                self.state.set_status("Memory saved");
-            }
-            Ok(cersei_memory::MemoryWriteOutcome::Rejected { reason }) => {
-                self.state
-                    .push_system(format!("Memory not saved: {reason}"));
-                self.state.set_status("Memory rejected");
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Memory save error: {error}"));
-                self.state.set_status("Memory error");
-            }
-        }
-    }
-
-    fn forget_memory_command(&mut self, target: &str) {
-        if target.trim().is_empty() {
-            self.state.push_system("Usage: /memory forget <key-or-id>");
-            return;
-        }
-        match self.mimir_memory.forget(cersei_memory::ForgetMemory {
-            target: target.trim().to_string(),
-            scope: None,
-            project: None,
-            reason: Some("user command".to_string()),
-            authoring_session_id: Some(self.session_config.id.clone()),
-        }) {
-            Ok(count) => {
-                self.state.push_system(format!(
-                    "Memory forget recorded ({count} matching Markdown blocks)."
-                ));
-                self.state.set_status("Memory forgotten");
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Memory forget error: {error}"));
-                self.state.set_status("Memory error");
-            }
-        }
-    }
-
-    fn summarize_memory_command(&mut self) {
-        let Some(agent) = self.session.agent() else {
-            self.state
-                .push_system("No agent is connected yet. Type / and choose /model.");
-            self.state.set_status("No agent attached");
-            return;
-        };
-        let Some((provider_id, model)) = self.connected_provider.as_ref().map(|connection| {
-            (
-                connection.provider_id().to_string(),
-                connection.model().to_string(),
-            )
-        }) else {
-            self.state
-                .push_system("No model connection is available for memory summary.");
-            self.state.set_status("Memory summary skipped");
-            return;
-        };
-
-        let request_id = self.next_background_request_id();
-        let session_id = self.session_config.id.clone();
-        let cwd = self.session_config.cwd.clone();
-        let project_trusted = self.session_config.project_trusted;
-        let sender = self.events.sender();
-        self.state.set_status("Memory summary saving...");
-        tokio::spawn(async move {
-            let result = async {
-                let record = cersei_agent::session_memory::enqueue_summary(
-                    &agent,
-                    cersei_memory::SummarySource::Manual,
-                    2,
-                )
-                .await?;
-                if record.job_id.is_empty() {
-                    return Ok::<_, cersei_types::CerseiError>(record);
-                }
-                let args = crate::headless::MemoryWorkerArgs {
-                    session_id: session_id.clone(),
-                    cwd,
-                    project_trusted,
-                    job_id: record.job_id.clone(),
-                    ack_file: crate::headless::memory_worker_ack_file(&session_id, request_id),
-                    provider_id,
-                    model,
-                };
-                crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT)
-                    .await
-                    .map_err(|error| cersei_types::CerseiError::Config(error.to_string()))?;
-                Ok(record)
-            }
-            .await
-            .map(|record| match record.status.as_str() {
-                "pending" => "Memory summary handed off.".to_string(),
-                "skipped_low_activity" => {
-                    "Memory summary skipped: fewer than 2 new user messages since the last high-water.".to_string()
-                }
-                "skipped_untrusted" => {
-                    "Memory summary skipped because this project is untrusted. Use /memory remember for explicit writes.".to_string()
-                }
-                status => format!("Memory summary skipped: {status}."),
-            })
-            .map_err(|error| error.to_string());
-            let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::MemorySummaryDrained {
-                    request_id,
-                    session_id,
-                    result,
-                },
-            ));
-        });
     }
 
     pub(super) fn submit_init_prompt(&mut self, focus: &str) {

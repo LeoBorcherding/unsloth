@@ -278,6 +278,8 @@ fn should_write_large_artifact(tool_name: &str, profile: &ToolOutputProfile) -> 
             | "edit_file"
             | "edit_notebook"
             | "intermediate_answer"
+            | "memory_read"
+            | "memory_write"
             | "read_file"
             | "read_skill"
             | "search_code"

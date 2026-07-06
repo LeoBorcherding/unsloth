@@ -20,17 +20,9 @@ pub struct GrepOptions {
     pub skip: usize,
 }
 /// Options for path globbing.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct GlobOptions {
     pub case_sensitive: bool,
-}
-
-impl Default for GlobOptions {
-    fn default() -> Self {
-        Self {
-            case_sensitive: false,
-        }
-    }
 }
 
 /// Search errors.

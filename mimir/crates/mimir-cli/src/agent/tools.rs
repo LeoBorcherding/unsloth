@@ -1,15 +1,23 @@
+use super::memory_tools::{MemoryReadTool, MemoryWriteTool};
+
 use crate::session::SessionConfig;
 use cersei_agent::{
     SessionMode,
     turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
+use cersei_memory::MimirMemory;
+
 pub(crate) struct MimirToolset {
     pub tools: Vec<Box<dyn cersei_tools::Tool>>,
     pub installed_tool_names: Vec<String>,
 }
 
-pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
+pub(crate) fn mimir_toolset(
+    session: &SessionConfig,
+    interactive: bool,
+    memory: MimirMemory,
+) -> MimirToolset {
     let mut tools = vec![
         Box::new(cersei_tools::file_read::ReadFileTool) as Box<dyn cersei_tools::Tool>,
         Box::new(cersei_tools::file_create::CreateFileTool),
@@ -25,6 +33,11 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         Box::new(cersei_tools::status_update::StatusUpdateTool),
         Box::new(cersei_tools::submit::SubmitTool),
         Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
+        Box::new(MemoryWriteTool::new(
+            memory.clone(),
+            session.project_trusted,
+        )),
+        Box::new(MemoryReadTool::new(memory, session.project_trusted)),
     ];
     if interactive {
         tools.push(Box::new(cersei_tools::ask_user::AskUserQuestionTool));

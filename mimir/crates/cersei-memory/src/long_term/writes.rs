@@ -1,10 +1,8 @@
 use cersei_types::Result;
 
-use super::types::ForgetMemory;
-
 use super::{
     store::MimirMemory,
-    types::{MemoryWriteOutcome, MemoryWriteRequest, ProjectIdentity},
+    types::{DailyLogRequest, MemoryWriteOutcome, MemoryWriteRequest},
 };
 
 impl MimirMemory {
@@ -14,43 +12,26 @@ impl MimirMemory {
     /// Returns an error if validation or Markdown persistence fails.
     pub fn write_memory(&self, request: MemoryWriteRequest) -> Result<MemoryWriteOutcome> {
         let _guard = self.inner.lock.lock();
-        self.inner.markdown.write_memory(request)
+        let outcome = self.inner.markdown.write_memory(request)?;
+        if matches!(outcome, MemoryWriteOutcome::Created { .. }) {
+            self.inner.snapshot.lock().dirty = true;
+        }
+        Ok(outcome)
     }
 
-    /// Records Markdown tombstones for matching memory blocks.
+    /// Appends an entry to today's Markdown daily log.
     ///
     /// # Errors
-    /// Returns an error if Markdown persistence fails.
-    pub fn forget(&self, request: ForgetMemory) -> Result<usize> {
-        let ForgetMemory {
-            target,
-            reason,
-            authoring_session_id,
-            ..
-        } = request;
-        let _guard = self.inner.lock.lock();
-        self.inner
-            .markdown
-            .forget(&target, reason.as_deref(), authoring_session_id.as_deref())
-    }
-
-    /// Appends a lifecycle session summary to today's Markdown daily log.
-    ///
-    /// # Errors
-    /// Returns an error if Markdown persistence fails.
-    pub fn append_session_summary(
+    /// Returns an error if validation or Markdown persistence fails.
+    pub fn append_daily_log(
         &self,
-        session_id: &str,
-        content: &str,
-        project: Option<&ProjectIdentity>,
+        request: DailyLogRequest,
         trusted_project: bool,
     ) -> Result<usize> {
         if !trusted_project {
             return Ok(0);
         }
         let _guard = self.inner.lock.lock();
-        self.inner
-            .markdown
-            .append_daily_summary(session_id, content, project)
+        self.inner.markdown.append_daily_log(request)
     }
 }

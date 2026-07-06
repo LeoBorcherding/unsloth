@@ -1,22 +1,15 @@
 //! Markdown-backed long-term memory for Mimir.
 //!
-//! Markdown files are the durable source of truth. Queue state and retrieval
-//! indexes are derived runtime data owned by Mimir.
-
-use std::time::Duration;
+//! Markdown files are the durable source of truth. Runtime indexes and prompt
+//! snapshots are derived from those files and can be rebuilt at any time.
 
 const MAX_MEMORY_VALUE_BYTES: usize = 1_000;
+const MAX_DAILY_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_SEARCH_LIMIT: usize = 50;
-const DEFAULT_SEARCH_LIMIT: usize = 8;
-
-const STALE_RUNNING_SUMMARY: Duration = Duration::from_mins(10);
 
 mod markdown;
 mod retrieval;
-mod state;
 mod store;
-mod summaries;
-mod summary_prompt;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -25,9 +18,7 @@ mod validation;
 mod writes;
 
 pub use store::MimirMemory;
-pub use summary_prompt::summary_system_prompt;
 pub use types::{
-    ForgetMemory, MemoryOrigin, MemoryRetrievalHit, MemoryScope, MemoryStats, MemoryWriteOutcome,
-    MemoryWriteRequest, PendingSummaryJob, ProjectIdentity, SummaryJobInput, SummaryJobRecord,
-    SummarySource,
+    DailyLogRequest, MemoryOrigin, MemoryRetrievalHit, MemoryScope, MemoryStats,
+    MemoryWriteOutcome, MemoryWriteRequest, ProjectIdentity,
 };

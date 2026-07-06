@@ -1,294 +1,204 @@
-//! Session-memory orchestration for lifecycle summaries.
+//! Session-memory daily handoff helpers.
 //!
-//! This module coordinates dirty marking after completed runs and lifecycle-driven
-//! best-effort summary drains.
+//! Lifecycle memory writes are deterministic local Markdown appends. They do not
+//! call a model provider, enqueue background summary jobs, or couple to context
+//! compaction.
 
-use std::{collections::HashSet, fmt::Write as _, time::Duration};
+use std::fmt::Write as _;
 
-use cersei_memory::{
-    PendingSummaryJob, ProjectIdentity, ProjectedSessionEntry, SessionAppendOutcome,
-    SessionLeafTarget, SessionStore, SummaryJobInput, SummarySource,
-};
-use cersei_provider::CompletionRequest;
+use cersei_memory::{DailyLogRequest, ProjectIdentity, ProjectedSessionEntry};
 use cersei_types::{Message, Result, Role};
 
 use crate::Agent;
 
-/// Maximum time allowed for the lifecycle memory summary provider call.
-const SUMMARY_TIMEOUT: Duration = Duration::from_mins(2);
-const SUMMARY_MAX_ENTRIES: usize = 40;
-const SUMMARY_MAX_INPUT_BYTES: usize = 24 * 1024;
-const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 1_200;
+const HANDOFF_MAX_ENTRIES: usize = 24;
+const HANDOFF_MAX_BYTES: usize = 12 * 1024;
+const HANDOFF_MAX_ENTRY_BYTES: usize = 800;
 
-const SUMMARY_MAX_ENTRY_BYTES: usize = 1_200;
+/// Why a daily handoff is being appended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DailyHandoffReason {
+    SessionExit,
+    SessionSwitch,
+    HeadlessCompletion,
+    Manual,
+}
 
-pub(crate) async fn mark_run_completion_dirty(agent: &Agent, outcome: &SessionAppendOutcome) {
-    if let Err(error) = try_mark_run_completion_dirty(agent, outcome).await {
-        tracing::warn!(
-            name: "memory.summary.mark_dirty_failed",
-            error = %error,
-            "memory summary dirty marking failed: {error}",
-        );
+impl DailyHandoffReason {
+    /// Returns a stable reason label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionExit => "session_exit",
+            Self::SessionSwitch => "session_switch",
+            Self::HeadlessCompletion => "headless_completion",
+            Self::Manual => "manual",
+        }
     }
 }
-async fn try_mark_run_completion_dirty(
+
+/// Status returned by a daily handoff attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DailyHandoffStatus {
+    Written,
+    SkippedUntrustedProject,
+    SkippedNoMemory,
+    SkippedNoSessionStore,
+    SkippedNoSession,
+    SkippedEmptyProjection,
+}
+
+impl DailyHandoffStatus {
+    /// Returns a stable status label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Written => "written",
+            Self::SkippedUntrustedProject => "skipped_untrusted_project",
+            Self::SkippedNoMemory => "skipped_no_memory",
+            Self::SkippedNoSessionStore => "skipped_no_session_store",
+            Self::SkippedNoSession => "skipped_no_session",
+            Self::SkippedEmptyProjection => "skipped_empty_projection",
+        }
+    }
+}
+
+/// Result of a lifecycle daily handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyHandoffOutcome {
+    pub status: DailyHandoffStatus,
+    pub entries_written: usize,
+}
+
+impl DailyHandoffOutcome {
+    const fn skipped(status: DailyHandoffStatus) -> Self {
+        Self {
+            status,
+            entries_written: 0,
+        }
+    }
+
+    const fn written(entries_written: usize) -> Self {
+        Self {
+            status: DailyHandoffStatus::Written,
+            entries_written,
+        }
+    }
+}
+
+/// Appends a deterministic daily handoff for the agent's active session.
+///
+/// # Errors
+/// Returns an error when session projection or Markdown persistence fails.
+pub async fn append_daily_handoff(
     agent: &Agent,
-    outcome: &SessionAppendOutcome,
-) -> Result<()> {
-    if outcome.entry_ids.is_empty() {
-        return Ok(());
+    reason: DailyHandoffReason,
+) -> Result<DailyHandoffOutcome> {
+    if !agent.runtime.project_trusted {
+        return Ok(DailyHandoffOutcome::skipped(
+            DailyHandoffStatus::SkippedUntrustedProject,
+        ));
     }
     let Some(mimir_memory) = &agent.integrations.mimir_memory else {
-        return Ok(());
+        return Ok(DailyHandoffOutcome::skipped(
+            DailyHandoffStatus::SkippedNoMemory,
+        ));
     };
     let Some(session_store) = &agent.integrations.memory else {
-        return Ok(());
+        return Ok(DailyHandoffOutcome::skipped(
+            DailyHandoffStatus::SkippedNoSessionStore,
+        ));
     };
     let Some(session_id) = agent.conversation.session_id.as_deref() else {
-        return Ok(());
+        return Ok(DailyHandoffOutcome::skipped(
+            DailyHandoffStatus::SkippedNoSession,
+        ));
     };
 
     let active_leaf = session_store.active_leaf_target(session_id).await?;
     let projection = session_store
         .project_session(session_id, active_leaf.clone())
         .await?;
-    let projected_entry_ids = projected_entry_ids(&projection.projected_entries);
-    mimir_memory.mark_summary_dirty(
+    let Some(content) = render_daily_handoff(
         session_id,
-        active_leaf_id(&projection.active_leaf).as_deref(),
-        &projected_entry_ids,
-    )?;
-    Ok(())
-}
-/// Enqueues the current session projection for background memory summary.
-///
-/// # Errors
-/// Returns an error if session projection or summary state cannot be loaded or saved.
-pub async fn enqueue_summary(
-    agent: &Agent,
-    source: SummarySource,
-    min_new_user_messages: usize,
-) -> Result<cersei_memory::SummaryJobRecord> {
-    enqueue_current_projection(agent, source, min_new_user_messages).await
-}
-
-/// Processes a previously claimed memory summary job.
-///
-/// # Errors
-/// Returns an error if required integrations are missing, transcript projection fails,
-/// provider completion fails, or summary writes cannot be persisted.
-pub async fn process_claimed_summary_job(agent: &Agent, job: &PendingSummaryJob) -> Result<()> {
-    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
-        return Err(cersei_types::CerseiError::Config(
-            "Mimir memory is not attached".to_string(),
+        active_leaf_id(&active_leaf),
+        reason,
+        &projection.projected_entries,
+    ) else {
+        return Ok(DailyHandoffOutcome::skipped(
+            DailyHandoffStatus::SkippedEmptyProjection,
         ));
     };
-    let Some(session_store) = &agent.integrations.memory else {
-        let error = cersei_types::CerseiError::Config("Session store is not attached".to_string());
-        let _ = mimir_memory.fail_summary(&job.job_id, &error.to_string());
-        return Err(error);
-    };
 
-    match process_claimed_summary(agent, session_store.as_ref(), mimir_memory, job).await {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = mimir_memory.fail_summary(&job.job_id, &error.to_string());
-            Err(error)
-        }
-    }
-}
-async fn enqueue_current_projection(
-    agent: &Agent,
-    source: SummarySource,
-    min_new_user_messages: usize,
-) -> Result<cersei_memory::SummaryJobRecord> {
-    let Some(mimir_memory) = &agent.integrations.mimir_memory else {
-        return Ok(empty_record("skipped_no_memory"));
-    };
-    let Some(session_store) = &agent.integrations.memory else {
-        return Ok(empty_record("skipped_no_session_store"));
-    };
-    let Some(session_id) = agent.conversation.session_id.as_deref() else {
-        return Ok(empty_record("skipped_no_session"));
-    };
-
-    let active_leaf = session_store.active_leaf_target(session_id).await?;
-    let projection = session_store
-        .project_session(session_id, active_leaf.clone())
-        .await?;
-    let projected_entry_ids = projected_entry_ids(&projection.projected_entries);
-    if projected_entry_ids.is_empty() {
-        return Ok(empty_record("skipped_empty_projection"));
-    }
-    let user_message_entry_ids = user_message_entry_ids(&projection.projected_entries);
-    let request_id = format!("{:?}-{}", source, projected_entry_ids.len());
     let project = ProjectIdentity::for_cwd(&agent.runtime.working_dir);
-    mimir_memory.enqueue_summary(SummaryJobInput {
-        session_id: session_id.to_string(),
-        project: Some(project),
-        project_trusted: agent.runtime.project_trusted,
-        active_leaf_id: active_leaf_id(&projection.active_leaf),
-        projected_entry_ids,
-        user_message_entry_ids,
-        min_new_user_messages,
-        request_id,
-        source,
-    })
-}
-
-async fn process_claimed_summary(
-    agent: &Agent,
-    session_store: &dyn SessionStore,
-    mimir_memory: &cersei_memory::MimirMemory,
-    job: &PendingSummaryJob,
-) -> Result<()> {
-    let active_leaf = job
-        .active_leaf_id
-        .as_ref()
-        .map_or(SessionLeafTarget::Default, |id| {
-            SessionLeafTarget::Entry(id.clone())
-        });
-    let projection = session_store
-        .project_session(&job.session_id, active_leaf)
-        .await?;
-    let current_memory = mimir_memory.summary_context(job.project.as_ref(), job.trusted_project)?;
-    let input = render_summary_input(job, &projection.projected_entries, &current_memory);
-    if input.trim().is_empty() {
-        mimir_memory.complete_summary(job, 0)?;
-        return Ok(());
-    }
-
-    let model = agent
-        .model
-        .model
-        .clone()
-        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-    let mut request = CompletionRequest::new(model);
-    request.system = Some(cersei_memory::summary_system_prompt().to_string());
-    request.messages = vec![Message::user(input)];
-    request.max_tokens = SUMMARY_MAX_OUTPUT_TOKENS;
-    request.temperature = Some(0.0);
-
-    let response = match tokio::time::timeout(
-        SUMMARY_TIMEOUT,
-        agent.provider.complete_blocking(request),
-    )
-    .await
-    {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(error),
-        Err(_) => {
-            return Err(cersei_types::CerseiError::Config(
-                "summary timed out".to_string(),
-            ));
-        }
-    };
-
-    let output = response.message.model_text();
-    let summary = output.trim();
-    if !looks_like_markdown_summary(summary) {
-        return Err(cersei_types::CerseiError::Config(
-            "memory summary missing required Markdown headings".to_string(),
-        ));
-    }
-    let writes = mimir_memory.append_session_summary(
-        &job.session_id,
-        summary,
-        job.project.as_ref(),
-        job.trusted_project,
+    let entries_written = mimir_memory.append_daily_log(
+        DailyLogRequest::lifecycle(content, Some(project), Some(session_id.to_string())),
+        agent.runtime.project_trusted,
     )?;
-    mimir_memory.complete_summary(job, writes)?;
-    Ok(())
-}
-fn looks_like_markdown_summary(text: &str) -> bool {
-    let required = [
-        "### Decisions",
-        "### Project Patterns",
-        "### Notes",
-        "### Follow-ups",
-    ];
-    let trimmed = text.trim();
-    !trimmed.is_empty() && required.iter().all(|heading| trimmed.contains(heading))
+    Ok(DailyHandoffOutcome::written(entries_written))
 }
 
-fn projected_entry_ids(entries: &[cersei_memory::ProjectedSessionEntry]) -> Vec<String> {
-    entries
+fn render_daily_handoff(
+    session_id: &str,
+    active_leaf_id: Option<&str>,
+    reason: DailyHandoffReason,
+    entries: &[ProjectedSessionEntry],
+) -> Option<String> {
+    let mut snippets = entries
         .iter()
-        .map(|entry| entry.entry_id().to_string())
-        .collect()
-}
-
-fn user_message_entry_ids(entries: &[cersei_memory::ProjectedSessionEntry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let ProjectedSessionEntry::Message(message) = entry else {
-                return None;
-            };
-            (message.message.role() == Role::User).then(|| message.entry_id.clone())
-        })
-        .collect()
-}
-
-fn empty_record(status: &str) -> cersei_memory::SummaryJobRecord {
-    cersei_memory::SummaryJobRecord {
-        job_id: String::new(),
-        status: status.to_string(),
-        coalesced: false,
-    }
-}
-
-fn render_summary_input(
-    job: &PendingSummaryJob,
-    entries: &[cersei_memory::ProjectedSessionEntry],
-    current_memory: &str,
-) -> String {
-    let selected_ids = job
-        .high_water_entry_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    let mut selected = entries
-        .iter()
-        .filter(|entry| selected_ids.contains(entry.entry_id()))
+        .filter_map(handoff_snippet)
         .collect::<Vec<_>>();
-    if selected.len() > SUMMARY_MAX_ENTRIES {
-        selected = selected[selected.len() - SUMMARY_MAX_ENTRIES..].to_vec();
+    if snippets.is_empty() {
+        return None;
+    }
+    if snippets.len() > HANDOFF_MAX_ENTRIES {
+        snippets = snippets[snippets.len() - HANDOFF_MAX_ENTRIES..].to_vec();
     }
 
     let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "Write a durable Markdown memory summary from this sanitized Mimir session delta. session_id={} request_id={} source={:?}",
-        job.session_id, job.request_id, job.source
-    );
-    if !current_memory.trim().is_empty() {
-        text.push('\n');
-        text.push_str(current_memory.trim());
-        text.push('\n');
+    let _ = writeln!(text, "# Session handoff");
+    let _ = writeln!(text, "- reason: {}", reason.as_str());
+    let _ = writeln!(text, "- session_id: `{session_id}`");
+    if let Some(active_leaf_id) = active_leaf_id {
+        let _ = writeln!(text, "- active_leaf_id: `{active_leaf_id}`");
     }
-    for entry in selected {
-        let message = entry.message();
-        let Some(body) = sanitized_message_text(&message) else {
-            continue;
-        };
-        let remaining = SUMMARY_MAX_INPUT_BYTES.saturating_sub(text.len());
-        if remaining == 0 {
-            break;
-        }
-        let body = truncate_at_char_boundary(&body, remaining.min(body.len()));
-        let _ = writeln!(
+    let _ = writeln!(text, "- sanitized_entries: {}", snippets.len());
+    text.push_str("\n## Recent sanitized context\n");
+
+    for snippet in snippets {
+        let _ = write!(
             text,
-            "\n<entry id=\"{}\" role=\"{:?}\">\n{}\n</entry>",
-            entry.entry_id(),
-            message.role(),
-            body
+            "\n### {} `{}`\n{}\n",
+            role_label(snippet.role),
+            snippet.entry_id,
+            snippet.body
         );
-        if text.len() >= SUMMARY_MAX_INPUT_BYTES {
+        if text.len() >= HANDOFF_MAX_BYTES {
+            text = truncate_owned(&text, HANDOFF_MAX_BYTES);
             break;
         }
     }
-    text
+
+    Some(text.trim().to_string())
+}
+
+#[derive(Debug, Clone)]
+struct HandoffSnippet {
+    entry_id: String,
+    role: Role,
+    body: String,
+}
+
+fn handoff_snippet(entry: &ProjectedSessionEntry) -> Option<HandoffSnippet> {
+    let ProjectedSessionEntry::Message(projected) = entry else {
+        return None;
+    };
+    let body = sanitized_message_text(&projected.message)?;
+    Some(HandoffSnippet {
+        entry_id: projected.entry_id.clone(),
+        role: projected.message.role(),
+        body,
+    })
 }
 
 fn sanitized_message_text(message: &Message) -> Option<String> {
@@ -319,11 +229,11 @@ fn sanitized_message_text(message: &Message) -> Option<String> {
             sanitized.push('\n');
         }
         sanitized.push_str(line);
-        if sanitized.len() >= SUMMARY_MAX_ENTRY_BYTES {
+        if sanitized.len() >= HANDOFF_MAX_ENTRY_BYTES {
             break;
         }
     }
-    let sanitized = truncate_at_char_boundary(&sanitized, SUMMARY_MAX_ENTRY_BYTES)
+    let sanitized = truncate_owned(&sanitized, HANDOFF_MAX_ENTRY_BYTES)
         .trim()
         .to_string();
     (!sanitized.is_empty()).then_some(sanitized)
@@ -343,24 +253,35 @@ fn looks_sensitive(line: &str) -> bool {
 
 fn is_memory_echo(message: &Message) -> bool {
     let text = message.model_text();
-    text.contains("<memory>") || text.contains("### MEMORY")
+    text.contains("<memory>") || text.contains("## Memory") || text.contains("### MEMORY")
 }
 
-fn truncate_at_char_boundary(text: &str, max_bytes: usize) -> &str {
+fn truncate_owned(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
-        return text;
+        return text.to_string();
     }
     let mut end = max_bytes;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    &text[..end]
+    text[..end].to_string()
 }
 
-fn active_leaf_id(active_leaf: &SessionLeafTarget) -> Option<String> {
+fn active_leaf_id(active_leaf: &cersei_memory::SessionLeafTarget) -> Option<&str> {
     match active_leaf {
-        SessionLeafTarget::Entry(id) if !id.trim().is_empty() => Some(id.clone()),
-        SessionLeafTarget::Default | SessionLeafTarget::Root | SessionLeafTarget::Entry(_) => None,
+        cersei_memory::SessionLeafTarget::Entry(id) if !id.trim().is_empty() => Some(id.as_str()),
+        cersei_memory::SessionLeafTarget::Default
+        | cersei_memory::SessionLeafTarget::Root
+        | cersei_memory::SessionLeafTarget::Entry(_) => None,
+    }
+}
+
+const fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::System => "system",
+        Role::ToolResult => "tool_result",
     }
 }
 
@@ -369,27 +290,24 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cersei_memory::{
-        InMemorySessionStore, MemoryScope, ProjectedMessage, ProjectedSessionEntry,
-        SessionAppendItem, SessionAppendParent,
+        InMemorySessionStore, MemoryScope, ProjectedMessage, SessionAppendItem,
+        SessionAppendParent, SessionStore,
     };
-    use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{StopReason, StreamEvent, Usage};
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use tokio::sync::mpsc;
 
     #[derive(Clone)]
-    struct SummaryProvider {
-        output: &'static str,
+    struct CountingProvider {
         calls: Arc<AtomicUsize>,
     }
 
     #[async_trait]
-    impl Provider for SummaryProvider {
+    impl Provider for CountingProvider {
         fn name(&self) -> &'static str {
-            "summary-writer"
+            "counting-provider"
         }
 
         fn context_window(&self, _model: &str) -> u64 {
@@ -402,66 +320,32 @@ mod tests {
 
         async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(streaming_text(self.output))
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(CompletionStream::new(rx))
         }
     }
 
     #[tokio::test]
-    async fn run_completion_marks_dirty_without_provider_call() {
+    async fn daily_handoff_writes_sanitized_log_without_provider_call() {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_store = InMemorySessionStore::default();
-        let outcome = session_store
-            .append_entries(
-                "session-a",
-                SessionAppendParent::Active,
-                &[SessionAppendItem::Message(Message::user(
-                    "I prefer helix for Rust projects.",
-                ))],
-            )
-            .await
-            .expect("append succeeds");
-        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
-        let provider = SummaryProvider {
-            output: "unused summary output",
-            calls: Arc::new(AtomicUsize::new(0)),
-        };
-        let calls = provider.calls.clone();
-        let agent = Agent::builder()
-            .provider(provider)
-            .model("test-model")
-            .working_dir(temp.path())
-            .session_id("session-a")
-            .memory(session_store)
-            .mimir_memory(memory.clone())
-            .build_sync()
-            .expect("agent builds");
-
-        mark_run_completion_dirty(&agent, &outcome).await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
-        assert!(memory.search("helix", 10, None, true).unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn lifecycle_drain_processes_after_user_message_gate() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let session_store = InMemorySessionStore::default();
-        let outcome = session_store
+        session_store
             .append_entries(
                 "session-a",
                 SessionAppendParent::Active,
                 &[
-                    SessionAppendItem::Message(Message::user("I prefer helix.")),
-                    SessionAppendItem::Message(Message::user("Rust projects use cargo test.")),
-                    SessionAppendItem::Message(Message::user("Keep final answers concise.")),
+                    SessionAppendItem::Message(Message::user(
+                        "I prefer helix for Rust projects.\napi_key=super-secret",
+                    )),
+                    SessionAppendItem::Message(Message::assistant(
+                        "Acknowledged. I will use focused Rust tests.",
+                    )),
                 ],
             )
             .await
             .expect("append succeeds");
         let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
-        let provider = SummaryProvider {
-            output: "### Decisions\n- None.\n### Project Patterns\n- None.\n### Notes\n- User prefers helix for Rust projects.\n### Follow-ups\n- None.",
+        let provider = CountingProvider {
             calls: Arc::new(AtomicUsize::new(0)),
         };
         let calls = provider.calls.clone();
@@ -475,16 +359,22 @@ mod tests {
             .build_sync()
             .expect("agent builds");
 
-        mark_run_completion_dirty(&agent, &outcome).await;
-        let record = enqueue_and_process(&agent, SummarySource::SessionDrain, 3)
+        let outcome = append_daily_handoff(&agent, DailyHandoffReason::SessionExit)
             .await
-            .expect("drain succeeds");
+            .expect("handoff succeeds");
 
-        assert_eq!(record.status, "completed");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
-
+        assert_eq!(outcome.status, DailyHandoffStatus::Written);
+        assert_eq!(outcome.entries_written, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         let project = ProjectIdentity::for_cwd(temp.path());
+        let daily = memory
+            .read_daily_log(None, Some(&project), true)
+            .expect("daily read succeeds")
+            .expect("daily log exists");
+        assert!(daily.contains("session_exit"));
+        assert!(daily.contains("I prefer helix"));
+        assert!(daily.contains("focused Rust tests"));
+        assert!(!daily.contains("super-secret"));
         let hits = memory
             .search("helix", 10, Some(&project), true)
             .expect("search succeeds");
@@ -493,202 +383,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lifecycle_drain_targets_just_enqueued_session_job() {
+    async fn daily_handoff_skips_untrusted_projects() {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_store = InMemorySessionStore::default();
         session_store
             .append_entries(
                 "session-a",
                 SessionAppendParent::Active,
-                &[
-                    SessionAppendItem::Message(Message::user("current preference one")),
-                    SessionAppendItem::Message(Message::user("current preference two")),
-                    SessionAppendItem::Message(Message::user("current preference three")),
-                ],
+                &[SessionAppendItem::Message(Message::user(
+                    "remember nothing",
+                ))],
             )
             .await
             .expect("append succeeds");
         let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
-        let old = memory
-            .enqueue_summary(cersei_memory::SummaryJobInput {
-                session_id: "older-session".to_string(),
-                project: None,
-                project_trusted: true,
-                active_leaf_id: None,
-                projected_entry_ids: vec![
-                    "old-1".to_string(),
-                    "old-2".to_string(),
-                    "old-3".to_string(),
-                ],
-                user_message_entry_ids: vec![
-                    "old-1".to_string(),
-                    "old-2".to_string(),
-                    "old-3".to_string(),
-                ],
-                min_new_user_messages: 3,
-                request_id: "old-drain".to_string(),
-                source: SummarySource::SessionDrain,
-            })
-            .expect("old job queues");
-        let provider = SummaryProvider {
-            output: "### Decisions\n- None.\n### Project Patterns\n- None.\n### Notes\n- None.\n### Follow-ups\n- None.",
-            calls: Arc::new(AtomicUsize::new(0)),
-        };
-        let calls = provider.calls.clone();
         let agent = Agent::builder()
-            .provider(provider)
-            .model("test-model")
+            .provider(CountingProvider {
+                calls: Arc::new(AtomicUsize::new(0)),
+            })
             .working_dir(temp.path())
             .session_id("session-a")
             .memory(session_store)
             .mimir_memory(memory.clone())
+            .project_trusted(false)
             .build_sync()
             .expect("agent builds");
 
-        let record = enqueue_and_process(&agent, SummarySource::SessionDrain, 3)
+        let outcome = append_daily_handoff(&agent, DailyHandoffReason::SessionSwitch)
             .await
-            .expect("drain succeeds");
+            .expect("handoff skips cleanly");
 
-        assert_eq!(record.status, "completed");
-        assert_ne!(record.job_id, old.job_id);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(outcome.status, DailyHandoffStatus::SkippedUntrustedProject);
+        let project = ProjectIdentity::for_cwd(temp.path());
         assert!(
             memory
-                .claim_summary_job(&old.job_id)
-                .expect("old job claim checks")
-                .is_some(),
-            "older pending job should not be drained by the current session"
+                .read_daily_log(None, Some(&project), true)
+                .expect("daily read succeeds")
+                .is_none()
         );
     }
 
     #[test]
-    fn user_message_gate_ignores_generated_projection_entries() {
+    fn handoff_render_ignores_generated_entries_and_memory_echoes() {
         let entries = vec![
             ProjectedSessionEntry::BranchSummary(ProjectedMessage {
                 entry_id: "summary-1".to_string(),
                 message: Message::user("generated branch summary"),
             }),
             ProjectedSessionEntry::Message(ProjectedMessage {
-                entry_id: "user-1".to_string(),
-                message: Message::user("real user message"),
+                entry_id: "memory-1".to_string(),
+                message: Message::assistant("## Memory\nold snapshot"),
             }),
             ProjectedSessionEntry::Message(ProjectedMessage {
-                entry_id: "assistant-1".to_string(),
-                message: Message::assistant("assistant"),
+                entry_id: "user-1".to_string(),
+                message: Message::user("real user preference"),
             }),
         ];
 
-        assert_eq!(user_message_entry_ids(&entries), vec!["user-1"]);
-    }
+        let handoff = render_daily_handoff("session-a", None, DailyHandoffReason::Manual, &entries)
+            .expect("handoff renders");
 
-    #[tokio::test]
-    async fn malformed_summary_output_fails_without_advancing_high_water() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let session_store = InMemorySessionStore::default();
-        session_store
-            .append_entries(
-                "session-a",
-                SessionAppendParent::Active,
-                &[
-                    SessionAppendItem::Message(Message::user("remember nothing")),
-                    SessionAppendItem::Message(Message::user("still remember nothing")),
-                ],
-            )
-            .await
-            .expect("append succeeds");
-        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
-        let provider = SummaryProvider {
-            output: "not markdown",
-            calls: Arc::new(AtomicUsize::new(0)),
-        };
-        let calls = provider.calls.clone();
-        let agent = Agent::builder()
-            .provider(provider)
-            .model("test-model")
-            .working_dir(temp.path())
-            .session_id("session-a")
-            .memory(session_store)
-            .mimir_memory(memory.clone())
-            .build_sync()
-            .expect("agent builds");
-
-        let error = enqueue_and_process(&agent, SummarySource::Manual, 2)
-            .await
-            .expect_err("malformed summary output should fail drain");
-        assert!(
-            error
-                .to_string()
-                .contains("missing required Markdown headings")
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(memory.stats().expect("stats").pending_jobs, 0);
-        let retry = enqueue_summary(&agent, SummarySource::Manual, 2)
-            .await
-            .expect("failed extraction should leave delta retryable");
-        assert_eq!(retry.status, "pending");
-        assert!(!retry.job_id.is_empty());
-        assert!(
-            memory
-                .search("remember", 10, None, true)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    fn streaming_text(text: &'static str) -> CompletionStream {
-        let (tx, rx) = mpsc::channel(16);
-        tokio::spawn(async move {
-            let _ = tx
-                .send(StreamEvent::MessageStart {
-                    id: "message-1".to_string(),
-                    model: "summary-writer".to_string(),
-                })
-                .await;
-            let _ = tx
-                .send(StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".to_string(),
-                    id: None,
-                    name: None,
-                    provider_data: serde_json::Value::Null,
-                })
-                .await;
-            let _ = tx
-                .send(StreamEvent::TextDelta {
-                    index: 0,
-                    text: text.to_string(),
-                })
-                .await;
-            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
-            let _ = tx
-                .send(StreamEvent::MessageDelta {
-                    stop_reason: Some(StopReason::EndTurn),
-                    usage: Some(Usage::default()),
-                })
-                .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
-        });
-        CompletionStream::new(rx)
-    }
-
-    async fn enqueue_and_process(
-        agent: &Agent,
-        source: SummarySource,
-        min_new_user_messages: usize,
-    ) -> Result<cersei_memory::SummaryJobRecord> {
-        let mut record = enqueue_summary(agent, source, min_new_user_messages).await?;
-        if !record.job_id.is_empty() {
-            let memory = agent
-                .integrations
-                .mimir_memory
-                .as_ref()
-                .expect("test agent should have Mimir memory");
-            let job = memory
-                .claim_summary_job(&record.job_id)?
-                .expect("summary job should be pending");
-            process_claimed_summary_job(agent, &job).await?;
-            record.status = "completed".to_string();
-        }
-        Ok(record)
+        assert!(handoff.contains("real user preference"));
+        assert!(!handoff.contains("generated branch summary"));
+        assert!(!handoff.contains("old snapshot"));
     }
 }

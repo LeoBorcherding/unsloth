@@ -27,7 +27,7 @@ impl MemoryScope {
 #[serde(rename_all = "snake_case")]
 pub enum MemoryOrigin {
     User,
-    Summary,
+    Lifecycle,
 }
 
 impl MemoryOrigin {
@@ -35,7 +35,7 @@ impl MemoryOrigin {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
-            Self::Summary => "summary",
+            Self::Lifecycle => "lifecycle",
         }
     }
 }
@@ -68,7 +68,7 @@ impl ProjectIdentity {
     }
 }
 
-/// Request to append a Markdown memory block.
+/// Request to append a curated long-term Markdown memory block.
 #[derive(Debug, Clone)]
 pub struct MemoryWriteRequest {
     pub key: String,
@@ -100,21 +100,55 @@ impl MemoryWriteRequest {
     }
 }
 
+/// Request to append an entry to today's daily log.
+#[derive(Debug, Clone)]
+pub struct DailyLogRequest {
+    pub content: String,
+    pub project: Option<ProjectIdentity>,
+    pub origin: MemoryOrigin,
+    pub source_session_id: Option<String>,
+    pub key: Option<String>,
+}
+
+impl DailyLogRequest {
+    /// Creates a model-authored daily log write.
+    #[must_use]
+    pub fn user(
+        content: impl Into<String>,
+        project: Option<ProjectIdentity>,
+        source_session_id: Option<String>,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            project,
+            origin: MemoryOrigin::User,
+            source_session_id,
+            key: Some("daily-note".to_string()),
+        }
+    }
+
+    /// Creates an automatic lifecycle daily handoff.
+    #[must_use]
+    pub fn lifecycle(
+        content: impl Into<String>,
+        project: Option<ProjectIdentity>,
+        source_session_id: Option<String>,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            project,
+            origin: MemoryOrigin::Lifecycle,
+            source_session_id,
+            key: Some("daily-handoff".to_string()),
+        }
+    }
+}
+
 /// Result of a memory write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryWriteOutcome {
     Created { id: String },
     Rejected { reason: String },
-}
-
-/// Request to forget a memory by id, key, or content hash.
-#[derive(Debug, Clone)]
-pub struct ForgetMemory {
-    pub target: String,
-    pub scope: Option<MemoryScope>,
-    pub project: Option<ProjectIdentity>,
-    pub reason: Option<String>,
-    pub authoring_session_id: Option<String>,
 }
 
 /// Retrieval hit returned by Markdown memory lookup.
@@ -135,63 +169,4 @@ pub struct MemoryRetrievalHit {
 pub struct MemoryStats {
     pub long_term_blocks: usize,
     pub daily_blocks: usize,
-    pub scratchpad_items: usize,
-    pub tombstones: usize,
-    pub pending_jobs: usize,
-}
-
-/// Source of a durable summary queue request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummarySource {
-    SessionDrain,
-    Manual,
-}
-
-impl SummarySource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SessionDrain => "session_drain",
-            Self::Manual => "manual",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SummaryJobInput {
-    pub session_id: String,
-    pub project: Option<ProjectIdentity>,
-    pub project_trusted: bool,
-    pub active_leaf_id: Option<String>,
-    /// Full active projection entry ids in model-visible order.
-    pub projected_entry_ids: Vec<String>,
-    /// Entry ids in the projection that correspond to user-authored messages.
-    pub user_message_entry_ids: Vec<String>,
-    /// Minimum new user messages required before a job becomes pending.
-    pub min_new_user_messages: usize,
-    pub request_id: String,
-    pub source: SummarySource,
-}
-
-/// Durable summary queue outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SummaryJobRecord {
-    pub job_id: String,
-    pub status: String,
-    pub coalesced: bool,
-}
-
-/// Claimed summary job ready for processing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingSummaryJob {
-    pub job_id: String,
-    pub session_id: String,
-    pub project: Option<ProjectIdentity>,
-    pub trusted_project: bool,
-    pub active_leaf_id: Option<String>,
-    pub projected_entry_hash: String,
-    pub high_water_entry_ids: Vec<String>,
-    pub request_id: String,
-    pub source: SummarySource,
 }

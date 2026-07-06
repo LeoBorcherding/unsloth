@@ -42,7 +42,6 @@ pub fn derive_tool(input: TokenStream) -> TokenStream {
                     "description" => tool_description = val,
                     "permission" => {
                         tool_permission = match val.as_str() {
-                            "none" => quote! { cersei_tools::PermissionLevel::None },
                             "read_only" => quote! { cersei_tools::PermissionLevel::ReadOnly },
                             "write" => quote! { cersei_tools::PermissionLevel::Write },
                             "execute" => quote! { cersei_tools::PermissionLevel::Execute },

@@ -669,26 +669,6 @@ impl App {
                 self.handle_lifecycle_memory_handed_off(request_id, &session_id, result);
             }
 
-            AppEvent::MemorySummaryDrained {
-                request_id: _,
-                session_id,
-                result,
-            } => {
-                if session_id != self.session_config.id {
-                    return Ok(());
-                }
-                match result {
-                    Ok(message) => {
-                        self.state.push_system(message);
-                        self.state.set_status("Memory summarized");
-                    }
-                    Err(error) => {
-                        self.state
-                            .push_system(format!("Memory summary error: {error}"));
-                        self.state.set_status("Memory error");
-                    }
-                }
-            }
             AppEvent::TreeSnapshotLoaded {
                 request_id,
                 session_id,

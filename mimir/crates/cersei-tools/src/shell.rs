@@ -161,6 +161,10 @@ fn shell_state_snapshot(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "foreground shell execution threads runtime state explicitly across async boundaries"
+)]
 async fn execute_foreground_command(
     input: &ShellInput,
     timeout_seconds: u64,
@@ -235,6 +239,10 @@ struct ForegroundContext<'a> {
     state_marker: &'a str,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "foreground result rendering coordinates output, state deltas, artifacts, and process bookkeeping"
+)]
 fn foreground_result(
     context: &ForegroundContext<'_>,
     output: &ExecOutput,

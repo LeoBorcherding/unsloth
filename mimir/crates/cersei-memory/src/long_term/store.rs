@@ -7,9 +7,8 @@ use cersei_types::Result;
 use parking_lot::Mutex;
 
 use super::{
-    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
     markdown::MarkdownMemory,
-    state::SummaryStateStore,
     types::{MemoryRetrievalHit, MemoryStats, ProjectIdentity},
 };
 
@@ -22,8 +21,16 @@ pub struct MimirMemory {
 pub(super) struct MimirMemoryInner {
     pub(super) agent_dir: PathBuf,
     pub(super) markdown: MarkdownMemory,
-    pub(super) state: SummaryStateStore,
+    pub(super) snapshot: Mutex<MemorySnapshotCache>,
     pub(super) lock: Mutex<()>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MemorySnapshotCache {
+    pub(super) project_id: Option<String>,
+    pub(super) date: String,
+    pub(super) content: Option<String>,
+    pub(super) dirty: bool,
 }
 
 impl std::fmt::Debug for MimirMemory {
@@ -54,12 +61,11 @@ impl MimirMemory {
         std::fs::create_dir_all(&agent_dir)?;
         let markdown = MarkdownMemory::new(&agent_dir);
         markdown.ensure_dirs()?;
-        let state = SummaryStateStore::new(markdown.root());
         Ok(Self {
             inner: Arc::new(MimirMemoryInner {
                 agent_dir,
                 markdown,
-                state,
+                snapshot: Mutex::new(MemorySnapshotCache::default()),
                 lock: Mutex::new(()),
             }),
         })
@@ -71,38 +77,77 @@ impl MimirMemory {
         &self.inner.agent_dir
     }
 
-    /// Returns relevant Markdown memory for a prompt.
+    /// Renders cache-stable ambient memory for the system prompt.
     ///
     /// # Errors
     /// Returns an error if Markdown files cannot be read.
-    pub fn context_for_prompt(
+    pub fn stable_context_snapshot(
         &self,
-        prompt: &str,
         project: Option<&ProjectIdentity>,
         trusted_project: bool,
     ) -> Result<Option<String>> {
-        if !trusted_project || prompt.trim().len() < 3 {
+        if !trusted_project {
             return Ok(None);
         }
         let _guard = self.inner.lock.lock();
-        self.inner
-            .markdown
-            .context_for_prompt(prompt, project, true, DEFAULT_SEARCH_LIMIT)
+        let today = super::markdown::today();
+        let project_id = project.map(|project| project.project_id.clone());
+        let mut snapshot = self.inner.snapshot.lock();
+        let refresh = snapshot.dirty
+            || snapshot.content.is_none()
+            || snapshot.date != today
+            || snapshot.project_id != project_id;
+        if refresh {
+            snapshot.content = self.inner.markdown.context_snapshot(project, true)?;
+            snapshot.date = today;
+            snapshot.project_id = project_id;
+            snapshot.dirty = false;
+        }
+        Ok(snapshot.content.clone())
     }
 
-    /// Renders bounded current memory for summary de-duplication.
+    /// Marks the ambient memory snapshot stale.
+    pub fn mark_snapshot_dirty(&self) {
+        let mut snapshot = self.inner.snapshot.lock();
+        snapshot.dirty = true;
+    }
+
+    /// Reads visible long-term memory blocks.
     ///
     /// # Errors
     /// Returns an error if Markdown files cannot be read.
-    pub fn summary_context(
+    pub fn read_long_term(
         &self,
         project: Option<&ProjectIdentity>,
         include_project: bool,
     ) -> Result<String> {
         let _guard = self.inner.lock.lock();
+        self.inner.markdown.read_long_term(project, include_project)
+    }
+
+    /// Reads one visible daily log by date.
+    ///
+    /// # Errors
+    /// Returns an error if Markdown files cannot be read.
+    pub fn read_daily_log(
+        &self,
+        date: Option<&str>,
+        project: Option<&ProjectIdentity>,
+        include_project: bool,
+    ) -> Result<Option<String>> {
+        let _guard = self.inner.lock.lock();
         self.inner
             .markdown
-            .summary_context(project, include_project)
+            .read_daily_log(date, project, include_project)
+    }
+
+    /// Lists daily log dates in ascending order.
+    ///
+    /// # Errors
+    /// Returns an error if the daily directory cannot be read.
+    pub fn list_daily_logs(&self) -> Result<Vec<String>> {
+        let _guard = self.inner.lock.lock();
+        self.inner.markdown.list_daily_logs()
     }
 
     /// Searches durable Markdown memory for diagnostics.
@@ -128,8 +173,7 @@ impl MimirMemory {
     /// Returns an error if memory files cannot be read.
     pub fn stats(&self) -> Result<MemoryStats> {
         let _guard = self.inner.lock.lock();
-        let pending_jobs = self.inner.state.load()?.pending_jobs();
-        self.inner.markdown.stats(pending_jobs)
+        self.inner.markdown.stats()
     }
 }
 

@@ -5,14 +5,6 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-pub(super) fn projected_entry_hash(entry_ids: &[String]) -> String {
-    stable_hash(entry_ids.join("\n").as_bytes())
-}
-
-pub(super) fn content_hash(text: &str) -> String {
-    stable_hash(text.trim().as_bytes())
-}
-
 pub(super) fn stable_hash(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

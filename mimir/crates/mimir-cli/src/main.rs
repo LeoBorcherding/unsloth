@@ -42,7 +42,6 @@ async fn main() -> color_eyre::Result<()> {
         }
         headless::Command::Run(args) => headless::run(args).await,
         headless::Command::ContractDump(args) => headless::dump_contract(&args),
-        headless::Command::MemoryWorker(args) => headless::run_memory_worker(args).await,
     }
 }
 

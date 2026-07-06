@@ -1584,33 +1584,41 @@ async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
     assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.view.status, "New session · connect a model");
 
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("old follow-up persistence event should arrive")
-        .expect("event channel should stay open");
-    match &event {
-        Event::App(AppEvent::FollowUpPromptPersisted {
-            session_id,
-            result: Ok(_),
-            ..
-        }) if session_id == &old_id => {}
-        other => panic!("unexpected follow-up persistence event: {other:?}"),
+    let mut saw_persisted = false;
+    while !saw_persisted {
+        let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+            .await
+            .expect("old follow-up persistence event should arrive")
+            .expect("event channel should stay open");
+        match &event {
+            Event::App(AppEvent::FollowUpPromptPersisted {
+                session_id,
+                result: Ok(_),
+                ..
+            }) if session_id == &old_id => saw_persisted = true,
+            Event::App(AppEvent::LifecycleMemoryHandedOff { .. }) => {}
+            other => panic!("unexpected follow-up persistence event: {other:?}"),
+        }
+        app.handle_event(event).await.unwrap();
     }
-    app.handle_event(event).await.unwrap();
 
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("old follow-up cancellation event should arrive")
-        .expect("event channel should stay open");
-    match &event {
-        Event::App(AppEvent::FollowUpPromptStatusPersisted {
-            session_id,
-            result: Ok(()),
-            ..
-        }) if session_id == &old_id => {}
-        other => panic!("unexpected follow-up cancellation event: {other:?}"),
+    let mut saw_cancelled = false;
+    while !saw_cancelled {
+        let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+            .await
+            .expect("old follow-up cancellation event should arrive")
+            .expect("event channel should stay open");
+        match &event {
+            Event::App(AppEvent::FollowUpPromptStatusPersisted {
+                session_id,
+                result: Ok(()),
+                ..
+            }) if session_id == &old_id => saw_cancelled = true,
+            Event::App(AppEvent::LifecycleMemoryHandedOff { .. }) => {}
+            other => panic!("unexpected follow-up cancellation event: {other:?}"),
+        }
+        app.handle_event(event).await.unwrap();
     }
-    app.handle_event(event).await.unwrap();
 
     assert_eq!(app.session_config.id, new_id);
     assert!(app.state.transcript.turns.is_empty());

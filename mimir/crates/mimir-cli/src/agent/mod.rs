@@ -1,3 +1,5 @@
+mod memory_tools;
+
 mod provider;
 pub(crate) mod tools;
 
@@ -42,7 +44,7 @@ pub async fn build_agent(
     let model = connection.model();
     let capabilities = provider.capabilities(model);
     let tool_runtime = cersei_tools::ToolRuntimeState::new();
-    let toolset = mimir_toolset(session, interactive);
+    let toolset = mimir_toolset(session, interactive, memory_stores.mimir.clone());
     let guideline_context = guideline_context(&session.cwd);
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
     let available_skills = crate::skills::skill_summaries_for_session(session);

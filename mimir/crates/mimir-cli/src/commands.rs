@@ -64,7 +64,7 @@ const COMMANDS: &[CommandItem] = &[
     CommandItem {
         id: CommandId::Memory,
         name: "/memory",
-        description: "[stats|search|remember|forget|summarize] Manage durable memory",
+        description: "[stats|search] Inspect durable memory diagnostics",
     },
     CommandItem {
         id: CommandId::Compact,
@@ -344,11 +344,7 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Memory);
-        assert!(
-            commands[0]
-                .description
-                .contains("[stats|search|remember|forget|summarize]")
-        );
+        assert!(commands[0].description.contains("[stats|search]"));
     }
 
     #[test]

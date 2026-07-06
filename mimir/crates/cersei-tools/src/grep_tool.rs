@@ -93,6 +93,10 @@ impl Tool for GrepTool {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "grep execution keeps validation, search, and rendering close to preserve tool contract flow"
+    )]
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
@@ -211,6 +215,10 @@ struct GrepFileContext {
     anchors: Option<Vec<String>>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "search result rendering mirrors the model-facing fields without an intermediate allocation-only struct"
+)]
 fn grep_result_output(
     pattern: &str,
     requested_path: &str,

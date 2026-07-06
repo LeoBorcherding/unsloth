@@ -258,10 +258,9 @@ pub fn strip_state_block(stdout: &str, marker: &str) -> (String, Option<ShellSta
         return (stdout.to_string(), None);
     }
     let payload_end = payload_start + relative_end_index;
-    let payload_text =
-        stdout[payload_start..payload_end].trim_matches(|ch| ch == '\r' || ch == '\n');
+    let payload_text = stdout[payload_start..payload_end].trim_matches(['\r', '\n']);
     let user_output = stdout[..begin_index]
-        .trim_end_matches(|ch| ch == '\r' || ch == '\n')
+        .trim_end_matches(['\r', '\n'])
         .to_string();
     let payload = parse_encoded_payload(payload_text).or_else(|| parse_raw_payload(payload_text));
     (user_output, payload)

@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use cersei_agent::TreeNavigationRequest;
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
@@ -19,7 +19,6 @@ use super::{
 };
 
 const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
-pub(super) const MEMORY_WORKER_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 enum AgentBuildDestination {
@@ -382,47 +381,20 @@ impl App {
         let Some(agent) = self.session.agent() else {
             return;
         };
-        let Some((provider_id, model)) = self.connected_provider.as_ref().map(|connection| {
-            (
-                connection.provider_id().to_string(),
-                connection.model().to_string(),
-            )
-        }) else {
-            return;
-        };
 
         let request_id = self.next_background_request_id();
         let session_id = self.session_config.id.clone();
-        let cwd = self.session_config.cwd.clone();
-        let project_trusted = self.session_config.project_trusted;
         let sender = self.events.sender();
         tokio::spawn(async move {
-            let result = async {
-                let record = cersei_agent::session_memory::enqueue_summary(
-                    &agent,
-                    cersei_memory::SummarySource::SessionDrain,
-                    3,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                if record.job_id.is_empty() {
-                    return Ok(None);
-                }
-                let args = crate::headless::MemoryWorkerArgs {
-                    session_id: session_id.clone(),
-                    cwd,
-                    project_trusted,
-                    job_id: record.job_id,
-                    ack_file: crate::headless::memory_worker_ack_file(&session_id, request_id),
-                    provider_id,
-                    model,
-                };
-                crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                Ok(Some("Memory summary handed off".to_string()))
-            }
-            .await;
+            let result = cersei_agent::session_memory::append_daily_handoff(
+                &agent,
+                cersei_agent::session_memory::DailyHandoffReason::SessionSwitch,
+            )
+            .await
+            .map(|outcome| {
+                (outcome.entries_written > 0).then_some("Memory daily handoff saved".to_string())
+            })
+            .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
                 AppEvent::LifecycleMemoryHandedOff {
                     request_id,
@@ -447,7 +419,7 @@ impl App {
             Ok(None) => {}
             Err(error) => {
                 self.state
-                    .push_system(format!("Memory summary handoff error: {error}"));
+                    .push_system(format!("Memory daily handoff error: {error}"));
                 self.state.set_status("Memory error");
             }
         }
@@ -460,45 +432,22 @@ impl App {
         let Some(agent) = self.session.agent() else {
             return;
         };
-        let Some(connection) = self.connected_provider.as_ref() else {
-            return;
-        };
-        let provider_id = connection.provider_id().to_string();
-        let model = connection.model().to_string();
 
-        let record = match cersei_agent::session_memory::enqueue_summary(
+        match cersei_agent::session_memory::append_daily_handoff(
             &agent,
-            cersei_memory::SummarySource::SessionDrain,
-            3,
+            cersei_agent::session_memory::DailyHandoffReason::SessionExit,
         )
         .await
         {
-            Ok(record) if !record.job_id.is_empty() => record,
-            Ok(_) => return,
+            Ok(outcome) if outcome.entries_written > 0 => {
+                self.state.set_status("Memory daily handoff saved");
+            }
+            Ok(_) => {}
             Err(error) => {
                 self.state
-                    .push_system(format!("Memory summary handoff error: {error}"));
+                    .push_system(format!("Memory daily handoff error: {error}"));
                 self.state.set_status("Memory error");
-                return;
             }
-        };
-
-        let request_id = self.next_background_request_id();
-        let args = crate::headless::MemoryWorkerArgs {
-            session_id: self.session_config.id.clone(),
-            cwd: self.session_config.cwd.clone(),
-            project_trusted: self.session_config.project_trusted,
-            job_id: record.job_id,
-            ack_file: crate::headless::memory_worker_ack_file(&self.session_config.id, request_id),
-            provider_id,
-            model,
-        };
-        if let Err(error) =
-            crate::headless::spawn_memory_worker(&args, MEMORY_WORKER_HANDOFF_TIMEOUT).await
-        {
-            self.state
-                .push_system(format!("Memory summary handoff error: {error}"));
-            self.state.set_status("Memory error");
         }
     }
 
@@ -814,21 +763,6 @@ impl App {
             .memory
             .project_session(&self.session_config.id, SessionLeafTarget::Default)
             .await?;
-        let projected_entry_ids = projection
-            .projected_entries
-            .iter()
-            .map(|entry| entry.entry_id().to_string())
-            .collect::<Vec<_>>();
-        let active_leaf_id = match &projection.active_leaf {
-            SessionLeafTarget::Entry(id) => Some(id.as_str()),
-            SessionLeafTarget::Default | SessionLeafTarget::Root => None,
-        };
-        self.mimir_memory.inherit_summary_state(
-            &source_session_id,
-            &self.session_config.id,
-            &projected_entry_ids,
-            active_leaf_id,
-        )?;
         self.apply_session_projection(&projection)?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {

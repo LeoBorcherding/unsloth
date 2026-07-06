@@ -68,11 +68,17 @@ pub(super) fn privacy_rejection(text: &str) -> Option<String> {
         "authorization: bearer ",
         "ghp_",
         "xoxb-",
-        "sk-",
     ];
     if direct_secret_markers
         .iter()
         .any(|marker| lower.contains(marker))
+    {
+        return Some("memory appears to contain a secret or credential".to_string());
+    }
+
+    if lower
+        .split_ascii_whitespace()
+        .any(|token| token.starts_with("sk-") && token.len() >= 24)
     {
         return Some("memory appears to contain a secret or credential".to_string());
     }

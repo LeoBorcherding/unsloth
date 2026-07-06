@@ -153,6 +153,8 @@ pub struct AgentContractOptions {
     pub effective_request: Option<String>,
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
+
+    pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
     pub status_update: Option<StatusUpdate>,
@@ -173,6 +175,8 @@ impl Default for AgentContractOptions {
             effective_request: None,
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
+
+            memory_context: None,
             git_status: None,
             mcp_instructions: Vec::new(),
             status_update: None,
@@ -268,6 +272,8 @@ fn render_plan_system_prompt(
         "Guidelines",
         &static_guidelines_block(opts),
     );
+
+    push_prompt_block(&mut stable_blocks, &memory_context_block(opts));
     push_markdown_section(
         &mut stable_blocks,
         "Mode Contract",
@@ -360,6 +366,7 @@ fn build_stable_prompt_blocks(
         &mut stable_blocks,
         &guidelines_section_block(&static_guidelines_block(opts)),
     );
+    push_prompt_block(&mut stable_blocks, &memory_context_block(opts));
     push_prompt_block(
         &mut stable_blocks,
         &turn_mode_prompts::selection_contract(selection),
@@ -862,6 +869,10 @@ fn response_format_block(
             "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan.".to_string()
         }
     }
+}
+
+fn memory_context_block(opts: &AgentContractOptions) -> String {
+    opts.memory_context.clone().unwrap_or_default()
 }
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {

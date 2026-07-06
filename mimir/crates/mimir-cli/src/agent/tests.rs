@@ -61,7 +61,14 @@ fn custom_provider(
 }
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei_tools::Tool>> {
-    mimir_toolset(session, true).tools
+    mimir_toolset_for_test(session, true).tools
+}
+
+fn mimir_toolset_for_test(
+    session: &SessionConfig,
+    interactive: bool,
+) -> super::tools::MimirToolset {
+    mimir_toolset(session, interactive, test_mimir_memory())
 }
 
 fn test_mimir_memory() -> MimirMemory {
@@ -313,7 +320,7 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
 fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset(&session, true);
+    let toolset = mimir_toolset_for_test(&session, true);
 
     assert!(
         toolset
@@ -334,7 +341,7 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
 fn build_mode_visible_tools_include_source_edit_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset(&session, true);
+    let toolset = mimir_toolset_for_test(&session, true);
 
     let available_tools =
         model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
@@ -362,8 +369,8 @@ fn plan_delegate_is_not_in_mimir_toolset() {
 #[test]
 fn ask_user_is_interactive_only_in_mimir_toolset() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset(&session, true);
-    let headless = mimir_toolset(&session, false);
+    let interactive = mimir_toolset_for_test(&session, true);
+    let headless = mimir_toolset_for_test(&session, false);
 
     assert!(
         interactive
@@ -380,8 +387,8 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
 #[test]
 fn mimir_tool_catalog_names_match_product_contract() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset(&session, true);
-    let headless = mimir_toolset(&session, false);
+    let interactive = mimir_toolset_for_test(&session, true);
+    let headless = mimir_toolset_for_test(&session, false);
 
     let interactive_names = interactive
         .tools
@@ -407,6 +414,8 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::SUBMIT,
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         cersei_tools::tool_names::ASK_USER,
+        cersei_tools::tool_names::MEMORY_WRITE,
+        cersei_tools::tool_names::MEMORY_READ,
         cersei_tools::tool_names::SKILL,
     ]
     .iter()
@@ -428,7 +437,7 @@ fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
         let selection = ModeSelection::single(mode);
-        let tools = mimir_toolset(&session, true).tools;
+        let tools = mimir_toolset_for_test(&session, true).tools;
         for tool in tools
             .iter()
             .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))

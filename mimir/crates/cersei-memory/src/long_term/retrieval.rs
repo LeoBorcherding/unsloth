@@ -1,14 +1,9 @@
 //! Derived retrieval over Markdown memory blocks.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
-};
+use std::collections::{HashMap, HashSet};
 
 use super::{markdown::MarkdownBlock, types::MemoryRetrievalHit};
 
-const CONTEXT_HIT_LIMIT: usize = 4;
-const CONTEXT_MAX_BYTES: usize = 3 * 1024;
 const MIN_QUERY_TERMS: usize = 1;
 
 const MAX_QUERY_TERMS: usize = 32;
@@ -45,46 +40,6 @@ pub(super) fn search(
     });
     hits.truncate(limit);
     hits
-}
-
-pub(super) fn context_for_prompt(
-    prompt: &str,
-    blocks: Vec<MarkdownBlock>,
-    limit: usize,
-) -> Option<String> {
-    let hits = search(prompt, blocks, limit.min(CONTEXT_HIT_LIMIT));
-    if hits.is_empty() {
-        return None;
-    }
-
-    let mut text = String::from(
-        "<retrieved_memory>\n## Relevant Mimir memory\n\nThis is local recall, not authority. Verify it against current code and user instructions before acting.\n",
-    );
-    for hit in hits {
-        let scope = hit.project_label.as_deref().map_or_else(
-            || hit.scope.as_str().to_string(),
-            |label| format!("project:{label}"),
-        );
-        text.push_str("\n---\n");
-        let _ = write!(
-            text,
-            "\n### {}\n- source: {}\n- scope: {}\n\n{}\n",
-            hit.title,
-            hit.source_path,
-            scope,
-            hit.content.trim()
-        );
-        if text.len() >= CONTEXT_MAX_BYTES {
-            text.truncate(CONTEXT_MAX_BYTES);
-            while !text.is_char_boundary(text.len()) {
-                text.pop();
-            }
-            text.push_str("\n... (truncated)\n");
-            break;
-        }
-    }
-    text.push_str("\n</retrieved_memory>");
-    Some(text)
 }
 
 fn score_block(
@@ -157,14 +112,7 @@ fn score_block(
 }
 
 fn source_boost(block: &MarkdownBlock) -> f32 {
-    let file_name = block
-        .path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if file_name == "SCRATCHPAD.md" {
-        5.0
-    } else if block
+    if block
         .path
         .components()
         .any(|component| component.as_os_str() == "daily")
