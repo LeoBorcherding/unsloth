@@ -1596,7 +1596,6 @@ async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
                 result: Ok(_),
                 ..
             }) if session_id == &old_id => saw_persisted = true,
-            Event::App(AppEvent::LifecycleMemoryHandedOff { .. }) => {}
             other => panic!("unexpected follow-up persistence event: {other:?}"),
         }
         app.handle_event(event).await.unwrap();
@@ -1614,7 +1613,6 @@ async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
                 result: Ok(()),
                 ..
             }) if session_id == &old_id => saw_cancelled = true,
-            Event::App(AppEvent::LifecycleMemoryHandedOff { .. }) => {}
             other => panic!("unexpected follow-up cancellation event: {other:?}"),
         }
         app.handle_event(event).await.unwrap();

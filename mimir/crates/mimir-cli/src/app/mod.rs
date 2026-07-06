@@ -661,13 +661,6 @@ impl App {
             } => {
                 self.handle_session_agent_attached(request_id, &session_id, *result);
             }
-            AppEvent::LifecycleMemoryHandedOff {
-                request_id,
-                session_id,
-                result,
-            } => {
-                self.handle_lifecycle_memory_handed_off(request_id, &session_id, result);
-            }
 
             AppEvent::TreeSnapshotLoaded {
                 request_id,
@@ -701,7 +694,7 @@ impl App {
                 self.rewind_cancelling_stream().await?;
             }
             AppEvent::Quit => {
-                self.handoff_memory_for_quit().await;
+                self.spawn_exit_summary_for_quit();
                 self.state.quit();
             }
         }

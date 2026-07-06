@@ -2,6 +2,7 @@ use std::{
     ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
+    process::{Command as ProcessCommand, Stdio},
     sync::Arc,
 };
 
@@ -44,6 +45,7 @@ pub(crate) enum Command {
     Version,
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
+    MemoryExitSummary(MemoryExitSummaryArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,14 @@ pub(crate) struct ContractDumpArgs {
     provider: String,
     interactive: bool,
     format: ContractDumpFormat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MemoryExitSummaryArgs {
+    session_id: String,
+    cwd: PathBuf,
+    project_trusted: bool,
+    reason: cersei_agent::session_memory::ExitSummaryReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,17 +183,85 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         return Err(eyre!("agent stream ended without completion"));
     }
 
-    if let Some(agent) = session.agent() {
-        match cersei_agent::session_memory::append_daily_handoff(
-            &agent,
-            cersei_agent::session_memory::DailyHandoffReason::HeadlessCompletion,
-        )
-        .await
-        {
-            Ok(_) => {}
-            Err(error) => eprintln!("Memory daily handoff warning: {error}"),
-        }
+    if let Err(error) = spawn_memory_exit_summary_worker(
+        &session_config,
+        cersei_agent::session_memory::ExitSummaryReason::HeadlessCompletion,
+    ) {
+        eprintln!("Memory exit summary warning: {error}");
     }
+    Ok(())
+}
+
+pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Result<()> {
+    if !args.project_trusted {
+        return Ok(());
+    }
+    let config_store = crate::config::ConfigStore::from_env();
+    let (mut session_config, _) = SessionConfig::for_cwd_with_launch_options(
+        &config_store,
+        args.cwd.clone(),
+        Some(args.project_trusted),
+        crate::trust::ProjectTrustInteraction::Headless,
+    );
+    session_config.id.clone_from(&args.session_id);
+
+    let (credentials, _) = config_store.load_auth();
+    let connection = connection::saved_default_connection(&session_config, &credentials)
+        .ok()
+        .flatten()
+        .or_else(|| connection::first_configured_connection(&session_config, &credentials))
+        .map_or_else(connection::environment_default_connection, Ok)
+        .map_err(|error| eyre!(error))?;
+    session_config
+        .model
+        .apply_configured_context_window(connection.configured_context_window_tokens());
+
+    let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
+    let agent = agent::build_agent(
+        &connection,
+        None,
+        &session_config,
+        SessionMode::Build,
+        None,
+        false,
+        agent::AgentMemoryStores {
+            session: cersei_memory::JsonlSessionStore::with_cwd(
+                session_config.dir.clone(),
+                &session_config.cwd,
+            ),
+            mimir: mimir_memory,
+        },
+    )
+    .await?;
+
+    let _ =
+        cersei_agent::session_memory::generate_and_append_exit_summary(&agent, args.reason).await?;
+    Ok(())
+}
+
+pub(crate) fn spawn_memory_exit_summary_worker(
+    session_config: &SessionConfig,
+    reason: cersei_agent::session_memory::ExitSummaryReason,
+) -> io::Result<()> {
+    if !session_config.project_trusted {
+        return Ok(());
+    }
+    let executable = std::env::current_exe()?;
+    ProcessCommand::new(executable)
+        .arg("__memory-exit-summary")
+        .arg("--session-id")
+        .arg(&session_config.id)
+        .arg("--cwd")
+        .arg(&session_config.cwd)
+        .arg("--project-trusted")
+        .arg(session_config.project_trusted.to_string())
+        .arg("--reason")
+        .arg(reason.as_str())
+        .current_dir(&session_config.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
@@ -222,6 +300,11 @@ where
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
         }
+        "__memory-exit-summary" => {
+            let args = args.collect::<Vec<_>>();
+            parse_memory_exit_summary_args(&args)
+        }
+
         "contract" => {
             let args = args.collect::<Vec<_>>();
             parse_contract_args(&args)
@@ -241,6 +324,68 @@ fn reject_extra_args(
         ));
     }
     Ok(parsed)
+}
+
+fn parse_memory_exit_summary_args(args: &[String]) -> Result<Command> {
+    let mut session_id = None;
+    let mut cwd = None;
+    let mut project_trusted = None;
+    let mut reason = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--session-id" => {
+                index += 1;
+                session_id = Some(required_value(args, index, "--session-id")?.to_string());
+            }
+            "--cwd" => {
+                index += 1;
+                cwd = Some(PathBuf::from(required_value(args, index, "--cwd")?));
+            }
+            "--project-trusted" => {
+                index += 1;
+                project_trusted = Some(parse_bool(required_value(
+                    args,
+                    index,
+                    "--project-trusted",
+                )?)?);
+            }
+            "--reason" => {
+                index += 1;
+                reason = Some(parse_exit_summary_reason(required_value(
+                    args, index, "--reason",
+                )?)?);
+            }
+            other => return Err(eyre!("unexpected __memory-exit-summary argument: {other}")),
+        }
+        index += 1;
+    }
+    Ok(Command::MemoryExitSummary(MemoryExitSummaryArgs {
+        session_id: session_id.ok_or_else(|| eyre!("missing --session-id"))?,
+        cwd: cwd.ok_or_else(|| eyre!("missing --cwd"))?,
+        project_trusted: project_trusted.ok_or_else(|| eyre!("missing --project-trusted"))?,
+        reason: reason.ok_or_else(|| eyre!("missing --reason"))?,
+    }))
+}
+
+fn parse_bool(value: &str) -> Result<bool> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(eyre!("expected true or false, got {value}")),
+    }
+}
+
+fn parse_exit_summary_reason(
+    value: &str,
+) -> Result<cersei_agent::session_memory::ExitSummaryReason> {
+    match value {
+        "session-end" => Ok(cersei_agent::session_memory::ExitSummaryReason::SessionEnd),
+        "headless-completion" => {
+            Ok(cersei_agent::session_memory::ExitSummaryReason::HeadlessCompletion)
+        }
+        _ => Err(eyre!("unknown exit-summary reason: {value}")),
+    }
 }
 
 fn parse_contract_args(args: &[String]) -> Result<Command> {
@@ -793,6 +938,34 @@ mod tests {
         let error = parse_args(["mimir", "run"]).unwrap_err();
 
         assert!(error.to_string().contains("requires a prompt"));
+    }
+
+    #[test]
+    fn parse_memory_exit_summary_command_uses_minimal_payload() {
+        let command = parse_args([
+            "mimir",
+            "__memory-exit-summary",
+            "--session-id",
+            "session-a",
+            "--cwd",
+            "/tmp/project",
+            "--project-trusted",
+            "true",
+            "--reason",
+            "session-end",
+        ])
+        .unwrap();
+
+        let Command::MemoryExitSummary(args) = command else {
+            panic!("expected memory exit summary command");
+        };
+        assert_eq!(args.session_id, "session-a");
+        assert_eq!(args.cwd, PathBuf::from("/tmp/project"));
+        assert!(args.project_trusted);
+        assert_eq!(
+            args.reason,
+            cersei_agent::session_memory::ExitSummaryReason::SessionEnd
+        );
     }
 
     #[test]

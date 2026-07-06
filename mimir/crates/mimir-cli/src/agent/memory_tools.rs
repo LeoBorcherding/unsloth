@@ -187,7 +187,7 @@ impl Tool for MemoryWriteTool {
         explicit_memory_contract(
             self,
             "Write Mimir memory.",
-            "Use memory_write when the user explicitly asks you to remember something or when you need to record a curated daily handoff. target=long_term writes MEMORY.md and requires key; target=daily appends today's daily/YYYY-MM-DD.md. Keep entries concise, factual, and privacy-safe; never store raw transcripts, secrets, or large tool output.",
+            "Use memory_write when the user explicitly asks you to remember something or when you need to record a curated daily note. target=long_term writes MEMORY.md and requires key; target=daily appends today's daily/YYYY-MM-DD.md. Keep entries concise, factual, and privacy-safe; never store raw transcripts, secrets, or large tool output.",
             &[
                 r#"{"target":"long_term","key":"user.preference.editor","scope":"global","content":"User prefers Helix for Rust editing."}"#,
                 r#"{"target":"daily","content":"Finished wiring memory_write and memory_read tools for the memory overhaul."}"#,

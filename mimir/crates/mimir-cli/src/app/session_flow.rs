@@ -374,85 +374,17 @@ impl App {
         }
     }
 
-    pub(super) fn spawn_lifecycle_memory_handoff(&mut self) {
-        if self.session.is_streaming() {
-            return;
-        }
-        let Some(agent) = self.session.agent() else {
-            return;
-        };
-
-        let request_id = self.next_background_request_id();
-        let session_id = self.session_config.id.clone();
-        let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = cersei_agent::session_memory::append_daily_handoff(
-                &agent,
-                cersei_agent::session_memory::DailyHandoffReason::SessionSwitch,
-            )
-            .await
-            .map(|outcome| {
-                (outcome.entries_written > 0).then_some("Memory daily handoff saved".to_string())
-            })
-            .map_err(|error| error.to_string());
-            let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::LifecycleMemoryHandedOff {
-                    request_id,
-                    session_id,
-                    result,
-                },
-            ));
-        });
-    }
-
-    pub(super) fn handle_lifecycle_memory_handed_off(
-        &mut self,
-        _request_id: u64,
-        session_id: &str,
-        result: Result<Option<String>, String>,
-    ) {
-        if session_id != self.session_config.id {
-            return;
-        }
-        match result {
-            Ok(Some(message)) => self.state.set_status(message),
-            Ok(None) => {}
-            Err(error) => {
-                self.state
-                    .push_system(format!("Memory daily handoff error: {error}"));
-                self.state.set_status("Memory error");
-            }
-        }
-    }
-
-    pub(super) async fn handoff_memory_for_quit(&mut self) {
-        if self.session.is_streaming() {
-            return;
-        }
-        let Some(agent) = self.session.agent() else {
-            return;
-        };
-
-        match cersei_agent::session_memory::append_daily_handoff(
-            &agent,
-            cersei_agent::session_memory::DailyHandoffReason::SessionExit,
-        )
-        .await
-        {
-            Ok(outcome) if outcome.entries_written > 0 => {
-                self.state.set_status("Memory daily handoff saved");
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.state
-                    .push_system(format!("Memory daily handoff error: {error}"));
-                self.state.set_status("Memory error");
-            }
+    pub(super) fn spawn_exit_summary_for_quit(&mut self) {
+        if let Err(error) = crate::headless::spawn_memory_exit_summary_worker(
+            &self.session_config,
+            cersei_agent::session_memory::ExitSummaryReason::SessionEnd,
+        ) {
+            self.state
+                .push_system(format!("Memory exit summary worker error: {error}"));
         }
     }
 
     pub(super) fn start_new_session(&mut self) -> color_eyre::Result<()> {
-        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups_for_transition();
         self.cancel_pending_agent_rebuild();
         self.pending_session_resume = None;
@@ -588,7 +520,6 @@ impl App {
         &mut self,
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
-        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
@@ -739,7 +670,6 @@ impl App {
         &mut self,
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
-        self.spawn_lifecycle_memory_handoff();
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();

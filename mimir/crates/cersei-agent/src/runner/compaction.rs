@@ -360,6 +360,8 @@ pub(super) async fn complete_preflight_compaction(
                 .tool_runtime
                 .clear_session_file_state(session_id);
         }
+
+        let _ = crate::session_memory::append_compaction_handoff(agent);
         projection
     } else {
         None

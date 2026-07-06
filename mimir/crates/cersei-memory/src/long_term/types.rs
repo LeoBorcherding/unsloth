@@ -127,7 +127,7 @@ impl DailyLogRequest {
         }
     }
 
-    /// Creates an automatic lifecycle daily handoff.
+    /// Creates an automatic lifecycle daily entry.
     #[must_use]
     pub fn lifecycle(
         content: impl Into<String>,
