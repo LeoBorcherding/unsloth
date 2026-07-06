@@ -2,11 +2,10 @@ use cersei_tools::web_search::WebSearchProvider;
 
 use crate::session::ModelSettings;
 
-const SETTINGS_ROW_COUNT: usize = 4;
-const EFFORT_ROW: usize = 0;
-const CONTEXT_WINDOW_ROW: usize = 1;
-const WEB_SEARCH_ROW: usize = 2;
-const THEME_ROW: usize = 3;
+const SETTINGS_ROW_COUNT: usize = 3;
+const CONTEXT_WINDOW_ROW: usize = 0;
+const WEB_SEARCH_ROW: usize = 1;
+const THEME_ROW: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsOverlay {
     pub selected: usize,
@@ -73,10 +72,6 @@ impl SettingsOverlay {
 
     pub fn decrease_selected(&mut self) -> Option<SettingsChange> {
         let change = match self.selected {
-            EFFORT_ROW => {
-                self.model.thinking_effort = self.model.thinking_effort.previous();
-                SettingsChange::Model
-            }
             CONTEXT_WINDOW_ROW => {
                 self.model.decrease_context_window();
                 SettingsChange::Model
@@ -97,10 +92,6 @@ impl SettingsOverlay {
 
     pub fn increase_selected(&mut self) -> Option<SettingsChange> {
         let change = match self.selected {
-            EFFORT_ROW => {
-                self.model.thinking_effort = self.model.thinking_effort.next();
-                SettingsChange::Model
-            }
             CONTEXT_WINDOW_ROW => {
                 self.model.increase_context_window();
                 SettingsChange::Model

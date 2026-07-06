@@ -24,7 +24,7 @@ use crate::state::{AppState, Overlay};
 use crate::ui::theme;
 
 use crate::ui::terminal::TerminalHost;
-use cersei_agent::events::SessionEvent;
+use cersei_agent::{TreeNavigationRequest, TreeSummaryMode, events::SessionEvent};
 use cersei_memory::{
     JsonlSessionStore, MimirMemory, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
@@ -176,6 +176,8 @@ pub struct App {
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     active_agent_turn_interruption: AgentTurnInterruption,
+
+    pending_tree_navigation: PendingTreeNavigation,
     pub events: EventHandler,
     streaming_status_ticks: u8,
     quit_armed: bool,
@@ -221,6 +223,13 @@ struct PendingSessionAgentAttach {
 struct ChatGptOAuthRequest {
     request_id: u64,
     cancellation: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PendingTreeNavigation {
+    #[default]
+    None,
+    StreamRewind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +319,8 @@ impl App {
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             active_agent_turn_interruption: AgentTurnInterruption::None,
+
+            pending_tree_navigation: PendingTreeNavigation::None,
             events,
             streaming_status_ticks: 0,
             quit_armed: false,
@@ -706,11 +717,59 @@ impl App {
                 }
                 self.flush_pending_agent_rebuild_if_idle()?;
             }
+            AppEvent::RewindStream => {
+                self.rewind_cancelling_stream().await?;
+            }
             AppEvent::Quit => {
                 self.handoff_memory_for_quit().await;
                 self.state.quit();
             }
         }
+        Ok(())
+    }
+
+    async fn rewind_cancelling_stream(&mut self) -> color_eyre::Result<()> {
+        self.disarm_quit();
+        if !self.state.view.is_cancelling_stream() {
+            self.session.cancel();
+            self.state.cancel_stream();
+            return Ok(());
+        }
+
+        let active_leaf = self.session.active_leaf_target().await?;
+        let selected_entry_id = match &active_leaf {
+            SessionLeafTarget::Entry(id) => id.clone(),
+            SessionLeafTarget::Default | SessionLeafTarget::Root => {
+                self.cancel_pending_follow_ups().await;
+                self.session.hard_cancel();
+                self.active_agent_turn_interruption = AgentTurnInterruption::None;
+                self.state.abort_stream();
+                if let Some(prompt) = self.session.last_prompt().map(str::to_string) {
+                    self.state.restore_prompt_text(&prompt);
+                    self.state.set_status("Stream rewound");
+                } else {
+                    self.state.set_status("Operation aborted");
+                }
+                return Ok(());
+            }
+        };
+
+        self.cancel_pending_follow_ups().await;
+        self.session.hard_cancel();
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        let request = TreeNavigationRequest {
+            selected_entry_id,
+            from: Some(active_leaf),
+            summary: TreeSummaryMode::None,
+        };
+        if let Err(error) = self.session.navigate_tree(request) {
+            self.state.fail_stream(error.to_string());
+            return Ok(());
+        }
+        self.state.view.overlay = Overlay::None;
+
+        self.pending_tree_navigation = PendingTreeNavigation::StreamRewind;
+        self.state.begin_tree_navigation();
         Ok(())
     }
 

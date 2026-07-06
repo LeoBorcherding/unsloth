@@ -18,7 +18,7 @@ use super::shell::{
 };
 
 const SETTINGS_DIALOG_WIDTH: u16 = 52;
-const SETTINGS_DIALOG_HEIGHT: u16 = 13;
+const SETTINGS_DIALOG_HEIGHT: u16 = 12;
 
 pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, buf: &mut Buffer) {
     let modal = centered_rect(area, SETTINGS_DIALOG_WIDTH, SETTINGS_DIALOG_HEIGHT);
@@ -44,23 +44,16 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
         buf,
     );
 
-    let model_rows = vec![
-        setting_row(
-            "Effort",
-            &format!("< {} >", settings.model.thinking_effort.as_str()),
-            content_width,
-        ),
-        setting_row(
-            "Context",
-            &format!("< {} >", settings.model.context_window_label()),
-            content_width,
-        ),
-    ];
+    let model_rows = vec![setting_row(
+        "Context",
+        &format!("< {} >", settings.model.context_window_label()),
+        content_width,
+    )];
     render_selectable_list(
         model_rows,
         settings.model_selection(),
         "",
-        Rect::new(content_x, inner.y.saturating_add(3), content_width, 2),
+        Rect::new(content_x, inner.y.saturating_add(3), content_width, 1),
         Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
@@ -74,7 +67,7 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
             .add_modifier(Modifier::BOLD),
     ))
     .render(
-        Rect::new(content_x, inner.y.saturating_add(6), content_width, 1),
+        Rect::new(content_x, inner.y.saturating_add(5), content_width, 1),
         buf,
     );
 
@@ -94,7 +87,7 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
         runtime_rows,
         settings.runtime_selection(),
         "",
-        Rect::new(content_x, inner.y.saturating_add(7), content_width, 2),
+        Rect::new(content_x, inner.y.saturating_add(6), content_width, 2),
         Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
@@ -127,21 +120,17 @@ mod tests {
     use cersei_tools::web_search::WebSearchProvider;
     use ratatui::buffer::Cell;
 
-    use crate::{
-        session::{ModelSettings, ThinkingEffort},
-        state::SettingsOverlay,
-    };
+    use crate::{session::ModelSettings, state::SettingsOverlay};
 
     use super::*;
 
     #[test]
-    fn renders_effort_selector() {
+    fn renders_settings_without_effort_selector() {
         let area = Rect::new(0, 0, 64, 16);
         let mut buffer = Buffer::empty(area);
         let settings = SettingsOverlay::new(
             ModelSettings {
                 context_window_tokens: Some(128_000),
-                thinking_effort: ThinkingEffort::Max,
                 ..ModelSettings::default()
             },
             WebSearchProvider::Perplexity,
@@ -154,8 +143,8 @@ mod tests {
         let rendered = buffer.content.iter().map(Cell::symbol).collect::<String>();
         assert!(rendered.contains("Settings"));
         assert!(rendered.contains("Model"));
-        assert!(rendered.contains("Effort"));
-        assert!(rendered.contains("< xhigh >"));
+        assert!(!rendered.contains("Effort"));
+        assert!(!rendered.contains("xhigh"));
         assert!(rendered.contains("Context"));
         assert!(rendered.contains("< auto (128k) >"));
         assert!(rendered.contains("Runtime"));

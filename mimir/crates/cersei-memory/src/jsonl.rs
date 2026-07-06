@@ -1182,10 +1182,46 @@ impl CachedSession {
                 editor_text: Some(editor_text),
             });
         }
+        if let Some(selection) = self.prompt_command_ancestor_selection(entry) {
+            return Ok(selection);
+        }
+
         Ok(SessionSelection {
             target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
             editor_text: None,
         })
+    }
+
+    fn prompt_command_ancestor_selection(&self, entry: &SessionEntry) -> Option<SessionSelection> {
+        let mut current = Some(entry);
+        while let Some(entry) = current {
+            if let Some(command) = entry.prompt_command()
+                && matches!(
+                    command.status,
+                    PromptCommandStatus::Queued | PromptCommandStatus::Started
+                )
+            {
+                let target_parent_id = entry.parent_id().and_then(|parent_id| {
+                    let parent = self.entry(parent_id)?;
+                    if parent.user_prompt_text().is_some() {
+                        parent.parent_id()
+                    } else {
+                        Some(parent_id)
+                    }
+                });
+
+                return Some(SessionSelection {
+                    target_leaf: SessionLeafTarget::from_entry_id(
+                        target_parent_id.map(ToString::to_string),
+                    ),
+                    editor_text: Some(command.text.clone()),
+                });
+            }
+            current = entry
+                .parent_id()
+                .and_then(|parent_id| self.entry(parent_id));
+        }
+        None
     }
 
     fn abandoned_branch_messages(

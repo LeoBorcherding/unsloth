@@ -378,6 +378,10 @@ impl SessionStore for InMemorySessionStore {
                 editor_text: Some(editor_text),
             });
         }
+        if let Some(selection) = prompt_command_ancestor_selection(transcript, entry) {
+            return Ok(selection);
+        }
+
         Ok(SessionSelection {
             target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
             editor_text: None,
@@ -431,6 +435,47 @@ impl SessionStore for InMemorySessionStore {
         self.generation.lock().remove(session_id);
         Ok(())
     }
+}
+
+fn prompt_command_ancestor_selection(
+    transcript: &SessionTranscript,
+    entry: &SessionEntry,
+) -> Option<SessionSelection> {
+    let mut current = Some(entry);
+    while let Some(entry) = current {
+        if let Some(command) = entry.prompt_command()
+            && matches!(
+                command.status,
+                crate::PromptCommandStatus::Queued | crate::PromptCommandStatus::Started
+            )
+        {
+            let target_parent_id = entry.parent_id().and_then(|parent_id| {
+                let parent = transcript
+                    .entries
+                    .iter()
+                    .find(|ancestor| ancestor.id() == parent_id)?;
+                if parent.user_prompt_text().is_some() {
+                    parent.parent_id()
+                } else {
+                    Some(parent_id)
+                }
+            });
+
+            return Some(SessionSelection {
+                target_leaf: SessionLeafTarget::from_entry_id(
+                    target_parent_id.map(ToString::to_string),
+                ),
+                editor_text: Some(command.text.clone()),
+            });
+        }
+        current = entry.parent_id().and_then(|parent_id| {
+            transcript
+                .entries
+                .iter()
+                .find(|ancestor| ancestor.id() == parent_id)
+        });
+    }
+    None
 }
 
 fn normalize_target(
@@ -495,7 +540,40 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SessionCompaction;
+    use crate::{PromptCommandStatus, SessionCompaction, SessionPromptCommand};
+
+    #[tokio::test]
+    async fn started_prompt_command_selection_rewinds_to_prompt_parent() {
+        let memory = InMemorySessionStore::new();
+        memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("rewrite this")),
+                    SessionAppendItem::PromptCommand(SessionPromptCommand {
+                        command_id: "prompt-1".to_string(),
+                        status: PromptCommandStatus::Started,
+                        text: "rewrite this".to_string(),
+                        references: Vec::new(),
+                        skills: Vec::new(),
+                        images: Vec::new(),
+                        prompt_intent: cersei_types::PromptIntent::Fresh,
+                        task_intent: cersei_types::TaskIntent::AutoRoute,
+                    }),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let selection = memory
+            .resolve_session_selection("session-a", "entry-2")
+            .await
+            .unwrap();
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Root);
+        assert_eq!(selection.editor_text.as_deref(), Some("rewrite this"));
+    }
 
     #[tokio::test]
     async fn append_compaction_projects_kept_suffix_and_summary() {

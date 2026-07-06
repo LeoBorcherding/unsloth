@@ -18,7 +18,7 @@ pub(crate) mod theme;
 mod transcript;
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellDiffOption},
     layout::{Constraint, Layout, Rect},
     style::Style,
     widgets::{Paragraph, Widget},
@@ -137,6 +137,7 @@ pub(crate) fn prepare_app_view(
         prompt_full_width,
     );
     app.state.view.messages_area = Some(areas.messages);
+    app.state.view.root_area = Some(areas.root);
 
     let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))
@@ -167,10 +168,16 @@ pub(crate) fn update_selection_snapshot(
         return;
     }
 
-    let snapshot = match &prepared.content {
-        PreparedContent::Plan(_) => SelectionSnapshot::from_buffer(buffer, prepared.areas.messages),
-        PreparedContent::Transcript(transcript) => {
-            transcript.selection_snapshot(prepared.areas.messages)
+    let snapshot = if app.state.view.overlay.is_open() {
+        SelectionSnapshot::from_buffer(buffer, prepared.areas.root)
+    } else {
+        match &prepared.content {
+            PreparedContent::Plan(_) => {
+                SelectionSnapshot::from_buffer(buffer, prepared.areas.messages)
+            }
+            PreparedContent::Transcript(transcript) => {
+                transcript.selection_snapshot(prepared.areas.messages)
+            }
         }
     };
     app.state.view.text_selection.set_snapshot(snapshot);
@@ -178,6 +185,31 @@ pub(crate) fn update_selection_snapshot(
         .view
         .text_selection
         .highlight(buffer, text_selection_style());
+}
+
+pub(crate) fn mark_streaming_message_cells_for_repaint(
+    app: &App,
+    prepared: &PreparedAppFrame,
+    buffer: &mut Buffer,
+) {
+    if !app.state.view.is_streaming {
+        return;
+    }
+
+    mark_area_for_repaint(prepared.areas.messages, buffer);
+}
+
+fn mark_area_for_repaint(area: Rect, buffer: &mut Buffer) {
+    let area = area.intersection(buffer.area);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buffer.cell_mut((x, y))
+                && cell.diff_option == CellDiffOption::None
+            {
+                cell.set_diff_option(CellDiffOption::AlwaysUpdate);
+            }
+        }
+    }
 }
 
 fn render_app(
@@ -451,11 +483,93 @@ mod tests {
             .collect::<String>()
     }
 
+    #[test]
+    fn overlay_selection_snapshot_includes_login_device_code_text() {
+        let mut app = App::new();
+        let mut login = crate::state::LoginOverlay::new(1);
+        login.begin_oauth_device_login(1);
+        login.show_oauth_device_code(
+            1,
+            crate::oauth::chatgpt::DeviceCodeInfo {
+                user_code: "ABCD-EFGH".to_string(),
+                verification_uri: "https://chatgpt.com/activate".to_string(),
+                interval: std::time::Duration::from_secs(1),
+                expires_in: std::time::Duration::from_mins(10),
+            },
+        );
+        app.state.view.overlay = crate::state::Overlay::Login(Box::new(login));
+
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buffer = Buffer::empty(area);
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+        let selected_row = (area.top()..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("chatgpt.com/activate"))
+            .expect("login URL should render");
+
+        app.state
+            .view
+            .text_selection
+            .begin(crate::state::SelectionPoint::new(0, selected_row));
+        app.state
+            .view
+            .text_selection
+            .drag_to(crate::state::SelectionPoint::new(
+                area.right().saturating_sub(1),
+                selected_row,
+            ));
+        update_selection_snapshot(&mut app, &prepared, &mut buffer);
+
+        let selected = app
+            .state
+            .view
+            .text_selection
+            .selected_text()
+            .expect("selection should copy text");
+        assert!(selected.contains("https://chatgpt.com/activate"));
+    }
+
     fn has_cell_with_fg(buffer: &Buffer, symbol: &str, fg: ratatui::style::Color) -> bool {
         buffer
             .content
             .iter()
             .any(|cell| cell.symbol() == symbol && cell.fg == fg)
+    }
+
+    #[tokio::test]
+    async fn streaming_marks_message_cells_for_repaint_without_touching_prompt() {
+        let mut app = App::new();
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        app.state.begin_stream();
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+        let forced_width = std::num::NonZeroU16::new(3).expect("forced width is non-zero");
+        let forced_cell = (prepared.areas.messages.x, prepared.areas.messages.y);
+        buffer[forced_cell].set_diff_option(CellDiffOption::ForcedWidth(forced_width));
+        mark_streaming_message_cells_for_repaint(&app, &prepared, &mut buffer);
+
+        assert_eq!(
+            buffer[forced_cell].diff_option,
+            CellDiffOption::ForcedWidth(forced_width)
+        );
+
+        for y in prepared.areas.messages.top()..prepared.areas.messages.bottom() {
+            for x in prepared.areas.messages.left()..prepared.areas.messages.right() {
+                if (x, y) != forced_cell {
+                    assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
+                }
+            }
+        }
+        assert_eq!(
+            buffer[(prepared.areas.input.x, prepared.areas.input.y)].diff_option,
+            CellDiffOption::None
+        );
     }
 
     #[tokio::test]

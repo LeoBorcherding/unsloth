@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::app::events::AppEvent;
-use crate::commands::{CommandId, inline_command_id, slash_command_tail};
+use crate::commands::{CommandId, inline_command_id, slash_command_tail_for_id};
 use crate::plan::PlanDocument;
 use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus, SubmittedPrompt};
 
@@ -535,24 +535,28 @@ impl App {
 
         match command {
             CommandId::New => self.events.send(AppEvent::NewSession),
+            CommandId::Sessions => self.open_sessions(),
             CommandId::Tree => self.events.send(AppEvent::OpenTree),
             CommandId::Compact => {
-                let instructions = slash_command_tail(trimmed, "/compact").unwrap_or_default();
+                let instructions =
+                    slash_command_tail_for_id(trimmed, CommandId::Compact).unwrap_or_default();
                 self.start_context_compaction_with_custom_instructions(non_empty_tail(
                     instructions,
                 ));
             }
             CommandId::Quit => self.events.send(AppEvent::Quit),
             CommandId::Init => {
-                let focus = slash_command_tail(trimmed, "/init").unwrap_or_default();
+                let focus = slash_command_tail_for_id(trimmed, CommandId::Init).unwrap_or_default();
                 self.submit_init_prompt(focus);
             }
             CommandId::Memory => {
-                let command = slash_command_tail(trimmed, "/memory").unwrap_or_default();
+                let command =
+                    slash_command_tail_for_id(trimmed, CommandId::Memory).unwrap_or_default();
                 self.handle_memory_command(command);
             }
             CommandId::Plan => {
-                let plan_prompt = slash_command_tail(trimmed, "/plan").unwrap_or_default();
+                let plan_prompt =
+                    slash_command_tail_for_id(trimmed, CommandId::Plan).unwrap_or_default();
                 if plan_prompt.is_empty() {
                     self.toggle_plan_mode();
                 } else {
@@ -565,11 +569,24 @@ impl App {
                     ));
                 }
             }
-            CommandId::Model | CommandId::Settings | CommandId::Sessions | CommandId::Help => {
+            CommandId::Effort => self.cycle_thinking_effort_from_command(),
+            CommandId::Model | CommandId::Settings | CommandId::Help => {
                 return false;
             }
         }
         true
+    }
+
+    fn cycle_thinking_effort_from_command(&mut self) {
+        let mut model = self.session_config.model.clone();
+        model.thinking_effort = model.thinking_effort.next();
+        let effort = model.thinking_effort.as_str().to_string();
+        self.set_model_settings(model);
+        let message = format!("Thinking effort switched to {effort}");
+        self.state.push_system(message.clone());
+        if !self.state.view.status.contains("save error") {
+            self.state.set_status(message);
+        }
     }
 
     fn handle_memory_command(&mut self, command: &str) {

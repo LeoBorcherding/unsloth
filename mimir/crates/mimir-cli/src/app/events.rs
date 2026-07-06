@@ -115,6 +115,7 @@ pub enum AppEvent {
     NewSession,
     OpenTree,
     Cancel,
+    RewindStream,
     Quit,
 }
 

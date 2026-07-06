@@ -11,6 +11,8 @@ pub enum CommandId {
     Plan,
     Compact,
 
+    Effort,
+
     Memory,
     Quit,
     Help,
@@ -68,6 +70,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Compact,
         name: "/compact",
         description: "Compact context",
+    },
+    CommandItem {
+        id: CommandId::Effort,
+        name: "/effort",
+        description: "Cycle thinking effort",
     },
     CommandItem {
         id: CommandId::Quit,
@@ -156,7 +163,7 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
     let raw_needle = filter.split_whitespace().next().unwrap_or_default();
     let command_prefix_match = COMMANDS
         .iter()
-        .any(|command| command_name_matches_filter(command.name, raw_needle));
+        .any(|command| command_name_matches_filter(*command, raw_needle));
     let has_argument_tail = command_prefix_match
         && filter
             .get(raw_needle.len()..)
@@ -186,6 +193,21 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
     matches.into_iter().map(|(_, command)| command).collect()
 }
 
+const COMMAND_ALIASES: &[(CommandId, &str)] = &[
+    (CommandId::Quit, "/exit"),
+    (CommandId::Sessions, "/resume"),
+    (CommandId::New, "/clear"),
+];
+
+fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(canonical_name).chain(
+        COMMAND_ALIASES
+            .iter()
+            .filter(move |(alias_id, _)| *alias_id == command)
+            .map(|(_, alias)| *alias),
+    )
+}
+
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
@@ -200,32 +222,41 @@ pub fn inline_command_id(text: &str) -> Option<CommandId> {
         .copied()
         .filter(|command| command_is_inline(command.id))
         .find_map(|command| {
-            if command_accepts_arguments(command.id) {
-                slash_command_tail(trimmed, command.name).map(|_| command.id)
+            let tail = slash_command_tail_for_id(trimmed, command.id)?;
+            if command_accepts_arguments(command.id) || tail.is_empty() {
+                Some(command.id)
             } else {
-                (trimmed == command.name).then_some(command.id)
+                None
             }
         })
+}
+
+pub fn slash_command_tail_for_id(text: &str, command_id: CommandId) -> Option<&str> {
+    let command = COMMANDS.iter().find(|command| command.id == command_id)?;
+    command_names(command.id, command.name).find_map(|name| slash_command_tail(text, name))
 }
 
 fn command_is_inline(command: CommandId) -> bool {
     matches!(
         command,
         CommandId::New
+            | CommandId::Sessions
             | CommandId::Tree
             | CommandId::Init
             | CommandId::Plan
             | CommandId::Compact
             | CommandId::Memory
             | CommandId::Quit
+            | CommandId::Effort
     )
 }
 
-fn command_name_matches_filter(command_name: &str, filter: &str) -> bool {
-    command_name
-        .trim_start_matches('/')
-        .to_lowercase()
-        .starts_with(&filter.to_lowercase())
+fn command_name_matches_filter(command: CommandItem, filter: &str) -> bool {
+    command_names(command.id, command.name).any(|name| {
+        name.trim_start_matches('/')
+            .to_lowercase()
+            .starts_with(&filter.to_lowercase())
+    })
 }
 
 pub fn slash_command_tail<'a>(text: &'a str, command: &str) -> Option<&'a str> {
@@ -240,12 +271,14 @@ pub fn slash_command_tail<'a>(text: &'a str, command: &str) -> Option<&'a str> {
 }
 
 fn command_match_rank(command: CommandItem, needle: &str) -> Option<u8> {
-    let name = command.name.trim_start_matches('/').to_lowercase();
     let description = command.description.to_lowercase();
+    let names = command_names(command.id, command.name)
+        .map(|name| name.trim_start_matches('/').to_lowercase())
+        .collect::<Vec<_>>();
 
-    if name == needle {
+    if names.iter().any(|name| name == needle) {
         Some(0)
-    } else if name.starts_with(needle) {
+    } else if names.iter().any(|name| name.starts_with(needle)) {
         Some(1)
     } else if description.contains(needle) {
         Some(DESCRIPTION_MATCH_RANK)
@@ -324,6 +357,21 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Quit);
+    }
+
+    #[test]
+    fn command_aliases_filter_and_resolve_inline_ids() {
+        assert_eq!(filtered_commands("exit")[0].id, CommandId::Quit);
+        assert_eq!(filtered_commands("resume")[0].id, CommandId::Sessions);
+        assert_eq!(filtered_commands("clear")[0].id, CommandId::New);
+        assert_eq!(filtered_commands("effort")[0].id, CommandId::Effort);
+
+        assert_eq!(inline_command_id("/exit"), Some(CommandId::Quit));
+
+        assert_eq!(inline_command_id("/resume"), Some(CommandId::Sessions));
+        assert_eq!(inline_command_id("/clear"), Some(CommandId::New));
+        assert_eq!(inline_command_id("/effort"), Some(CommandId::Effort));
+        assert_eq!(inline_command_id("/effort extra"), None);
     }
 
     #[test]

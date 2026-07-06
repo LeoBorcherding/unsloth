@@ -596,6 +596,83 @@ async fn escape_while_streaming_queues_cancel() {
 }
 
 #[tokio::test]
+async fn double_escape_rewinds_stream_to_submitted_prompt() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("rewrite this"));
+    wait_for_active_session_entry(&app).await;
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    });
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::RewindStream) => {}
+        event => panic!("expected rewind app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::RewindStream).await.unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
+        .await
+        .expect("tree rewind should finish")
+        .expect("tree rewind should emit an event");
+    app.handle_agent_event(Some(event));
+
+    assert_eq!(app.state.prompt.text(), "rewrite this");
+
+    assert_eq!(app.state.view.status, "Stream rewound");
+    assert!(!app.state.view.is_streaming);
+    assert!(app.state.transcript.turns.is_empty());
+    assert_eq!(
+        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
+            .await
+            .unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+async fn wait_for_active_session_entry(app: &App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session active leaf should update"
+        );
+        if matches!(
+            app.session.active_leaf_target().await.unwrap(),
+            cersei_memory::SessionLeafTarget::Entry(_)
+        ) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn slash_while_streaming_inserts_literal_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "/");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn resize_event_requests_redraw() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.mark_clean();
@@ -679,6 +756,27 @@ async fn slash_quit_exits_after_shutdown_event() {
     app.handle_app_event(AppEvent::Quit).await.unwrap();
 
     assert!(app.state.view.should_quit);
+}
+
+#[tokio::test]
+async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let mut session_config = SessionConfig::with_id(tempdir.path(), "session-a");
+    session_config.model.thinking_effort = crate::session::ThinkingEffort::High;
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.submit_prompt(prompt_submission("/effort"));
+
+    assert_eq!(
+        app.session_config.model.thinking_effort,
+        crate::session::ThinkingEffort::Max
+    );
+    assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Thinking effort switched to xhigh")
+    }));
+    assert!(matches!(app.state.view.overlay, Overlay::None));
 }
 
 #[tokio::test]
@@ -934,6 +1032,15 @@ async fn enter_submits_buffered_input() {
         Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt.text(), "hello agent"),
         event => panic!("expected submit app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn resume_alias_opens_sessions_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/resume"));
+
+    assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
 }
 
 #[test]

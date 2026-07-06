@@ -1,7 +1,7 @@
 use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent, TreeNavigationOutcome};
 use cersei_tools::ToolDisplayKind;
 
-use super::{AgentTurnInterruption, App};
+use super::{AgentTurnInterruption, App, PendingTreeNavigation};
 use crate::events::{
     CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolFinished, ToolStarted,
 };
@@ -218,6 +218,10 @@ impl App {
     }
 
     fn handle_tree_navigation_finished(&mut self, outcome: &TreeNavigationOutcome) {
+        let was_stream_rewind = matches!(
+            std::mem::take(&mut self.pending_tree_navigation),
+            PendingTreeNavigation::StreamRewind
+        );
         match outcome {
             TreeNavigationOutcome::Succeeded {
                 projection,
@@ -230,8 +234,13 @@ impl App {
                 if let Some(editor_text) = editor_text {
                     self.state.restore_prompt_text(editor_text);
                 }
-                self.state.view.finish_stream("Tree branch selected");
-                self.state.set_status("Tree branch selected");
+                let status = if was_stream_rewind {
+                    "Stream rewound"
+                } else {
+                    "Tree branch selected"
+                };
+                self.state.view.finish_stream(status);
+                self.state.set_status(status);
             }
             TreeNavigationOutcome::Cancelled => {
                 self.state.view.finish_stream("Operation aborted");

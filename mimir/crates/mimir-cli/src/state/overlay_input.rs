@@ -1,4 +1,4 @@
-use crate::commands::{CommandId, CommandPalette, slash_command_tail};
+use crate::commands::{CommandId, CommandPalette, slash_command_tail_for_id};
 use crate::session::{ModelSettings, SessionListItem};
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
@@ -130,16 +130,18 @@ fn handle_command_menu_key(
 
 fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
     let text = commands.filter.text();
-    if let Some(prompt) = slash_command_tail(&text, "/plan").filter(|prompt| !prompt.is_empty()) {
+    if let Some(prompt) =
+        slash_command_tail_for_id(&text, CommandId::Plan).filter(|prompt| !prompt.is_empty())
+    {
         return Some(OverlayEffect::SubmitModePrompt(prompt.to_string()));
     }
-    if let Some(instructions) = slash_command_tail(&text, "/compact") {
+    if let Some(instructions) = slash_command_tail_for_id(&text, CommandId::Compact) {
         return Some(OverlayEffect::CompactContext(non_empty_tail(instructions)));
     }
-    if slash_command_tail(&text, "/memory").is_some() {
+    if slash_command_tail_for_id(&text, CommandId::Memory).is_some() {
         return Some(OverlayEffect::SubmitRawPrompt(text));
     }
-    slash_command_tail(&text, "/init")
+    slash_command_tail_for_id(&text, CommandId::Init)
         .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
 }
 
@@ -160,6 +162,7 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Compact) => OverlayEffect::CompactContext(None),
 
         Some(CommandId::Memory) => OverlayEffect::SubmitRawPrompt("/memory".to_string()),
+        Some(CommandId::Effort) => OverlayEffect::SubmitRawPrompt("/effort".to_string()),
         Some(CommandId::Quit) => OverlayEffect::Quit,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
@@ -296,9 +299,7 @@ fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> Ove
         LoginStage::OAuthBrowserCode => handle_login_oauth_browser_code(login, action),
         LoginStage::ProviderApiKey => handle_login_api_key(login, action),
         LoginStage::CustomCredentials => handle_login_custom_credentials(login, action),
-        LoginStage::Validating => handle_login_validating(action),
-
-        LoginStage::OAuthDeviceCode => handle_login_validating(action),
+        LoginStage::Validating | LoginStage::OAuthDeviceCode => handle_login_validating(action),
         LoginStage::ModelPicker => handle_login_model_picker(login, action),
     }
 }
@@ -375,20 +376,21 @@ fn handle_login_oauth_browser_code(
             OverlayEffect::CancelChatGptOAuth
         }
         OverlayInputAction::Activate => match login.entered_oauth_authorization_input() {
-            Ok(input) => match (
-                login.oauth_authorization_verifier.clone(),
-                login.oauth_authorization_state.clone(),
-            ) {
-                (Some(verifier), expected_state) => OverlayEffect::SubmitChatGptBrowserOAuth {
-                    input,
-                    verifier,
-                    expected_state,
-                },
-                (None, _) => {
+            Ok(input) => {
+                if let (Some(verifier), expected_state) = (
+                    login.oauth_authorization_verifier.clone(),
+                    login.oauth_authorization_state.clone(),
+                ) {
+                    OverlayEffect::SubmitChatGptBrowserOAuth {
+                        input,
+                        verifier,
+                        expected_state,
+                    }
+                } else {
                     login.error = Some("Start browser login before pasting a code".to_string());
                     OverlayEffect::None
                 }
-            },
+            }
             Err(error) => {
                 login.error = Some(error);
                 OverlayEffect::None
@@ -566,37 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_adjusts_thinking_effort_with_arrows() {
-        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            ModelSettings {
-                thinking_effort: crate::session::ThinkingEffort::High,
-                ..ModelSettings::default()
-            },
-            WebSearchProvider::Auto,
-            "silkcircuit-neon",
-            vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
-        )));
-
-        let effect = overlay.handle_input(OverlayInputAction::MoveRight);
-        assert_eq!(
-            effect,
-            OverlayEffect::SetModelSettings(ModelSettings {
-                thinking_effort: crate::session::ThinkingEffort::Max,
-                ..ModelSettings::default()
-            })
-        );
-
-        let effect = overlay.handle_input(OverlayInputAction::MoveLeft);
-        assert_eq!(
-            effect,
-            OverlayEffect::SetModelSettings(ModelSettings {
-                thinking_effort: crate::session::ThinkingEffort::High,
-                ..ModelSettings::default()
-            })
-        );
-    }
-
-    #[test]
     fn settings_adjusts_context_window_on_selected_row() {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             ModelSettings::default(),
@@ -605,10 +576,6 @@ mod tests {
             vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
-        assert_eq!(
-            overlay.handle_input(OverlayInputAction::Next),
-            OverlayEffect::None
-        );
         let effect = overlay.handle_input(OverlayInputAction::MoveRight);
         assert_eq!(
             effect,
@@ -629,10 +596,6 @@ mod tests {
             vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
-        assert_eq!(
-            overlay.handle_input(OverlayInputAction::Next),
-            OverlayEffect::None
-        );
         assert_eq!(
             overlay.handle_input(OverlayInputAction::Next),
             OverlayEffect::None

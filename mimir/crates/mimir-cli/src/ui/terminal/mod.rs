@@ -17,8 +17,8 @@ use ratatui::{
 use crate::{
     app::App,
     ui::{
-        app_view, prepare_app_view, prompt::PromptRenderCache, transcript::TranscriptRenderCache,
-        update_selection_snapshot,
+        app_view, mark_streaming_message_cells_for_repaint, prepare_app_view,
+        prompt::PromptRenderCache, transcript::TranscriptRenderCache, update_selection_snapshot,
     },
 };
 
@@ -149,6 +149,8 @@ fn render_frame(
 
     let render_start = Instant::now();
     frame.render_widget(app_view(app, &prepared, prompt_cache), area);
+
+    mark_streaming_message_cells_for_repaint(app, &prepared, frame.buffer_mut());
     timing.render = render_start.elapsed();
 
     let selection_start = Instant::now();
@@ -227,7 +229,7 @@ impl FrameMetrics {
         while self.timings.len() > FRAME_METRICS_WINDOW {
             self.timings.pop_front();
         }
-        if self.frames_seen % FRAME_METRICS_REPORT_EVERY == 0 {
+        if self.frames_seen.is_multiple_of(FRAME_METRICS_REPORT_EVERY) {
             eprintln!("{}", self.summary());
         }
     }

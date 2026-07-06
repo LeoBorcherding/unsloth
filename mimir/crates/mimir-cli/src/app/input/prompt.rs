@@ -117,6 +117,10 @@ impl App {
                 self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
             }
+            Effect::RewindStream => {
+                self.disarm_quit();
+                self.events.send(AppEvent::RewindStream);
+            }
             Effect::ArmQuit => self.arm_quit(),
             Effect::ClearInput => {
                 self.disarm_quit();
@@ -391,12 +395,16 @@ impl DispatchState {
             HistoryAccess::Unavailable
         };
 
+        let activity = if state.view.is_cancelling_stream() {
+            Activity::Cancelling
+        } else if state.view.is_streaming {
+            Activity::Streaming
+        } else {
+            Activity::Idle
+        };
+
         Self {
-            activity: if state.view.is_streaming {
-                Activity::Streaming
-            } else {
-                Activity::Idle
-            },
+            activity,
             text: if state.input_is_empty() {
                 PromptText::Empty
             } else {
@@ -439,13 +447,15 @@ impl DispatchState {
     }
 
     const fn scrolls_with_line_navigation(self) -> bool {
-        matches!(self.activity, Activity::Streaming) || self.prompt_is_empty()
+        matches!(self.activity, Activity::Streaming | Activity::Cancelling)
+            || self.prompt_is_empty()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Idle,
+    Cancelling,
     Streaming,
 }
 
@@ -468,6 +478,7 @@ enum Effect {
     ArmQuit,
     BackTab,
     CancelStream,
+    RewindStream,
     ClearInput,
     DisarmQuit,
     EnterShellMode,
@@ -493,6 +504,12 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         PromptInputAction::OpenCommandMenu => command_menu_effect(state),
         PromptInputAction::EnterShellMode => shell_mode_effect(state),
         PromptInputAction::Interrupt if state.prompt_has_text() => Effect::ClearInput,
+        PromptInputAction::Back if matches!(state.activity, Activity::Cancelling) => {
+            Effect::RewindStream
+        }
+        PromptInputAction::Interrupt if matches!(state.activity, Activity::Cancelling) => {
+            Effect::CancelStream
+        }
 
         PromptInputAction::Back | PromptInputAction::Interrupt
             if matches!(state.activity, Activity::Streaming) =>
@@ -534,7 +551,7 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 
 fn command_menu_effect(state: DispatchState) -> Effect {
     if !state.is_idle() {
-        return Effect::Ignore;
+        return Effect::ApplyEdit(TextEdit::plain_char('/'));
     }
     if state.prompt_is_empty() {
         Effect::OpenCommandMenu
@@ -611,7 +628,7 @@ mod tests {
         );
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::OpenCommandMenu),
-            Effect::Ignore
+            Effect::ApplyEdit(TextEdit::plain_char('/'))
         );
     }
 

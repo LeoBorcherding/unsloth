@@ -103,8 +103,23 @@ impl App {
 
     fn handle_selection_mouse_event(&mut self, mouse_event: MouseEvent) -> bool {
         let point = SelectionPoint::new(mouse_event.column, mouse_event.row);
+        let overlay_is_open = self.state.view.overlay.is_open();
         match mouse_event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if overlay_is_open {
+                    if self
+                        .state
+                        .view
+                        .root_area
+                        .is_some_and(|area| area.contains(point.into()))
+                    {
+                        self.state.view.text_selection.begin(point);
+                        self.state.request_redraw();
+                        return true;
+                    }
+                    return false;
+                }
+
                 if self.state.plan.is_view_open()
                     && let Some(area) = self.state.view.messages_area
                     && plan_tab_at(&self.state.plan, area, mouse_event.column, mouse_event.row)
@@ -134,7 +149,9 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left)
                 if self.state.view.text_selection.is_active() =>
             {
-                if let Some(transcript_point) = self.transcript_point_for_selection(point) {
+                if overlay_is_open {
+                    self.state.view.text_selection.drag_to(point);
+                } else if let Some(transcript_point) = self.transcript_point_for_selection(point) {
                     self.state
                         .view
                         .text_selection
@@ -142,20 +159,23 @@ impl App {
                 } else {
                     self.state.view.text_selection.drag_to(point);
                 }
-                self.update_selection_autoscroll(point);
+                if !overlay_is_open {
+                    self.update_selection_autoscroll(point);
+                }
                 self.state.request_redraw();
                 true
             }
             MouseEventKind::Up(MouseButton::Left) if self.state.view.text_selection.is_active() => {
-                let text =
-                    if let Some(transcript_point) = self.transcript_point_for_selection(point) {
-                        self.state
-                            .view
-                            .text_selection
-                            .finish_transcript_at(transcript_point)
-                    } else {
-                        self.state.view.text_selection.finish_at(point)
-                    };
+                let text = if overlay_is_open {
+                    self.state.view.text_selection.finish_at(point)
+                } else if let Some(transcript_point) = self.transcript_point_for_selection(point) {
+                    self.state
+                        .view
+                        .text_selection
+                        .finish_transcript_at(transcript_point)
+                } else {
+                    self.state.view.text_selection.finish_at(point)
+                };
                 self.state.view.text_selection.set_autoscroll(None);
                 let Some(text) = text else {
                     self.state.request_redraw();
