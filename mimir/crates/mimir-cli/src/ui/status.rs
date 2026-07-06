@@ -7,7 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
-use tui_shimmer::shimmer_spans_with_style;
+use tui_shimmer::shimmer_spans_with_style_at_phase;
 
 use crate::app::App;
 
@@ -16,8 +16,24 @@ use super::theme::{
     success_color, text_color, warning_color,
 };
 
-const SPINNER_FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
-const SPINNER_FRAME_MS: u128 = 120;
+#[derive(Debug, Clone, Copy)]
+struct Set {
+    full: &'static str,
+    empty: &'static str,
+    symbols: &'static [&'static str],
+}
+
+const CANADIAN: Set = Set {
+    full: "ᦟ",
+    empty: "　",
+    symbols: &["ᔐ", "ᯇ", "ᔑ", "ᯇ"],
+};
+
+const SPINNER_FPS: u128 = 60;
+const SPINNER_FRAME_NANOS: u128 = 1_000_000_000 / SPINNER_FPS;
+const SHIMMER_FPS: u128 = 30;
+const SHIMMER_FRAME_NANOS: u128 = 1_000_000_000 / SHIMMER_FPS;
+const SHIMMER_SWEEP_SECONDS: f32 = 2.0;
 // Nerd Font Octicon renders tighter than the Powerline branch glyph near text.
 const GIT_BRANCH_ICON: &str = "";
 
@@ -72,18 +88,45 @@ fn working_line(app: &App) -> Line<'static> {
         Span::styled(spinner_frame(elapsed), Style::default().fg(accent_color())),
         Span::raw("  "),
     ];
-    spans.extend(shimmer_spans_with_style(
+    spans.extend(shimmer_spans_with_style_at_phase(
         &message,
         Style::default().fg(text_color()),
+        shimmer_phase(elapsed),
     ));
     Line::from(spans)
 }
 
 fn spinner_frame(elapsed: Duration) -> &'static str {
-    let frame_count = u128::try_from(SPINNER_FRAMES.len()).unwrap_or(1);
+    spinner_frame_from_set(&CANADIAN, elapsed)
+}
+
+fn spinner_frame_from_set(set: &Set, elapsed: Duration) -> &'static str {
+    if set.symbols.is_empty() {
+        return if elapsed.is_zero() {
+            set.empty
+        } else {
+            set.full
+        };
+    }
+
+    let frame_count = u128::try_from(set.symbols.len()).unwrap_or(1);
     let index =
-        usize::try_from((elapsed.as_millis() / SPINNER_FRAME_MS) % frame_count).unwrap_or(0);
-    SPINNER_FRAMES[index]
+        usize::try_from((elapsed.as_nanos() / SPINNER_FRAME_NANOS) % frame_count).unwrap_or(0);
+    set.symbols[index]
+}
+
+fn shimmer_phase(elapsed: Duration) -> f32 {
+    if SHIMMER_SWEEP_SECONDS <= 0.0 {
+        return 0.0;
+    }
+    let frame = elapsed.as_nanos() / SHIMMER_FRAME_NANOS;
+    let quantized = Duration::from_nanos(
+        frame
+            .saturating_mul(SHIMMER_FRAME_NANOS)
+            .try_into()
+            .unwrap_or(u64::MAX),
+    );
+    (quantized.as_secs_f32() / SHIMMER_SWEEP_SECONDS).rem_euclid(1.0)
 }
 
 fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
@@ -481,7 +524,7 @@ mod tests {
 
         let text = line_text(&working_line(&app));
 
-        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
         assert!(text.contains("Working ("));
         assert!(text.contains("esc to interrupt"));
         assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
@@ -497,7 +540,7 @@ mod tests {
 
         let text = line_text(&working_line(&app));
 
-        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
         assert!(text.contains("Retrying provider in "));
         assert!(text.contains("(1/5)"));
         assert!(text.contains("esc to interrupt"));
@@ -510,8 +553,47 @@ mod tests {
 
         let text = line_text(&working_line(&app));
 
-        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
         assert!(text.contains("Compacting context... (Esc to cancel)"));
+    }
+    #[test]
+    fn spinner_advances_at_sixty_fps_with_canadian_symbols() {
+        assert_eq!(spinner_frame(Duration::ZERO), "ᔐ");
+        assert_eq!(
+            spinner_frame(Duration::from_nanos(
+                (SPINNER_FRAME_NANOS - 1).try_into().unwrap()
+            )),
+            "ᔐ"
+        );
+        assert_eq!(
+            spinner_frame(Duration::from_nanos(
+                SPINNER_FRAME_NANOS.try_into().unwrap()
+            )),
+            "ᯇ"
+        );
+        assert_eq!(
+            spinner_frame(Duration::from_nanos(
+                SPINNER_FRAME_NANOS.saturating_mul(2).try_into().unwrap()
+            )),
+            "ᔑ"
+        );
+    }
+
+    #[test]
+    fn shimmer_phase_is_quantized_to_thirty_fps() {
+        assert!(shimmer_phase(Duration::ZERO).abs() < f32::EPSILON);
+        assert!(
+            shimmer_phase(Duration::from_nanos(
+                (SHIMMER_FRAME_NANOS - 1).try_into().unwrap()
+            ))
+            .abs()
+                < f32::EPSILON
+        );
+        assert!(
+            shimmer_phase(Duration::from_nanos(
+                SHIMMER_FRAME_NANOS.try_into().unwrap()
+            )) > 0.0
+        );
     }
 
     #[test]
