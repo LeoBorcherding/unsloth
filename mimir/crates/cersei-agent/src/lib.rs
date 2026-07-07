@@ -100,6 +100,7 @@ struct ModelSettings {
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,
+    reasoning_effort: Option<cersei_provider::registry::ReasoningEffort>,
     openai: cersei_provider::OpenAiProviderOptions,
 }
 

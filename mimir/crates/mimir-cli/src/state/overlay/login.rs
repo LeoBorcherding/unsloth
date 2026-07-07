@@ -50,7 +50,18 @@ impl LoginOverlay {
         provider_credentials: HashMap<String, ProviderCredential>,
     ) -> Self {
         let registry = ProviderRegistry::builtin();
-        let providers = registry.providers().to_vec();
+        Self::with_provider_credentials_and_providers(
+            request_id,
+            provider_credentials,
+            registry.providers().to_vec(),
+        )
+    }
+
+    pub fn with_provider_credentials_and_providers(
+        request_id: u64,
+        provider_credentials: HashMap<String, ProviderCredential>,
+        providers: Vec<ProviderSpec>,
+    ) -> Self {
         let env_configured = providers
             .iter()
             .filter(|entry| entry.requires_auth() && entry.api_key_from_env().is_some())
@@ -371,7 +382,7 @@ impl LoginOverlay {
                 .is_some_and(ProviderCredential::has_auth_material)
     }
 
-    pub fn provider_uses_chatgpt_oauth(&self, entry: &ProviderSpec) -> bool {
+    pub fn provider_uses_chatgpt_oauth(entry: &ProviderSpec) -> bool {
         entry.id == "chatgpt" && entry.api_format == ApiFormat::ChatGptResponses
     }
 
@@ -424,10 +435,11 @@ impl LoginOverlay {
 
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {
         match self.stage {
-            LoginStage::ProviderApiKey => {
+            LoginStage::ProviderApiKey | LoginStage::OAuthBrowserCode => {
                 self.api_key.insert_str(text);
                 true
             }
+
             LoginStage::CustomCredentials => {
                 self.active_editor_mut().insert_str(text);
                 true
@@ -435,10 +447,6 @@ impl LoginOverlay {
             LoginStage::ModelPicker => {
                 self.model_filter.insert_str(text);
                 self.clamp_model_selection();
-                true
-            }
-            LoginStage::OAuthBrowserCode => {
-                self.api_key.insert_str(text);
                 true
             }
             LoginStage::ProviderList

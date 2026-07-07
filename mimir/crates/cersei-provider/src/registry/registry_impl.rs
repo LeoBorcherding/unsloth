@@ -4,7 +4,7 @@ use cersei_types::{CerseiError, Result};
 use super::{
     auth::{AuthStore, resolve_provider_auth},
     builder::build_provider,
-    catalog::builtin_provider_specs,
+    catalog::{builtin_provider_specs, provider_specs_from_models_dev_json},
     spec::{
         AuthRequirement, CostEstimate, ModelPricing, ModelRow, ModelSpec, ProviderSpec,
         ResolvedModel,
@@ -24,6 +24,30 @@ impl ProviderRegistry {
         Self {
             providers: builtin_provider_specs(),
         }
+    }
+
+    /// Creates a registry from a models.dev `api.json` payload.
+    ///
+    /// # Errors
+    /// Returns an error when the payload is not valid models.dev JSON.
+    pub fn from_models_dev_json(input: &str) -> Result<Self> {
+        let providers = provider_specs_from_models_dev_json(input).map_err(CerseiError::Config)?;
+        Ok(Self { providers })
+    }
+
+    /// Creates a models.dev registry with configured provider overrides.
+    ///
+    /// # Errors
+    /// Returns an error when the payload is not valid models.dev JSON.
+    pub fn from_models_dev_json_with_configured<I>(input: &str, configured: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = ProviderSpec>,
+    {
+        let mut registry = Self::from_models_dev_json(input)?;
+        for provider in configured {
+            registry.insert(provider);
+        }
+        Ok(registry)
     }
 
     /// Creates a registry containing built-ins plus configured providers.
@@ -134,7 +158,7 @@ impl ProviderRegistry {
     ///
     /// # Errors
     /// Returns an error when adapter construction fails.
-    pub fn build_provider(&self, resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
+    pub fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
         build_provider(resolved)
     }
 

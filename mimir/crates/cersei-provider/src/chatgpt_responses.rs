@@ -4,7 +4,7 @@ use crate::openai_responses::{
     OpenAiResponsesParseOptions, OpenAiResponsesStreamState, parse_byte_stream_with_options,
     parse_json_stream_event,
 };
-use crate::registry::HeaderSpec;
+use crate::registry::{HeaderSpec, ReasoningEffort};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use futures::{SinkExt, StreamExt};
@@ -497,11 +497,18 @@ fn tool_definition(tool: &ToolDefinition) -> serde_json::Value {
 }
 
 fn reasoning_effort(request: &CompletionRequest) -> Option<&'static str> {
-    match request.options.thinking_budget? {
-        0..=1_024 => Some("low"),
-        1_025..=4_096 => Some("medium"),
-        4_097..=8_192 => Some("high"),
-        _ => Some("xhigh"),
+    let effort = request.options.reasoning_effort.or_else(|| {
+        request
+            .options
+            .thinking_budget
+            .map(ReasoningEffort::from_budget_tokens)
+    })?;
+    match effort {
+        ReasoningEffort::Off => None,
+        ReasoningEffort::Low => Some("low"),
+        ReasoningEffort::Medium => Some("medium"),
+        ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh => Some("xhigh"),
     }
 }
 

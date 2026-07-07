@@ -324,7 +324,7 @@ fn handle_login_provider_list(
                 OverlayEffect::None
             } else if let Some(entry) = login.selected_provider_entry() {
                 if entry.requires_auth() && !login.provider_configured(entry) {
-                    if login.provider_uses_chatgpt_oauth(entry) {
+                    if LoginOverlay::provider_uses_chatgpt_oauth(entry) {
                         login.open_oauth_method_picker();
                         OverlayEffect::None
                     } else {

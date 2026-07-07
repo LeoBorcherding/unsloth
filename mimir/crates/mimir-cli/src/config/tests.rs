@@ -77,6 +77,86 @@ fn missing_settings_and_auth_load_defaults() {
 }
 
 #[test]
+fn cached_models_dev_catalog_loads_into_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+
+    store
+        .save_models_dev_catalog(MODELS_DEV_CACHE_FIXTURE)
+        .expect("models.dev cache should save");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert!(!store.models_dev_catalog_is_stale());
+    let registry = ProviderRegistry::from_models_dev_json(
+        settings
+            .models_dev_catalog
+            .as_deref()
+            .expect("cached catalog should load"),
+    )
+    .expect("cached catalog should parse");
+    let model = registry
+        .provider("openai")
+        .and_then(|provider| provider.model("gpt-5.5"))
+        .expect("cached OpenAI model should load");
+    assert_eq!(model.context_window, Some(321_000));
+    assert!(model.supports_image_input());
+}
+
+#[test]
+fn malformed_models_dev_cache_warns_without_hiding_models_json() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+    let cache_path = store.models_dev_catalog_path();
+    fs::create_dir_all(cache_path.parent().expect("cache path should have parent"))
+        .expect("cache dir should be created");
+    fs::write(&cache_path, "{bad catalog").expect("bad cache should be written");
+    fs::write(
+        store.models_path(),
+        r#"{"providers":{"local":{"name":"Local","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"local-model"}]}}}"#,
+    )
+    .expect("models file should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(settings.models_dev_catalog.is_none());
+    assert!(settings.custom_providers.contains_key("local"));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("Ignoring cached models.dev catalog"));
+}
+
+const MODELS_DEV_CACHE_FIXTURE: &str = r#"
+{
+  "openai": {
+    "id": "openai",
+    "name": "OpenAI",
+    "env": ["OPENAI_API_KEY"],
+    "api": "https://api.openai.com/v1",
+    "models": {
+      "gpt-5.5": {
+        "id": "gpt-5.5",
+        "name": "GPT-5.5",
+        "reasoning": true,
+        "reasoning_options": [{"type":"effort","values":["low","high"]}],
+        "tool_call": true,
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "limit": {"context": 321000, "output": 64000},
+        "cost": {"input": 1.0, "output": 2.0}
+      }
+    }
+  }
+}
+"#;
+
+#[test]
 fn project_settings_override_global_settings() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -159,7 +239,7 @@ fn saved_default_and_models_json_provider_reload() {
 
     fs::write(
             ConfigStore::from_env().models_path(),
-            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen","contextWindow":128000}]}}}"#,
+            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen","limit":{"context":128000},"modalities":{"input":["text"],"output":["text"]}}]}}}"#,
         )
         .expect("models should be written");
     store

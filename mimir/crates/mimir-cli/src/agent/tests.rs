@@ -5,7 +5,8 @@ use cersei_tools::ToolUseScope;
 use std::collections::{HashMap, HashSet};
 
 use cersei_provider::registry::{
-    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
+    ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderCredential,
+    ProviderSpec,
 };
 
 use crate::llm::connection::connection_for_saved_model;
@@ -46,6 +47,8 @@ fn custom_provider(
             api_format: None,
             context_window: Some(context_window),
             max_output_tokens: None,
+            input_modalities: vec![ModelModality::Text, ModelModality::Image],
+            output_modalities: vec![ModelModality::Text],
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,
@@ -132,13 +135,8 @@ fn configured_custom_model_context_window_comes_from_connection() {
         ),
     );
     let auth = HashMap::<String, ProviderCredential>::new();
-    let connection = connection_for_saved_model(
-        "custom-qwen",
-        "qwen3.7-max",
-        &session.custom_providers,
-        &auth,
-    )
-    .expect("configured model should resolve");
+    let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
+        .expect("configured model should resolve");
 
     let provider = provider_for_session(&connection, &session).expect("provider should build");
 
@@ -162,13 +160,8 @@ fn manual_context_window_overrides_configured_connection_window() {
         ),
     );
     let auth = HashMap::<String, ProviderCredential>::new();
-    let connection = connection_for_saved_model(
-        "custom-qwen",
-        "qwen3.7-max",
-        &session.custom_providers,
-        &auth,
-    )
-    .expect("configured model should resolve");
+    let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
+        .expect("configured model should resolve");
 
     let provider = provider_for_session(&connection, &session).expect("provider should build");
 
@@ -223,13 +216,8 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
         ),
     );
     let auth = HashMap::<String, ProviderCredential>::new();
-    let connection = connection_for_saved_model(
-        "custom-local",
-        "test-model",
-        &session.custom_providers,
-        &auth,
-    )
-    .expect("custom connection should resolve");
+    let connection = connection_for_saved_model("custom-local", "test-model", &session, &auth)
+        .expect("custom connection should resolve");
     let trace_recorder = AgentTraceRecorder::start(&session)
         .expect("trace should start")
         .expect("trace should be enabled");

@@ -83,6 +83,16 @@ impl ThinkingEffort {
         };
         Some(effort.thinking_budget_tokens())
     }
+
+    pub const fn reasoning_effort(self) -> cersei_provider::registry::ReasoningEffort {
+        match self {
+            Self::Off => cersei_provider::registry::ReasoningEffort::Off,
+            Self::Low => cersei_provider::registry::ReasoningEffort::Low,
+            Self::Medium => cersei_provider::registry::ReasoningEffort::Medium,
+            Self::High => cersei_provider::registry::ReasoningEffort::High,
+            Self::Max => cersei_provider::registry::ReasoningEffort::XHigh,
+        }
+    }
 }
 
 // Keyboard adjustment should be fine-grained, while the cap preserves the old preset ceiling.
@@ -150,6 +160,7 @@ pub struct SessionConfig {
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
+    pub models_dev_catalog: Option<String>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
 
@@ -236,6 +247,7 @@ impl SessionConfig {
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
+            models_dev_catalog: None,
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
 
@@ -268,6 +280,7 @@ impl SessionConfig {
         self.brainstorm_mode_enabled = settings.brainstorm_mode_enabled;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
+        self.models_dev_catalog = settings.models_dev_catalog;
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
 

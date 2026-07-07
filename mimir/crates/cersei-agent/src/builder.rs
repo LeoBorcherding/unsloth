@@ -75,6 +75,7 @@ impl Default for AgentBuilder {
                 max_tokens: 16384,
                 temperature: None,
                 thinking_budget: None,
+                reasoning_effort: None,
                 openai: cersei_provider::OpenAiProviderOptions::default(),
             },
             prompts: PromptSettings::default(),
@@ -184,6 +185,12 @@ impl AgentBuilder {
     #[must_use]
     pub fn thinking_budget(mut self, tokens: u32) -> Self {
         self.model.thinking_budget = Some(tokens);
+        self
+    }
+
+    #[must_use]
+    pub fn reasoning_effort(mut self, effort: cersei_provider::registry::ReasoningEffort) -> Self {
+        self.model.reasoning_effort = Some(effort);
         self
     }
 

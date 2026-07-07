@@ -73,6 +73,10 @@ pub async fn build_agent(
         .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
         .cache_environment_bit("project_trusted", session.project_trusted.to_string());
 
+    if let Some(tokens) = connection.max_output_tokens() {
+        builder = builder.max_tokens(tokens);
+    }
+
     if let Some((classifier_connection, classifier_provider)) = classifier_router {
         builder = builder
             .mode_router(
@@ -87,6 +91,10 @@ pub async fn build_agent(
                 "classifier_model",
                 classifier_connection.model().to_string(),
             );
+    }
+
+    if capabilities.thinking {
+        builder = builder.reasoning_effort(session.model.thinking_effort.reasoning_effort());
     }
 
     if let Some(tokens) =

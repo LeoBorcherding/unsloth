@@ -3,8 +3,8 @@ use std::path::Path;
 use cersei_provider::{
     ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{
-        ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelSpec, ProviderSpec,
-        ThinkingLevelMap, TokenPricing,
+        ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelModality, ModelSpec,
+        ProviderSpec, ThinkingLevelMap, TokenPricing,
     },
 };
 use serde_json::{Map, Value};
@@ -129,11 +129,12 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
             "id",
             "name",
             "api",
-            "contextWindow",
-            "maxOutputTokens",
-            "thinking",
-            "thinkingLevelMap",
-            "pricing",
+            "limit",
+            "modalities",
+            "reasoning",
+            "reasoning_options",
+            "tool_call",
+            "cost",
         ],
         "model",
     )?;
@@ -147,25 +148,37 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
                 .ok_or_else(|| format!("model '{id}' has unsupported api"))
         })
         .transpose()?;
+    let effective_api = api_format.unwrap_or(provider_api);
+    let (context_window, max_output_tokens) = parse_limit(model.get("limit"))?;
+    let (input_modalities, output_modalities) = parse_modalities(model.get("modalities"))?;
     let thinking = model
-        .get("thinking")
+        .get("reasoning")
         .and_then(Value::as_bool)
-        .unwrap_or_else(|| {
-            matches!(
-                api_format.unwrap_or(provider_api),
-                ApiFormat::OpenAiResponses | ApiFormat::ChatGptResponses
-            )
-        });
+        .unwrap_or(matches!(
+            effective_api,
+            ApiFormat::OpenAiResponses | ApiFormat::ChatGptResponses
+        ));
+    let thinking_level_map = if thinking {
+        Some(
+            parse_reasoning_options(model.get("reasoning_options"))?
+                .unwrap_or_else(ThinkingLevelMap::canonical),
+        )
+    } else {
+        None
+    };
     let mut capabilities = ProviderCapabilities {
         streaming: true,
-        tool_use: true,
-        vision: true,
+        tool_use: model
+            .get("tool_call")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        vision: input_modalities.contains(&ModelModality::Image),
         thinking,
         system_prompt: true,
         caching: false,
     };
     if matches!(
-        api_format.unwrap_or(provider_api),
+        effective_api,
         ApiFormat::AnthropicMessages
             | ApiFormat::GoogleGenerativeAi
             | ApiFormat::ChatGptResponses
@@ -177,16 +190,13 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
         id,
         name: optional_string(model.get("name")),
         api_format,
-        context_window: model.get("contextWindow").and_then(Value::as_u64),
-        max_output_tokens: model
-            .get("maxOutputTokens")
-            .and_then(Value::as_u64)
-            .map(u32::try_from)
-            .transpose()
-            .map_err(|_| "maxOutputTokens must fit in u32".to_string())?,
+        context_window,
+        max_output_tokens,
+        input_modalities,
+        output_modalities,
         capabilities,
-        thinking_level_map: parse_thinking_level_map(model.get("thinkingLevelMap"))?,
-        pricing: parse_pricing(model.get("pricing"))?,
+        thinking_level_map,
+        pricing: parse_cost(model.get("cost"))?,
     })
 }
 
@@ -222,6 +232,25 @@ fn optional_string(value: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn parse_string_values(value: Option<&Value>, label: &str) -> Result<Vec<String>, String> {
+    let value = value.ok_or_else(|| format!("{label} is required"))?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| format!("{label} must be an array"))?;
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("{label}[{index}] must be a non-empty string"))
+        })
+        .collect()
 }
 
 fn parse_string_array(value: Option<&Value>) -> Result<Vec<String>, String> {
@@ -337,39 +366,121 @@ fn parse_cache_hints(value: Option<&Value>) -> Result<ProviderCacheHintPolicy, S
     })
 }
 
-fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLevelMap>, String> {
+fn parse_limit(value: Option<&Value>) -> Result<(Option<u64>, Option<u32>), String> {
     let Some(value) = value else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    let map = value
+    let limit = value
         .as_object()
-        .ok_or_else(|| "thinkingLevelMap must be an object".to_string())?;
-    Ok(Some(ThinkingLevelMap {
-        low: required_string(map, "thinkingLevelMap.low")?,
-        medium: required_string(map, "thinkingLevelMap.medium")?,
-        high: required_string(map, "thinkingLevelMap.high")?,
-        xhigh: required_string(map, "thinkingLevelMap.xhigh")?,
-    }))
+        .ok_or_else(|| "limit must be an object".to_string())?;
+    reject_unknown_fields(limit, &["context", "output"], "limit")?;
+    let context_window = limit.get("context").and_then(Value::as_u64);
+    let max_output_tokens = limit
+        .get("output")
+        .and_then(Value::as_u64)
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| "limit.output must fit in u32".to_string())?;
+    Ok((context_window, max_output_tokens))
 }
 
-fn parse_pricing(value: Option<&Value>) -> Result<Option<TokenPricing>, String> {
+fn parse_modalities(
+    value: Option<&Value>,
+) -> Result<(Vec<ModelModality>, Vec<ModelModality>), String> {
+    let Some(value) = value else {
+        return Ok((
+            vec![ModelModality::Text, ModelModality::Image],
+            vec![ModelModality::Text],
+        ));
+    };
+    let modalities = value
+        .as_object()
+        .ok_or_else(|| "modalities must be an object".to_string())?;
+    reject_unknown_fields(modalities, &["input", "output"], "modalities")?;
+    let input = parse_modality_array(
+        modalities.get("input"),
+        vec![ModelModality::Text, ModelModality::Image],
+        "modalities.input",
+    )?;
+    let output = parse_modality_array(
+        modalities.get("output"),
+        vec![ModelModality::Text],
+        "modalities.output",
+    )?;
+    Ok((input, output))
+}
+
+fn parse_modality_array(
+    value: Option<&Value>,
+    default: Vec<ModelModality>,
+    label: &str,
+) -> Result<Vec<ModelModality>, String> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| format!("{label} must be an array"))?;
+    let mut modalities = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .as_str()
+                .and_then(ModelModality::parse)
+                .ok_or_else(|| format!("{label}[{index}] has unsupported modality"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    modalities.sort_by_key(|modality| modality.as_str());
+    modalities.dedup();
+    Ok(modalities)
+}
+
+fn parse_reasoning_options(value: Option<&Value>) -> Result<Option<ThinkingLevelMap>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
-    let pricing = value
+    let options = value
+        .as_array()
+        .ok_or_else(|| "reasoning_options must be an array".to_string())?;
+    for (index, option) in options.iter().enumerate() {
+        let option = option
+            .as_object()
+            .ok_or_else(|| format!("reasoning_options[{index}] must be an object"))?;
+        reject_unknown_fields(option, &["type", "values"], "reasoning_options entry")?;
+        if required_string(option, "type")? != "effort" {
+            continue;
+        }
+        let values = parse_string_values(
+            option.get("values"),
+            &format!("reasoning_options[{index}].values"),
+        )?;
+        return Ok(Some(ThinkingLevelMap::from_effort_values(
+            values.iter().map(String::as_str),
+        )));
+    }
+    Ok(None)
+}
+
+fn parse_cost(value: Option<&Value>) -> Result<Option<TokenPricing>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let cost = value
         .as_object()
-        .ok_or_else(|| "pricing must be an object".to_string())?;
-    let input_per_million = pricing
-        .get("inputPerMillion")
+        .ok_or_else(|| "cost must be an object".to_string())?;
+    reject_unknown_fields(cost, &["input", "output", "source"], "cost")?;
+    let input_per_million = cost
+        .get("input")
         .and_then(Value::as_f64)
-        .ok_or_else(|| "pricing.inputPerMillion is required".to_string())?;
-    let output_per_million = pricing
-        .get("outputPerMillion")
+        .ok_or_else(|| "cost.input is required".to_string())?;
+    let output_per_million = cost
+        .get("output")
         .and_then(Value::as_f64)
-        .ok_or_else(|| "pricing.outputPerMillion is required".to_string())?;
+        .ok_or_else(|| "cost.output is required".to_string())?;
     Ok(Some(TokenPricing {
         input_per_million,
         output_per_million,
-        source: optional_string(pricing.get("source")).unwrap_or_else(|| "models.json".to_string()),
+        source: optional_string(cost.get("source")).unwrap_or_else(|| "models.json".to_string()),
     }))
 }

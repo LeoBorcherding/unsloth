@@ -1,4 +1,4 @@
-use cersei_provider::registry::{OAuthCredential, ProviderCredential, ProviderRegistry};
+use cersei_provider::registry::{OAuthCredential, ProviderCredential};
 use color_eyre::eyre::{Result, eyre};
 use std::process::{Command, Stdio};
 
@@ -136,20 +136,17 @@ impl App {
     fn configured_model_choices(&self) -> Vec<ModelChoice> {
         let mut choices = Vec::new();
         choices.extend(
-            connection::configured_provider_rows(
-                &self.session_config.custom_providers,
-                &self.provider_credentials,
-            )
-            .into_iter()
-            .map(|row| {
-                ModelChoice::with_name(
-                    row.provider_id,
-                    row.provider_name,
-                    row.model_id,
-                    row.model_name,
-                    row.context_window,
-                )
-            }),
+            connection::configured_provider_rows(&self.session_config, &self.provider_credentials)
+                .into_iter()
+                .map(|row| {
+                    ModelChoice::with_name(
+                        row.provider_id,
+                        row.provider_name,
+                        row.model_id,
+                        row.model_name,
+                        row.context_window,
+                    )
+                }),
         );
 
         choices.sort_by_key(ModelChoice::display_label);
@@ -160,7 +157,7 @@ impl App {
         connection::connection_for_saved_model(
             &choice.provider_id,
             &choice.model,
-            &self.session_config.custom_providers,
+            &self.session_config,
             &self.provider_credentials,
         )
     }
@@ -184,8 +181,14 @@ impl App {
     }
 
     pub(super) fn open_provider_connector(&mut self) {
-        let mut login =
-            LoginOverlay::with_provider_credentials(0, self.provider_credentials.clone());
+        let providers = connection::registry_for_session(&self.session_config)
+            .providers()
+            .to_vec();
+        let mut login = LoginOverlay::with_provider_credentials_and_providers(
+            0,
+            self.provider_credentials.clone(),
+            providers,
+        );
         login.open_provider_list();
         self.state.view.overlay = Overlay::Login(Box::new(login));
         self.state.set_status("Connect provider");
@@ -279,7 +282,7 @@ impl App {
     }
 
     fn spawn_provider_reachability_checks(&self) {
-        let providers = ProviderRegistry::builtin()
+        let providers = connection::registry_for_session(&self.session_config)
             .providers()
             .iter()
             .filter(|entry| !entry.requires_auth())
@@ -366,7 +369,7 @@ impl App {
         connection::connection_for_saved_model(
             connection.provider_id(),
             connection.model(),
-            &self.session_config.custom_providers,
+            &self.session_config,
             &self.provider_credentials,
         )
         .map_err(|error| eyre!(error))

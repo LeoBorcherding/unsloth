@@ -121,7 +121,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .ok()
         .flatten()
         .or_else(|| connection::first_configured_connection(&session_config, &credentials))
-        .map_or_else(connection::environment_default_connection, Ok)
+        .map_or_else(
+            || connection::environment_default_connection_for_session(&session_config),
+            Ok,
+        )
         .map_err(|error| eyre!(error))?;
     let classifier_connection =
         match connection::classifier_connection(&connection, &session_config, &credentials) {
@@ -210,7 +213,10 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
         .ok()
         .flatten()
         .or_else(|| connection::first_configured_connection(&session_config, &credentials))
-        .map_or_else(connection::environment_default_connection, Ok)
+        .map_or_else(
+            || connection::environment_default_connection_for_session(&session_config),
+            Ok,
+        )
         .map_err(|error| eyre!(error))?;
     session_config
         .model

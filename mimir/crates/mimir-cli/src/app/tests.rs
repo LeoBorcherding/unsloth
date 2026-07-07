@@ -1372,7 +1372,7 @@ async fn model_selector_uses_models_json_and_persists_default() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","contextWindow":128000}]}}}"#,
+        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","limit":{"context":128000}}]}}}"#,
     )
     .expect("models config should be written");
 
@@ -1420,7 +1420,7 @@ async fn qwen_max_model_context_window_applies_from_models_json() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.7-max","contextWindow":1000000}]}}}"#,
+        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.7-max","limit":{"context":1000000}}]}}}"#,
     )
     .expect("models config should be written");
     std::fs::write(
@@ -2179,6 +2179,7 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4139,6 +4140,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4640,6 +4642,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4728,6 +4731,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4819,6 +4823,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4951,6 +4956,7 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),

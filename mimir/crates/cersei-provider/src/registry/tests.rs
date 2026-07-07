@@ -190,7 +190,7 @@ fn chatgpt_catalog_exposes_explicit_chatgpt_models() {
         vec!["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-chatgpt-spark",]
     );
     assert_eq!(provider.context_window("gpt-5.3-chatgpt-spark"), 128_000);
-    assert_eq!(provider.context_window("gpt-5.5"), 272_000);
+    assert_eq!(provider.context_window("gpt-5.5"), 1_050_000);
 }
 
 #[test]

@@ -132,31 +132,141 @@ impl Debug for HeaderSpec {
     }
 }
 
-/// Per-effort thinking labels for a provider API.
+/// Canonical Mimir reasoning effort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReasoningEffort {
+    /// Disable explicit provider reasoning when the model supports it.
+    Off,
+    /// Low effort reasoning.
+    Low,
+    /// Medium effort reasoning.
+    Medium,
+    /// High effort reasoning.
+    High,
+    /// Maximum effort reasoning.
+    XHigh,
+}
+
+impl ReasoningEffort {
+    const VALUES: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::XHigh];
+
+    /// Converts a legacy token budget into a canonical effort.
+    #[must_use]
+    pub const fn from_budget_tokens(tokens: u32) -> Self {
+        match tokens {
+            0..=1_024 => Self::Low,
+            1_025..=4_096 => Self::Medium,
+            4_097..=8_192 => Self::High,
+            _ => Self::XHigh,
+        }
+    }
+
+    fn clamp_candidates(self) -> impl Iterator<Item = Self> {
+        let index = Self::VALUES
+            .iter()
+            .position(|effort| *effort == self)
+            .unwrap_or_default();
+        Self::VALUES[index..]
+            .iter()
+            .chain(Self::VALUES[..index].iter().rev())
+            .copied()
+    }
+}
+
+/// Per-effort reasoning labels for a provider API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingLevelMap {
-    /// Provider label for low effort.
-    pub low: String,
-    /// Provider label for medium effort.
-    pub medium: String,
-    /// Provider label for high effort.
-    pub high: String,
-    /// Provider label for maximum effort.
-    pub xhigh: String,
+    /// Provider label for disabled reasoning, when supported.
+    pub off: Option<String>,
+    /// Provider label for low effort, when supported.
+    pub low: Option<String>,
+    /// Provider label for medium effort, when supported.
+    pub medium: Option<String>,
+    /// Provider label for high effort, when supported.
+    pub high: Option<String>,
+    /// Provider label for maximum effort, when supported.
+    pub xhigh: Option<String>,
 }
 
 impl ThinkingLevelMap {
-    /// Maps a Mimir effort label to a provider effort label.
+    /// Creates a map from optional provider labels.
     #[must_use]
-    pub fn map(&self, effort: &str) -> String {
-        match effort {
-            "low" => self.low.clone(),
-            "medium" => self.medium.clone(),
-            "high" => self.high.clone(),
-            "xhigh" => self.xhigh.clone(),
-            _ => effort.to_string(),
+    pub fn new(
+        off: Option<String>,
+        low: Option<String>,
+        medium: Option<String>,
+        high: Option<String>,
+        xhigh: Option<String>,
+    ) -> Self {
+        Self {
+            off,
+            low,
+            medium,
+            high,
+            xhigh,
         }
     }
+
+    /// Creates a map where all provider labels match Mimir labels.
+    #[must_use]
+    pub fn canonical() -> Self {
+        Self::new(
+            None,
+            Some("low".to_string()),
+            Some("medium".to_string()),
+            Some("high".to_string()),
+            Some("xhigh".to_string()),
+        )
+    }
+
+    /// Creates a map from models.dev effort values.
+    #[must_use]
+    pub fn from_effort_values<'value>(values: impl IntoIterator<Item = &'value str>) -> Self {
+        let values = values
+            .into_iter()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        Self::new(
+            first_effort_label(&values, &["none", "off"]),
+            first_effort_label(&values, &["low", "minimal"]),
+            first_effort_label(&values, &["medium"]),
+            first_effort_label(&values, &["high"]),
+            first_effort_label(&values, &["xhigh", "max"]),
+        )
+    }
+
+    /// Maps a Mimir effort to the nearest supported provider label.
+    #[must_use]
+    pub fn map(&self, effort: ReasoningEffort) -> Option<String> {
+        if effort == ReasoningEffort::Off {
+            return self.off.clone();
+        }
+        effort
+            .clamp_candidates()
+            .filter(|candidate| *candidate != ReasoningEffort::Off)
+            .find_map(|candidate| self.label(candidate).cloned())
+    }
+    fn label(&self, effort: ReasoningEffort) -> Option<&String> {
+        match effort {
+            ReasoningEffort::Off => self.off.as_ref(),
+            ReasoningEffort::Low => self.low.as_ref(),
+            ReasoningEffort::Medium => self.medium.as_ref(),
+            ReasoningEffort::High => self.high.as_ref(),
+            ReasoningEffort::XHigh => self.xhigh.as_ref(),
+        }
+    }
+}
+
+fn first_effort_label(values: &[&str], candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|candidate| {
+            values
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(candidate))
+        })
+        .map(|candidate| (*candidate).to_string())
 }
 
 /// Token pricing metadata for a known model.
@@ -229,6 +339,48 @@ pub struct CostEstimate {
     pub total_usd: f64,
 }
 
+/// Input or output modality advertised for a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModelModality {
+    /// Plain text content.
+    Text,
+    /// Image content.
+    Image,
+    /// Audio content.
+    Audio,
+    /// Video content.
+    Video,
+    /// PDF document content.
+    Pdf,
+}
+
+impl ModelModality {
+    /// Returns the models.dev spelling for this modality.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    /// Parses a models.dev modality string.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "text" => Some(Self::Text),
+            "image" => Some(Self::Image),
+            "audio" => Some(Self::Audio),
+            "video" => Some(Self::Video),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+}
+
 /// A model supported by a provider.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelSpec {
@@ -242,6 +394,11 @@ pub struct ModelSpec {
     pub context_window: Option<u64>,
     /// Maximum output tokens.
     pub max_output_tokens: Option<u32>,
+    /// Modalities accepted as model input.
+    pub input_modalities: Vec<ModelModality>,
+    /// Modalities emitted as model output.
+    pub output_modalities: Vec<ModelModality>,
+
     /// Provider capabilities for this model.
     pub capabilities: ProviderCapabilities,
     /// Provider-specific thinking effort label map.
@@ -260,6 +417,9 @@ impl ModelSpec {
             api_format: None,
             context_window: None,
             max_output_tokens: None,
+            input_modalities: vec![ModelModality::Text],
+            output_modalities: vec![ModelModality::Text],
+
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,
@@ -271,6 +431,18 @@ impl ModelSpec {
             thinking_level_map: None,
             pricing: None,
         }
+    }
+
+    /// Returns true when the model accepts image input.
+    #[must_use]
+    pub fn supports_image_input(&self) -> bool {
+        self.input_modalities.contains(&ModelModality::Image)
+    }
+
+    /// Returns the configured maximum output tokens.
+    #[must_use]
+    pub const fn max_output_tokens(&self) -> Option<u32> {
+        self.max_output_tokens
     }
 }
 
@@ -402,6 +574,18 @@ impl ResolvedModel {
     #[must_use]
     pub const fn context_window(&self) -> Option<u64> {
         self.model.context_window
+    }
+
+    /// Returns the model maximum output tokens when configured.
+    #[must_use]
+    pub const fn max_output_tokens(&self) -> Option<u32> {
+        self.model.max_output_tokens
+    }
+
+    /// Returns true when this model accepts image input.
+    #[must_use]
+    pub fn supports_image_input(&self) -> bool {
+        self.model.supports_image_input()
     }
 }
 

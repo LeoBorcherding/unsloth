@@ -203,6 +203,8 @@ impl CompletionRequest {
 pub struct ProviderOptions {
     /// Token budget for provider reasoning or thinking features.
     pub thinking_budget: Option<u32>,
+    /// Canonical effort label for provider reasoning features.
+    pub reasoning_effort: Option<registry::ReasoningEffort>,
     /// Safe prompt-cache hints computed by Mimir for this request.
     pub cache_hints: PromptCacheHints,
     /// OpenAI-family request options shared by Chat, Responses, and ChatGPT adapters.

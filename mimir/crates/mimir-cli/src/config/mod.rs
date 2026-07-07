@@ -1,10 +1,13 @@
 use std::{
     collections::HashMap,
-    io,
+    fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderCredential, ProviderSpec};
+use cersei_provider::registry::{
+    ApiFormat, AuthRequirement, ProviderCredential, ProviderRegistry, ProviderSpec,
+};
 use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value, json};
 
@@ -26,6 +29,8 @@ mod provider_models;
 mod settings;
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
+const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
+const MODELS_DEV_CACHE_MAX_AGE: Duration = Duration::from_hours(24);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MimirSettings {
@@ -36,6 +41,7 @@ pub struct MimirSettings {
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
+    pub models_dev_catalog: Option<String>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
 
@@ -52,6 +58,7 @@ impl Default for MimirSettings {
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
+            models_dev_catalog: None,
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
 
@@ -101,6 +108,67 @@ impl ConfigStore {
         self.agent_dir.join("models.json")
     }
 
+    pub fn models_dev_catalog_path(&self) -> PathBuf {
+        self.agent_dir.join("models.dev").join("api.json")
+    }
+
+    pub fn models_dev_catalog_is_stale(&self) -> bool {
+        fs::metadata(self.models_dev_catalog_path())
+            .and_then(|metadata| metadata.modified())
+            .and_then(|modified| modified.elapsed().map_err(io::Error::other))
+            .map_or(true, |age| age >= MODELS_DEV_CACHE_MAX_AGE)
+    }
+
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "models.dev refresh is exercised by non-test startup"
+        )
+    )]
+    pub async fn refresh_models_dev_catalog(&self, client: &reqwest::Client) -> Result<(), String> {
+        let response = client
+            .get(MODELS_DEV_API_URL)
+            .send()
+            .await
+            .map_err(|error| format!("failed to fetch models.dev catalog: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("models.dev catalog request failed: {error}"))?;
+        let payload = response
+            .text()
+            .await
+            .map_err(|error| format!("failed to read models.dev catalog: {error}"))?;
+        self.save_models_dev_catalog(&payload)
+            .map_err(|error| format!("failed to save models.dev catalog: {error}"))
+    }
+
+    pub fn save_models_dev_catalog(&self, payload: &str) -> io::Result<()> {
+        ProviderRegistry::from_models_dev_json(payload)
+            .map_err(|error| io::Error::other(format!("invalid models.dev catalog: {error}")))?;
+        let value = serde_json::from_str::<Value>(payload).map_err(io::Error::other)?;
+        write_json(&self.models_dev_catalog_path(), &value)
+    }
+
+    fn load_models_dev_catalog(&self, warnings: &mut Vec<String>) -> Option<String> {
+        let path = self.models_dev_catalog_path();
+        let payload = match fs::read_to_string(&path) {
+            Ok(payload) => payload,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                warnings.push(format!("failed to read {}: {error}", path.display()));
+                return None;
+            }
+        };
+        if let Err(error) = ProviderRegistry::from_models_dev_json(&payload) {
+            warnings.push(format!(
+                "Ignoring cached models.dev catalog {}: {error}",
+                path.display()
+            ));
+            return None;
+        }
+        Some(payload)
+    }
+
     pub fn load_settings_with_project(
         &self,
         cwd: &Path,
@@ -114,6 +182,7 @@ impl ConfigStore {
             Self::apply_project_settings(cwd, &mut settings, &mut warnings);
         }
         apply_models_file(&self.models_path(), &mut settings, &mut warnings);
+        settings.models_dev_catalog = self.load_models_dev_catalog(&mut warnings);
 
         (settings, warnings)
     }
@@ -300,7 +369,16 @@ impl ConfigStore {
             Value::Array(
                 models
                     .iter()
-                    .map(|model| json!({ "id": model }))
+                    .map(|model| {
+                        json!({
+                            "id": model,
+                            "modalities": {
+                                "input": ["text", "image"],
+                                "output": ["text"]
+                            },
+                            "tool_call": true
+                        })
+                    })
                     .collect::<Vec<_>>(),
             ),
         );

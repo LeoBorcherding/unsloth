@@ -1,7 +1,7 @@
 //! OpenAI Responses API adapter.
 
 use crate::openai::{supports_glm52_reasoning_effort, supports_reasoning_effort};
-use crate::registry::{HeaderSpec, ThinkingLevelMap};
+use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
@@ -370,42 +370,42 @@ fn reasoning_effort(
     model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
 ) -> Option<String> {
+    let effort = request.options.reasoning_effort.or_else(|| {
+        request
+            .options
+            .thinking_budget
+            .map(ReasoningEffort::from_budget_tokens)
+    })?;
+    if let Some(map) = thinking_level_map {
+        return map.map(effort);
+    }
+
     if !supports_reasoning_effort(model) {
         return None;
     }
-    let budget = request.options.thinking_budget?;
-    let raw = if thinking_level_map.is_some() {
-        raw_reasoning_effort_for_budget(budget)
-    } else if supports_glm52_reasoning_effort(model) {
-        glm52_reasoning_effort_for_budget(budget)
+    let raw = if supports_glm52_reasoning_effort(model) {
+        glm52_reasoning_effort_for_budget(effort)
     } else {
-        openai_reasoning_effort_for_budget(budget)
-    };
-    Some(thinking_level_map.map_or_else(|| raw.to_string(), |map| map.map(raw)))
+        openai_reasoning_effort(effort)
+    }?;
+    Some(raw.to_string())
 }
 
-fn openai_reasoning_effort_for_budget(budget: u32) -> &'static str {
-    match budget {
-        0..=1_024 => "low",
-        1_025..=4_096 => "medium",
-        4_097..=8_192 => "high",
-        _ => "xhigh",
+fn openai_reasoning_effort(effort: ReasoningEffort) -> Option<&'static str> {
+    match effort {
+        ReasoningEffort::Off => None,
+        ReasoningEffort::Low => Some("low"),
+        ReasoningEffort::Medium => Some("medium"),
+        ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh => Some("xhigh"),
     }
 }
 
-fn glm52_reasoning_effort_for_budget(budget: u32) -> &'static str {
-    match budget {
-        0..=8_192 => "high",
-        _ => "max",
-    }
-}
-
-fn raw_reasoning_effort_for_budget(budget: u32) -> &'static str {
-    match budget {
-        0..=1_024 => "low",
-        1_025..=4_096 => "medium",
-        4_097..=8_192 => "high",
-        _ => "xhigh",
+fn glm52_reasoning_effort_for_budget(effort: ReasoningEffort) -> Option<&'static str> {
+    match effort {
+        ReasoningEffort::Off => None,
+        ReasoningEffort::Low | ReasoningEffort::Medium | ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh => Some("max"),
     }
 }
 
@@ -1568,16 +1568,17 @@ mod tests {
 
     #[test]
     fn explicit_thinking_map_can_override_xhigh() {
-        let mut request = CompletionRequest::new("gpt-5.4");
+        let mut request = CompletionRequest::new("openrouter/openai/gpt-5.4");
         request.options.thinking_budget = Some(32_768);
-        let map = ThinkingLevelMap {
-            low: "low".to_string(),
-            medium: "medium".to_string(),
-            high: "high".to_string(),
-            xhigh: "xhigh".to_string(),
-        };
+        let map = ThinkingLevelMap::new(
+            None,
+            Some("low".to_string()),
+            Some("medium".to_string()),
+            Some("high".to_string()),
+            Some("xhigh".to_string()),
+        );
 
-        let body = build_body(&request, "gpt-5.4", Some(&map));
+        let body = build_body(&request, "openrouter/openai/gpt-5.4", Some(&map));
 
         assert_eq!(body["reasoning"]["effort"], "xhigh");
     }

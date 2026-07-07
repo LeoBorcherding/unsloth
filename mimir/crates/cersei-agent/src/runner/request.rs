@@ -117,6 +117,7 @@ pub(super) fn build_completion_request_with_nudges(
             stop_sequences: Vec::new(),
             options: cersei_provider::ProviderOptions {
                 thinking_budget: agent.model.thinking_budget,
+                reasoning_effort: agent.model.reasoning_effort,
                 cache_hints,
                 openai: agent.model.openai.clone(),
             },

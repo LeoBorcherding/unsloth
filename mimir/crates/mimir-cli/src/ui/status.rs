@@ -29,7 +29,8 @@ const CANADIAN: Set = Set {
     symbols: &["ᔐ", "ᯇ", "ᔑ", "ᯇ"],
 };
 
-const SPINNER_FPS: u128 = 60;
+// Canadian glyphs are chunky; a slower cadence reads as motion instead of flicker.
+const SPINNER_FPS: u128 = 8;
 const SPINNER_FRAME_NANOS: u128 = 1_000_000_000 / SPINNER_FPS;
 const SHIMMER_FPS: u128 = 30;
 const SHIMMER_FRAME_NANOS: u128 = 1_000_000_000 / SHIMMER_FPS;
@@ -557,7 +558,7 @@ mod tests {
         assert!(text.contains("Compacting context... (Esc to cancel)"));
     }
     #[test]
-    fn spinner_advances_at_sixty_fps_with_canadian_symbols() {
+    fn spinner_advances_at_readable_cadence_with_canadian_symbols() {
         assert_eq!(spinner_frame(Duration::ZERO), "ᔐ");
         assert_eq!(
             spinner_frame(Duration::from_nanos(

@@ -78,32 +78,66 @@ impl Connection {
         self.resolved.context_window()
     }
 
+    pub fn max_output_tokens(&self) -> Option<u32> {
+        self.resolved.max_output_tokens()
+    }
+
     pub fn display_label(&self) -> String {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
     pub fn build_provider(&self) -> cersei_types::Result<Box<dyn Provider>> {
-        ProviderRegistry::builtin().build_provider(&self.resolved)
+        ProviderRegistry::build_provider(&self.resolved)
     }
 
     pub fn model_supports_thinking(&self) -> bool {
         self.resolved.capabilities().thinking
     }
 
-    pub fn model_supports_vision(&self) -> bool {
-        self.resolved.capabilities().vision
+    pub fn model_supports_image_input(&self) -> bool {
+        self.resolved.supports_image_input()
     }
 }
 
-pub fn environment_default_connection() -> Result<Connection, String> {
-    let registry = ProviderRegistry::builtin();
+pub fn registry_for_session(session_config: &crate::session::SessionConfig) -> ProviderRegistry {
+    registry_from_parts(
+        session_config.models_dev_catalog.as_deref(),
+        &session_config.custom_providers,
+    )
+}
+
+fn registry_from_parts<SCustom: BuildHasher>(
+    models_dev_catalog: Option<&str>,
+    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
+) -> ProviderRegistry {
+    if let Some(catalog) = models_dev_catalog
+        && let Ok(registry) = ProviderRegistry::from_models_dev_json_with_configured(
+            catalog,
+            custom_providers.values().cloned(),
+        )
+    {
+        return registry;
+    }
+    ProviderRegistry::with_configured(custom_providers.values().cloned())
+}
+
+pub fn environment_default_connection_for_session(
+    session_config: &crate::session::SessionConfig,
+) -> Result<Connection, String> {
+    let registry = registry_for_session(session_config);
+    environment_default_connection_from_registry(&registry)
+}
+
+fn environment_default_connection_from_registry(
+    registry: &ProviderRegistry,
+) -> Result<Connection, String> {
     let auth = AuthStore::environment();
     let entry = registry
         .available_providers(&auth)
         .into_iter()
         .find(|entry| entry.requires_auth())
         .or_else(|| registry.available_providers(&auth).into_iter().next())
-        .ok_or_else(no_environment_default_message)?;
+        .ok_or_else(|| no_environment_default_message(registry))?;
     let model = environment_default_model(entry);
     let resolved = registry
         .resolve_model(&entry.id, &model, &auth)
@@ -122,13 +156,7 @@ pub fn saved_default_connection<S: BuildHasher>(
         return Ok(None);
     };
 
-    connection_for_saved_model(
-        provider_id,
-        model,
-        &session_config.custom_providers,
-        credentials,
-    )
-    .map(Some)
+    connection_for_saved_model(provider_id, model, session_config, credentials).map(Some)
 }
 
 pub fn classifier_connection<S: BuildHasher>(
@@ -140,21 +168,15 @@ pub fn classifier_connection<S: BuildHasher>(
         return Ok(Some(main.clone()));
     };
     let provider_id = classifier.provider.as_deref().unwrap_or(main.provider_id());
-    connection_for_saved_model(
-        provider_id,
-        &classifier.model,
-        &session_config.custom_providers,
-        credentials,
-    )
-    .map(Some)
+    connection_for_saved_model(provider_id, &classifier.model, session_config, credentials)
+        .map(Some)
 }
 
 pub fn first_configured_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
 ) -> Option<Connection> {
-    let registry =
-        ProviderRegistry::with_configured(session_config.custom_providers.values().cloned());
+    let registry = registry_for_session(session_config);
     let rows = registry.model_rows();
     let mut custom_provider_ids = session_config
         .custom_providers
@@ -168,12 +190,8 @@ pub fn first_configured_connection<S: BuildHasher>(
             .map(|provider| provider.default_model.trim())
             .filter(|model| !model.is_empty());
         if let Some(default_model) = default_model
-            && let Ok(connection) = connection_for_saved_model(
-                provider_id,
-                default_model,
-                &session_config.custom_providers,
-                credentials,
-            )
+            && let Ok(connection) =
+                connection_for_saved_model(provider_id, default_model, session_config, credentials)
         {
             return Some(connection);
         }
@@ -181,12 +199,9 @@ pub fn first_configured_connection<S: BuildHasher>(
             if Some(row.model_id.as_str()) == default_model {
                 continue;
             }
-            if let Ok(connection) = connection_for_saved_model(
-                provider_id,
-                &row.model_id,
-                &session_config.custom_providers,
-                credentials,
-            ) {
+            if let Ok(connection) =
+                connection_for_saved_model(provider_id, &row.model_id, session_config, credentials)
+            {
                 return Some(connection);
             }
         }
@@ -200,25 +215,22 @@ pub fn first_configured_connection<S: BuildHasher>(
         {
             continue;
         }
-        if let Ok(connection) = connection_for_saved_model(
-            &row.provider_id,
-            &row.model_id,
-            &session_config.custom_providers,
-            credentials,
-        ) {
+        if let Ok(connection) =
+            connection_for_saved_model(&row.provider_id, &row.model_id, session_config, credentials)
+        {
             return Some(connection);
         }
     }
     None
 }
 
-pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
+pub fn connection_for_saved_model<SAuth: BuildHasher>(
     provider_id: &str,
     model: &str,
-    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
+    session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> Result<Connection, String> {
-    let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
+    let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
     let resolved = registry
         .resolve_model(provider_id, model, &auth)
@@ -226,22 +238,30 @@ pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
     Ok(Connection { resolved })
 }
 
-pub fn configured_provider_rows<SCustom: BuildHasher, SAuth: BuildHasher>(
-    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
+pub fn configured_provider_rows<SAuth: BuildHasher>(
+    session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> Vec<ModelRow> {
-    let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
+    let registry = registry_for_session(session_config);
     let mut rows = registry
         .model_rows()
         .into_iter()
-        .filter(|row| custom_providers.contains_key(&row.provider_id))
+        .filter(|row| {
+            session_config
+                .custom_providers
+                .contains_key(&row.provider_id)
+        })
         .collect::<Vec<_>>();
     let auth = AuthStore::with_credentials(credentials);
     rows.extend(
         registry
             .available_model_rows(&auth)
             .into_iter()
-            .filter(|row| !custom_providers.contains_key(&row.provider_id)),
+            .filter(|row| {
+                !session_config
+                    .custom_providers
+                    .contains_key(&row.provider_id)
+            }),
     );
     rows
 }
@@ -268,8 +288,8 @@ fn environment_default_model(entry: &ProviderSpec) -> String {
     }
 }
 
-fn no_environment_default_message() -> String {
-    let env_keys = ProviderRegistry::builtin()
+fn no_environment_default_message(registry: &ProviderRegistry) -> String {
+    let env_keys = registry
         .providers()
         .iter()
         .flat_map(|entry| entry.env_keys.iter().map(String::as_str))
@@ -393,11 +413,13 @@ mod tests {
 
     #[test]
     fn configured_rows_replace_builtin_provider_ids() {
-        let mut providers = HashMap::new();
-        providers.insert("openai".to_string(), openai_proxy_provider());
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        config
+            .custom_providers
+            .insert("openai".to_string(), openai_proxy_provider());
 
-        let rows =
-            configured_provider_rows(&providers, &HashMap::<String, ProviderCredential>::new());
+        let rows = configured_provider_rows(&config, &HashMap::<String, ProviderCredential>::new());
         let openai_models = rows
             .iter()
             .filter(|row| row.provider_id == "openai")
@@ -439,9 +461,8 @@ mod tests {
             .custom_providers
             .insert("openai".to_string(), openai_proxy_provider());
         let auth = HashMap::<String, ProviderCredential>::new();
-        let main =
-            connection_for_saved_model("openai", "custom-default", &config.custom_providers, &auth)
-                .expect("main connection should resolve");
+        let main = connection_for_saved_model("openai", "custom-default", &config, &auth)
+            .expect("main connection should resolve");
 
         let classifier = classifier_connection(&main, &config, &auth)
             .expect("classifier connection should resolve")

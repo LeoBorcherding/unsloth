@@ -69,7 +69,7 @@ impl App {
         let Some(connection) = self.connected_provider.as_ref() else {
             return true;
         };
-        if connection.model_supports_vision() {
+        if connection.model_supports_image_input() {
             return true;
         }
 

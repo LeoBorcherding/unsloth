@@ -493,13 +493,27 @@ const fn selected_model_index(model_count: usize, selected: usize) -> Option<usi
 #[cfg(test)]
 mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
+    use std::collections::HashMap;
+
+    use cersei_provider::registry::ProviderRegistry;
 
     use super::super::shell::test_support::{buffer_row, buffer_text};
     use super::*;
 
     #[test]
     fn provider_rows_render_configuration_statuses_and_count() {
-        let mut login = LoginOverlay::new(1);
+        let registry = ProviderRegistry::builtin();
+        let providers = ["openrouter", "ollama"]
+            .into_iter()
+            .map(|id| {
+                registry
+                    .provider(id)
+                    .expect("test provider should exist")
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        let mut login =
+            LoginOverlay::with_provider_credentials_and_providers(1, HashMap::new(), providers);
         login.remember_provider_api_key("openrouter".to_string(), "key".to_string());
         login.open_provider_list();
         login.selected_provider = login
