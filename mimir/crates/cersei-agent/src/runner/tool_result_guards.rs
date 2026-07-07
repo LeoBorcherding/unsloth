@@ -2,7 +2,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use cersei_tools::{
-    FileChangeProfile, RetrievalProfile, ToolOutputProfile, ToolResult, ToolRetryPolicy,
+    FileChangeProfile, RetrievalProfile, ToolOutputProfile, ToolResult, ToolResultState,
+    ToolRetryPolicy,
 };
 use sha2::{Digest, Sha256};
 
@@ -194,6 +195,24 @@ pub(super) fn annotate_tool_error_counts(
             );
         }
     }
+}
+
+pub(super) fn tool_outcome_guidance(tool_name: &str, result: &ToolResult) -> Option<String> {
+    if !result.is_error && !tool_result_has_no_matches(result) {
+        return None;
+    }
+    let guidance = result.model_guidance.as_deref()?.trim();
+    if guidance.is_empty() {
+        return None;
+    }
+    Some(format!("{tool_name}: {guidance}"))
+}
+
+fn tool_result_has_no_matches(result: &ToolResult) -> bool {
+    result
+        .presentation
+        .as_ref()
+        .is_some_and(|presentation| presentation.result_state == ToolResultState::NoMatches)
 }
 
 fn append_model_guidance(result: &mut ToolResult, guidance: String) {

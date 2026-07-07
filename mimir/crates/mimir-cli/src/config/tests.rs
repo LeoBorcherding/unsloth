@@ -324,6 +324,29 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
 }
 
 #[test]
+fn models_json_reasoning_toggle_accepts_models_dev_budget_metadata() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"alibaba-cn":{"name":"Alibaba","baseUrl":"https://dashscope.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"required","models":[{"id":"qwen3.7-max","reasoning":true,"reasoning_options":[{"type":"toggle"},{"type":"budget_tokens","max":262144}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]}}]}}}"#,
+    )
+    .expect("models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let model = &settings.custom_providers["alibaba-cn"].models[0];
+    assert!(model.capabilities.thinking);
+    assert!(model.thinking_toggle);
+    assert!(model.thinking_level_map.is_none());
+}
+
+#[test]
 fn malformed_env_keys_and_headers_reject_provider() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

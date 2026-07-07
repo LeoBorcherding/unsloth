@@ -158,11 +158,15 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
             effective_api,
             ApiFormat::OpenAiResponses | ApiFormat::ChatGptResponses
         ));
+    let reasoning_options = parse_reasoning_options(model.get("reasoning_options"))?;
     let thinking_level_map = if thinking {
-        Some(
-            parse_reasoning_options(model.get("reasoning_options"))?
-                .unwrap_or_else(ThinkingLevelMap::canonical),
-        )
+        reasoning_options.level_map.or_else(|| {
+            if reasoning_options.toggle {
+                None
+            } else {
+                Some(ThinkingLevelMap::canonical())
+            }
+        })
     } else {
         None
     };
@@ -196,6 +200,8 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
         output_modalities,
         capabilities,
         thinking_level_map,
+
+        thinking_toggle: thinking && reasoning_options.toggle,
         pricing: parse_cost(model.get("cost"))?,
     })
 }
@@ -436,30 +442,44 @@ fn parse_modality_array(
     Ok(modalities)
 }
 
-fn parse_reasoning_options(value: Option<&Value>) -> Result<Option<ThinkingLevelMap>, String> {
+#[derive(Debug, Default)]
+struct ParsedReasoningOptions {
+    level_map: Option<ThinkingLevelMap>,
+    toggle: bool,
+}
+
+fn parse_reasoning_options(value: Option<&Value>) -> Result<ParsedReasoningOptions, String> {
     let Some(value) = value else {
-        return Ok(None);
+        return Ok(ParsedReasoningOptions::default());
     };
     let options = value
         .as_array()
         .ok_or_else(|| "reasoning_options must be an array".to_string())?;
+    let mut parsed = ParsedReasoningOptions::default();
     for (index, option) in options.iter().enumerate() {
         let option = option
             .as_object()
             .ok_or_else(|| format!("reasoning_options[{index}] must be an object"))?;
-        reject_unknown_fields(option, &["type", "values"], "reasoning_options entry")?;
-        if required_string(option, "type")? != "effort" {
-            continue;
-        }
-        let values = parse_string_values(
-            option.get("values"),
-            &format!("reasoning_options[{index}].values"),
+        reject_unknown_fields(
+            option,
+            &["type", "values", "max"],
+            "reasoning_options entry",
         )?;
-        return Ok(Some(ThinkingLevelMap::from_effort_values(
-            values.iter().map(String::as_str),
-        )));
+        match required_string(option, "type")?.as_str() {
+            "effort" => {
+                let values = parse_string_values(
+                    option.get("values"),
+                    &format!("reasoning_options[{index}].values"),
+                )?;
+                parsed.level_map = Some(ThinkingLevelMap::from_effort_values(
+                    values.iter().map(String::as_str),
+                ));
+            }
+            "toggle" => parsed.toggle = true,
+            _ => {}
+        }
     }
-    Ok(None)
+    Ok(parsed)
 }
 
 fn parse_cost(value: Option<&Value>) -> Result<Option<TokenPricing>, String> {

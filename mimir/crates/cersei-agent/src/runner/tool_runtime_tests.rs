@@ -5,7 +5,8 @@ use super::{
     tool_invocation::{ToolBatchMetadata, run_tools_parallel},
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
-        annotate_tool_error_counts, record_visible_anchor_observation, tool_path_key,
+        annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
+        tool_path_key,
     },
     tool_state::ToolExecutionState,
 };
@@ -310,11 +311,32 @@ mod tests {
         );
         assert_eq!(retryable.content, "temporary failure");
         assert!(
+            tool_outcome_guidance(cersei_tools::tool_names::GREP, &contract_error)
+                .is_some_and(|guidance| guidance.contains("rejected the call contract"))
+        );
+        assert!(
             retryable
                 .model_guidance
                 .as_deref()
                 .is_some_and(|guidance| guidance.contains("failed 1 time(s)"))
         );
+    }
+
+    #[test]
+    fn tool_outcome_guidance_keeps_only_recovery_worthy_results() {
+        let no_matches = ToolResult::success("No matches found.")
+            .with_model_guidance("Try a broader regex.")
+            .with_presentation(cersei_tools::ToolPresentation::no_matches(
+                cersei_tools::ToolDisplayKind::FileContentSearch,
+            ));
+        let normal_success = ToolResult::success("Found matches.")
+            .with_model_guidance("Search completed with 3 matches.");
+
+        assert_eq!(
+            tool_outcome_guidance(cersei_tools::tool_names::GREP, &no_matches).as_deref(),
+            Some("search_contents_by_grep: Try a broader regex.")
+        );
+        assert!(tool_outcome_guidance(cersei_tools::tool_names::GREP, &normal_success).is_none());
     }
 
     #[test]

@@ -13,6 +13,8 @@ pub(crate) fn build_body(
     model: &str,
     replay_reasoning_content: bool,
     thinking_level_map: Option<&ThinkingLevelMap>,
+
+    thinking_toggle: bool,
 ) -> serde_json::Value {
     let mut api_messages = Vec::new();
 
@@ -99,31 +101,55 @@ pub(crate) fn build_body(
         body["service_tier"] = serde_json::json!(service_tier.as_str());
     }
 
-    if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
-        body["reasoning_effort"] = serde_json::json!(effort);
-    }
+    apply_thinking_options(
+        &mut body,
+        request,
+        model,
+        thinking_level_map,
+        thinking_toggle,
+    );
 
     apply_cache_hints(&mut body, request);
 
-    if !request.tools.is_empty() {
-        let tools = request
-            .tools
-            .iter()
-            .map(|tool| {
-                serde_json::json!({
-                    "type": "function",
-                    "function": {
-                        "name": ProviderToolNameMapper::to_provider_name(&tool.name),
-                        "description": tool.description,
-                        "parameters": tool.input_schema,
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        body["tools"] = serde_json::Value::Array(tools);
-    }
+    apply_tools(&mut body, request);
 
     body
+}
+
+fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
+    if request.tools.is_empty() {
+        return;
+    }
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": ProviderToolNameMapper::to_provider_name(&tool.name),
+                    "description": tool.description,
+                    "parameters": tool.input_schema,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    body["tools"] = serde_json::Value::Array(tools);
+}
+
+fn apply_thinking_options(
+    body: &mut serde_json::Value,
+    request: &CompletionRequest,
+    model: &str,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    thinking_toggle: bool,
+) {
+    if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
+        body["reasoning_effort"] = serde_json::json!(effort);
+    }
+    if thinking_toggle && let Some(enabled) = thinking_toggle_enabled(request) {
+        body["enable_thinking"] = serde_json::json!(enabled);
+    }
 }
 
 fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) {
@@ -183,12 +209,7 @@ fn reasoning_effort(
     model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
 ) -> Option<String> {
-    let effort = request.options.reasoning_effort.or_else(|| {
-        request
-            .options
-            .thinking_budget
-            .map(ReasoningEffort::from_budget_tokens)
-    })?;
+    let effort = requested_reasoning_effort(request)?;
     if let Some(map) = thinking_level_map {
         return map.map(effort);
     }
@@ -202,6 +223,19 @@ fn reasoning_effort(
         openai_reasoning_effort(effort)
     }?;
     Some(raw.to_string())
+}
+
+fn requested_reasoning_effort(request: &CompletionRequest) -> Option<ReasoningEffort> {
+    request.options.reasoning_effort.or_else(|| {
+        request
+            .options
+            .thinking_budget
+            .map(ReasoningEffort::from_budget_tokens)
+    })
+}
+
+fn thinking_toggle_enabled(request: &CompletionRequest) -> Option<bool> {
+    requested_reasoning_effort(request).map(|effort| effort != ReasoningEffort::Off)
 }
 
 fn openai_reasoning_effort(effort: ReasoningEffort) -> Option<&'static str> {
@@ -296,7 +330,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "local", true, None);
+        let body = build_body(&request, "local", true, None, false);
 
         assert_eq!(body["messages"][0]["content"], "Hello");
         assert_eq!(body["messages"][0]["reasoning_content"], "thinking");
@@ -316,7 +350,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "openai", false, None);
+        let body = build_body(&request, "openai", false, None, false);
 
         assert_eq!(body["messages"][0]["content"], "Hello");
         assert!(body["messages"][0]["reasoning_content"].is_null());
@@ -338,7 +372,7 @@ mod tests {
             }),
         ));
 
-        let body = build_body(&request, "local", false, None);
+        let body = build_body(&request, "local", false, None, false);
 
         assert_eq!(
             body["messages"][0]["content"],
@@ -374,7 +408,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "gpt-4o", false, None);
+        let body = build_body(&request, "gpt-4o", false, None, false);
 
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         assert_eq!(body["messages"][0]["content"][0]["text"], "look [Image #1]");
@@ -390,7 +424,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.thinking_budget = Some(8_192);
 
-        let body = build_body(&request, "gpt-5.5", false, None);
+        let body = build_body(&request, "gpt-5.5", false, None, false);
 
         assert_eq!(body["reasoning_effort"], "high");
     }
@@ -400,7 +434,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.openai.service_tier = Some(crate::OpenAiServiceTier::Flex);
 
-        let body = build_body(&request, "gpt-5.5", false, None);
+        let body = build_body(&request, "gpt-5.5", false, None, false);
 
         assert_eq!(body["service_tier"], "flex");
     }
@@ -412,7 +446,7 @@ mod tests {
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
         request.options.cache_hints.local_cache_prompt = Some(true);
 
-        let body = build_body(&request, "local", true, None);
+        let body = build_body(&request, "local", true, None, false);
 
         assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
         assert_eq!(body["session_id"], "mimir-session");
@@ -425,12 +459,12 @@ mod tests {
 
         for (budget, effort) in [(1_024, "high"), (4_096, "high"), (8_192, "high")] {
             request.options.thinking_budget = Some(budget);
-            let body = build_body(&request, "glm-5.2-urg", true, None);
+            let body = build_body(&request, "glm-5.2-urg", true, None, false);
             assert_eq!(body["reasoning_effort"], effort);
         }
 
         request.options.thinking_budget = Some(32_768);
-        let body = build_body(&request, "glm-5.2-urg", true, None);
+        let body = build_body(&request, "glm-5.2-urg", true, None, false);
         assert_eq!(body["reasoning_effort"], "max");
     }
 
@@ -439,7 +473,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.thinking_budget = Some(32_768);
 
-        let body = build_body(&request, "gpt-5.5", false, None);
+        let body = build_body(&request, "gpt-5.5", false, None, false);
 
         assert_eq!(body["reasoning_effort"], "xhigh");
     }
@@ -456,9 +490,32 @@ mod tests {
             Some("max".to_string()),
         );
 
-        let body = build_body(&request, "openrouter/openai/gpt-5.5", false, Some(&map));
+        let body = build_body(
+            &request,
+            "openrouter/openai/gpt-5.5",
+            false,
+            Some(&map),
+            false,
+        );
 
         assert_eq!(body["reasoning_effort"], "max");
+    }
+
+    #[test]
+    fn thinking_toggle_emits_enable_thinking_without_reasoning_effort() {
+        let mut request = CompletionRequest::new("qwen3.7-max");
+        request.options.reasoning_effort = Some(ReasoningEffort::High);
+
+        let body = build_body(&request, "qwen3.7-max", false, None, true);
+
+        assert_eq!(body["enable_thinking"], true);
+        assert!(body["reasoning_effort"].is_null());
+
+        request.options.reasoning_effort = Some(ReasoningEffort::Off);
+        let body = build_body(&request, "qwen3.7-max", false, None, true);
+
+        assert_eq!(body["enable_thinking"], false);
+        assert!(body["reasoning_effort"].is_null());
     }
 
     #[test]
@@ -466,7 +523,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-4o");
         request.options.thinking_budget = Some(8_192);
 
-        let body = build_body(&request, "gpt-4o", false, None);
+        let body = build_body(&request, "gpt-4o", false, None, false);
 
         assert!(body["reasoning_effort"].is_null());
     }
@@ -480,7 +537,7 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
         });
 
-        let body = build_body(&request, "local", false, None);
+        let body = build_body(&request, "local", false, None, false);
         let name = body["tools"][0]["function"]["name"]
             .as_str()
             .expect("tool name should be present");
@@ -504,7 +561,7 @@ mod tests {
                 provider_data: serde_json::Value::Null,
             }]));
 
-        let body = build_body(&request, "local", false, None);
+        let body = build_body(&request, "local", false, None, false);
 
         assert_eq!(
             body["messages"][0]["tool_calls"][0]["function"]["arguments"],
@@ -524,7 +581,7 @@ mod tests {
                 provider_data: serde_json::Value::Null,
             }]));
 
-        let body = build_body(&request, "local", false, None);
+        let body = build_body(&request, "local", false, None, false);
 
         assert_eq!(
             body["messages"][0]["tool_calls"][0]["function"]["arguments"],

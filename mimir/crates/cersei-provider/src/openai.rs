@@ -32,6 +32,7 @@ pub struct OpenAiChatCompletions {
     cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: bool,
     thinking_level_map: Option<ThinkingLevelMap>,
+    thinking_toggle: bool,
     client: reqwest::Client,
 }
 
@@ -49,6 +50,7 @@ impl OpenAiChatCompletions {
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::disabled(),
             thinking_level_map: None,
+            thinking_toggle: false,
             client: reqwest::Client::new(),
         }
     }
@@ -158,7 +160,9 @@ impl Provider for OpenAiChatCompletions {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: supports_reasoning_effort(model),
+            thinking: self.thinking_toggle
+                || self.thinking_level_map.is_some()
+                || supports_reasoning_effort(model),
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -181,6 +185,7 @@ impl Provider for OpenAiChatCompletions {
             &model,
             self.reasoning_content_replay,
             self.thinking_level_map.as_ref(),
+            self.thinking_toggle,
         );
 
         let url = format!("{}/chat/completions", self.base_url);
@@ -220,6 +225,7 @@ pub struct OpenAiChatCompletionsBuilder {
     cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: Option<bool>,
     thinking_level_map: Option<ThinkingLevelMap>,
+    thinking_toggle: bool,
 }
 
 impl OpenAiChatCompletionsBuilder {
@@ -273,6 +279,12 @@ impl OpenAiChatCompletionsBuilder {
         self
     }
 
+    /// Sets whether this model uses the OpenAI-compatible `enable_thinking` toggle.
+    pub fn thinking_toggle(mut self, supported: bool) -> Self {
+        self.thinking_toggle = supported;
+        self
+    }
+
     pub fn build(self) -> Result<OpenAiChatCompletions> {
         let auth = if let Some(auth) = self.auth {
             auth
@@ -295,6 +307,7 @@ impl OpenAiChatCompletionsBuilder {
             cache_hints: self.cache_hints,
             reasoning_content_replay,
             thinking_level_map: self.thinking_level_map,
+            thinking_toggle: self.thinking_toggle,
             client: reqwest::Client::new(),
         })
     }

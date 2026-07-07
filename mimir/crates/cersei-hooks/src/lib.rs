@@ -1,10 +1,12 @@
 //! Mimir runtime hooks.
 //!
-//! Hooks are limited to tool execution points so config-backed shell hooks can
-//! observe, block, or rewrite concrete commands without becoming a generic
-//! agent middleware system.
+//! Hooks cover concrete tool execution and narrow model-turn lifecycle points.
+//!
+//! The lifecycle surface is observe-only so hooks can audit prompt and model flow
+//! without becoming a generic agent middleware system.
 
 use async_trait::async_trait;
+use cersei_types::{StopReason, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +32,10 @@ pub trait Hook: Send + Sync {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "PascalCase")]
 pub enum HookEvent {
+    TurnStart,
+    BeforeModelRequest,
+    AfterModelResponse,
+    TurnComplete,
     PreToolUse,
     PostToolUse,
     PostToolBatch,
@@ -42,6 +48,21 @@ pub struct HookToolResult {
     pub tool_input: Value,
     pub tool_result: String,
     pub tool_is_error: bool,
+}
+
+/// Model request or response metadata for lifecycle hooks.
+#[derive(Debug, Clone, Default)]
+pub struct HookModelMetadata {
+    pub model: Option<String>,
+    pub token_estimate: Option<u64>,
+    pub system_prompt_tokens: Option<u64>,
+    pub tool_definitions_tokens: Option<u64>,
+    pub conversation_history_tokens: Option<u64>,
+    pub tool_results_tokens: Option<u64>,
+    pub attachments_tokens: Option<u64>,
+    pub request_local_guidance: Vec<String>,
+    pub stop_reason: Option<StopReason>,
+    pub usage: Option<Usage>,
 }
 
 // ─── Hook context ────────────────────────────────────────────────────────────
@@ -57,12 +78,35 @@ pub struct HookContext {
     pub turn: u32,
     pub cumulative_cost_usd: f64,
     pub message_count: usize,
+    pub model: Option<HookModelMetadata>,
 }
 
 impl HookContext {
     #[must_use]
     pub fn cumulative_cost_usd(&self) -> f64 {
         self.cumulative_cost_usd
+    }
+
+    /// Creates an empty hook context for a turn-scoped event.
+    #[must_use]
+    pub fn new(
+        event: HookEvent,
+        turn: u32,
+        cumulative_cost_usd: f64,
+        message_count: usize,
+    ) -> Self {
+        Self {
+            event,
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            tool_is_error: None,
+            tool_batch: Vec::new(),
+            turn,
+            cumulative_cost_usd,
+            message_count,
+            model: None,
+        }
     }
 }
 
@@ -119,6 +163,9 @@ impl Hook for ShellHook {
             "event": format!("{:?}", ctx.event),
             "tool_name": ctx.tool_name,
             "turn": ctx.turn,
+            "message_count": ctx.message_count,
+            "model": ctx.model.as_ref().and_then(|model| model.model.as_deref()),
+            "stop_reason": ctx.model.as_ref().and_then(|model| model.stop_reason.as_ref()).map(|reason| format!("{reason:?}")),
         }))
         .unwrap_or_default();
 

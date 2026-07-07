@@ -56,6 +56,7 @@ pub enum ContractNudge {
     RepeatedToolErrors,
     MaxTokenContinuation,
     PreCompactionStatusRefresh,
+    ToolOutcome(String),
     PlanIntent(String),
     FileContextChanged(Vec<String>),
     Custom(String),
@@ -70,6 +71,8 @@ impl ContractNudge {
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
+            Self::ToolOutcome(_) => "tool_outcome",
+
             Self::PlanIntent(_) => "plan_intent",
             Self::FileContextChanged(_) => "file_context_changed",
             Self::Custom(_) => "custom",
@@ -100,6 +103,8 @@ impl ContractNudge {
             Self::PreCompactionStatusRefresh => {
                 "Before context compaction, preserve important current state in concise text.".to_string()
             }
+            Self::ToolOutcome(text) => tool_outcome_nudge(text),
+
             Self::FileContextChanged(paths) => file_context_changed_nudge(paths),
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
         }
@@ -114,6 +119,10 @@ fn file_context_changed_nudge(paths: &[String]) -> String {
         let _ = write!(text, "\n- {path}");
     }
     text
+}
+
+fn tool_outcome_nudge(text: &str) -> String {
+    format!("Recent tool outcome guidance:\n{}", text.trim())
 }
 
 /// Runtime status exposed to the contract.
@@ -1173,6 +1182,26 @@ mod tests {
                 .system_prompt
                 .contains("record any important current work status with update_status")
         );
+    }
+
+    #[test]
+    fn tool_outcome_nudges_render_as_request_local_guidance() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::code_task(),
+            nudges: vec![ContractNudge::ToolOutcome(
+                "search_contents_by_grep: broaden the pattern".to_string(),
+            )],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("Recent tool outcome guidance:\nsearch_contents_by_grep")
+        );
+        assert_eq!(opts.nudges[0].trace_name(), "tool_outcome");
     }
 
     #[test]

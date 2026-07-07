@@ -32,7 +32,7 @@ use super::{
     output::build_output,
     reference_context, request,
     stop::{StopDecision, StopPolicy},
-    tool_pipeline,
+    tool_hooks, tool_pipeline,
     tool_state::ToolExecutionState,
 };
 
@@ -573,6 +573,13 @@ async fn prepare_next_turn(
     }
 
     emit_turn_start(agent, event_tx, turn).await;
+    tool_hooks::run_turn_start_hooks(
+        agent,
+        turn,
+        current_message_count(agent),
+        current_cumulative_cost_usd(agent),
+    )
+    .await;
     Ok(Some(turn))
 }
 
@@ -607,6 +614,16 @@ async fn record_cancelled_model_turn(
         &response.usage,
     )
     .await;
+    tool_hooks::run_turn_complete_hooks(
+        agent,
+        turn,
+        model,
+        current_message_count(agent),
+        current_cumulative_cost_usd(agent),
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
     Ok(cumulative)
 }
 
@@ -627,6 +644,19 @@ fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
                     if assistant.stop_reason == Some(StopReason::Cancelled)
             )
         })
+}
+
+fn current_message_count(agent: &Agent) -> usize {
+    agent.conversation.messages.lock().len()
+}
+
+fn current_cumulative_cost_usd(agent: &Agent) -> f64 {
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .cost_usd
+        .unwrap_or(0.0)
 }
 
 #[expect(
@@ -736,6 +766,16 @@ async fn stream_model_turn(
         turn,
         request_bundle.message_count,
         &analysis,
+        nudge_names.clone(),
+    )
+    .await;
+    tool_hooks::run_before_model_request_hooks(
+        agent,
+        turn,
+        &request_bundle.model,
+        request_bundle.message_count,
+        current_cumulative_cost_usd(agent),
+        &analysis,
         nudge_names,
     )
     .await;
@@ -777,7 +817,19 @@ async fn stream_model_turn(
         )
         .await
         {
-            Ok(response) => return Ok(response),
+            Ok(response) => {
+                tool_hooks::run_after_model_response_hooks(
+                    agent,
+                    turn,
+                    &request_bundle.model,
+                    request_bundle.message_count,
+                    current_cumulative_cost_usd(agent),
+                    &response.stop_reason,
+                    &response.usage,
+                )
+                .await;
+                return Ok(response);
+            }
             Err(error)
                 if error.replay_safe
                     && error.error.is_retryable()
@@ -818,6 +870,7 @@ fn plan_guidance_nudge(nudges: &[ContractNudge]) -> Option<&str> {
         | ContractNudge::MaxTokenContinuation
         | ContractNudge::PreCompactionStatusRefresh
         | ContractNudge::FileContextChanged(_)
+        | ContractNudge::ToolOutcome(_)
         | ContractNudge::Custom(_) => None,
     })
 }
@@ -865,6 +918,16 @@ async fn record_completed_model_turn(
         &response.usage,
     )
     .await;
+    tool_hooks::run_turn_complete_hooks(
+        agent,
+        turn,
+        model,
+        current_message_count(agent),
+        current_cumulative_cost_usd(agent),
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
     Ok(cumulative)
 }
 
@@ -899,6 +962,7 @@ async fn handle_stop_reason(
                     cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
                     mode_selection: state.selection.clone(),
                 },
+                &mut state.guidance,
             )
             .await?;
             if StopPolicy::handle_after_tool_use(

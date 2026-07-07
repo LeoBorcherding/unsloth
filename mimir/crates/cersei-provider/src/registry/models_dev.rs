@@ -237,10 +237,15 @@ fn model_from_models_dev(
         caching: provider_caching || matches!(api_format, ApiFormat::GoogleGenerativeAi),
     };
     if thinking {
+        model.thinking_toggle = has_thinking_toggle(&source.reasoning_options);
         model.thinking_level_map = thinking_level_map(&source.reasoning_options);
     }
     model.pricing = source.cost.as_ref().and_then(token_pricing);
     Some(model)
+}
+
+fn has_thinking_toggle(options: &[ReasoningOption]) -> bool {
+    options.iter().any(|option| option.option_type == "toggle")
 }
 
 fn modalities(values: Option<&[String]>) -> Vec<ModelModality> {
@@ -348,6 +353,47 @@ mod tests {
         let model = openai.model("budget-only").unwrap();
 
         assert!(model.capabilities.thinking);
+        assert!(model.thinking_level_map.is_none());
+
+        assert!(!model.thinking_toggle);
+    }
+
+    #[test]
+    fn reasoning_toggle_marks_model_without_effort_map() {
+        let specs = provider_specs_from_json(
+            r#"{
+                "alibaba-cn": {
+                    "id": "alibaba-cn",
+                    "name": "Alibaba (China)",
+                    "env": ["DASHSCOPE_API_KEY"],
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "models": {
+                        "qwen3.7-max": {
+                            "id": "qwen3.7-max",
+                            "name": "Qwen3.7 Max",
+                            "reasoning": true,
+                            "reasoning_options": [
+                                {"type":"toggle"},
+                                {"type":"budget_tokens", "max": 262144}
+                            ],
+                            "tool_call": true,
+                            "modalities": {"input": ["text"], "output": ["text"]},
+                            "limit": {"context": 1000000, "output": 65536}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .expect("models.dev fixture should parse");
+        let alibaba = specs
+            .iter()
+            .find(|provider| provider.id == "alibaba-cn")
+            .expect("dynamic OpenAI-compatible provider should load");
+        let model = alibaba.model("qwen3.7-max").unwrap();
+
+        assert!(model.capabilities.thinking);
+        assert!(model.thinking_toggle);
         assert!(model.thinking_level_map.is_none());
     }
 

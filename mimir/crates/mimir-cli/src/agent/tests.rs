@@ -58,6 +58,8 @@ fn custom_provider(
                 caching: false,
             },
             thinking_level_map: None,
+
+            thinking_toggle: false,
             pricing: None,
         }],
     }

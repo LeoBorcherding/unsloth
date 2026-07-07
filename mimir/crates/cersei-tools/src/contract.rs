@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use cersei_types::ToolDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt::Write as _;
 
 use crate::context::ToolContext;
@@ -71,7 +71,7 @@ pub(crate) fn explicit_contract<T: Tool + ?Sized>(
         name: tool.name().to_string(),
         summary: summary.into(),
         usage: usage.into(),
-        schema: tool.input_schema(),
+        schema: normalize_builtin_input_schema(tool.input_schema()),
         permission_level: tool.permission_level(),
         mode_scope: tool.use_scope(),
         examples: examples
@@ -79,6 +79,44 @@ pub(crate) fn explicit_contract<T: Tool + ?Sized>(
             .map(|example| (*example).to_string())
             .collect(),
         recovery: recovery.into(),
+    }
+}
+
+fn normalize_builtin_input_schema(mut schema: Value) -> Value {
+    close_schema_objects(&mut schema);
+    schema
+}
+
+fn close_schema_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            if schema_describes_object(map) && !map.contains_key("additionalProperties") {
+                map.insert("additionalProperties".to_string(), Value::Bool(false));
+            }
+            for value in map.values_mut() {
+                close_schema_objects(value);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                close_schema_objects(value);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+fn schema_describes_object(map: &Map<String, Value>) -> bool {
+    map.contains_key("properties") || schema_type_includes_object(map.get("type"))
+}
+
+fn schema_type_includes_object(schema_type: Option<&Value>) -> bool {
+    match schema_type {
+        Some(Value::String(kind)) => kind == "object",
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .any(|kind| kind.as_str().is_some_and(|kind| kind == "object")),
+        Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) | None => false,
     }
 }
 
@@ -226,4 +264,51 @@ pub enum ToolCategory {
     Orchestration,
     Mcp,
     Custom,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
+        submit::SubmitTool,
+    };
+
+    #[test]
+    fn explicit_contract_closes_representative_builtin_schemas() {
+        let contracts = [
+            ReadFileTool.contract(),
+            ShellTool.contract(),
+            GrepTool.contract(),
+            GlobTool.contract(),
+            SubmitTool.contract(),
+        ];
+
+        for contract in contracts {
+            assert_closed_object_schemas(&contract.name, &contract.schema, "$");
+        }
+    }
+
+    fn assert_closed_object_schemas(tool_name: &str, schema: &Value, path: &str) {
+        match schema {
+            Value::Object(map) => {
+                if schema_describes_object(map) {
+                    assert_eq!(
+                        map.get("additionalProperties").and_then(Value::as_bool),
+                        Some(false),
+                        "{tool_name} has open object schema at {path}"
+                    );
+                }
+                for (key, value) in map {
+                    assert_closed_object_schemas(tool_name, value, &format!("{path}.{key}"));
+                }
+            }
+            Value::Array(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    assert_closed_object_schemas(tool_name, value, &format!("{path}[{index}]"));
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
 }

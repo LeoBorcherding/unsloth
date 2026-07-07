@@ -162,13 +162,7 @@ async fn finish_stream(tx: &mpsc::Sender<StreamEvent>, state: &OpenAiStreamState
         let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
     }
 
-    let stop = state.stop_reason.clone().unwrap_or({
-        if state.has_tool_calls {
-            StopReason::ToolUse
-        } else {
-            StopReason::EndTurn
-        }
-    });
+    let stop = final_stream_stop_reason(state);
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: Some(stop),
@@ -184,9 +178,7 @@ async fn handle_chunk(
     state: &mut OpenAiStreamState,
 ) -> Option<StopReason> {
     let delta = &json["choices"][0]["delta"];
-    let finish_reason = json["choices"][0]["finish_reason"]
-        .as_str()
-        .and_then(openai_stop_reason);
+    let finish_reason = json["choices"][0]["finish_reason"].as_str();
 
     if let Some(thinking) = delta["reasoning_content"]
         .as_str()
@@ -248,6 +240,9 @@ async fn handle_chunk(
             merge_tool_call_delta(tx, state, tool_call).await;
         }
     }
+
+    let finish_reason =
+        finish_reason.and_then(|reason| openai_stop_reason(reason, state.has_tool_calls));
 
     if let Some(usage) = json["usage"].as_object() {
         let input_tokens = usage
@@ -451,11 +446,20 @@ fn reasoning_tokens_from_details(
         .and_then(serde_json::Value::as_u64)
 }
 
-fn openai_stop_reason(reason: &str) -> Option<StopReason> {
+fn final_stream_stop_reason(state: &OpenAiStreamState) -> StopReason {
+    if state.has_tool_calls && matches!(state.stop_reason, None | Some(StopReason::EndTurn)) {
+        return StopReason::ToolUse;
+    }
+    state.stop_reason.clone().unwrap_or(StopReason::EndTurn)
+}
+
+fn openai_stop_reason(reason: &str, has_tool_calls: bool) -> Option<StopReason> {
     match reason {
+        "stop" if has_tool_calls => Some(StopReason::ToolUse),
         "stop" => Some(StopReason::EndTurn),
-        "tool_calls" => Some(StopReason::ToolUse),
+        "tool_calls" | "function_call" => Some(StopReason::ToolUse),
         "length" => Some(StopReason::MaxTokens),
+        "content_filter" => Some(StopReason::ContentFilter),
         _ => None,
     }
 }
@@ -744,6 +748,42 @@ mod tests {
                 if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
         ));
         assert_eq!(response.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn tool_call_with_stop_finish_reason_returns_tool_use() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+        let provider_name = ProviderToolNameMapper::to_provider_name("search_paths_by_glob");
+
+        let reason = handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {
+                                "name": provider_name,
+                                "arguments": "{\"pattern\":\"crates/*/Cargo.toml\"}"
+                            }
+                        }]
+                    },
+                    "finish_reason": "stop"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        assert_eq!(reason, Some(StopReason::ToolUse));
+
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        assert_eq!(response.stop_reason, StopReason::ToolUse);
+        assert!(response.message.has_tool_call());
     }
 
     #[tokio::test]

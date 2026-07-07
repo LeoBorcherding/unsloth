@@ -12,11 +12,14 @@ use crate::{
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::emit_agent_event,
+    guidance::GuidanceQueue,
     history,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
-    tool_result_guards::{annotate_tool_error_counts, record_visible_anchor_observation},
+    tool_result_guards::{
+        annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
+    },
     tool_state::ToolExecutionState,
 };
 
@@ -26,11 +29,15 @@ pub(super) async fn record_tool_results(
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
     results: Vec<ToolExecutionResult>,
+    guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     let mut result_blocks = Vec::new();
     let transcript_group_id = transcript_group_id(agent);
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
+        if let Some(outcome_guidance) = tool_outcome_guidance(&tool_name, &result) {
+            guidance.push_tool_outcome(outcome_guidance);
+        }
         let capped =
             tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
         let finalized = tool_output::finalize::finalize_model_visible_tool_result(

@@ -403,6 +403,8 @@ pub struct ModelSpec {
     pub capabilities: ProviderCapabilities,
     /// Provider-specific thinking effort label map.
     pub thinking_level_map: Option<ThinkingLevelMap>,
+    /// Whether this model uses a boolean provider thinking toggle.
+    pub thinking_toggle: bool,
     /// Optional pricing metadata.
     pub pricing: Option<TokenPricing>,
 }
@@ -429,6 +431,7 @@ impl ModelSpec {
                 caching: false,
             },
             thinking_level_map: None,
+            thinking_toggle: false,
             pricing: None,
         }
     }

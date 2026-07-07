@@ -31,6 +31,7 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .cache_hint_policy(resolved.provider.cache_hints)
                 .model(resolved.model_id())
                 .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .thinking_toggle(resolved.model.thinking_toggle)
                 .build()?,
         ),
         ApiFormat::OpenAiResponses => Box::new(

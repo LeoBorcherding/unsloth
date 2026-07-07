@@ -9,6 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
 use cersei_memory::SessionStore as _;
 use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
@@ -135,6 +136,23 @@ struct RetryableStreamErrorProvider {
 #[derive(Clone, Default)]
 struct ProgressThenRetryableStreamErrorProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
+}
+
+#[derive(Debug, Clone)]
+struct LifecycleHookRecord {
+    event: HookEvent,
+    turn: u32,
+    message_count: usize,
+    model: Option<String>,
+    stop_reason: Option<StopReason>,
+    request_local_guidance: Vec<String>,
+}
+
+#[derive(Clone)]
+struct LifecycleRecordingHook {
+    events: Vec<HookEvent>,
+    records: Arc<Mutex<Vec<LifecycleHookRecord>>>,
+    action: HookAction,
 }
 
 struct UnavailableReadTool;
@@ -497,6 +515,31 @@ impl cersei_tools::Tool for ControlledTool {
     ) -> cersei_tools::ToolResult {
         self.release.notified().await;
         cersei_tools::ToolResult::success("controlled tool complete")
+    }
+}
+
+#[async_trait]
+impl Hook for LifecycleRecordingHook {
+    fn events(&self) -> &[HookEvent] {
+        &self.events
+    }
+
+    async fn on_event(&self, ctx: &HookContext) -> HookAction {
+        let model = ctx.model.as_ref();
+        self.records
+            .lock()
+            .expect("lifecycle hook records mutex should not be poisoned")
+            .push(LifecycleHookRecord {
+                event: ctx.event,
+                turn: ctx.turn,
+                message_count: ctx.message_count,
+                model: model.and_then(|metadata| metadata.model.clone()),
+                stop_reason: model.and_then(|metadata| metadata.stop_reason.clone()),
+                request_local_guidance: model
+                    .map(|metadata| metadata.request_local_guidance.clone())
+                    .unwrap_or_default(),
+            });
+        self.action.clone()
     }
 }
 
@@ -1754,6 +1797,96 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
                 && *message_count > 0
         )
     }));
+}
+
+#[tokio::test]
+async fn lifecycle_hooks_observe_model_turn_order_and_metadata() {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let hook = LifecycleRecordingHook {
+        events: vec![
+            HookEvent::TurnStart,
+            HookEvent::BeforeModelRequest,
+            HookEvent::AfterModelResponse,
+            HookEvent::TurnComplete,
+        ],
+        records: Arc::clone(&records),
+        action: HookAction::Continue,
+    };
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .model("hook-model")
+        .hook(hook)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    run_agent(&agent, RunInput::new("hello"))
+        .await
+        .expect("agent should complete");
+
+    let records = records
+        .lock()
+        .expect("lifecycle hook records mutex should not be poisoned")
+        .clone();
+    let events = records
+        .iter()
+        .map(|record| record.event)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        events,
+        vec![
+            HookEvent::TurnStart,
+            HookEvent::BeforeModelRequest,
+            HookEvent::AfterModelResponse,
+            HookEvent::TurnComplete,
+        ]
+    );
+    assert!(records.iter().all(|record| record.turn == 1));
+    assert!(records.iter().all(|record| record.message_count > 0));
+    assert_eq!(records[1].model.as_deref(), Some("hook-model"));
+    assert!(records[1].request_local_guidance.is_empty());
+    assert_eq!(records[2].stop_reason, Some(StopReason::EndTurn));
+    assert_eq!(records[3].stop_reason, Some(StopReason::EndTurn));
+}
+
+#[tokio::test]
+async fn observe_only_lifecycle_hooks_do_not_short_circuit_on_action() {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let blocking_hook = LifecycleRecordingHook {
+        events: vec![HookEvent::TurnStart],
+        records: Arc::clone(&records),
+        action: HookAction::Block("ignored".to_string()),
+    };
+    let observing_hook = LifecycleRecordingHook {
+        events: vec![HookEvent::TurnStart],
+        records: Arc::clone(&records),
+        action: HookAction::Continue,
+    };
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .hook(blocking_hook)
+        .hook(observing_hook)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    run_agent(&agent, RunInput::new("hello"))
+        .await
+        .expect("agent should complete");
+
+    let records = records
+        .lock()
+        .expect("lifecycle hook records mutex should not be poisoned");
+
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|record| record.event == HookEvent::TurnStart)
+    );
 }
 
 #[tokio::test]
