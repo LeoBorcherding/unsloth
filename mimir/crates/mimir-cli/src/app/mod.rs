@@ -39,8 +39,8 @@ use tokio_util::sync::CancellationToken;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
-// Keep the working footer timer/animation smooth without redrawing every event-loop tick.
-const STREAMING_STATUS_TICKS: u8 = 2;
+// Streaming redraws are capped by `STREAM_RENDER_INTERVAL`; request one each tick so
+// slow status animations are not starved by unrelated agent-event cadence.
 // Virtualized transcript frames are cheap enough to target a 60 FPS ceiling while streaming.
 const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -177,9 +177,8 @@ pub struct App {
     session_active_leaf: SessionLeafTarget,
     active_agent_turn_interruption: AgentTurnInterruption,
 
-    pending_tree_navigation: PendingTreeNavigation,
+    stream_control: StreamControl,
     pub events: EventHandler,
-    streaming_status_ticks: u8,
     quit_armed: bool,
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
@@ -225,11 +224,84 @@ struct ChatGptOAuthRequest {
     cancellation: CancellationToken,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum PendingTreeNavigation {
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum StreamControl {
     #[default]
-    None,
-    StreamRewind,
+    Idle,
+    Cancelling(StreamRewindTarget),
+    Cancelled(StreamRewindTarget),
+    RewindPending(StreamRewindTarget),
+    Rewinding(StreamRewindTarget),
+}
+
+impl StreamControl {
+    fn accepts_rewind_escape(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelling(_) | Self::Cancelled(_) | Self::RewindPending(_) | Self::Rewinding(_)
+        )
+    }
+
+    fn blocks_idle_work(&self) -> bool {
+        matches!(self, Self::RewindPending(_) | Self::Rewinding(_))
+    }
+
+    fn mark_cancelled_if_cancelling(&mut self) {
+        if let Self::Cancelling(target) = std::mem::take(self) {
+            *self = Self::Cancelled(target);
+        }
+    }
+
+    fn take_rewind_pending(&mut self) -> Option<StreamRewindTarget> {
+        match std::mem::take(self) {
+            Self::RewindPending(target) => Some(target),
+            state => {
+                *self = state;
+                None
+            }
+        }
+    }
+
+    fn take_rewinding(&mut self) -> Option<StreamRewindTarget> {
+        match std::mem::take(self) {
+            Self::Rewinding(target) => Some(target),
+            state => {
+                *self = state;
+                None
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamRewindTarget {
+    Tree {
+        selected_entry_id: String,
+        from: SessionLeafTarget,
+        prompt: String,
+    },
+    PromptOnly {
+        prompt: String,
+    },
+}
+
+impl StreamRewindTarget {
+    fn from_active_leaf(active_leaf: SessionLeafTarget, prompt: String) -> Self {
+        match active_leaf {
+            SessionLeafTarget::Entry(id) => Self::Tree {
+                selected_entry_id: id.clone(),
+                from: SessionLeafTarget::Entry(id),
+                prompt,
+            },
+            SessionLeafTarget::Default | SessionLeafTarget::Root => Self::PromptOnly { prompt },
+        }
+    }
+
+    fn prompt(&self) -> &str {
+        match self {
+            Self::Tree { prompt, .. } | Self::PromptOnly { prompt } => prompt,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,9 +392,8 @@ impl App {
             session_active_leaf: SessionLeafTarget::Default,
             active_agent_turn_interruption: AgentTurnInterruption::None,
 
-            pending_tree_navigation: PendingTreeNavigation::None,
+            stream_control: StreamControl::Idle,
             events,
-            streaming_status_ticks: 0,
             quit_armed: false,
             next_background_request_id: 0,
             pending_sessions_request: None,
@@ -484,6 +555,133 @@ impl App {
         self.git_branch = branch;
     }
 
+    pub(super) fn stream_escape_is_available(&self) -> bool {
+        self.stream_control.accepts_rewind_escape()
+            || self.session.active_stream_kind()
+                == Some(crate::session::ActiveStreamKind::AgentTurn)
+    }
+
+    fn stream_control_blocks_idle_work(&self) -> bool {
+        self.stream_control.blocks_idle_work()
+    }
+
+    fn clear_stream_control(&mut self) {
+        self.stream_control = StreamControl::Idle;
+    }
+
+    async fn capture_stream_rewind_target(&mut self) -> StreamRewindTarget {
+        let prompt = self.session.last_prompt().unwrap_or_default().to_string();
+        self.session
+            .active_leaf_target()
+            .await
+            .map(|active_leaf| StreamRewindTarget::from_active_leaf(active_leaf, prompt.clone()))
+            .unwrap_or(StreamRewindTarget::PromptOnly { prompt })
+    }
+
+    pub(super) async fn handle_stream_escape(&mut self) -> color_eyre::Result<()> {
+        self.disarm_quit();
+        match std::mem::take(&mut self.stream_control) {
+            StreamControl::Idle => {
+                if self.session.active_stream_kind()
+                    != Some(crate::session::ActiveStreamKind::AgentTurn)
+                {
+                    self.stream_control = StreamControl::Idle;
+                    return Ok(());
+                }
+                self.begin_agent_turn_cancel().await;
+            }
+            StreamControl::Cancelling(target) | StreamControl::Cancelled(target) => {
+                self.request_stream_rewind(target).await;
+            }
+            StreamControl::RewindPending(target) => {
+                self.stream_control = StreamControl::RewindPending(target);
+            }
+            StreamControl::Rewinding(target) => {
+                self.stream_control = StreamControl::Rewinding(target);
+            }
+        }
+        Ok(())
+    }
+
+    async fn begin_agent_turn_cancel(&mut self) {
+        let target = self.capture_stream_rewind_target().await;
+        self.stream_control = StreamControl::Cancelling(target);
+        self.cancel_pending_follow_ups().await;
+        self.session.cancel();
+        self.state.cancel_stream();
+    }
+
+    async fn request_stream_rewind(&mut self, target: StreamRewindTarget) {
+        self.cancel_pending_follow_ups().await;
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        self.stream_control = StreamControl::RewindPending(target);
+        if self.session.is_streaming() {
+            self.session.hard_cancel_active_stream();
+            self.state.cancel_stream();
+            self.state.set_status("Rewinding stream");
+        } else {
+            self.continue_stream_rewind_after_cancel();
+        }
+    }
+
+    pub(super) fn continue_stream_rewind_after_cancel(&mut self) -> bool {
+        let Some(target) = self.stream_control.take_rewind_pending() else {
+            return false;
+        };
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        match target {
+            StreamRewindTarget::Tree {
+                selected_entry_id,
+                from,
+                prompt,
+            } => {
+                let request = TreeNavigationRequest {
+                    selected_entry_id: selected_entry_id.clone(),
+                    from: Some(from.clone()),
+                    summary: TreeSummaryMode::None,
+                };
+                if let Err(error) = self.session.navigate_tree(request) {
+                    self.stream_control = StreamControl::Idle;
+                    self.state.fail_stream(error.to_string());
+                    return true;
+                }
+                self.state.view.overlay = Overlay::None;
+                self.stream_control = StreamControl::Rewinding(StreamRewindTarget::Tree {
+                    selected_entry_id,
+                    from,
+                    prompt,
+                });
+                self.state.begin_tree_navigation();
+            }
+            StreamRewindTarget::PromptOnly { prompt } => {
+                self.stream_control = StreamControl::Idle;
+                self.state.finish_prompt_only_stream_rewind(&prompt);
+                self.state.restore_prompt_text(&prompt);
+                self.state.set_status("Stream rewound");
+            }
+        }
+        true
+    }
+
+    pub(super) fn finish_agent_turn_cancel(&mut self) -> bool {
+        if !matches!(self.stream_control, StreamControl::Cancelling(_)) {
+            return false;
+        }
+        self.state.abort_stream();
+        self.mark_agent_turn_cancelled();
+        true
+    }
+
+    pub(super) fn mark_agent_turn_cancelled(&mut self) {
+        self.stream_control.mark_cancelled_if_cancelling();
+    }
+
+    pub(super) fn take_stream_rewind_prompt(&mut self) -> Option<String> {
+        self.stream_control
+            .take_rewinding()
+            .map(|target| target.prompt().to_string())
+    }
+
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut render_due = true;
         let mut last_render_at = None;
@@ -505,7 +703,10 @@ impl App {
                         if !self.state.view.is_streaming {
                             self.flush_pending_agent_rebuild_if_idle()?;
                         }
-                        if !self.state.view.is_streaming && self.pending_agent_rebuild.is_none() {
+                        if !self.state.view.is_streaming
+                            && !self.stream_control_blocks_idle_work()
+                            && self.pending_agent_rebuild.is_none()
+                        {
                             self.start_next_follow_up_if_idle();
                         }
                     }
@@ -649,7 +850,10 @@ impl App {
             }
             AppEvent::AgentRebuilt { request_id, result } => {
                 self.handle_agent_rebuilt(request_id, *result);
-                if !self.session.is_streaming() && self.pending_agent_rebuild.is_none() {
+                if !self.session.is_streaming()
+                    && !self.stream_control_blocks_idle_work()
+                    && self.pending_agent_rebuild.is_none()
+                {
                     self.start_next_follow_up_if_idle();
                 }
             }
@@ -678,20 +882,7 @@ impl App {
                 self.open_tree();
             }
             AppEvent::Cancel => {
-                self.disarm_quit();
-                if self.session.is_cancelling_stream() {
-                    self.cancel_pending_follow_ups().await;
-                    self.session.hard_cancel();
-                    self.active_agent_turn_interruption = AgentTurnInterruption::None;
-                    self.state.abort_stream();
-                } else {
-                    self.session.cancel();
-                    self.state.cancel_stream();
-                }
-                self.flush_pending_agent_rebuild_if_idle()?;
-            }
-            AppEvent::RewindStream => {
-                self.rewind_cancelling_stream().await?;
+                self.handle_cancel_app_event().await?;
             }
             AppEvent::Quit => {
                 self.spawn_exit_summary_for_quit();
@@ -701,49 +892,37 @@ impl App {
         Ok(())
     }
 
-    async fn rewind_cancelling_stream(&mut self) -> color_eyre::Result<()> {
+    async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
         self.disarm_quit();
-        if !self.state.view.is_cancelling_stream() {
+        if self.session.active_stream_kind() == Some(crate::session::ActiveStreamKind::AgentTurn) {
+            self.handle_agent_turn_cancel_app_event().await;
+        } else if self.session.is_cancelling_stream() {
+            self.clear_stream_control();
+            self.cancel_pending_follow_ups().await;
+            self.session.hard_cancel();
+            self.active_agent_turn_interruption = AgentTurnInterruption::None;
+            self.state.abort_stream();
+        } else {
             self.session.cancel();
             self.state.cancel_stream();
-            return Ok(());
         }
-
-        let active_leaf = self.session.active_leaf_target().await?;
-        let selected_entry_id = match &active_leaf {
-            SessionLeafTarget::Entry(id) => id.clone(),
-            SessionLeafTarget::Default | SessionLeafTarget::Root => {
-                self.cancel_pending_follow_ups().await;
-                self.session.hard_cancel();
-                self.active_agent_turn_interruption = AgentTurnInterruption::None;
-                self.state.abort_stream();
-                if let Some(prompt) = self.session.last_prompt().map(str::to_string) {
-                    self.state.restore_prompt_text(&prompt);
-                    self.state.set_status("Stream rewound");
-                } else {
-                    self.state.set_status("Operation aborted");
-                }
-                return Ok(());
-            }
-        };
-
-        self.cancel_pending_follow_ups().await;
-        self.session.hard_cancel();
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
-        let request = TreeNavigationRequest {
-            selected_entry_id,
-            from: Some(active_leaf),
-            summary: TreeSummaryMode::None,
-        };
-        if let Err(error) = self.session.navigate_tree(request) {
-            self.state.fail_stream(error.to_string());
-            return Ok(());
+        if !self.stream_control_blocks_idle_work() {
+            self.flush_pending_agent_rebuild_if_idle()?;
         }
-        self.state.view.overlay = Overlay::None;
-
-        self.pending_tree_navigation = PendingTreeNavigation::StreamRewind;
-        self.state.begin_tree_navigation();
         Ok(())
+    }
+
+    async fn handle_agent_turn_cancel_app_event(&mut self) {
+        if self.session.is_cancelling_stream() {
+            self.clear_stream_control();
+            self.cancel_pending_follow_ups().await;
+            self.session.hard_cancel();
+            self.active_agent_turn_interruption = AgentTurnInterruption::None;
+            self.state.abort_stream();
+            return;
+        }
+
+        self.begin_agent_turn_cancel().await;
     }
 
     pub(super) fn next_background_request_id(&mut self) -> u64 {
@@ -777,13 +956,7 @@ impl App {
     }
 
     fn tick_streaming_status(&mut self) {
-        if !self.state.view.is_streaming {
-            self.streaming_status_ticks = 0;
-            return;
-        }
-        self.streaming_status_ticks = self.streaming_status_ticks.saturating_add(1);
-        if self.streaming_status_ticks >= STREAMING_STATUS_TICKS {
-            self.streaming_status_ticks = 0;
+        if self.state.view.is_streaming {
             self.state.request_redraw();
         }
     }

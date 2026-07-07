@@ -379,6 +379,16 @@ impl MimirSession {
         }
     }
 
+    pub(crate) fn hard_cancel_active_stream(&mut self) {
+        if let Some(agent) = &self.agent {
+            agent.cancel();
+        }
+        if let Some(stream) = &self.stream {
+            stream.cancel();
+            self.cancelling_stream = true;
+        }
+    }
+
     fn clear_active_stream(&mut self) {
         self.stream = None;
         self.stream_kind = None;

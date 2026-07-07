@@ -1,7 +1,7 @@
 use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent, TreeNavigationOutcome};
 use cersei_tools::ToolDisplayKind;
 
-use super::{AgentTurnInterruption, App, PendingTreeNavigation};
+use super::{AgentTurnInterruption, App};
 use crate::events::{
     CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolFinished, ToolStarted,
 };
@@ -31,15 +31,29 @@ impl App {
     }
 
     fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
+        let stream_kind = stream_kind.unwrap_or(ActiveStreamKind::AgentTurn);
+        if stream_kind == ActiveStreamKind::AgentTurn && self.continue_stream_rewind_after_cancel()
+        {
+            return;
+        }
         if !self.state.view.is_streaming {
             return;
         }
-        match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+        match stream_kind {
             ActiveStreamKind::AgentTurn => {
                 self.finish_agent_turn();
+                self.mark_agent_turn_cancelled();
             }
-            ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+            ActiveStreamKind::ContextCompaction => {
                 self.state.view.finish_stream("Ready");
+            }
+            ActiveStreamKind::TreeNavigation => {
+                let status = if self.take_stream_rewind_prompt().is_some() {
+                    "Operation aborted"
+                } else {
+                    "Ready"
+                };
+                self.state.view.finish_stream(status);
             }
         }
     }
@@ -138,6 +152,13 @@ impl App {
                 if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
                 {
                     self.active_agent_turn_interruption = AgentTurnInterruption::None;
+                    if self.continue_stream_rewind_after_cancel() {
+                        return;
+                    }
+                    if self.finish_agent_turn_cancel() {
+                        return;
+                    }
+                    self.mark_agent_turn_cancelled();
                 }
                 self.state.fail_stream(message);
             }
@@ -218,10 +239,8 @@ impl App {
     }
 
     fn handle_tree_navigation_finished(&mut self, outcome: &TreeNavigationOutcome) {
-        let was_stream_rewind = matches!(
-            std::mem::take(&mut self.pending_tree_navigation),
-            PendingTreeNavigation::StreamRewind
-        );
+        let stream_rewind_prompt = self.take_stream_rewind_prompt();
+        let was_stream_rewind = stream_rewind_prompt.is_some();
         match outcome {
             TreeNavigationOutcome::Succeeded {
                 projection,
@@ -231,7 +250,9 @@ impl App {
                     self.state.fail_stream(error.to_string());
                     return;
                 }
-                if let Some(editor_text) = editor_text {
+                if let Some(editor_text) =
+                    editor_text.as_deref().or(stream_rewind_prompt.as_deref())
+                {
                     self.state.restore_prompt_text(editor_text);
                 }
                 let status = if was_stream_rewind {
@@ -259,6 +280,9 @@ impl App {
     ) {
         match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
             ActiveStreamKind::AgentTurn => {
+                if self.continue_stream_rewind_after_cancel() {
+                    return;
+                }
                 let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
                 if output.stop_reason == cersei_types::StopReason::EndTurn {
                     self.complete_implementing_plan().await;
@@ -266,6 +290,9 @@ impl App {
                 self.finish_agent_turn();
                 if cancelled {
                     self.state.set_status("Operation aborted");
+                    self.mark_agent_turn_cancelled();
+                } else {
+                    self.clear_stream_control();
                 }
             }
             ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {

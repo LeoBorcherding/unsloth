@@ -24,6 +24,11 @@ impl App {
         {
             return Ok(());
         }
+
+        if key_event.code == KeyCode::Escape && self.stream_escape_is_available() {
+            self.handle_stream_escape().await?;
+            return Ok(());
+        }
         if key_event.code == KeyCode::Escape && self.state.view.text_selection.clear() {
             self.state.request_redraw();
             return Ok(());

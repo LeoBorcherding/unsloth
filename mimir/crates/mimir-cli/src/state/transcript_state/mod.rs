@@ -531,6 +531,34 @@ impl TranscriptState {
         self.replace_history_turns(turns_from_display_items(session_id, items));
     }
 
+    pub(crate) fn rewind_unpersisted_user_turn(&mut self, prompt: &str) {
+        let live_changed = self.has_live_parts();
+        self.progressing.clear();
+        self.optimistic_user_turns.clear();
+        self.active_requests.clear();
+
+        let removed_user = self
+            .turns
+            .last()
+            .is_some_and(|turn| turn.role == TurnRole::User && turn.text_content() == prompt)
+            .then(|| {
+                self.turns.pop();
+                self.turn_render_versions.pop();
+            })
+            .is_some();
+
+        if removed_user {
+            self.mark_transcript_changed();
+        }
+        if live_changed {
+            self.mark_progressing_changed();
+        }
+        if removed_user || live_changed {
+            self.close_expansion();
+            self.reset_scrolls_to_bottom();
+        }
+    }
+
     fn replace_history_turns(&mut self, turns: Vec<Turn>) {
         self.turns = turns;
         self.progressing.clear();

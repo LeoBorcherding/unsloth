@@ -581,7 +581,7 @@ async fn ctrl_c_with_prompt_text_clears_before_cancel_or_quit() {
 }
 
 #[tokio::test]
-async fn escape_while_streaming_queues_cancel() {
+async fn escape_while_non_agent_streaming_queues_cancel() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
 
@@ -593,6 +593,46 @@ async fn escape_while_streaming_queues_cancel() {
         Event::App(AppEvent::Cancel) => {}
         event => panic!("expected cancel app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn rapid_double_escape_rewinds_after_cancel_barrier() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("cancel me"));
+    wait_for_active_session_entry(&app).await;
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.view.status, "Cancelling");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.view.status, "Rewinding stream");
+    assert!(app.session.is_streaming());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    drain_until_tree_navigation_starts(&mut app).await;
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "cancel me");
+    assert_eq!(app.state.view.status, "Stream rewound");
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(
+        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
+            .await
+            .unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
 }
 
 #[tokio::test]
@@ -609,24 +649,17 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
         text: "partial".to_string(),
     });
 
-    app.handle_app_event(AppEvent::Cancel).await.unwrap();
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
-    match app.events.next().await.unwrap() {
-        Event::App(AppEvent::RewindStream) => {}
-        event => panic!("expected rewind app event, got {event:?}"),
-    }
-    app.handle_app_event(AppEvent::RewindStream).await.unwrap();
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
-        .expect("tree rewind should finish")
-        .expect("tree rewind should emit an event");
-    app.handle_agent_event(Some(event));
+        .unwrap();
+
+    drain_until_tree_navigation_starts(&mut app).await;
+    drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "rewrite this");
-
     assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
     assert!(app.state.transcript.turns.is_empty());
@@ -636,6 +669,138 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
             .unwrap(),
         cersei_memory::SessionLeafTarget::Root
     );
+}
+
+#[tokio::test]
+async fn escape_after_cancel_completes_still_rewinds_stream() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("rewrite this"));
+    wait_for_active_session_entry(&app).await;
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    });
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    drain_until_stream_cancelled(&mut app).await;
+    assert_eq!(app.state.view.status, "Operation aborted");
+    assert!(!app.session.is_streaming());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.session.active_stream_kind(),
+        Some(ActiveStreamKind::TreeNavigation)
+    );
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "rewrite this");
+    assert_eq!(
+        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
+            .await
+            .unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+#[tokio::test]
+async fn escape_during_transcript_expansion_routes_to_stream_control() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep control"));
+    wait_for_active_session_entry(&app).await;
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.transcript_expansion_is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript_expansion_is_open());
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn escape_during_overlay_routes_to_stream_control() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep overlay"));
+    wait_for_active_session_entry(&app).await;
+    app.open_command_menu();
+    assert!(app.state.view.overlay.is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.overlay.is_open());
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+async fn handle_next_session_event(app: &mut App, reason: &str) {
+    let stream_kind = app.session.active_stream_kind();
+    let event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
+        .await
+        .expect(reason)
+        .expect(reason);
+    app.handle_agent_event_for_stream(stream_kind, Some(event))
+        .await;
+}
+
+async fn drain_until_tree_navigation_starts(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.active_stream_kind() != Some(ActiveStreamKind::TreeNavigation) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tree rewind should start after cancel barrier"
+        );
+        handle_next_session_event(app, "cancelled stream should emit events").await;
+    }
+}
+
+async fn drain_until_idle(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.is_streaming() || app.state.view.is_streaming {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session stream should finish"
+        );
+        handle_next_session_event(app, "session stream should emit events").await;
+    }
+}
+
+async fn drain_until_stream_cancelled(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.is_streaming() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cancelled stream should finish"
+        );
+        handle_next_session_event(app, "cancelled stream should emit events").await;
+    }
 }
 
 async fn wait_for_active_session_entry(app: &App) {
@@ -4196,11 +4361,6 @@ fn streaming_tick_requests_redraw_for_working_status() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
     app.state.mark_clean();
-
-    for _ in 0..STREAMING_STATUS_TICKS.saturating_sub(1) {
-        app.tick();
-    }
-    assert!(!app.state.view.dirty);
 
     app.tick();
 

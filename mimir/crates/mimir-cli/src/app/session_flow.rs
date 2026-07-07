@@ -270,7 +270,7 @@ impl App {
     }
 
     pub(super) fn flush_pending_agent_rebuild_if_idle(&mut self) -> color_eyre::Result<()> {
-        if self.session.is_streaming() {
+        if self.session.is_streaming() || self.stream_control_blocks_idle_work() {
             return Ok(());
         }
         match self.pending_agent_rebuild.take() {
@@ -387,6 +387,8 @@ impl App {
     pub(super) fn start_new_session(&mut self) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups_for_transition();
         self.cancel_pending_agent_rebuild();
+
+        self.clear_stream_control();
         self.pending_session_resume = None;
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
@@ -522,6 +524,8 @@ impl App {
     ) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
+
+        self.clear_stream_control();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
 
@@ -652,6 +656,7 @@ impl App {
             return;
         }
 
+        self.clear_stream_control();
         let request = TreeNavigationRequest {
             selected_entry_id: selection.selected_entry_id,
             from: Some(self.session_active_leaf.clone()),
@@ -672,6 +677,8 @@ impl App {
     ) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
+
+        self.clear_stream_control();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
 

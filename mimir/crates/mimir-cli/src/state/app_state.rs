@@ -210,6 +210,12 @@ impl AppState {
         self.view.finish_stream("Operation aborted");
     }
 
+    pub fn finish_prompt_only_stream_rewind(&mut self, prompt: &str) {
+        self.transcript.rewind_unpersisted_user_turn(prompt);
+        self.view.finish_stream("Stream rewound");
+        self.scroll_to_bottom();
+    }
+
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);

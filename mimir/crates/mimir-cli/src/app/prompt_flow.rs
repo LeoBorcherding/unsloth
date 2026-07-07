@@ -92,6 +92,7 @@ impl App {
     }
 
     fn start_agent_input_with_user_echo(&mut self, input: cersei_agent::RunInput, echo_user: bool) {
+        self.clear_stream_control();
         if echo_user {
             let prompt = input.visible_text().to_string();
             self.state.push_user(&prompt);
@@ -320,6 +321,7 @@ impl App {
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
             || self.session.is_streaming()
+            || self.stream_control_blocks_idle_work()
             || !self.session.has_agent()
         {
             return;

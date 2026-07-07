@@ -117,10 +117,6 @@ impl App {
                 self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
             }
-            Effect::RewindStream => {
-                self.disarm_quit();
-                self.events.send(AppEvent::RewindStream);
-            }
             Effect::ArmQuit => self.arm_quit(),
             Effect::ClearInput => {
                 self.disarm_quit();
@@ -478,7 +474,6 @@ enum Effect {
     ArmQuit,
     BackTab,
     CancelStream,
-    RewindStream,
     ClearInput,
     DisarmQuit,
     EnterShellMode,
@@ -504,15 +499,8 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         PromptInputAction::OpenCommandMenu => command_menu_effect(state),
         PromptInputAction::EnterShellMode => shell_mode_effect(state),
         PromptInputAction::Interrupt if state.prompt_has_text() => Effect::ClearInput,
-        PromptInputAction::Back if matches!(state.activity, Activity::Cancelling) => {
-            Effect::RewindStream
-        }
-        PromptInputAction::Interrupt if matches!(state.activity, Activity::Cancelling) => {
-            Effect::CancelStream
-        }
-
         PromptInputAction::Back | PromptInputAction::Interrupt
-            if matches!(state.activity, Activity::Streaming) =>
+            if matches!(state.activity, Activity::Cancelling | Activity::Streaming) =>
         {
             Effect::CancelStream
         }
