@@ -1,4 +1,7 @@
-use cersei_hooks::{HookAction, HookContext, HookEvent, HookModelMetadata, HookToolResult};
+use cersei_hooks::{
+    HookContext, HookDecision, HookEvent, HookModelMetadata, HookOutcome, HookToolResult,
+    apply_input_update,
+};
 use cersei_tools::ToolResult;
 
 use crate::{Agent, context_analyzer::ContextAnalysis};
@@ -14,11 +17,14 @@ pub(super) async fn run_turn_start_hooks(
 ) {
     run_observe_only_hook(
         agent,
-        HookContext::new(
-            HookEvent::TurnStart,
-            turn,
-            cumulative_cost_usd,
-            message_count,
+        agent_context(
+            agent,
+            HookContext::new(
+                HookEvent::TurnStart,
+                turn,
+                cumulative_cost_usd,
+                message_count,
+            ),
         ),
     )
     .await;
@@ -51,6 +57,8 @@ pub(super) async fn run_before_model_request_hooks(
         stop_reason: None,
         usage: None,
     });
+    add_agent_context(agent, &mut ctx);
+
     run_observe_only_hook(agent, ctx).await;
 }
 
@@ -70,6 +78,8 @@ pub(super) async fn run_after_model_response_hooks(
         message_count,
     );
     ctx.model = Some(model_response_metadata(model, stop_reason, usage));
+    add_agent_context(agent, &mut ctx);
+
     run_observe_only_hook(agent, ctx).await;
 }
 
@@ -89,6 +99,8 @@ pub(super) async fn run_turn_complete_hooks(
         message_count,
     );
     ctx.model = Some(model_response_metadata(model, stop_reason, usage));
+    add_agent_context(agent, &mut ctx);
+
     run_observe_only_hook(agent, ctx).await;
 }
 
@@ -106,48 +118,74 @@ fn model_response_metadata(
 }
 
 async fn run_observe_only_hook(agent: &Agent, ctx: HookContext) {
-    for hook in &agent.integrations.hooks {
-        if !hook.events().contains(&ctx.event) {
-            continue;
+    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &ctx).await;
+    warn_ignored_control("observe-only", ctx.event, &outcome);
+}
+
+fn agent_context(agent: &Agent, mut ctx: HookContext) -> HookContext {
+    add_agent_context(agent, &mut ctx);
+    ctx
+}
+
+fn add_agent_context(agent: &Agent, ctx: &mut HookContext) {
+    ctx.session_id = Some(agent.session_id().to_string());
+    ctx.cwd = Some(agent.runtime.working_dir.clone());
+}
+
+fn warn_ignored_control(surface: &str, event: HookEvent, outcome: &HookOutcome) {
+    match &outcome.decision {
+        HookDecision::NoOpinion => {}
+        HookDecision::Allow => {
+            tracing::warn!(surface, event = ?event, "Hook allow decision ignored on this surface");
         }
-        match hook.on_event(&ctx).await {
-            HookAction::Continue => {}
-            HookAction::Block(reason) => {
-                tracing::warn!(
-                    hook = hook.name(),
-                    reason,
-                    event = ?ctx.event,
-                    "Observe-only hook block ignored"
-                );
-            }
-            HookAction::ModifyInput(_) => {
-                tracing::warn!(
-                    hook = hook.name(),
-                    event = ?ctx.event,
-                    "Observe-only hook input rewrite ignored"
-                );
-            }
+        HookDecision::Deny { reason } => {
+            tracing::warn!(surface, reason, event = ?event, "Hook deny decision ignored on this surface");
         }
     }
+    if outcome.updated_input.is_some() {
+        tracing::warn!(surface, event = ?event, "Hook input rewrite ignored on this surface");
+    }
+}
+
+pub(super) struct PreToolHookOutcome {
+    pub(super) tool_input: serde_json::Value,
+    pub(super) permission_preapproved: bool,
+    pub(super) context: Vec<String>,
 }
 
 pub(super) async fn run_pre_tool_hooks(
     agent: &Agent,
     request: &ToolRunRequest,
-) -> std::result::Result<serde_json::Value, ToolResult> {
+) -> std::result::Result<PreToolHookOutcome, ToolResult> {
     let mut hook_ctx = HookContext::new(
         HookEvent::PreToolUse,
         request.turn,
         request.cumulative_cost_usd,
         request.message_count,
     );
+    add_agent_context(agent, &mut hook_ctx);
     hook_ctx.tool_name = Some(request.tool_name.clone());
     hook_ctx.tool_input = Some(request.tool_input.clone());
 
-    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
-        HookAction::Block(reason) => Err(ToolResult::error(format!("Blocked by hook: {reason}"))),
-        HookAction::ModifyInput(new_input) => Ok(new_input),
-        HookAction::Continue => Ok(request.tool_input.clone()),
+    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    match outcome.decision {
+        HookDecision::Deny { reason } => Err(with_hook_context(
+            ToolResult::error(format!("Blocked by hook: {reason}"))
+                .with_retry_policy(cersei_tools::ToolRetryPolicy::PolicyDenied),
+            outcome.context,
+        )),
+        HookDecision::Allow | HookDecision::NoOpinion => {
+            let permission_preapproved = matches!(outcome.decision, HookDecision::Allow);
+            let tool_input = outcome.updated_input.map_or_else(
+                || request.tool_input.clone(),
+                |update| apply_input_update(&request.tool_input, update),
+            );
+            Ok(PreToolHookOutcome {
+                tool_input,
+                permission_preapproved,
+                context: outcome.context,
+            })
+        }
     }
 }
 
@@ -156,26 +194,35 @@ pub(super) async fn run_post_tool_hooks(
     request: &ToolRunRequest,
     executed_input: &serde_json::Value,
     result: &ToolResult,
-) {
+) -> Vec<String> {
     let mut hook_ctx = HookContext::new(
         HookEvent::PostToolUse,
         request.turn,
         request.cumulative_cost_usd,
         request.message_count,
     );
+    add_agent_context(agent, &mut hook_ctx);
     hook_ctx.tool_name = Some(request.tool_name.clone());
     hook_ctx.tool_input = Some(executed_input.clone());
     hook_ctx.tool_result = Some(result.content.clone());
     hook_ctx.tool_is_error = Some(result.is_error);
 
-    if let HookAction::Block(reason) =
-        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await
-    {
-        tracing::warn!(
-            reason,
-            "PostToolUse hook block ignored after tool execution"
-        );
+    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    warn_ignored_control("post-tool", HookEvent::PostToolUse, &outcome);
+    outcome.context
+}
+
+pub(super) fn with_hook_context(mut result: ToolResult, context: Vec<String>) -> ToolResult {
+    let context = context
+        .into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !context.is_empty() {
+        result = result.with_model_guidance(context);
     }
+    result
 }
 
 pub(super) async fn run_post_tool_batch_hooks(
@@ -184,9 +231,9 @@ pub(super) async fn run_post_tool_batch_hooks(
     turn: u32,
     cumulative_cost_usd: f64,
     message_count: usize,
-) {
+) -> Vec<String> {
     if results.is_empty() {
-        return;
+        return Vec::new();
     }
 
     let mut hook_ctx = HookContext::new(
@@ -195,6 +242,7 @@ pub(super) async fn run_post_tool_batch_hooks(
         cumulative_cost_usd,
         message_count,
     );
+    add_agent_context(agent, &mut hook_ctx);
     hook_ctx.tool_batch = results
         .iter()
         .map(|(_, tool_name, tool_input, result, _)| HookToolResult {
@@ -205,9 +253,7 @@ pub(super) async fn run_post_tool_batch_hooks(
         })
         .collect();
 
-    if let HookAction::Block(reason) =
-        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await
-    {
-        tracing::warn!(reason, "PostToolBatch hook block ignored after tool batch");
-    }
+    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    warn_ignored_control("post-tool-batch", HookEvent::PostToolBatch, &outcome);
+    outcome.context
 }

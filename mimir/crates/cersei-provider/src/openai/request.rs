@@ -8,13 +8,31 @@ use cersei_types::{ContentBlock, Message, MessageContent};
 
 use super::{supports_glm52_reasoning_effort, supports_reasoning_effort};
 
+#[cfg(test)]
 pub(crate) fn build_body(
     request: &CompletionRequest,
     model: &str,
     replay_reasoning_content: bool,
     thinking_level_map: Option<&ThinkingLevelMap>,
-
     thinking_toggle: bool,
+) -> serde_json::Value {
+    build_body_with_params(
+        request,
+        model,
+        replay_reasoning_content,
+        thinking_level_map,
+        thinking_toggle,
+        &serde_json::Map::new(),
+    )
+}
+
+pub(crate) fn build_body_with_params(
+    request: &CompletionRequest,
+    model: &str,
+    replay_reasoning_content: bool,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    thinking_toggle: bool,
+    body_params: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Value {
     let mut api_messages = Vec::new();
 
@@ -113,6 +131,8 @@ pub(crate) fn build_body(
 
     apply_tools(&mut body, request);
 
+    apply_body_params(&mut body, body_params);
+
     body
 }
 
@@ -135,6 +155,33 @@ fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
         })
         .collect::<Vec<_>>();
     body["tools"] = serde_json::Value::Array(tools);
+}
+
+fn apply_body_params(
+    body: &mut serde_json::Value,
+    params: &serde_json::Map<String, serde_json::Value>,
+) {
+    let Some(body) = body.as_object_mut() else {
+        return;
+    };
+    for (key, value) in params {
+        if !is_reserved_body_param(key) {
+            body.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+fn is_reserved_body_param(key: &str) -> bool {
+    matches!(
+        key,
+        "model"
+            | "messages"
+            | "max_tokens"
+            | "max_completion_tokens"
+            | "stream"
+            | "stream_options"
+            | "tools"
+    )
 }
 
 fn apply_thinking_options(
@@ -437,6 +484,28 @@ mod tests {
         let body = build_body(&request, "gpt-5.5", false, None, false);
 
         assert_eq!(body["service_tier"], "flex");
+    }
+
+    #[test]
+    fn body_params_are_sent_without_overriding_core_fields() {
+        let mut request = CompletionRequest::new("local");
+        request.temperature = Some(0.25);
+        let mut params = serde_json::Map::new();
+        params.insert("temperature".to_string(), serde_json::json!(0.6));
+        params.insert("top_p".to_string(), serde_json::json!(0.95));
+        params.insert("top_k".to_string(), serde_json::json!(20));
+        params.insert("min_p".to_string(), serde_json::json!(0.0));
+        params.insert("model".to_string(), serde_json::json!("wrong"));
+        params.insert("max_tokens".to_string(), serde_json::json!(1));
+
+        let body = build_body_with_params(&request, "local", false, None, false, &params);
+
+        assert_eq!(body["model"], "local");
+        assert_eq!(body["max_tokens"], request.max_tokens);
+        assert_eq!(body["temperature"], 0.25);
+        assert_eq!(body["top_p"], 0.95);
+        assert_eq!(body["top_k"], 20);
+        assert_eq!(body["min_p"], 0.0);
     }
 
     #[test]

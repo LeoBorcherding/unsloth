@@ -24,10 +24,10 @@ pub const CRITICAL_PCT: f64 = 0.95;
 /// Maximum request-local plan guidance included in summary sideband.
 const REQUEST_PLAN_GUIDANCE_CHAR_LIMIT: usize = 8_000;
 
-// Dense benchmark traces contain code, JSON, and shell output that tokenizer
-// estimates can count near two characters per token. Keep compaction accounting
-// aligned with preflight context analysis so success checks are conservative.
-const APPROX_CHARS_PER_TOKEN: u64 = 2;
+// the original compaction fallback estimates message tokens with chars/4. Keep this
+// aligned with context analysis so compaction decisions and after-state checks
+// use the same model-agnostic approximation.
+const APPROX_CHARS_PER_TOKEN: u64 = 4;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -1507,7 +1507,7 @@ mod tests {
 
     #[test]
     fn test_estimate_tokens() {
-        assert_eq!(estimate_tokens("hello world"), 6); // 11 chars / 2, rounded up
+        assert_eq!(estimate_tokens("hello world"), 3); // 11 chars / 4, rounded up
         assert_eq!(estimate_tokens(""), 0);
         assert!(estimate_tokens(&"x".repeat(1000)) > 200);
     }

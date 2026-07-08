@@ -1,4 +1,8 @@
 use super::*;
+
+use super::hooks::project_hooks_path;
+use cersei_hooks::Hook as _;
+
 use cersei_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex};
 
@@ -57,6 +61,88 @@ fn settings_paths_respect_agent_dir_env() {
         ConfigStore::from_env().models_path(),
         tempdir.path().join("models.json")
     );
+    assert_eq!(
+        ConfigStore::from_env().hooks_path(),
+        tempdir.path().join("hooks.json")
+    );
+}
+
+#[test]
+fn configured_hooks_load_global_and_trusted_project_files() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+    let store = ConfigStore::from_env();
+
+    fs::write(
+        store.hooks_path(),
+        r#"{"hooks":{"PreToolUse":[{"name":"global-guard","matcher":"^shell$","command":"echo global"}]}}"#,
+    )
+    .expect("global hooks should be written");
+    fs::write(
+        project_hooks_path(&cwd),
+        r#"{"hooks":{"PostToolUse":[{"name":"project-audit","command":"echo project"}]}}"#,
+    )
+    .expect("project hooks should be written");
+
+    let (hooks, warnings) = store.load_configured_hooks(&cwd, true);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(hooks.len(), 2);
+    assert_eq!(hooks[0].name(), "global-guard");
+    assert_eq!(hooks[1].name(), "project-audit");
+}
+
+#[test]
+fn configured_hooks_skip_untrusted_project_file() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+    fs::write(
+        project_hooks_path(&cwd),
+        r#"{"hooks":{"PreToolUse":[{"name":"project-guard","command":"echo project"}]}}"#,
+    )
+    .expect("project hooks should be written");
+
+    let (hooks, warnings) = ConfigStore::from_env().load_configured_hooks(&cwd, false);
+
+    assert!(hooks.is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("not trusted"));
+}
+
+#[test]
+fn malformed_hooks_file_warns_without_hiding_valid_hooks() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+    let store = ConfigStore::from_env();
+
+    fs::write(store.hooks_path(), r#"{"hooks":[]}"#).expect("bad hooks should be written");
+    fs::write(
+        project_hooks_path(&cwd),
+        r#"{"hooks":{"PreToolUse":[{"name":"project-guard","command":"echo project"}]}}"#,
+    )
+    .expect("project hooks should be written");
+
+    let (hooks, warnings) = store.load_configured_hooks(&cwd, true);
+
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].name(), "project-guard");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("Ignoring hooks file"));
 }
 
 #[test]
@@ -297,6 +383,30 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
 }
 
 #[test]
+fn models_json_model_body_params_load() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.6-27b-fp8","bodyParams":{"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0}}]}}}"#,
+    )
+    .expect("models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let model = &settings.custom_providers["vllm"].models[0];
+    assert_eq!(model.body_params["temperature"], serde_json::json!(0.6));
+    assert_eq!(model.body_params["top_p"], serde_json::json!(0.95));
+    assert_eq!(model.body_params["top_k"], serde_json::json!(20));
+    assert_eq!(model.body_params["min_p"], serde_json::json!(0.0));
+}
+
+#[test]
 fn models_json_provider_credential_kind_defaults_and_overrides() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -343,6 +453,29 @@ fn models_json_reasoning_toggle_accepts_models_dev_budget_metadata() {
     let model = &settings.custom_providers["alibaba-cn"].models[0];
     assert!(model.capabilities.thinking);
     assert!(model.thinking_toggle);
+    assert!(model.thinking_level_map.is_none());
+}
+
+#[test]
+fn models_json_budget_only_reasoning_omits_request_effort_map() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.6-27b-fp8","reasoning":true,"reasoning_options":[{"type":"budget_tokens","max":262144}],"tool_call":true}]}}}"#,
+    )
+    .expect("models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let model = &settings.custom_providers["vllm"].models[0];
+    assert!(model.capabilities.thinking);
+    assert!(!model.thinking_toggle);
     assert!(model.thinking_level_map.is_none());
 }
 

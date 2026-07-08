@@ -24,6 +24,8 @@ use self::json_io::{
 use self::provider_models::apply_models_file;
 use self::settings::apply_settings_file;
 
+mod hooks;
+
 mod json_io;
 mod provider_models;
 mod settings;

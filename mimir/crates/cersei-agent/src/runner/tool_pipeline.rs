@@ -48,7 +48,7 @@ pub(super) async fn execute_tool_calls(
         },
     )
     .await;
-    run_post_tool_batch_hooks(
+    let hook_context = run_post_tool_batch_hooks(
         agent,
         &results,
         run_context.turn,
@@ -56,6 +56,9 @@ pub(super) async fn execute_tool_calls(
         msg_count,
     )
     .await;
+    for context in hook_context {
+        guidance.push_tool_outcome(context);
+    }
     record_tool_results(agent, state, event_tx, tool_calls, results, guidance).await
 }
 

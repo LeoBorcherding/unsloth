@@ -33,6 +33,7 @@ pub struct OpenAiChatCompletions {
     reasoning_content_replay: bool,
     thinking_level_map: Option<ThinkingLevelMap>,
     thinking_toggle: bool,
+    body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
 }
 
@@ -51,6 +52,7 @@ impl OpenAiChatCompletions {
             cache_hints: ProviderCacheHintPolicy::disabled(),
             thinking_level_map: None,
             thinking_toggle: false,
+            body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -180,12 +182,13 @@ impl Provider for OpenAiChatCompletions {
         };
 
         apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
-        let body = request::build_body(
+        let body = request::build_body_with_params(
             &request,
             &model,
             self.reasoning_content_replay,
             self.thinking_level_map.as_ref(),
             self.thinking_toggle,
+            &self.body_params,
         );
 
         let url = format!("{}/chat/completions", self.base_url);
@@ -226,6 +229,7 @@ pub struct OpenAiChatCompletionsBuilder {
     reasoning_content_replay: Option<bool>,
     thinking_level_map: Option<ThinkingLevelMap>,
     thinking_toggle: bool,
+    body_params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl OpenAiChatCompletionsBuilder {
@@ -285,6 +289,12 @@ impl OpenAiChatCompletionsBuilder {
         self
     }
 
+    /// Sets static request body parameters merged into each completion.
+    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.body_params = params;
+        self
+    }
+
     pub fn build(self) -> Result<OpenAiChatCompletions> {
         let auth = if let Some(auth) = self.auth {
             auth
@@ -308,6 +318,7 @@ impl OpenAiChatCompletionsBuilder {
             reasoning_content_replay,
             thinking_level_map: self.thinking_level_map,
             thinking_toggle: self.thinking_toggle,
+            body_params: self.body_params,
             client: reqwest::Client::new(),
         })
     }

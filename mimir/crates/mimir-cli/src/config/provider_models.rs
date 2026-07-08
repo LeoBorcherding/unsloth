@@ -134,6 +134,7 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
             "reasoning",
             "reasoning_options",
             "tool_call",
+            "bodyParams",
             "cost",
         ],
         "model",
@@ -161,7 +162,7 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
     let reasoning_options = parse_reasoning_options(model.get("reasoning_options"))?;
     let thinking_level_map = if thinking {
         reasoning_options.level_map.or_else(|| {
-            if reasoning_options.toggle {
+            if reasoning_options.toggle || reasoning_options.has_entries {
                 None
             } else {
                 Some(ThinkingLevelMap::canonical())
@@ -202,6 +203,7 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
         thinking_level_map,
 
         thinking_toggle: thinking && reasoning_options.toggle,
+        body_params: parse_body_params(model.get("bodyParams"))?,
         pricing: parse_cost(model.get("cost"))?,
     })
 }
@@ -306,6 +308,20 @@ fn parse_headers(value: Option<&Value>) -> Result<Vec<HeaderSpec>, String> {
         })
         .collect()
 }
+
+fn parse_body_params(value: Option<&Value>) -> Result<Map<String, Value>, String> {
+    let Some(value) = value else {
+        return Ok(Map::new());
+    };
+    let params = value
+        .as_object()
+        .ok_or_else(|| "bodyParams must be an object".to_string())?;
+    if params.keys().any(|key| key.trim().is_empty()) {
+        return Err("bodyParams must not contain empty keys".to_string());
+    }
+    Ok(params.clone())
+}
+
 fn parse_credential_kind(
     value: Option<&Value>,
     api_format: ApiFormat,
@@ -446,6 +462,7 @@ fn parse_modality_array(
 struct ParsedReasoningOptions {
     level_map: Option<ThinkingLevelMap>,
     toggle: bool,
+    has_entries: bool,
 }
 
 fn parse_reasoning_options(value: Option<&Value>) -> Result<ParsedReasoningOptions, String> {
@@ -465,6 +482,7 @@ fn parse_reasoning_options(value: Option<&Value>) -> Result<ParsedReasoningOptio
             &["type", "values", "max"],
             "reasoning_options entry",
         )?;
+        parsed.has_entries = true;
         match required_string(option, "type")?.as_str() {
             "effort" => {
                 let values = parse_string_values(

@@ -1,0 +1,60 @@
+use std::path::{Path, PathBuf};
+
+use cersei_hooks::{CommandHook, CommandHookFile};
+
+use super::{ConfigStore, json_io::read_optional_json};
+
+impl ConfigStore {
+    pub fn hooks_path(&self) -> PathBuf {
+        self.agent_dir.join("hooks.json")
+    }
+
+    pub(crate) fn load_configured_hooks(
+        &self,
+        cwd: &Path,
+        project_trusted: bool,
+    ) -> (Vec<CommandHook>, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut hooks = load_hooks_file(&self.hooks_path(), &mut warnings);
+        let project_path = project_hooks_path(cwd);
+        if project_trusted {
+            hooks.extend(load_hooks_file(&project_path, &mut warnings));
+        } else if project_path.exists() {
+            warnings.push(format!(
+                "Skipping project hooks {} because the project is not trusted",
+                project_path.display()
+            ));
+        }
+        (hooks, warnings)
+    }
+}
+
+pub(super) fn project_hooks_path(cwd: &Path) -> PathBuf {
+    cwd.join(".mimir").join("hooks.json")
+}
+
+fn load_hooks_file(path: &Path, warnings: &mut Vec<String>) -> Vec<CommandHook> {
+    let Some(value) = read_optional_json(path, warnings) else {
+        return Vec::new();
+    };
+    let hook_file = match serde_json::from_value::<CommandHookFile>(value) {
+        Ok(hook_file) => hook_file,
+        Err(error) => {
+            warnings.push(format!("Ignoring hooks file {}: {error}", path.display()));
+            return Vec::new();
+        }
+    };
+
+    let source = path.display().to_string();
+    let mut hooks = Vec::new();
+    for (event, definitions) in hook_file.hooks {
+        for definition in definitions {
+            match CommandHook::from_definition_with_source(event, definition, Some(source.clone()))
+            {
+                Ok(hook) => hooks.push(hook),
+                Err(error) => warnings.push(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+    hooks
+}

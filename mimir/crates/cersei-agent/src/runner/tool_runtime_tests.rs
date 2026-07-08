@@ -14,9 +14,12 @@ use super::{
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
+    use cersei_hooks::{Hook, HookContext, HookEvent, HookOutcome};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
+    use cersei_tools::{
+        PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy,
+        permissions::{PermissionDecision, PermissionPolicy, PermissionRequest},
+    };
     use serde_json::json;
     use std::{
         collections::HashSet,
@@ -35,10 +38,12 @@ mod tests {
 
     struct TestReadTool;
 
+    struct DenyAllPermissions;
+
     #[derive(Clone)]
     struct CountingHook {
         calls: Arc<AtomicUsize>,
-        action: HookAction,
+        outcome: HookOutcome,
     }
 
     #[derive(Clone)]
@@ -155,14 +160,23 @@ mod tests {
     }
 
     #[async_trait]
+    impl PermissionPolicy for DenyAllPermissions {
+        async fn check(&self, _: &PermissionRequest) -> PermissionDecision {
+            PermissionDecision::Deny {
+                reason: "denied by test policy".to_string(),
+            }
+        }
+    }
+
+    #[async_trait]
     impl Hook for CountingHook {
         fn events(&self) -> &[HookEvent] {
             PRE_TOOL_EVENTS
         }
 
-        async fn on_event(&self, _ctx: &HookContext) -> HookAction {
+        async fn on_event(&self, _ctx: &HookContext) -> HookOutcome {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.action.clone()
+            self.outcome.clone()
         }
 
         fn name(&self) -> &'static str {
@@ -176,11 +190,11 @@ mod tests {
             &self.events
         }
 
-        async fn on_event(&self, ctx: &HookContext) -> HookAction {
+        async fn on_event(&self, ctx: &HookContext) -> HookOutcome {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.batch_items
                 .fetch_add(ctx.tool_batch.len(), Ordering::SeqCst);
-            HookAction::Continue
+            HookOutcome::no_op()
         }
 
         fn name(&self) -> &'static str {
@@ -758,7 +772,7 @@ mod tests {
             .tool(TestWriteTool)
             .hook(CountingHook {
                 calls: Arc::clone(&calls),
-                action: HookAction::Continue,
+                outcome: HookOutcome::no_op(),
             })
             .session_id("plan-session")
             .auto_compact(false)
@@ -790,7 +804,7 @@ mod tests {
             .tool(TestReadTool)
             .hook(CountingHook {
                 calls: Arc::clone(&calls),
-                action: HookAction::ModifyInput(json!({ "value": "hooked" })),
+                outcome: HookOutcome::no_op().with_updated_input(json!({ "value": "hooked" })),
             })
             .session_id("plan-session")
             .auto_compact(false)
@@ -817,6 +831,42 @@ mod tests {
         assert!(!results[0].3.is_error);
         assert_eq!(results[0].2, json!({ "value": "hooked" }));
         assert_eq!(results[0].3.content, "hooked");
+    }
+
+    #[tokio::test]
+    async fn pre_tool_allow_preapproves_permission_policy() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .permission_policy(DenyAllPermissions)
+            .hook(CountingHook {
+                calls: Arc::clone(&calls),
+                outcome: HookOutcome::allow(),
+            })
+            .session_id("allow-hook-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            "TestRead".to_string(),
+            json!({ "value": "allowed" }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].3.is_error);
+        assert_eq!(results[0].3.content, "allowed");
     }
 
     #[tokio::test]

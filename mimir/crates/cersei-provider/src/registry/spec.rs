@@ -405,6 +405,9 @@ pub struct ModelSpec {
     pub thinking_level_map: Option<ThinkingLevelMap>,
     /// Whether this model uses a boolean provider thinking toggle.
     pub thinking_toggle: bool,
+
+    /// Static OpenAI-compatible request body parameters.
+    pub body_params: serde_json::Map<String, serde_json::Value>,
     /// Optional pricing metadata.
     pub pricing: Option<TokenPricing>,
 }
@@ -432,6 +435,8 @@ impl ModelSpec {
             },
             thinking_level_map: None,
             thinking_toggle: false,
+
+            body_params: serde_json::Map::new(),
             pricing: None,
         }
     }

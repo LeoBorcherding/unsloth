@@ -60,6 +60,7 @@ fn custom_provider(
             thinking_level_map: None,
 
             thinking_toggle: false,
+            body_params: serde_json::Map::new(),
             pricing: None,
         }],
     }

@@ -32,6 +32,7 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .model(resolved.model_id())
                 .thinking_level_map(resolved.model.thinking_level_map.clone())
                 .thinking_toggle(resolved.model.thinking_toggle)
+                .body_params(resolved.model.body_params.clone())
                 .build()?,
         ),
         ApiFormat::OpenAiResponses => Box::new(

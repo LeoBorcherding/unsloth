@@ -5,10 +5,10 @@ use cersei_types::{ContentBlock, Message, MessageContent, Role, ToolResultConten
 const CONTEXT_VIZ_BAR_WIDTH: usize = 40;
 const CONTEXT_VIZ_BAR_WIDTH_TOKENS: u64 = 40;
 
-// Terminal-Bench traces showed provider tokenizers can count dense code, JSON,
-// and shell output at nearly twice the old char/4 heuristic. Use a conservative
-// model-agnostic estimate so compaction runs before provider-side hard limits.
-const APPROX_CHARS_PER_TOKEN: u64 = 2;
+// The fallback estimator uses a chars/4 heuristic when provider usage is
+// unavailable. Keep Mimir aligned so fallback estimates do not trigger
+// compaction far earlier than provider-reported usage would.
+const APPROX_CHARS_PER_TOKEN: u64 = 4;
 
 // ─── Context categories ─────────────────────────────────────────────────────
 
@@ -317,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_trace_text_estimate_is_conservative() {
+    fn fallback_text_estimate_matches_chars_per_token() {
         let messages = vec![Message::tool_result(
             "dense",
             "shell",
@@ -325,7 +325,7 @@ mod tests {
             false,
         )];
         let analysis = analyze_context(None, None, &messages);
-        assert_eq!(analysis.tool_results_tokens, 5_000);
+        assert_eq!(analysis.tool_results_tokens, 2_500);
     }
 
     #[test]

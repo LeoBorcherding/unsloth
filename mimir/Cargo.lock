@@ -411,8 +411,10 @@ version = "0.1.10"
 dependencies = [
  "async-trait",
  "cersei-types",
+ "regex",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 
@@ -2242,6 +2244,7 @@ dependencies = [
  "async-trait",
  "base64",
  "cersei-agent",
+ "cersei-hooks",
  "cersei-memory",
  "cersei-provider",
  "cersei-tools",
@@ -2269,6 +2272,7 @@ dependencies = [
  "textwrap",
  "tokio",
  "tokio-util",
+ "tracing",
  "tui-shimmer",
  "two-face",
  "url",

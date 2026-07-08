@@ -8,7 +8,7 @@ use cersei_tools::{
 use crate::{Agent, turn_mode::ModeSelection};
 
 use super::{
-    tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks},
+    tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
     tool_policy::{self, ToolInvocationOrigin},
 };
 
@@ -134,14 +134,23 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
             start,
         );
     }
-    let final_input = match run_pre_tool_hooks(agent, &request).await {
-        Ok(final_input) => final_input,
+    let pre_hook_outcome = match run_pre_tool_hooks(agent, &request).await {
+        Ok(outcome) => outcome,
         Err(result) => return finish_tool_execution(request, executed_input, result, start),
     };
-    executed_input = final_input.clone();
+    executed_input = pre_hook_outcome.tool_input.clone();
 
-    let result = invoke_permitted_tool(agent, &request, tool, final_input).await;
-    run_post_tool_hooks(agent, &request, &executed_input, &result).await;
+    let mut result = invoke_permitted_tool(
+        agent,
+        &request,
+        tool,
+        pre_hook_outcome.tool_input,
+        pre_hook_outcome.permission_preapproved,
+    )
+    .await;
+    let mut hook_context = pre_hook_outcome.context;
+    hook_context.extend(run_post_tool_hooks(agent, &request, &executed_input, &result).await);
+    result = with_hook_context(result, hook_context);
     finish_tool_execution(request, executed_input, result, start)
 }
 
@@ -165,6 +174,7 @@ async fn invoke_permitted_tool(
     request: &ToolRunRequest,
     tool: &dyn cersei_tools::Tool,
     final_input: serde_json::Value,
+    permission_preapproved: bool,
 ) -> ToolResult {
     let perm_req = tool_policy::permission_request(
         &request.tool_id,
@@ -178,6 +188,10 @@ async fn invoke_permitted_tool(
     {
         return ToolResult::error(format!("Permission denied: {reason}"))
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);
+    }
+
+    if permission_preapproved {
+        return execute_with_cancel(tool, final_input, &request.tool_ctx).await;
     }
     let decision =
         tool_policy::permission_decision(&perm_req, &agent.runtime.permission_policy).await;

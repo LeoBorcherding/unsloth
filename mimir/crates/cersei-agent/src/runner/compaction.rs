@@ -1003,7 +1003,7 @@ fn summary_max_tokens(compactable_tokens: u64) -> u32 {
     u32::try_from(tokens).unwrap_or(8_192)
 }
 
-const SUMMARY_INPUT_CHARS_PER_TOKEN: u64 = 2;
+const SUMMARY_INPUT_CHARS_PER_TOKEN: u64 = 4;
 
 fn tokens_to_chars(tokens: u64) -> usize {
     usize::try_from(tokens.saturating_mul(SUMMARY_INPUT_CHARS_PER_TOKEN)).unwrap_or(usize::MAX)

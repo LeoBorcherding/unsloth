@@ -6,6 +6,8 @@ pub(crate) mod tools;
 #[cfg(test)]
 mod tests;
 
+use crate::config::ConfigStore;
+
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
@@ -101,6 +103,15 @@ pub async fn build_agent(
         thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)
     {
         builder = builder.thinking_budget(tokens);
+    }
+
+    let (configured_hooks, hook_warnings) =
+        ConfigStore::from_env().load_configured_hooks(&session.cwd, session.project_trusted);
+    for warning in hook_warnings {
+        tracing::warn!(warning, "Hook configuration warning");
+    }
+    for hook in configured_hooks {
+        builder = builder.hook(hook);
     }
 
     if let Some(trace) = &trace_recorder {
