@@ -122,7 +122,7 @@ impl App {
             EventOutcome::ModeSelected { mode_selection, .. } => {
                 self.sync_input_mode_to_session_mode(mode_selection.session_mode());
             }
-            EventOutcome::TurnCompleted { .. } => self.handle_turn_completed(),
+            EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => {
                 self.state.stats.update_context_snapshot(snapshot);
                 self.state.request_redraw();
@@ -221,7 +221,8 @@ impl App {
         }
     }
 
-    fn handle_turn_completed(&mut self) {
+    fn handle_turn_completed(&mut self, usage: &cersei_types::Usage) {
+        self.state.stats.record_turn_usage(usage);
         self.state.request_redraw();
     }
 
@@ -438,9 +439,9 @@ mod tests {
             input_tokens: 104_000,
             output_tokens: 3_300,
             reasoning_tokens: 1_100,
-            cache_read_tokens: 0,
+            cache_read_tokens: 21_000,
             cache_write_tokens: 0,
-            cache_prompt_tokens: 0,
+            cache_prompt_tokens: 100_000,
         })));
         app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::Completed {
             turn: 3,
@@ -451,13 +452,21 @@ mod tests {
                 reasoning_tokens: 0,
                 total_tokens: 17_500,
                 cost_usd: None,
-                provider_usage: serde_json::Value::Null,
+                provider_usage: serde_json::json!({
+                    "cache_read_tokens": 9_500,
+                    "cache_prompt_tokens": 10_000,
+                }),
             },
         })));
 
         assert_eq!(app.state.stats.cumulative_input_tokens, 104_000);
         assert_eq!(app.state.stats.cumulative_output_tokens, 3_300);
         assert_eq!(app.state.stats.cumulative_reasoning_tokens, 1_100);
+        assert_eq!(app.state.stats.cache_read_tokens, 21_000);
+        assert_eq!(app.state.stats.cache_prompt_tokens, 100_000);
+        assert_eq!(app.state.stats.last_cache_read_tokens, 9_500);
+        assert_eq!(app.state.stats.last_cache_prompt_tokens, 10_000);
+        assert_eq!(app.state.stats.last_cache_hit_rate_tenths(), Some(950));
         assert!((app.state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
     }
 
@@ -470,6 +479,9 @@ mod tests {
                 turn: 2,
                 message_count: 11,
                 token_estimate: 15_700,
+
+                request_token_estimate: 17_000,
+                output_reserve_tokens: 1_300,
                 system_prompt_tokens: 8_000,
                 tool_definitions_tokens: 2_000,
                 conversation_history_tokens: 4_500,
@@ -540,6 +552,8 @@ mod tests {
                     conversation_history_tokens: 200_000,
                     tool_results_tokens: 19_509,
                     attachments_tokens: 0,
+
+                    output_reserve_tokens: 0,
                 },
                 after_breakdown: ContextTokenBreakdown {
                     total_tokens: 21_004,
@@ -548,6 +562,8 @@ mod tests {
                     conversation_history_tokens: 7_004,
                     tool_results_tokens: 0,
                     attachments_tokens: 0,
+
+                    output_reserve_tokens: 0,
                 },
                 summary: "Kept the important context.".to_string(),
             }),
@@ -572,6 +588,9 @@ mod tests {
                 turn: 2,
                 message_count: 12,
                 token_estimate: 22_000,
+
+                request_token_estimate: 24_000,
+                output_reserve_tokens: 2_000,
                 system_prompt_tokens: 8_000,
                 tool_definitions_tokens: 6_000,
                 conversation_history_tokens: 8_000,

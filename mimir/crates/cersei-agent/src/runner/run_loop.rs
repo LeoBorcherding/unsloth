@@ -769,13 +769,6 @@ async fn stream_model_turn(
     let context_window = agent.provider.context_window(&request_bundle.model);
     let request_pressure_tokens =
         compaction::request_pressure_tokens(analysis.total_tokens, agent.model.max_tokens);
-    if context_window > 0 && request_pressure_tokens > context_window {
-        return Err(CerseiError::ContextOverflow {
-            used: request_pressure_tokens,
-            limit: context_window,
-            breakdown: compaction::token_breakdown(&analysis),
-        });
-    }
     emit_context_snapshot(
         agent,
         event_tx,
@@ -785,6 +778,13 @@ async fn stream_model_turn(
         &request_bundle.model,
     )
     .await;
+    if context_window > 0 && request_pressure_tokens > context_window {
+        return Err(CerseiError::ContextOverflow {
+            used: request_pressure_tokens,
+            limit: context_window,
+            breakdown: compaction::token_breakdown(&analysis, u64::from(agent.model.max_tokens)),
+        });
+    }
     emit_model_request_start(
         agent,
         event_tx,

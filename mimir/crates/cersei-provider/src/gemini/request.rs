@@ -16,7 +16,7 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
         },
     });
 
-    if let Some(system) = &request.system {
+    if let Some(system) = system_with_request_context(request) {
         body["systemInstruction"] = serde_json::json!({
             "parts": [{ "text": system }],
         });
@@ -55,6 +55,17 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
     ]);
 
     body
+}
+
+fn system_with_request_context(request: &CompletionRequest) -> Option<String> {
+    let system = request.system.as_deref().unwrap_or_default();
+    let context = request.request_context_text();
+    match (system.trim().is_empty(), context) {
+        (true, None) => None,
+        (false, None) => Some(system.to_string()),
+        (true, Some(context)) => Some(context),
+        (false, Some(context)) => Some(format!("{system}\n\n{context}")),
+    }
 }
 
 fn gemini_contents(

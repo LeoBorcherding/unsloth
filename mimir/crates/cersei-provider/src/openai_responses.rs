@@ -104,6 +104,8 @@ impl Provider for OpenAiResponses {
         if let Some(auth_header) = openai_auth_header(&self.auth) {
             req_builder = req_builder.header("authorization", auth_header);
         }
+        req_builder = apply_responses_session_headers(req_builder, &request);
+
         for header in &self.headers {
             req_builder = req_builder.header(&header.name, &header.value);
         }
@@ -112,6 +114,24 @@ impl Provider for OpenAiResponses {
         spawn(self.client.clone(), req, tx, OpenAiResponsesParseOptions);
         Ok(CompletionStream::new(rx))
     }
+}
+
+fn apply_responses_session_headers(
+    mut req_builder: reqwest::RequestBuilder,
+    request: &CompletionRequest,
+) -> reqwest::RequestBuilder {
+    if let Some(session_id) = request
+        .options
+        .cache_hints
+        .provider_session_id
+        .as_deref()
+        .filter(|session_id| !session_id.trim().is_empty())
+    {
+        req_builder = req_builder
+            .header("session_id", session_id)
+            .header("x-client-request-id", session_id);
+    }
+    req_builder
 }
 
 /// Builder for [`OpenAiResponses`].
@@ -237,6 +257,9 @@ fn build_body(
             }
         }
     }
+    if let Some(context) = request.request_context_text() {
+        input.push(message_item("system", "input_text", &context));
+    }
 
     let mut body = serde_json::json!({
         "model": model,
@@ -267,14 +290,22 @@ fn build_body(
         body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
 
-    if let Some(cache_family) = request
+    if let Some(cache_key) = request
         .options
         .cache_hints
-        .cache_family
+        .provider_session_id
         .as_deref()
-        .filter(|family| !family.trim().is_empty())
+        .filter(|session_id| !session_id.trim().is_empty())
+        .or_else(|| {
+            request
+                .options
+                .cache_hints
+                .cache_family
+                .as_deref()
+                .filter(|family| !family.trim().is_empty())
+        })
     {
-        body["prompt_cache_key"] = serde_json::json!(cache_family);
+        body["prompt_cache_key"] = serde_json::json!(cache_key);
     }
 
     if !request.tools.is_empty() {
@@ -1322,15 +1353,17 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
     if !usage.is_object() {
         return;
     }
-    let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
+    let prompt_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
+    let cache_read_tokens = response_cache_read_tokens(usage);
+    let input_tokens = prompt_tokens.saturating_sub(cache_read_tokens);
     let output_tokens = usage["output_tokens"].as_u64().unwrap_or(0);
     let total_tokens = usage["total_tokens"]
         .as_u64()
-        .unwrap_or(input_tokens + output_tokens);
+        .unwrap_or(prompt_tokens + output_tokens);
     let reasoning_tokens = usage["output_tokens_details"]["reasoning_tokens"]
         .as_u64()
         .unwrap_or(0);
-    let provider_usage = responses_provider_usage(usage);
+    let provider_usage = responses_provider_usage(usage, cache_read_tokens);
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: None,
@@ -1346,89 +1379,28 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
         .await;
 }
 
-fn responses_provider_usage(usage: &serde_json::Value) -> serde_json::Value {
+fn responses_provider_usage(
+    usage: &serde_json::Value,
+    cache_read_tokens: u64,
+) -> serde_json::Value {
     let mut provider_usage = serde_json::Map::new();
     if let Some(prompt_tokens) = positive_usage_token(usage.get("input_tokens")) {
         provider_usage.insert("cache_prompt_tokens".to_string(), prompt_tokens.into());
     }
-    let cache_tokens = response_cache_tokens(usage);
-    if cache_tokens.read > 0 {
-        provider_usage.insert("cache_read_tokens".to_string(), cache_tokens.read.into());
-    }
-    if cache_tokens.write > 0 {
-        provider_usage.insert("cache_write_tokens".to_string(), cache_tokens.write.into());
+    if cache_read_tokens > 0 {
+        provider_usage.insert("cache_read_tokens".to_string(), cache_read_tokens.into());
     }
     provider_usage.insert("openai".to_string(), usage.clone());
     serde_json::Value::Object(provider_usage)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ResponseCacheTokens {
-    read: u64,
-    write: u64,
-}
-
-fn response_cache_tokens(usage: &serde_json::Value) -> ResponseCacheTokens {
-    ResponseCacheTokens {
-        read: response_nested_token(
-            usage,
-            RESPONSE_CACHE_DETAIL_KEYS,
-            RESPONSE_CACHE_READ_FIELDS,
-        )
-        .or_else(|| response_top_level_token(usage, RESPONSE_CACHE_READ_TOP_LEVEL_FIELDS))
-        .unwrap_or(0),
-        write: response_nested_token(
-            usage,
-            RESPONSE_CACHE_DETAIL_KEYS,
-            RESPONSE_CACHE_WRITE_FIELDS,
-        )
-        .or_else(|| response_top_level_token(usage, RESPONSE_CACHE_WRITE_TOP_LEVEL_FIELDS))
-        .unwrap_or(0),
-    }
-}
-
-const RESPONSE_CACHE_DETAIL_KEYS: &[&str] = &[
-    "input_tokens_details",
-    "prompt_tokens_details",
-    "inputTokensDetails",
-    "promptTokensDetails",
-    "prompt_token_details",
-    "promptTokenDetails",
-];
-const RESPONSE_CACHE_READ_FIELDS: &[&str] = &["cached_tokens", "cachedTokens"];
-const RESPONSE_CACHE_WRITE_FIELDS: &[&str] = &["cache_write_tokens", "cacheWriteTokens"];
-const RESPONSE_CACHE_READ_TOP_LEVEL_FIELDS: &[&str] = &[
-    "prompt_cache_hit_tokens",
-    "promptCacheHitTokens",
-    "cached_tokens",
-    "cachedTokens",
-    "num_cached_tokens",
-    "numCachedTokens",
-];
-const RESPONSE_CACHE_WRITE_TOP_LEVEL_FIELDS: &[&str] = &[
-    "cache_write_tokens",
-    "cacheWriteTokens",
-    "prompt_cache_write_tokens",
-    "promptCacheWriteTokens",
-];
-
-fn response_nested_token(
-    usage: &serde_json::Value,
-    detail_keys: &[&str],
-    token_keys: &[&str],
-) -> Option<u64> {
-    detail_keys.iter().find_map(|details_key| {
-        let details = usage.get(*details_key)?;
-        token_keys
-            .iter()
-            .find_map(|token_key| positive_usage_token(details.get(*token_key)))
-    })
-}
-
-fn response_top_level_token(usage: &serde_json::Value, token_keys: &[&str]) -> Option<u64> {
-    token_keys
-        .iter()
-        .find_map(|token_key| positive_usage_token(usage.get(*token_key)))
+fn response_cache_read_tokens(usage: &serde_json::Value) -> u64 {
+    positive_usage_token(
+        usage
+            .get("input_tokens_details")
+            .and_then(|details| details.get("cached_tokens")),
+    )
+    .unwrap_or(0)
 }
 
 fn positive_usage_token(value: Option<&serde_json::Value>) -> Option<u64> {
@@ -1593,6 +1565,51 @@ mod tests {
     }
 
     #[test]
+    fn responses_request_uses_session_key_for_prompt_cache_key() {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
+        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+
+        let body = build_body(&request, "gpt-5.4", None);
+
+        assert_eq!(body["prompt_cache_key"], "mimir-session");
+    }
+
+    #[test]
+    fn responses_request_includes_session_affinity_headers() {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+
+        let req = apply_responses_session_headers(
+            reqwest::Client::new().post("https://api.openai.com/v1/responses"),
+            &request,
+        )
+        .build()
+        .expect("request should build");
+
+        assert_eq!(req.headers()["session_id"], "mimir-session");
+        assert_eq!(req.headers()["x-client-request-id"], "mimir-session");
+    }
+
+    #[test]
+    fn responses_request_appends_request_local_context_to_input_tail() {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.messages.push(Message::user("hello"));
+        request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
+
+        let body = build_body(&request, "gpt-5.4", None);
+
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][1]["role"], "system");
+        assert!(
+            body["input"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("<runtime_awareness>now</runtime_awareness>")
+        );
+    }
+
+    #[test]
     fn assistant_replay_preserves_responses_items_in_block_order() {
         let reasoning_item = serde_json::json!({
             "type": "reasoning",
@@ -1691,8 +1708,7 @@ mod tests {
                         "output_tokens": 20,
                         "total_tokens": 30,
                         "input_tokens_details": {
-                            "cached_tokens": 8,
-                            "cache_write_tokens": 2
+                            "cached_tokens": 8
                         },
                         "output_tokens_details": { "reasoning_tokens": 4 }
                     }
@@ -1722,12 +1738,12 @@ mod tests {
             ContentBlock::ToolCall { id, name, arguments, .. }
                 if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
         ));
-        assert_eq!(response.usage.input_tokens, 10);
+        assert_eq!(response.usage.input_tokens, 2);
         assert_eq!(response.usage.output_tokens, 20);
         assert_eq!(response.usage.reasoning_tokens, 4);
         assert_eq!(response.usage.provider_usage["cache_prompt_tokens"], 10);
         assert_eq!(response.usage.cache_read_tokens(), 8);
-        assert_eq!(response.usage.cache_write_tokens(), 2);
+        assert_eq!(response.usage.cache_write_tokens(), 0);
         assert_eq!(response.stop_reason, StopReason::ToolUse);
     }
 
@@ -2097,19 +2113,19 @@ mod tests {
     }
 
     #[test]
-    fn responses_provider_usage_accepts_openai_compatible_cache_aliases() {
-        let provider_usage = responses_provider_usage(&serde_json::json!({
+    fn responses_provider_usage_uses_documented_cached_tokens() {
+        let usage = serde_json::json!({
             "input_tokens": 20,
             "output_tokens": 1,
-            "promptCacheHitTokens": 5,
-            "promptTokensDetails": {
-                "cacheWriteTokens": 3
+            "input_tokens_details": {
+                "cached_tokens": 5
             }
-        }));
+        });
+        let provider_usage = responses_provider_usage(&usage, response_cache_read_tokens(&usage));
 
         assert_eq!(provider_usage["cache_prompt_tokens"], 20);
         assert_eq!(provider_usage["cache_read_tokens"], 5);
-        assert_eq!(provider_usage["cache_write_tokens"], 3);
+        assert!(provider_usage.get("cache_write_tokens").is_none());
         assert_eq!(provider_usage["openai"]["input_tokens"], 20);
     }
 

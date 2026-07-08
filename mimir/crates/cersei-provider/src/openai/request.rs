@@ -94,6 +94,12 @@ pub(crate) fn build_body_with_params(
             }
         }
     }
+    if let Some(context) = request.request_context_text() {
+        api_messages.push(serde_json::json!({
+            "role": "system",
+            "content": context,
+        }));
+    }
 
     let use_new_param =
         model.starts_with("gpt-5") || model.starts_with("o1") || model.starts_with("o3");
@@ -463,6 +469,24 @@ mod tests {
         assert_eq!(
             body["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/png;base64,abc123"
+        );
+    }
+
+    #[test]
+    fn request_local_context_is_sent_after_conversation_messages() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(Message::user("hello"));
+        request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
+
+        let body = build_body(&request, "gpt-5.5", false, None, false);
+
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][1]["role"], "system");
+        assert!(
+            body["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("<runtime_awareness>now</runtime_awareness>")
         );
     }
 

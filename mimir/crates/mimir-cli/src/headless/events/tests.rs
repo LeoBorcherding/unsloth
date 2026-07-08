@@ -67,6 +67,9 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             turn: 1,
             message_count: 3,
             token_estimate: 1_500,
+
+            request_token_estimate: 1_800,
+            output_reserve_tokens: 300,
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
@@ -219,6 +222,9 @@ fn event_records_include_context_breakdown_fields() {
             turn: 1,
             message_count: 3,
             token_estimate: 1_500,
+
+            request_token_estimate: 1_800,
+            output_reserve_tokens: 300,
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
@@ -232,6 +238,9 @@ fn event_records_include_context_breakdown_fields() {
         })),
         &state,
     );
+
+    assert_eq!(context_record["request_token_estimate"], 1_800);
+    assert_eq!(context_record["output_reserve_tokens"], 300);
 
     assert_eq!(request_record["system_prompt_tokens"], 500);
     assert_eq!(request_record["tool_definitions_tokens"], 400);
@@ -276,6 +285,8 @@ fn event_records_include_compaction_outcome_fields() {
         conversation_history_tokens: 2_000,
         tool_results_tokens: 633,
         attachments_tokens: 0,
+
+        output_reserve_tokens: 0,
     };
 
     let record = event_record(

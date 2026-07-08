@@ -949,6 +949,7 @@ pub(crate) async fn complete_summary(input: SummaryCompletion<'_>) -> Result<Str
         model: input.model.to_string(),
         messages: vec![Message::user(request_text)],
         system: Some("You are a history processor that compresses agent session history into continuation context. Preserve only observed, actionable facts.".into()),
+        request_context: None,
         tools: Vec::new(),
         max_tokens: input.max_tokens,
         temperature: Some(0.0),

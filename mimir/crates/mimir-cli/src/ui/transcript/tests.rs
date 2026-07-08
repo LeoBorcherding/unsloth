@@ -230,6 +230,8 @@ fn compaction_outcome() -> ContextCompactionOutcome {
             conversation_history_tokens: 200_000,
             tool_results_tokens: 19_509,
             attachments_tokens: 0,
+
+            output_reserve_tokens: 0,
         },
         after_breakdown: ContextTokenBreakdown {
             total_tokens: 21_004,
@@ -238,6 +240,8 @@ fn compaction_outcome() -> ContextCompactionOutcome {
             conversation_history_tokens: 7_004,
             tool_results_tokens: 0,
             attachments_tokens: 0,
+
+            output_reserve_tokens: 0,
         },
         summary: "- Preserved repository findings.".to_string(),
     }

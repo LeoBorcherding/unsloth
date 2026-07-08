@@ -411,6 +411,9 @@ pub struct ContextSnapshot {
     pub turn: u32,
     pub message_count: usize,
     pub token_estimate: u64,
+
+    pub request_token_estimate: u64,
+    pub output_reserve_tokens: u64,
     pub system_prompt_tokens: u64,
     pub tool_definitions_tokens: u64,
     pub conversation_history_tokens: u64,

@@ -53,7 +53,8 @@ impl CompactionDecision {
 #[derive(Debug)]
 struct ContextPressure {
     model_name: String,
-    tokens_used: u64,
+    context_tokens: u64,
+    compaction_pressure_tokens: u64,
     input_tokens: u64,
     output_tokens: u64,
     messages_before: usize,
@@ -129,7 +130,7 @@ pub(super) async fn preflight_compact_if_needed(
         pressure.context_window,
         agent.runtime.auto_compact_threshold,
     );
-    if pressure.context_window == 0 || pressure.tokens_used <= trigger_tokens {
+    if pressure.context_window == 0 || pressure.compaction_pressure_tokens <= trigger_tokens {
         return Ok(None);
     }
 
@@ -175,16 +176,18 @@ fn context_pressure(
     message_count: usize,
 ) -> ContextPressure {
     let context_window = agent.provider.context_window(model);
-    let tokens_used = compaction_pressure_tokens(analysis.total_tokens, agent.model.max_tokens);
+    let output_reserve_tokens = compaction_output_reserve_tokens();
+    let auto_compaction_tokens = compaction_pressure_tokens(analysis.total_tokens);
     ContextPressure {
         model_name: model.to_string(),
-        tokens_used,
+        context_tokens: analysis.total_tokens,
+        compaction_pressure_tokens: auto_compaction_tokens,
         input_tokens: analysis.active_input_tokens,
         output_tokens: analysis.active_output_tokens,
         messages_before: message_count,
         context_window,
-        pct_used: context_pct(tokens_used, context_window),
-        before_breakdown: token_breakdown(analysis),
+        pct_used: context_pct(analysis.total_tokens, context_window),
+        before_breakdown: token_breakdown(analysis, output_reserve_tokens),
     }
 }
 
@@ -243,7 +246,7 @@ async fn compact_for_pressure(
 
     Ok(Some(PendingContextCompaction {
         turn,
-        tokens_before: pressure.tokens_used,
+        tokens_before: pressure.context_tokens,
         messages_before: pressure.messages_before,
         messages_after: applied.messages_after,
         context_window: pressure.context_window,
@@ -279,17 +282,16 @@ pub(super) async fn complete_preflight_compaction(
         abort_pending_compaction(agent, pending);
         return Err(CerseiError::Cancelled);
     }
-    let after_breakdown = token_breakdown(after_analysis);
-    let after_pressure_tokens =
-        compaction_pressure_tokens(after_analysis.total_tokens, agent.model.max_tokens);
-    let (status, reason) = compaction_status_and_reason(&pending, after_pressure_tokens);
+    let output_reserve_tokens = compaction_output_reserve_tokens();
+    let after_breakdown = token_breakdown(after_analysis, output_reserve_tokens);
+    let (status, reason) = compaction_status_and_reason(&pending, after_analysis.total_tokens);
     let turn = pending.turn;
     let succeeded = status == ContextCompactionStatus::Succeeded;
     if status != ContextCompactionStatus::Succeeded {
         restore_messages(agent, pending.original_messages.clone());
     }
     let tokens_after = if succeeded {
-        after_pressure_tokens
+        after_analysis.total_tokens
     } else {
         pending.tokens_before
     };
@@ -390,7 +392,10 @@ pub(super) fn abort_pending_compaction(agent: &Agent, pending: PendingContextCom
     restore_messages(agent, pending.original_messages);
 }
 
-pub(super) fn token_breakdown(analysis: &ContextAnalysis) -> ContextTokenBreakdown {
+pub(super) fn token_breakdown(
+    analysis: &ContextAnalysis,
+    output_reserve_tokens: u64,
+) -> ContextTokenBreakdown {
     ContextTokenBreakdown {
         total_tokens: analysis.total_tokens,
         system_prompt_tokens: analysis.system_prompt_tokens,
@@ -398,6 +403,7 @@ pub(super) fn token_breakdown(analysis: &ContextAnalysis) -> ContextTokenBreakdo
         conversation_history_tokens: analysis.conversation_history_tokens,
         tool_results_tokens: analysis.tool_results_tokens,
         attachments_tokens: analysis.attachments_tokens,
+        output_reserve_tokens,
     }
 }
 
@@ -436,8 +442,8 @@ async fn emit_completed_without_mutation(
 ) {
     let outcome = ContextCompactionOutcome {
         turn,
-        tokens_before: pressure.tokens_used,
-        tokens_after: pressure.tokens_used,
+        tokens_before: pressure.context_tokens,
+        tokens_after: pressure.context_tokens,
         input_token_estimate: pressure.input_tokens,
         output_token_estimate: pressure.output_tokens,
         messages_before: pressure.messages_before,
@@ -466,27 +472,24 @@ async fn emit_completed_without_mutation(
     .await;
 }
 
-/// the original default compaction reserve, in tokens.
+/// the original default auto-compaction reserve, in tokens.
 ///
-/// legacy reserves 16,384 tokens regardless of model window size. Cersei uses the
-/// same floor for auto-compaction pressure while keeping the exact requested
-/// output-token check separate for hard overflow rejection.
+/// This is intentionally fixed and separate from hard request overflow checks.
+/// A large model output cap must not make threshold compaction fire at half the
+/// context window.
 const DEFAULT_COMPACTION_RESERVE_TOKENS: u64 = 16_384;
 
-/// Fixed early-compaction buffer before the hard context boundary.
-///
-/// This absorbs estimator drift and one-turn prompt/tool growth without
-/// reintroducing the old 85% haircut. It only changes the auto-compaction
-/// trigger; hard overflow rejection still uses the exact request size.
-const COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS: u64 = 4_096;
-
+/// Exact request pressure used only for the pre-provider hard overflow guard.
 pub(super) fn request_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
     total_tokens.saturating_add(u64::from(max_output_tokens))
 }
 
-fn compaction_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
-    let reserve_tokens = u64::from(max_output_tokens).max(DEFAULT_COMPACTION_RESERVE_TOKENS);
-    total_tokens.saturating_add(reserve_tokens)
+fn compaction_pressure_tokens(total_tokens: u64) -> u64 {
+    total_tokens.saturating_add(compaction_output_reserve_tokens())
+}
+
+const fn compaction_output_reserve_tokens() -> u64 {
+    DEFAULT_COMPACTION_RESERVE_TOKENS
 }
 
 #[expect(
@@ -500,11 +503,7 @@ pub(super) fn compaction_trigger_tokens(context_window: u64, threshold: f64) -> 
         return 0;
     }
     let threshold = threshold.clamp(0.0, 1.0);
-    let threshold_tokens = (context_window as f64 * threshold) as u64;
-    if context_window <= COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS {
-        return threshold_tokens;
-    }
-    threshold_tokens.min(context_window - COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS)
+    (context_window as f64 * threshold) as u64
 }
 
 fn compactable_tokens(breakdown: &ContextTokenBreakdown) -> u64 {
@@ -565,7 +564,7 @@ async fn emit_compaction_started(
         event_tx,
         SessionEvent::Context(ContextEvent::CompactionStarted(ContextCompactionStart {
             turn,
-            tokens_before: pressure.tokens_used,
+            tokens_before: pressure.context_tokens,
             messages_before: pressure.messages_before,
             context_window: pressure.context_window,
         })),

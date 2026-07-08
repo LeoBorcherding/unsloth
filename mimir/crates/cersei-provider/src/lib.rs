@@ -175,6 +175,8 @@ pub struct CompletionRequest {
     pub model: String,
     pub messages: Vec<Message>,
     pub system: Option<String>,
+    /// Request-local model context that must not become replayed conversation history.
+    pub request_context: Option<String>,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
@@ -183,18 +185,34 @@ pub struct CompletionRequest {
     pub options: ProviderOptions,
 }
 
+/// Prefix for request-local model context that is intentionally not history.
+pub const REQUEST_LOCAL_CONTEXT_PREFIX: &str = "Request-local runtime context";
+
 impl CompletionRequest {
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
             messages: Vec::new(),
             system: None,
+            request_context: None,
             tools: Vec::new(),
             max_tokens: 16384,
             temperature: None,
             stop_sequences: Vec::new(),
             options: ProviderOptions::default(),
         }
+    }
+
+    /// Renders request-local context for provider request bodies.
+    #[must_use]
+    pub fn request_context_text(&self) -> Option<String> {
+        let context = self.request_context.as_deref()?.trim();
+        if context.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only; supersedes earlier runtime context):\n{context}"
+        ))
     }
 }
 
@@ -353,13 +371,13 @@ impl ProviderCacheHintPolicy {
         }
     }
 
-    /// Enables the OpenAI Responses `prompt_cache_key` hint.
+    /// Enables OpenAI Responses prompt-cache hints.
     #[must_use]
     pub const fn openai_responses() -> Self {
         Self {
             enabled: true,
             prompt_cache_key: true,
-            session_id: false,
+            session_id: true,
             system_cache_control: false,
             local_cache_prompt: false,
         }

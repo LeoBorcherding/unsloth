@@ -242,16 +242,20 @@ async fn handle_chunk(
         finish_reason.and_then(|reason| openai_stop_reason(reason, state.has_tool_calls));
 
     if let Some(usage) = json["usage"].as_object() {
-        let input_tokens = usage
+        let prompt_tokens = usage
             .get("prompt_tokens")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        let cache_tokens = cache_tokens_from_usage(usage);
+        let cache_activity_tokens = cache_tokens.read.saturating_add(cache_tokens.write);
+        let input_tokens = prompt_tokens.saturating_sub(cache_activity_tokens);
         let output_tokens = usage
             .get("completion_tokens")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        let total_tokens = prompt_tokens.saturating_add(output_tokens);
         let reasoning_tokens = openai_reasoning_tokens(usage);
-        let provider_usage = openai_provider_usage(usage);
+        let provider_usage = openai_provider_usage(usage, cache_tokens);
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
@@ -259,6 +263,7 @@ async fn handle_chunk(
                     input_tokens,
                     output_tokens,
                     reasoning_tokens,
+                    total_tokens,
                     provider_usage,
                     ..Default::default()
                 }),
@@ -347,12 +352,14 @@ fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -
         .unwrap_or(0)
 }
 
-fn openai_provider_usage(usage: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+fn openai_provider_usage(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    cache_tokens: CacheTokens,
+) -> serde_json::Value {
     let mut provider_usage = serde_json::Map::new();
     if let Some(prompt_tokens) = positive_token(usage.get("prompt_tokens")) {
         provider_usage.insert("cache_prompt_tokens".to_string(), prompt_tokens.into());
     }
-    let cache_tokens = cache_tokens_from_usage(usage);
     if cache_tokens.read > 0 {
         provider_usage.insert("cache_read_tokens".to_string(), cache_tokens.read.into());
     }
@@ -373,62 +380,14 @@ struct CacheTokens {
 }
 
 fn cache_tokens_from_usage(usage: &serde_json::Map<String, serde_json::Value>) -> CacheTokens {
+    let prompt_details = usage.get("prompt_tokens_details");
     CacheTokens {
-        read: nested_token(usage, CACHE_DETAIL_KEYS, CACHE_READ_FIELDS)
-            .or_else(|| top_level_token(usage, CACHE_READ_TOP_LEVEL_FIELDS))
+        read: positive_token(prompt_details.and_then(|details| details.get("cached_tokens")))
+            .or_else(|| positive_token(usage.get("prompt_cache_hit_tokens")))
             .unwrap_or(0),
-        write: nested_token(usage, CACHE_DETAIL_KEYS, CACHE_WRITE_FIELDS)
-            .or_else(|| top_level_token(usage, CACHE_WRITE_TOP_LEVEL_FIELDS))
+        write: positive_token(prompt_details.and_then(|details| details.get("cache_write_tokens")))
             .unwrap_or(0),
     }
-}
-
-const CACHE_DETAIL_KEYS: &[&str] = &[
-    "prompt_tokens_details",
-    "input_tokens_details",
-    "promptTokensDetails",
-    "inputTokensDetails",
-    "prompt_token_details",
-    "promptTokenDetails",
-];
-
-const CACHE_READ_FIELDS: &[&str] = &["cached_tokens", "cachedTokens"];
-const CACHE_WRITE_FIELDS: &[&str] = &["cache_write_tokens", "cacheWriteTokens"];
-const CACHE_READ_TOP_LEVEL_FIELDS: &[&str] = &[
-    "prompt_cache_hit_tokens",
-    "promptCacheHitTokens",
-    "cached_tokens",
-    "cachedTokens",
-    "num_cached_tokens",
-    "numCachedTokens",
-];
-const CACHE_WRITE_TOP_LEVEL_FIELDS: &[&str] = &[
-    "cache_write_tokens",
-    "cacheWriteTokens",
-    "prompt_cache_write_tokens",
-    "promptCacheWriteTokens",
-];
-
-fn nested_token(
-    usage: &serde_json::Map<String, serde_json::Value>,
-    detail_keys: &[&str],
-    token_keys: &[&str],
-) -> Option<u64> {
-    detail_keys.iter().find_map(|details_key| {
-        let details = usage.get(*details_key)?;
-        token_keys
-            .iter()
-            .find_map(|token_key| positive_token(details.get(*token_key)))
-    })
-}
-
-fn top_level_token(
-    usage: &serde_json::Map<String, serde_json::Value>,
-    token_keys: &[&str],
-) -> Option<u64> {
-    token_keys
-        .iter()
-        .find_map(|token_key| positive_token(usage.get(*token_key)))
 }
 
 fn positive_token(value: Option<&serde_json::Value>) -> Option<u64> {
@@ -539,9 +498,10 @@ mod tests {
         else {
             panic!("usage delta should be emitted");
         };
-        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.input_tokens, 1);
         assert_eq!(usage.output_tokens, 15);
         assert_eq!(usage.reasoning_tokens, 6);
+        assert_eq!(usage.total_tokens, 25);
         assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);
         assert_eq!(usage.cache_read_tokens(), 7);
         assert_eq!(usage.cache_write_tokens(), 2);
@@ -549,7 +509,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usage_chunk_extracts_openai_compatible_cache_aliases() {
+    async fn usage_chunk_extracts_openai_cache_fields() {
         let (tx, mut rx) = mpsc::channel(4);
         let mut state = OpenAiStreamState::default();
 
@@ -563,9 +523,9 @@ mod tests {
                 "usage": {
                     "prompt_tokens": 20,
                     "completion_tokens": 1,
-                    "promptCacheHitTokens": 5,
-                    "promptTokensDetails": {
-                        "cacheWriteTokens": 3
+                    "prompt_cache_hit_tokens": 5,
+                    "prompt_tokens_details": {
+                        "cache_write_tokens": 3
                     }
                 }
             }),
@@ -579,6 +539,8 @@ mod tests {
         else {
             panic!("usage delta should be emitted");
         };
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.total_tokens, 21);
         assert_eq!(usage.provider_usage["cache_prompt_tokens"], 20);
         assert_eq!(usage.cache_read_tokens(), 5);
         assert_eq!(usage.cache_write_tokens(), 3);

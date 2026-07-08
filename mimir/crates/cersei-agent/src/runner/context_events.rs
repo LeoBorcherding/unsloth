@@ -57,11 +57,16 @@ pub(super) async fn emit_context_snapshot(
     analysis: &ContextAnalysis,
     model: &str,
 ) {
+    let output_reserve_tokens = u64::from(agent.model.max_tokens);
+    let request_token_estimate = analysis.total_tokens.saturating_add(output_reserve_tokens);
     let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
     let event = SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
         turn,
         message_count: messages.len(),
         token_estimate: analysis.total_tokens,
+
+        request_token_estimate,
+        output_reserve_tokens,
         system_prompt_tokens: analysis.system_prompt_tokens,
         tool_definitions_tokens: analysis.tool_definitions_tokens,
         conversation_history_tokens: analysis.conversation_history_tokens,
@@ -78,10 +83,14 @@ pub(super) async fn emit_context_snapshot(
 
 pub(super) fn request_context_analysis(request: &CompletionRequest) -> ContextAnalysis {
     let tool_defs = serde_json::to_string(&request.tools).ok();
+    let mut messages = request.messages.clone();
+    if let Some(context) = request.request_context_text() {
+        messages.push(Message::system(context));
+    }
     crate::context_analyzer::analyze_context(
         request.system.as_deref(),
         tool_defs.as_deref(),
-        &request.messages,
+        &messages,
     )
 }
 

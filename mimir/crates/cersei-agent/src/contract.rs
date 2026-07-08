@@ -256,6 +256,7 @@ pub struct SkillSummary {
 pub struct AgentContract {
     pub system_prompt: String,
     pub stable_system_prompt: String,
+    pub request_context: Option<String>,
     pub tools: Vec<ToolDefinition>,
     pub tool_contracts: Vec<ToolContract>,
     pub cache_identity: ContractCacheIdentity,
@@ -271,6 +272,7 @@ pub struct ContractCacheIdentity {
 struct RenderedSystemPrompt {
     full_prompt: String,
     stable_prefix: String,
+    request_context: Option<String>,
 }
 
 /// Renders the exact model-facing contract.
@@ -289,6 +291,8 @@ pub fn render_agent_contract(
     AgentContract {
         system_prompt: rendered.full_prompt,
         stable_system_prompt: rendered.stable_prefix.clone(),
+
+        request_context: rendered.request_context,
         tools,
         tool_contracts,
         cache_identity: ContractCacheIdentity {
@@ -356,11 +360,6 @@ fn render_plan_system_prompt(
             &nudges_block(opts, false),
         );
     }
-    push_xml_block(
-        &mut dynamic_blocks,
-        "runtime_awareness",
-        &runtime_awareness_block(opts),
-    );
 
     push_xml_block(
         &mut dynamic_blocks,
@@ -379,6 +378,7 @@ fn render_plan_system_prompt(
     RenderedSystemPrompt {
         full_prompt: blocks.join("\n\n"),
         stable_prefix,
+        request_context: request_context_block(opts),
     }
 }
 
@@ -397,6 +397,7 @@ fn render_build_system_prompt(
     RenderedSystemPrompt {
         full_prompt: blocks.join("\n\n"),
         stable_prefix,
+        request_context: request_context_block(opts),
     }
 }
 
@@ -501,11 +502,6 @@ fn build_dynamic_prompt_blocks(
             &nudges_block(opts, status_updates_allowed),
         );
     }
-    push_xml_block(
-        &mut dynamic_blocks,
-        "runtime_awareness",
-        &runtime_awareness_block(opts),
-    );
 
     push_xml_block(
         &mut dynamic_blocks,
@@ -1010,6 +1006,19 @@ fn runtime_awareness_block(opts: &AgentContractOptions) -> String {
 
     text.trim_end().to_string()
 }
+fn request_context_block(opts: &AgentContractOptions) -> Option<String> {
+    let mut blocks = Vec::new();
+    push_xml_block(
+        &mut blocks,
+        "runtime_awareness",
+        &runtime_awareness_block(opts),
+    );
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(blocks.join("\n\n"))
+    }
+}
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
@@ -1456,9 +1465,11 @@ mod tests {
             .find("<request_local_guidance>")
             .expect("nudge should render dynamically");
 
-        let runtime = prompt
-            .find("<runtime_awareness>")
-            .expect("runtime awareness should render dynamically");
+        assert!(!prompt.contains("<runtime_awareness>"));
+        let request_context = contract
+            .request_context
+            .as_deref()
+            .expect("runtime awareness should render as request-local context");
         let dynamic = prompt
             .find("<dynamic_context>")
             .expect("dynamic context should render dynamically");
@@ -1468,11 +1479,11 @@ mod tests {
 
         assert!(response < status);
         assert!(status < nudge);
-        assert!(nudge < runtime);
-        assert!(runtime < dynamic);
-        assert!(prompt.contains("turn 2/5"));
-        assert!(prompt.contains("turns_after_current 3"));
-        assert!(prompt.contains("#7 shell:shell 1200ms"));
+        assert!(nudge < dynamic);
+        assert!(request_context.contains("<runtime_awareness>"));
+        assert!(request_context.contains("turn 2/5"));
+        assert!(request_context.contains("turns_after_current 3"));
+        assert!(request_context.contains("#7 shell:shell 1200ms"));
         assert!(dynamic < effective);
     }
 }

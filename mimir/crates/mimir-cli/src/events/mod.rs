@@ -388,7 +388,11 @@ impl CumulativeUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             reasoning_tokens: self.reasoning_tokens,
-            total_tokens: self.input_tokens.saturating_add(self.output_tokens),
+            total_tokens: self
+                .input_tokens
+                .saturating_add(self.output_tokens)
+                .saturating_add(self.cache_read_tokens)
+                .saturating_add(self.cache_write_tokens),
             cost_usd: Some(self.cumulative_cost),
             provider_usage: serde_json::json!({
                 "cache_read_tokens": self.cache_read_tokens,

@@ -20,7 +20,7 @@ pub use compaction::{
 };
 #[doc(inline)]
 pub use error::{
-    CerseiError, ProviderFailure, ProviderFailureKind, RETRYABLE_PROVIDER_STATUSES, Result,
+    CerseiError, ProviderFailure, RETRYABLE_PROVIDER_STATUSES, Result,
     classify_provider_http_failure, classify_provider_stream_failure, is_retryable_provider_status,
     retry_after_from_headers,
 };
@@ -261,11 +261,11 @@ mod tests {
         assert_eq!(usage.input_tokens, 107);
         assert_eq!(usage.output_tokens, 43);
         assert_eq!(usage.reasoning_tokens, 17);
-        assert_eq!(usage.total_tokens, 150);
+        assert_eq!(usage.total_tokens, 167);
+        assert_eq!(usage.total(), 167);
         assert_eq!(usage.cache_read_tokens(), 14);
         assert_eq!(usage.cache_write_tokens(), 3);
         assert_eq!(usage.cache_prompt_tokens(), 75);
-        assert_eq!(usage.cache_hit_rate_percent_rounded(), Some(19));
         assert!((usage.cost_usd.unwrap_or_default() - 0.12).abs() < f64::EPSILON);
     }
 
@@ -348,7 +348,7 @@ mod tests {
             false,
             None,
         );
-        assert_eq!(throttling.kind, ProviderFailureKind::Transport);
+        assert!(!throttling.is_context_overflow());
         assert!(throttling.is_retryable());
         assert!(
             !CerseiError::ContextOverflow {
@@ -366,9 +366,8 @@ mod tests {
             "Prompt has 300000 tokens, but the configured context size is 262144 tokens",
         ] {
             let failure = classify_provider_stream_failure(message, false, None);
-            assert_eq!(
-                failure.kind,
-                ProviderFailureKind::ContextOverflow,
+            assert!(
+                failure.is_context_overflow(),
                 "{message} should be context overflow"
             );
             assert!(!failure.is_retryable());
@@ -379,7 +378,7 @@ mod tests {
             "This model's maximum context length is 128000 tokens.",
             None,
         );
-        assert_eq!(overflow.kind, ProviderFailureKind::ContextOverflow);
+        assert!(overflow.is_context_overflow());
         assert!(CerseiError::ProviderStream { failure: overflow }.is_context_limit());
     }
 

@@ -241,6 +241,9 @@ mod tests {
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
+
+                request_token_estimate: 140,
+                output_reserve_tokens: 20,
                 system_prompt_tokens: 50,
                 tool_definitions_tokens: 30,
                 conversation_history_tokens: 25,

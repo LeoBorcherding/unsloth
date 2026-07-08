@@ -57,6 +57,7 @@ impl ModeRouter {
                 model: self.model.clone(),
                 messages: vec![Message::user(router_user_message(input, messages))],
                 system: Some(router_system_prompt(brainstorm_enabled)),
+                request_context: None,
                 tools: Vec::new(),
                 max_tokens: ROUTER_MAX_TOKENS,
                 temperature: Some(0.0),

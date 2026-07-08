@@ -268,6 +268,8 @@ fn compacted_context_outcome() -> ContextCompactionOutcome {
             conversation_history_tokens: 7_000,
             tool_results_tokens: 1_000,
             attachments_tokens: 0,
+
+            output_reserve_tokens: 0,
         },
         after_breakdown: ContextTokenBreakdown {
             total_tokens: 4_000,
@@ -276,6 +278,8 @@ fn compacted_context_outcome() -> ContextCompactionOutcome {
             conversation_history_tokens: 2_000,
             tool_results_tokens: 0,
             attachments_tokens: 0,
+
+            output_reserve_tokens: 0,
         },
         summary: "Compacted context.".to_string(),
     }

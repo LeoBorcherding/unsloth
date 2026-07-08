@@ -26,7 +26,10 @@ impl Usage {
         if self.total_tokens > 0 {
             self.total_tokens
         } else {
-            self.input_tokens + self.output_tokens
+            self.input_tokens
+                .saturating_add(self.output_tokens)
+                .saturating_add(self.cache_read_tokens())
+                .saturating_add(self.cache_write_tokens())
         }
     }
 
@@ -52,27 +55,6 @@ impl Usage {
         }
     }
 
-    #[must_use]
-    pub fn cache_hit_rate_percent_rounded(&self) -> Option<u64> {
-        let read_tokens = self.cache_read_tokens();
-        let prompt_tokens = self.cache_prompt_tokens();
-        if read_tokens == 0 || prompt_tokens == 0 {
-            return None;
-        }
-        Some(
-            read_tokens
-                .saturating_mul(100)
-                .saturating_add(prompt_tokens / 2)
-                / prompt_tokens,
-        )
-    }
-
-    #[must_use]
-    pub fn cache_activity_tokens(&self) -> u64 {
-        self.cache_read_tokens()
-            .saturating_add(self.cache_write_tokens())
-    }
-
     pub fn merge(&mut self, other: &Usage) {
         let cache_read_tokens = self
             .cache_read_tokens()
@@ -85,7 +67,11 @@ impl Usage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
-        self.total_tokens = self.input_tokens + self.output_tokens;
+        self.total_tokens = self
+            .input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(cache_read_tokens)
+            .saturating_add(cache_write_tokens);
         if let (Some(a), Some(b)) = (self.cost_usd, other.cost_usd) {
             self.cost_usd = Some(a + b);
         } else if other.cost_usd.is_some() {
@@ -110,7 +96,7 @@ fn normalized_cache_prompt_tokens(usage: &Usage) -> u64 {
     if prompt_tokens > 0 {
         return prompt_tokens;
     }
-    if usage.cache_activity_tokens() == 0 {
+    if usage.cache_read_tokens() == 0 && usage.cache_write_tokens() == 0 {
         return 0;
     }
     usage

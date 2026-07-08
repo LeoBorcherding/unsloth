@@ -117,6 +117,7 @@ pub(super) fn build_completion_request_with_nudges(
             model: model.clone(),
             messages,
             system: Some(contract.system_prompt),
+            request_context: contract.request_context,
             tools: contract.tools,
             max_tokens: agent.model.max_tokens,
             temperature: agent.model.temperature,
@@ -875,8 +876,8 @@ mod tests {
         ModeSelection::single(turn_mode)
     }
 
-    fn runtime_context() -> Option<RuntimePromptContext> {
-        Some(RuntimePromptContext::new(1, None, Duration::ZERO))
+    fn runtime_context() -> RuntimePromptContext {
+        RuntimePromptContext::new(1, None, Duration::ZERO)
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -902,6 +903,41 @@ mod tests {
             .cache_hints
             .cache_family
             .expect("cache family should be set")
+    }
+
+    #[test]
+    fn runtime_awareness_is_request_local_context() {
+        let agent = cache_agent(
+            "cache-a",
+            "model-a",
+            Some("project rules"),
+            cersei_tools::coding(),
+        );
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let bundle = build_completion_request_with_nudges(
+            &agent,
+            vec![Message::user("implement the fix")],
+            Vec::new(),
+            &selection,
+            Some(RuntimePromptContext::new(
+                3,
+                Some(10),
+                Duration::from_secs(42),
+            )),
+        );
+        let system = bundle.request.system.as_deref().expect("system prompt");
+        let runtime_context = bundle
+            .request
+            .request_context
+            .as_deref()
+            .expect("runtime context should be request-local");
+
+        assert!(!system.contains("<runtime_awareness>"));
+        assert_eq!(bundle.request.messages.len(), 1);
+        assert!(runtime_context.contains("<runtime_awareness>"));
+        assert!(runtime_context.contains("turn 3/10"));
+        assert!(runtime_context.contains("elapsed 42s"));
+        assert!(runtime_context.contains("turns_after_current 7"));
     }
 
     #[test]
@@ -943,7 +979,7 @@ mod tests {
             )],
             Vec::new(),
             &selection,
-            runtime_context(),
+            Some(runtime_context()),
         );
         let formatter = build_completion_request_with_nudges(
             &agent,
@@ -952,7 +988,7 @@ mod tests {
             )],
             Vec::new(),
             &selection,
-            runtime_context(),
+            Some(runtime_context()),
         );
         let editor_system = editor.request.system.as_deref().expect("system prompt");
         let formatter_system = formatter.request.system.as_deref().expect("system prompt");
@@ -978,7 +1014,7 @@ mod tests {
             vec![Message::user("daily")],
             Vec::new(),
             &selection,
-            runtime_context(),
+            Some(runtime_context()),
         );
         assert!(
             !after_daily
@@ -1005,6 +1041,32 @@ mod tests {
         let second = cache_family_for(&agent, mode);
 
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn openai_responses_cache_policy_sets_provider_session_id() {
+        let agent = Agent::builder()
+            .provider(CacheProvider("openai"))
+            .model("gpt-5.5")
+            .tools(cersei_tools::coding())
+            .working_dir("/repo")
+            .session_id("session-a")
+            .auto_compact(false)
+            .cache_environment_bit("project_trusted", "true")
+            .build_sync()
+            .expect("cache agent should build");
+
+        let request = request_for(&agent);
+
+        assert!(request.options.cache_hints.cache_family.is_some());
+        assert!(
+            request
+                .options
+                .cache_hints
+                .provider_session_id
+                .as_deref()
+                .is_some_and(|session_id| session_id.starts_with("mimir-"))
+        );
     }
 
     #[test]

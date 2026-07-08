@@ -151,17 +151,21 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
             ],
         );
     }
-    let cache_tokens = stats
-        .cache_read_tokens
-        .saturating_add(stats.cache_write_tokens);
-    if cache_tokens > 0 {
-        let mut cache_segment = vec![
-            Span::styled("C ", Style::default().fg(muted_color())),
-            value_span(compact_tokens(cache_tokens)),
-        ];
-        if let Some(hit_rate) = stats.cache_hit_rate_percent_rounded() {
+    if stats.cache_read_tokens > 0 || stats.cache_write_tokens > 0 {
+        let mut cache_segment = Vec::new();
+        if stats.cache_read_tokens > 0 {
+            cache_segment.push(Span::styled("R", Style::default().fg(muted_color())));
+            cache_segment.push(value_span(compact_tokens(stats.cache_read_tokens)));
+        }
+        if stats.cache_write_tokens > 0 {
+            push_cache_gap_if_needed(&mut cache_segment);
+            cache_segment.push(Span::styled("W", Style::default().fg(muted_color())));
+            cache_segment.push(value_span(compact_tokens(stats.cache_write_tokens)));
+        }
+        if let Some(hit_rate) = stats.last_cache_hit_rate_tenths() {
+            push_cache_gap_if_needed(&mut cache_segment);
             cache_segment.push(Span::styled(
-                format!(" {hit_rate}%"),
+                format!("CH{}", format_tenths_percent(hit_rate)),
                 Style::default().fg(muted_color()),
             ));
         }
@@ -210,6 +214,12 @@ fn push_pipe_segment(spans: &mut Vec<Span<'static>>, parts: Vec<Span<'static>>) 
         spans.push(Span::styled(" │ ", Style::default().fg(muted_color())));
     }
     spans.extend(parts);
+}
+
+fn push_cache_gap_if_needed(spans: &mut Vec<Span<'static>>) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
 }
 
 fn push_dot_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
@@ -296,6 +306,10 @@ fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
     } else {
         format!("{whole}.{tenth}{suffix}")
     }
+}
+
+fn format_tenths_percent(tenths: u64) -> String {
+    format!("{}.{:01}%", tenths / 10, tenths % 10)
 }
 
 fn value_span(text: String) -> Span<'static> {
@@ -464,17 +478,21 @@ mod tests {
         app.state.stats.cache_read_tokens = 40;
         app.state.stats.cache_write_tokens = 42;
         app.state.stats.cache_prompt_tokens = 100;
+        app.state.stats.last_cache_read_tokens = 36;
+        app.state.stats.last_cache_prompt_tokens = 40;
 
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("C 82"));
-        assert!(text.contains("40%"));
+        assert!(text.contains("R40  W42"));
+        assert!(text.contains("CH90.0%"));
         assert!(!text.contains("cache"));
         assert!(!text.contains("↔"));
-        assert_eq!(span_exact(&line, "C ").style.fg, Some(muted_color()));
-        assert_eq!(span_exact(&line, "82").style.fg, Some(text_color()));
-        assert_eq!(span_exact(&line, " 40%").style.fg, Some(muted_color()));
+        assert_eq!(span_exact(&line, "R").style.fg, Some(muted_color()));
+        assert_eq!(span_exact(&line, "40").style.fg, Some(text_color()));
+        assert_eq!(span_exact(&line, "W").style.fg, Some(muted_color()));
+        assert_eq!(span_exact(&line, "42").style.fg, Some(text_color()));
+        assert_eq!(span_exact(&line, "CH90.0%").style.fg, Some(muted_color()));
     }
 
     #[tokio::test]

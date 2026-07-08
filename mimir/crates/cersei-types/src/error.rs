@@ -62,70 +62,65 @@ pub enum CerseiError {
     Other(#[from] anyhow::Error),
 }
 
-/// Provider failure classes used for retry and overflow decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderFailureKind {
-    RateLimit,
-    Server,
-    Transport,
-    StreamDecode,
-    StreamEnded,
+enum ProviderFailureDisposition {
+    Retryable,
     ContextOverflow,
-    Quota,
-    Auth,
-    ContentPolicy,
-    InvalidRequest,
-    Unknown,
-}
-
-impl ProviderFailureKind {
-    /// Returns whether this failure kind is transient.
-    #[must_use]
-    pub const fn is_retryable(self) -> bool {
-        matches!(
-            self,
-            Self::RateLimit
-                | Self::Server
-                | Self::Transport
-                | Self::StreamDecode
-                | Self::StreamEnded
-        )
-    }
+    Fatal,
 }
 
 /// A classified provider failure with minimal retry metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderFailure {
-    pub kind: ProviderFailureKind,
+    disposition: ProviderFailureDisposition,
     pub message: String,
     pub retry_after: Option<Duration>,
 }
 
 impl ProviderFailure {
-    /// Creates a provider failure classification.
-    #[must_use]
-    pub fn new(
-        kind: ProviderFailureKind,
+    fn new(
+        disposition: ProviderFailureDisposition,
         message: impl Into<String>,
         retry_after: Option<Duration>,
     ) -> Self {
         Self {
-            kind,
+            disposition,
             message: message.into(),
             retry_after,
         }
     }
 
+    /// Creates a retryable provider failure.
+    #[must_use]
+    pub fn retryable(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+        Self::new(ProviderFailureDisposition::Retryable, message, retry_after)
+    }
+
+    fn context_overflow(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+        Self::new(
+            ProviderFailureDisposition::ContextOverflow,
+            message,
+            retry_after,
+        )
+    }
+
+    fn fatal(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+        Self::new(ProviderFailureDisposition::Fatal, message, retry_after)
+    }
+
     /// Returns whether this failure should be retried.
     #[must_use]
     pub const fn is_retryable(&self) -> bool {
-        self.kind.is_retryable()
+        matches!(self.disposition, ProviderFailureDisposition::Retryable)
     }
 
     /// Returns whether this failure is a provider-reported context overflow.
     #[must_use]
     pub const fn is_context_overflow(&self) -> bool {
-        matches!(self.kind, ProviderFailureKind::ContextOverflow)
+        matches!(
+            self.disposition,
+            ProviderFailureDisposition::ContextOverflow
+        )
     }
 
     /// Returns a provider retry delay hint, if present.
@@ -174,8 +169,14 @@ pub fn classify_provider_http_failure(
     body: &str,
     retry_after: Option<Duration>,
 ) -> ProviderFailure {
-    let kind = classify_http_failure_kind(status, body);
-    ProviderFailure::new(kind, format!("HTTP {status}: {body}"), retry_after)
+    let message = format!("HTTP {status}: {body}");
+    match classify_http_failure_disposition(status, body) {
+        ProviderFailureDisposition::Retryable => ProviderFailure::retryable(message, retry_after),
+        ProviderFailureDisposition::ContextOverflow => {
+            ProviderFailure::context_overflow(message, retry_after)
+        }
+        ProviderFailureDisposition::Fatal => ProviderFailure::fatal(message, retry_after),
+    }
 }
 
 /// Classifies a provider stream failure.
@@ -193,8 +194,13 @@ pub fn classify_provider_stream_failure(
         return classify_provider_http_failure(status, body, retry_after);
     }
 
-    let kind = classify_message_failure_kind(&message, retryable_hint);
-    ProviderFailure::new(kind, message, retry_after)
+    match classify_message_failure_disposition(&message, retryable_hint) {
+        ProviderFailureDisposition::Retryable => ProviderFailure::retryable(message, retry_after),
+        ProviderFailureDisposition::ContextOverflow => {
+            ProviderFailure::context_overflow(message, retry_after)
+        }
+        ProviderFailureDisposition::Fatal => ProviderFailure::fatal(message, retry_after),
+    }
 }
 
 fn retry_after_millis(value: &str) -> Option<Duration> {
@@ -227,63 +233,63 @@ fn provider_message_status(message: &str) -> Option<u16> {
     status.trim().parse().ok()
 }
 
-fn classify_http_failure_kind(status: u16, body: &str) -> ProviderFailureKind {
+fn classify_http_failure_disposition(status: u16, body: &str) -> ProviderFailureDisposition {
     if is_context_overflow_text(body) {
-        return ProviderFailureKind::ContextOverflow;
+        return ProviderFailureDisposition::ContextOverflow;
     }
     if is_quota_text(body) {
-        return ProviderFailureKind::Quota;
+        return ProviderFailureDisposition::Fatal;
     }
     if status == 401 || status == 403 || is_auth_text(body) {
-        return ProviderFailureKind::Auth;
+        return ProviderFailureDisposition::Fatal;
     }
     if is_content_policy_text(body) {
-        return ProviderFailureKind::ContentPolicy;
+        return ProviderFailureDisposition::Fatal;
     }
     if status == 429 {
-        return ProviderFailureKind::RateLimit;
+        return ProviderFailureDisposition::Retryable;
     }
     if is_retryable_provider_status(status) {
-        return ProviderFailureKind::Server;
+        return ProviderFailureDisposition::Retryable;
     }
     if is_transient_error_text(body) {
-        return ProviderFailureKind::Transport;
+        return ProviderFailureDisposition::Retryable;
     }
-    if matches!(status, 400 | 404 | 409 | 422) {
-        return ProviderFailureKind::InvalidRequest;
-    }
-    ProviderFailureKind::Unknown
+    ProviderFailureDisposition::Fatal
 }
 
-fn classify_message_failure_kind(message: &str, retryable_hint: bool) -> ProviderFailureKind {
+fn classify_message_failure_disposition(
+    message: &str,
+    retryable_hint: bool,
+) -> ProviderFailureDisposition {
     if is_context_overflow_text(message) {
-        return ProviderFailureKind::ContextOverflow;
+        return ProviderFailureDisposition::ContextOverflow;
     }
     if is_quota_text(message) {
-        return ProviderFailureKind::Quota;
+        return ProviderFailureDisposition::Fatal;
     }
     if is_auth_text(message) {
-        return ProviderFailureKind::Auth;
+        return ProviderFailureDisposition::Fatal;
     }
     if is_content_policy_text(message) {
-        return ProviderFailureKind::ContentPolicy;
+        return ProviderFailureDisposition::Fatal;
     }
     if is_stream_ended_text(message) {
-        return ProviderFailureKind::StreamEnded;
+        return ProviderFailureDisposition::Retryable;
     }
     if is_stream_decode_text(message) {
-        return ProviderFailureKind::StreamDecode;
+        return ProviderFailureDisposition::Retryable;
     }
     if is_transient_error_text(message) {
-        return ProviderFailureKind::Transport;
+        return ProviderFailureDisposition::Retryable;
     }
     if is_invalid_request_text(message) {
-        return ProviderFailureKind::InvalidRequest;
+        return ProviderFailureDisposition::Fatal;
     }
     if retryable_hint {
-        return ProviderFailureKind::Transport;
+        return ProviderFailureDisposition::Retryable;
     }
-    ProviderFailureKind::Unknown
+    ProviderFailureDisposition::Fatal
 }
 
 fn lower_contains_any(text: &str, needles: &[&str]) -> bool {
@@ -442,43 +448,41 @@ fn is_invalid_request_text(text: &str) -> bool {
 }
 
 impl CerseiError {
-    #[must_use]
-    pub fn is_retryable(&self) -> bool {
-        matches!(self, CerseiError::RateLimit { .. })
-            || match self {
-                CerseiError::ProviderStatus { status, message } => {
-                    classify_provider_http_failure(*status, message, None).is_retryable()
-                }
-                CerseiError::Provider(message) => {
-                    classify_provider_stream_failure(message.clone(), false, None).is_retryable()
-                }
-                CerseiError::ProviderStream { failure } => failure.is_retryable(),
-                _ => false,
-            }
-    }
-
-    #[must_use]
-    pub const fn retry_after(&self) -> Option<Duration> {
+    fn provider_failure(&self) -> Option<ProviderFailure> {
         match self {
-            Self::RateLimit { retry_after } => *retry_after,
-            Self::ProviderStream { failure } => failure.retry_after(),
+            Self::ProviderStatus { status, message } => {
+                Some(classify_provider_http_failure(*status, message, None))
+            }
+            Self::Provider(message) => Some(classify_provider_stream_failure(message, false, None)),
+            Self::ProviderStream { failure } => Some(failure.clone()),
             _ => None,
         }
     }
 
     #[must_use]
-    pub fn is_context_limit(&self) -> bool {
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::RateLimit { .. })
+            || self
+                .provider_failure()
+                .is_some_and(|failure| failure.is_retryable())
+    }
+
+    #[must_use]
+    pub fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::ContextOverflow { .. } => true,
-            Self::ProviderStatus { status, message } => {
-                classify_provider_http_failure(*status, message, None).is_context_overflow()
-            }
-            Self::Provider(message) => {
-                classify_provider_stream_failure(message.clone(), false, None).is_context_overflow()
-            }
-            Self::ProviderStream { failure } => failure.is_context_overflow(),
-            _ => false,
+            Self::RateLimit { retry_after } => *retry_after,
+            _ => self
+                .provider_failure()
+                .and_then(|failure| failure.retry_after()),
         }
+    }
+
+    #[must_use]
+    pub fn is_context_limit(&self) -> bool {
+        matches!(self, Self::ContextOverflow { .. })
+            || self
+                .provider_failure()
+                .is_some_and(|failure| failure.is_context_overflow())
     }
 }
 

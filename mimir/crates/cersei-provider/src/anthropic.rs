@@ -113,9 +113,9 @@ impl Provider for AnthropicMessages {
             "stream": true,
         });
 
-        if let Some(system) = &request.system {
+        if let Some(system) = system_with_request_context(&request) {
             body["system"] = anthropic_system_value(
-                system,
+                &system,
                 request.options.cache_hints.system_cache_prefix.as_deref(),
             );
         }
@@ -255,6 +255,17 @@ fn anthropic_system_value(system: &str, cache_prefix: Option<&str>) -> serde_jso
         }));
     }
     serde_json::Value::Array(blocks)
+}
+
+fn system_with_request_context(request: &CompletionRequest) -> Option<String> {
+    let system = request.system.as_deref().unwrap_or_default();
+    let context = request.request_context_text();
+    match (system.trim().is_empty(), context) {
+        (true, None) => None,
+        (false, None) => Some(system.to_string()),
+        (true, Some(context)) => Some(context),
+        (false, Some(context)) => Some(format!("{system}\n\n{context}")),
+    }
 }
 
 fn anthropic_messages(messages: &[Message]) -> Vec<serde_json::Value> {

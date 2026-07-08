@@ -1512,13 +1512,11 @@ async fn continuation_reuses_persisted_mode_selection_without_router() {
     assert!(captured_router.requests().is_empty());
     let requests = captured.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(
+    assert!(
         requests[0]
             .messages
-            .last()
-            .expect("request should include effective user message")
-            .display_text(),
-        "explain the architecture"
+            .iter()
+            .any(|message| message.display_text() == "explain the architecture")
     );
     assert_eq!(agent.mode_selection(), Some(selection.clone()));
     assert!(events.iter().any(|event| {

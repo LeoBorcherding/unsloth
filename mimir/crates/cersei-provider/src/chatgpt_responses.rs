@@ -417,6 +417,9 @@ fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
             }
         }
     }
+    if let Some(context) = request.request_context_text() {
+        input.push(message_item("system", "input_text", &context));
+    }
     input
 }
 
@@ -624,13 +627,16 @@ fn cached_websocket_body(
     body: &serde_json::Value,
     continuation: &ChatGptWebSocketContinuation,
 ) -> Option<serde_json::Value> {
-    if request_body_without_input(body) != request_body_without_input(&continuation.request_body) {
+    let reusable_body = reusable_websocket_body(body);
+    let reusable_continuation_body = reusable_websocket_body(&continuation.request_body);
+    if request_body_without_input(&reusable_body)
+        != request_body_without_input(&reusable_continuation_body)
+    {
         return None;
     }
 
-    let current_input = body.get("input")?.as_array()?;
-    let previous_input = continuation
-        .request_body
+    let current_input = reusable_body.get("input")?.as_array()?;
+    let previous_input = reusable_continuation_body
         .get("input")
         .and_then(serde_json::Value::as_array)?;
     let baseline = previous_input
@@ -656,11 +662,58 @@ fn cached_websocket_body(
     );
     object.insert(
         "input".to_string(),
-        serde_json::Value::Array(
-            current_input[previous_input.len() + continuation.response_items.len()..].to_vec(),
-        ),
+        serde_json::Value::Array(cached_websocket_input_delta(
+            body,
+            current_input,
+            previous_input.len() + continuation.response_items.len(),
+        )),
     );
     Some(cached)
+}
+
+fn cached_websocket_input_delta(
+    body: &serde_json::Value,
+    reusable_input: &[serde_json::Value],
+    reusable_prefix_len: usize,
+) -> Vec<serde_json::Value> {
+    let mut delta = reusable_input[reusable_prefix_len..].to_vec();
+    delta.extend(request_context_items(body));
+    delta
+}
+
+fn reusable_websocket_body(body: &serde_json::Value) -> serde_json::Value {
+    let mut body = body.clone();
+    if let Some(input) = body
+        .get_mut("input")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        input.retain(|item| !is_request_context_item(item));
+    }
+    body
+}
+
+fn request_context_items(body: &serde_json::Value) -> Vec<serde_json::Value> {
+    body.get("input")
+        .and_then(serde_json::Value::as_array)
+        .map(|input| {
+            input
+                .iter()
+                .filter(|item| is_request_context_item(item))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_request_context_item(item: &serde_json::Value) -> bool {
+    item.get("role").and_then(serde_json::Value::as_str) == Some("system")
+        && item
+            .get("content")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|content| content.first())
+            .and_then(|part| part.get("text"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.starts_with(REQUEST_LOCAL_CONTEXT_PREFIX))
 }
 
 fn request_body_without_input(body: &serde_json::Value) -> serde_json::Value {
@@ -739,7 +792,7 @@ fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
                             outcome
                                 .response_id
                                 .map(|response_id| ChatGptWebSocketContinuation {
-                                    request_body: full_body,
+                                    request_body: reusable_websocket_body(&full_body),
                                     response_id,
                                     response_items: outcome.response_items,
                                 })
@@ -1087,7 +1140,7 @@ async fn run_sse(
                 crate::provider_http::send_http_error(
                     &tx,
                     response,
-                    crate::provider_http::chatgpt_response_failure,
+                    crate::provider_http::provider_response_failure,
                 )
                 .await;
                 return;
@@ -1240,6 +1293,59 @@ mod tests {
     }
 
     #[test]
+    fn cached_websocket_body_ignores_old_request_context_but_sends_current_context() {
+        let previous_user = message_item("user", "input_text", "one");
+        let previous_context = message_item(
+            "system",
+            "input_text",
+            &format!("{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only):\nold"),
+        );
+        let last_response_item = serde_json::json!({
+            "type": "message",
+            "id": "msg-1",
+            "content": [{"type": "output_text", "text": "two"}]
+        });
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: serde_json::json!({
+                "model": "gpt-5.5",
+                "input": [previous_user.clone(), previous_context],
+                "store": false
+            }),
+            response_id: "resp-1".to_string(),
+            response_items: vec![last_response_item.clone()],
+        };
+        let current_user = message_item("user", "input_text", "three");
+        let current_context = message_item(
+            "system",
+            "input_text",
+            &format!("{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only):\nnew"),
+        );
+        let body = serde_json::json!({
+            "model": "gpt-5.5",
+            "input": [
+                previous_user,
+                last_response_item,
+                current_user,
+                current_context
+            ],
+            "store": false
+        });
+
+        let cached = cached_websocket_body(&body, &continuation)
+            .expect("request context is not replay history");
+
+        assert_eq!(cached["previous_response_id"], "resp-1");
+        assert_eq!(cached["input"].as_array().unwrap().len(), 2);
+        assert_eq!(cached["input"][0]["content"][0]["text"], "three");
+        assert!(
+            cached["input"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\nnew")
+        );
+    }
+
+    #[test]
     fn sse_request_uses_required_chatgpt_headers_and_session_identity() {
         let client = reqwest::Client::new();
         let request = build_sse_request(
@@ -1384,18 +1490,20 @@ mod tests {
 
     #[test]
     fn classifies_terminal_usage_limits_as_non_retryable() {
-        assert!(!crate::provider_http::chatgpt_response_failure(
-            429,
-            "Monthly usage limit reached",
-            None,
-        )
-        .is_retryable());
         assert!(
-            crate::provider_http::chatgpt_response_failure(429, "try again later", None)
+            !crate::provider_http::provider_response_failure(
+                429,
+                "Monthly usage limit reached",
+                None,
+            )
+            .is_retryable()
+        );
+        assert!(
+            crate::provider_http::provider_response_failure(429, "try again later", None)
                 .is_retryable()
         );
         assert!(
-            crate::provider_http::chatgpt_response_failure(503, "overloaded", None).is_retryable()
+            crate::provider_http::provider_response_failure(503, "overloaded", None).is_retryable()
         );
     }
 }

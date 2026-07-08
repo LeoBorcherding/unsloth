@@ -1721,45 +1721,76 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
 #[test]
 fn compaction_pressure_uses_fixed_reserve_without_eighty_five_percent_haircut() {
     let context_window = 262_144;
-    let max_output_tokens = 16_384;
+    let max_output_tokens = 131_072;
     let trigger_tokens = compaction_trigger_tokens(context_window, 1.0);
 
-    assert_eq!(
-        trigger_tokens,
-        context_window - COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS
-    );
+    assert_eq!(trigger_tokens, context_window);
 
     assert_eq!(compaction_trigger_tokens(context_window, 0.5), 131_072);
+    assert_eq!(compaction_output_reserve_tokens(), 16_384);
+    assert_eq!(compaction_pressure_tokens(131_072), 147_456);
     assert_eq!(
-        compaction_pressure_tokens(245_760, max_output_tokens),
+        request_pressure_tokens(131_072, max_output_tokens),
         context_window
     );
     assert_eq!(
-        compaction_pressure_tokens(245_761, max_output_tokens),
+        request_pressure_tokens(131_073, max_output_tokens),
         context_window + 1
     );
 }
 
 #[tokio::test]
-async fn preflight_compaction_starts_before_hard_context_boundary() {
+async fn preflight_compaction_ignores_large_output_limit_before_threshold() {
     let context_window = 262_144;
     let provider = CompactingProvider::summary(context_window);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/near-window")
+        .max_tokens(131_072)
+        .auto_compact_threshold(1.0)
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+    let input_tokens = 141_846;
+    let analysis = ContextAnalysis {
+        total_tokens: input_tokens,
+        active_input_tokens: input_tokens,
+        conversation_history_tokens: input_tokens,
+        ..Default::default()
+    };
+
+    let events = compact_events_for_analysis(&agent, analysis, agent.messages().len()).await;
+
+    assert_eq!(captured.summary_calls(), 0);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Context(ContextEvent::CompactionStarted(_))
+    )));
+}
+
+#[tokio::test]
+async fn preflight_compaction_starts_at_reserve_boundary() {
+    let context_window = 262_144;
+    let provider = CompactingProvider::summary(context_window);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/near-window")
+        .max_tokens(131_072)
         .auto_compact_threshold(1.0)
         .with_messages(compactable_messages(20))
         .build_sync()
         .expect("agent should build");
     let trigger_tokens = compaction_trigger_tokens(context_window, 1.0);
     let pressure_tokens = trigger_tokens + 1;
-    assert!(pressure_tokens < context_window);
-    let input_tokens = pressure_tokens.saturating_sub(DEFAULT_COMPACTION_RESERVE_TOKENS);
+    let output_reserve_tokens = compaction_output_reserve_tokens();
+    let input_tokens = pressure_tokens.saturating_sub(output_reserve_tokens);
+    assert!(input_tokens < context_window);
     let analysis = ContextAnalysis {
         total_tokens: input_tokens,
         active_input_tokens: input_tokens,
-        active_output_tokens: DEFAULT_COMPACTION_RESERVE_TOKENS,
+        active_output_tokens: output_reserve_tokens,
         conversation_history_tokens: input_tokens,
         ..Default::default()
     };
@@ -1770,7 +1801,7 @@ async fn preflight_compaction_starts_before_hard_context_boundary() {
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::Context(ContextEvent::CompactionStarted(start))
-            if start.tokens_before == pressure_tokens
+            if start.tokens_before == input_tokens
     )));
 }
 

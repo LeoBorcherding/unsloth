@@ -134,6 +134,33 @@ fn record_runtime_observation(
         .record_runtime_observation(session_id, observation);
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "event emission keeps the tool execution fields explicit at the call site"
+)]
+async fn emit_tool_end(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    tool_name: &str,
+    tool_id: &str,
+    result_content: &str,
+    details: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) {
+    let event = SessionEvent::Tool(ToolEvent::Finished {
+        name: tool_name.to_string(),
+        id: tool_id.to_string(),
+        result: result_content.to_string(),
+        is_error: result.is_error,
+        details: details.clone(),
+        output_profile: result.output_profile.clone(),
+        presentation: result.presentation_or(ToolPresentation::default()),
+        duration,
+    });
+    emit_agent_event(agent, event_tx, event).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,31 +214,4 @@ mod tests {
         assert!(observation.is_error);
         assert!(observation.summary.contains("shell failed: cargo test"));
     }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "event emission keeps the tool execution fields explicit at the call site"
-)]
-async fn emit_tool_end(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    tool_name: &str,
-    tool_id: &str,
-    result_content: &str,
-    details: &serde_json::Value,
-    result: &ToolResult,
-    duration: Duration,
-) {
-    let event = SessionEvent::Tool(ToolEvent::Finished {
-        name: tool_name.to_string(),
-        id: tool_id.to_string(),
-        result: result_content.to_string(),
-        is_error: result.is_error,
-        details: details.clone(),
-        output_profile: result.output_profile.clone(),
-        presentation: result.presentation_or(ToolPresentation::default()),
-        duration,
-    });
-    emit_agent_event(agent, event_tx, event).await;
 }
