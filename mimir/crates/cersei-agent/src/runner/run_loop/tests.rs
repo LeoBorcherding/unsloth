@@ -2087,6 +2087,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         &mut guidance,
         &mut tool_state,
         &selection,
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.max_turns, Duration::ZERO),
         &graceful_cancel,
     )
     .await
@@ -2119,6 +2120,72 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
     assert!(
         !std::iter::from_fn(|| event_rx.try_recv().ok())
             .any(|event| { matches!(event, SessionEvent::Tool(ToolEvent::ResultCompacted(_))) })
+    );
+}
+
+#[tokio::test]
+async fn runtime_awareness_uses_repaired_request_frame() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
+    let captured = provider.clone();
+    let orphan_details = cersei_tools::ToolResult::success("orphan output").details();
+    let agent = Agent::builder()
+        .provider(provider)
+        .auto_compact(false)
+        .with_messages(vec![
+            cersei_types::Message::user("continue"),
+            cersei_types::Message::tool_result_with_details(
+                "orphan-call",
+                "orphan_probe_tool",
+                cersei_types::ToolResultContent::Text("orphan output".to_string()),
+                false,
+                orphan_details,
+            ),
+        ])
+        .build()
+        .await
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
+    let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::Code,
+    ));
+
+    stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+        &mut tool_state,
+        &selection,
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.max_turns, Duration::ZERO),
+        &graceful_cancel,
+    )
+    .await
+    .expect("model turn should complete");
+
+    let request = captured
+        .requests()
+        .into_iter()
+        .next()
+        .expect("provider should receive one request");
+    let system = request
+        .system
+        .as_deref()
+        .expect("system prompt should render");
+
+    assert!(!system.contains("orphan_probe_tool"));
+    assert!(
+        request
+            .messages
+            .iter()
+            .filter_map(cersei_types::Message::as_tool_result)
+            .all(|result| result.tool_call_id != "orphan-call")
     );
 }
 
@@ -2300,7 +2367,7 @@ async fn output_token_headroom_aborts_before_provider_call() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .max_tokens(75_000)
+        .max_tokens(79_900)
         .auto_compact(false)
         .build()
         .await

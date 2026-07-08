@@ -4,7 +4,9 @@ use crate::{
     Agent, context_analyzer::ContextAnalysis, contract::ContractNudge, turn_mode::ModeSelection,
 };
 
-use super::super::{context_events::request_context_analysis, request};
+use super::super::{
+    context_events::request_context_analysis, request, runtime_awareness::RuntimePromptContext,
+};
 use super::{VisibleAnchoredRead, ledger::ContextLedger, repair, tool_round::ContextToolRound};
 
 pub(in crate::runner) struct ContextManager<'a> {
@@ -32,6 +34,8 @@ impl<'a> ContextManager<'a> {
         &self,
         nudges: &[ContractNudge],
         selection: &ModeSelection,
+
+        runtime_context: Option<RuntimePromptContext>,
     ) -> ContextRequestFrame {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let preliminary = request::build_completion_request_with_nudges(
@@ -39,6 +43,7 @@ impl<'a> ContextManager<'a> {
             transcript_messages,
             nudges.to_vec(),
             selection,
+            runtime_context,
         );
         let (messages, outcome) = Self::frame_messages(preliminary.request.messages);
         let request_bundle = request::build_completion_request_with_nudges(
@@ -46,6 +51,7 @@ impl<'a> ContextManager<'a> {
             messages,
             nudges.to_vec(),
             selection,
+            runtime_context,
         );
         let analysis = request_context_analysis(&request_bundle.request);
 

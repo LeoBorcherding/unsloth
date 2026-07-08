@@ -12,6 +12,8 @@ mod output;
 mod reference_context;
 mod request;
 mod run_loop;
+
+mod runtime_awareness;
 mod stop;
 mod tool_events;
 mod tool_hooks;

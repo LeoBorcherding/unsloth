@@ -40,6 +40,8 @@ mod registry;
 pub mod remote_trigger;
 mod result;
 mod runtime_state;
+
+mod runtime_observation;
 pub mod send_message;
 pub mod shell;
 pub mod skill_tool;
@@ -77,6 +79,9 @@ pub use registry::{
 };
 #[doc(inline)]
 pub use result::{ToolResult, ToolRetryPolicy};
+
+#[doc(inline)]
+pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]
 pub use runtime_state::{
     ActiveShellProcess, BackgroundProcess, PlanFileArtifact, ShellState, ToolRuntimeState,

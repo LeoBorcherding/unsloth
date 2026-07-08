@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use cersei_memory::{
     PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
@@ -30,7 +32,7 @@ use super::{
     guidance::GuidanceQueue,
     history,
     output::build_output,
-    reference_context, request,
+    reference_context, request, runtime_awareness,
     stop::{StopDecision, StopPolicy},
     tool_hooks, tool_pipeline,
     tool_state::ToolExecutionState,
@@ -109,6 +111,8 @@ pub async fn run_agent_streaming(
                 break;
             };
 
+            let runtime_context = state.runtime_context(agent, turn);
+
             let response = stream_model_turn(
                 agent,
                 &event_tx,
@@ -118,6 +122,7 @@ pub async fn run_agent_streaming(
                 &mut state.guidance,
                 &mut state.tool_state,
                 &state.selection,
+                runtime_context,
                 &graceful_cancel,
             )
             .await?;
@@ -277,6 +282,8 @@ struct StreamingRunState {
     last_stop_reason: StopReason,
     turn: u32,
     selection: ModeSelection,
+
+    started_at: Instant,
 }
 
 impl StreamingRunState {
@@ -298,12 +305,22 @@ impl StreamingRunState {
             last_stop_reason: StopReason::EndTurn,
             turn: 0,
             selection,
+
+            started_at: Instant::now(),
         }
     }
 
     fn next_turn(&mut self) -> u32 {
         self.turn = self.turn.saturating_add(1);
         self.turn
+    }
+
+    fn runtime_context(&self, agent: &Agent, turn: u32) -> runtime_awareness::RuntimePromptContext {
+        runtime_awareness::RuntimePromptContext::new(
+            turn,
+            agent.model.max_turns,
+            self.started_at.elapsed(),
+        )
     }
 
     fn reached_max_turns(&self, agent: &Agent) -> bool {
@@ -673,6 +690,8 @@ async fn stream_model_turn(
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
     selection: &ModeSelection,
+    runtime_context: runtime_awareness::RuntimePromptContext,
+
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
     let nudges = request::request_local_nudges(agent, turn, selection, guidance.drain_nudges());
@@ -680,7 +699,7 @@ async fn stream_model_turn(
 
     let request_plan_guidance = plan_guidance_nudge(&nudges);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, &nudges, selection);
+        context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context));
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
@@ -718,7 +737,7 @@ async fn stream_model_turn(
             return Ok(request::cancelled_response(&request_bundle.model));
         }
         (request_bundle, analysis, context_outcome) =
-            context_frame::build_analyzed_request(agent, &nudges, selection);
+            context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context));
         let completed = compaction::complete_preflight_compaction(
             agent,
             event_tx,
@@ -738,8 +757,12 @@ async fn stream_model_turn(
             Err(error) => return Err(error),
         };
         if !completed {
-            (request_bundle, analysis, context_outcome) =
-                context_frame::build_analyzed_request(agent, &nudges, selection);
+            (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
+                agent,
+                &nudges,
+                selection,
+                Some(runtime_context),
+            );
         }
     }
     tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);

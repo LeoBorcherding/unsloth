@@ -1,4 +1,4 @@
-use std::{fmt::Write as _, path::Path, time::Duration};
+use std::{fmt::Write as _, time::Duration};
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
 use cersei_types::{
@@ -22,7 +22,10 @@ use crate::{
 
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
-use super::{cancel, context_events::emit_agent_event, tool_invocation::tool_presentation};
+use super::{
+    cancel, context_events::emit_agent_event, runtime_awareness,
+    runtime_awareness::RuntimePromptContext, tool_invocation::tool_presentation,
+};
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
@@ -60,7 +63,17 @@ pub(super) fn build_completion_request(
     selection: &ModeSelection,
 ) -> CompletionRequestBundle {
     let nudges = request_local_nudges(agent, turn, selection, guidance.drain_nudges());
-    build_completion_request_with_nudges(agent, messages, nudges, selection)
+    build_completion_request_with_nudges(
+        agent,
+        messages,
+        nudges,
+        selection,
+        Some(RuntimePromptContext::new(
+            turn,
+            agent.model.max_turns,
+            Duration::ZERO,
+        )),
+    )
 }
 
 pub(super) fn build_completion_request_with_nudges(
@@ -68,6 +81,8 @@ pub(super) fn build_completion_request_with_nudges(
     messages: Vec<Message>,
     nudges: Vec<ContractNudge>,
     selection: &ModeSelection,
+
+    runtime_context: Option<RuntimePromptContext>,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -91,7 +106,7 @@ pub(super) fn build_completion_request_with_nudges(
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, &messages, nudges, selection),
+        &contract_options_for_turn(agent, &messages, nudges, selection, runtime_context),
         tool_contracts,
     );
     let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
@@ -446,9 +461,11 @@ async fn emit_session_stream_event(
 
 fn contract_options_for_turn(
     agent: &Agent,
-    _messages: &[Message],
+    messages: &[Message],
     nudges: Vec<ContractNudge>,
     selection: &ModeSelection,
+
+    runtime_context: Option<RuntimePromptContext>,
 ) -> AgentContractOptions {
     let session_id = agent
         .conversation
@@ -466,6 +483,9 @@ fn contract_options_for_turn(
         memory_context: memory_context_snapshot(agent),
 
         status_update: status_update(agent, session_id),
+
+        runtime_awareness: runtime_context
+            .map(|context| runtime_awareness::snapshot(agent, context, messages)),
         plan_context: plan_prompt_context(agent, session_id),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         nudges,
@@ -573,16 +593,9 @@ fn file_context_changed_nudge(agent: &Agent) -> Option<ContractNudge> {
     Some(ContractNudge::FileContextChanged(
         paths
             .into_iter()
-            .map(|path| display_context_path(&path, &agent.runtime.working_dir))
+            .map(|path| runtime_awareness::display_path(&path, &agent.runtime.working_dir))
             .collect(),
     ))
-}
-
-fn display_context_path(path: &Path, working_dir: &Path) -> String {
-    path.strip_prefix(working_dir)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
@@ -862,6 +875,10 @@ mod tests {
         ModeSelection::single(turn_mode)
     }
 
+    fn runtime_context() -> Option<RuntimePromptContext> {
+        Some(RuntimePromptContext::new(1, None, Duration::ZERO))
+    }
+
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
         request.tools.iter().any(|tool| tool.name == name)
     }
@@ -926,6 +943,7 @@ mod tests {
             )],
             Vec::new(),
             &selection,
+            runtime_context(),
         );
         let formatter = build_completion_request_with_nudges(
             &agent,
@@ -934,6 +952,7 @@ mod tests {
             )],
             Vec::new(),
             &selection,
+            runtime_context(),
         );
         let editor_system = editor.request.system.as_deref().expect("system prompt");
         let formatter_system = formatter.request.system.as_deref().expect("system prompt");
@@ -959,6 +978,7 @@ mod tests {
             vec![Message::user("daily")],
             Vec::new(),
             &selection,
+            runtime_context(),
         );
         assert!(
             !after_daily

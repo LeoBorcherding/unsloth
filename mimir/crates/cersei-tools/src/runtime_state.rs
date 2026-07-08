@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::tool_primitives::process_control;
 
 use crate::file_context::{FileContextRecord, FileContextSource};
+
+use crate::runtime_observation::{MAX_RUNTIME_OBSERVATIONS, RuntimeObservation};
 use crate::{
     ask_user, cron, file_context, line_anchors, remote_trigger, send_message, status_update,
 };
@@ -34,6 +36,8 @@ pub struct ToolRuntimeState {
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
+
+    runtime_observations: Arc<dashmap::DashMap<String, Vec<RuntimeObservation>>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -103,6 +107,45 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Records a bounded runtime observation for later prompt awareness.
+    pub fn record_runtime_observation(
+        &self,
+        session_id: &str,
+        mut observation: RuntimeObservation,
+    ) {
+        observation.normalize();
+        let mut observations = self
+            .runtime_observations
+            .entry(session_id.to_string())
+            .or_default();
+        observation.sequence = observations
+            .last()
+            .map_or(1, |previous| previous.sequence.saturating_add(1));
+        observations.push(observation);
+        let overflow = observations.len().saturating_sub(MAX_RUNTIME_OBSERVATIONS);
+        if overflow > 0 {
+            observations.drain(..overflow);
+        }
+    }
+
+    /// Returns recent runtime observations for a session.
+    #[must_use]
+    pub fn runtime_observations(&self, session_id: &str, limit: usize) -> Vec<RuntimeObservation> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let Some(observations) = self.runtime_observations.get(session_id) else {
+            return Vec::new();
+        };
+        let start = observations.len().saturating_sub(limit);
+        observations[start..].to_vec()
+    }
+
+    /// Clears prompt-only runtime observations for a session.
+    pub fn clear_session_runtime_observations(&self, session_id: &str) {
+        self.runtime_observations.remove(session_id);
     }
 
     /// Starts a pending `ask_user` request for a session.
@@ -430,6 +473,14 @@ impl ToolRuntimeState {
             .clone()
     }
 
+    /// Returns shell state for a session without creating it.
+    #[must_use]
+    pub fn shell_state_snapshot(&self, session_id: &str) -> Option<ShellState> {
+        self.shell_state
+            .get(session_id)
+            .map(|state| state.lock().clone())
+    }
+
     /// Tracks a background process started by this runtime.
     pub fn track_background_process(&self, session_id: &str, process: BackgroundProcess) {
         self.background_processes
@@ -513,5 +564,63 @@ fn cleanup_active_shell_processes(processes: &[ActiveShellProcess]) {
 fn cleanup_background_processes(processes: &[BackgroundProcess]) {
     for process in processes {
         process_control::terminate_process_tree_blocking(process.pid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RuntimeObservationKind;
+
+    #[test]
+    fn runtime_observations_are_bounded_and_session_scoped() {
+        let state = ToolRuntimeState::new();
+        for index in 0..(MAX_RUNTIME_OBSERVATIONS + 3) {
+            state.record_runtime_observation(
+                "session-a",
+                RuntimeObservation::new(
+                    RuntimeObservationKind::Tool,
+                    "tool",
+                    format!("observation {index}"),
+                ),
+            );
+        }
+        state.record_runtime_observation(
+            "session-b",
+            RuntimeObservation::new(RuntimeObservationKind::Shell, "shell", "other session"),
+        );
+
+        let observations = state.runtime_observations("session-a", MAX_RUNTIME_OBSERVATIONS);
+        assert_eq!(observations.len(), MAX_RUNTIME_OBSERVATIONS);
+        assert_eq!(
+            observations.first().map(|observation| observation.sequence),
+            Some(4)
+        );
+        assert_eq!(
+            observations.last().map(|observation| observation.sequence),
+            Some(19)
+        );
+        assert_eq!(state.runtime_observations("session-b", 8).len(), 1);
+    }
+
+    #[test]
+    fn runtime_observations_respect_snapshot_limit() {
+        let state = ToolRuntimeState::new();
+        for index in 0..5 {
+            state.record_runtime_observation(
+                "session-a",
+                RuntimeObservation::new(
+                    RuntimeObservationKind::Tool,
+                    "tool",
+                    format!("observation {index}"),
+                ),
+            );
+        }
+
+        let observations = state.runtime_observations("session-a", 2);
+
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0].sequence, 4);
+        assert_eq!(observations[1].sequence, 5);
     }
 }

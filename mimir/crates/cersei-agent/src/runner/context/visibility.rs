@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 pub(super) const CONTEXT_VISIBILITY_DETAILS_KEY: &str = "context_visibility";
 pub(super) const TRANSCRIPT_GROUP_ID_DETAILS_KEY: &str = "transcript_group_id";
-pub(super) const DURATION_MS_DETAILS_KEY: &str = "duration_ms";
+pub(in crate::runner) const DURATION_MS_DETAILS_KEY: &str = "duration_ms";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

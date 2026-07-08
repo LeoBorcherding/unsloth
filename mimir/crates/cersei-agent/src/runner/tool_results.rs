@@ -13,7 +13,7 @@ use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::emit_agent_event,
     guidance::GuidanceQueue,
-    history,
+    history, runtime_awareness,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
@@ -64,6 +64,8 @@ pub(super) async fn record_tool_results(
             duration_millis(duration),
             &transcript_group_id,
         );
+
+        record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         emit_tool_end(
             agent, event_tx, &tool_name, &tool_id, &content, &details, &result, duration,
         )
@@ -104,6 +106,87 @@ fn transcript_group_id(agent: &Agent) -> String {
 
 fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn record_runtime_observation(
+    agent: &Agent,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) {
+    let session_id = agent.session_id();
+    let duration_millis = duration_millis(duration);
+    let command = tool_input
+        .get("command")
+        .and_then(serde_json::Value::as_str);
+    let observation = runtime_awareness::observation_from_tool_result(
+        tool_name,
+        command,
+        &result.output_profile,
+        result.is_error,
+        Some(result.retry_policy.as_str()),
+        Some(duration_millis),
+    );
+    agent
+        .runtime
+        .tool_runtime
+        .record_runtime_observation(session_id, observation);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cersei_tools::{
+        FileChangeFile, FileChangeProfile, FileChangeStatus, RuntimeObservationKind,
+        ToolOutputProfile,
+    };
+
+    #[test]
+    fn file_change_observation_uses_typed_profile() {
+        let result = ToolResult::success("updated").with_output_profile(
+            ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                path: "src/lib.rs".to_string(),
+                status: FileChangeStatus::Updated,
+                additions: 2,
+                deletions: 1,
+                replacements: Some(1),
+                hunks: Vec::new(),
+            })),
+        );
+
+        let observation = runtime_awareness::observation_from_tool_result(
+            "edit_file",
+            None,
+            &result.output_profile,
+            result.is_error,
+            Some(result.retry_policy.as_str()),
+            Some(42),
+        );
+
+        assert_eq!(observation.kind, RuntimeObservationKind::FileChange);
+        assert_eq!(observation.duration_millis, Some(42));
+        assert_eq!(observation.paths, vec!["src/lib.rs"]);
+        assert!(observation.summary.contains("+2/-1"));
+    }
+
+    #[test]
+    fn shell_observation_records_command_and_error_state() {
+        let result = ToolResult::error("failed");
+
+        let observation = runtime_awareness::observation_from_tool_result(
+            cersei_tools::tool_names::SHELL,
+            Some("cargo test -p cersei-tools"),
+            &result.output_profile,
+            result.is_error,
+            Some(result.retry_policy.as_str()),
+            Some(1000),
+        );
+
+        assert_eq!(observation.kind, RuntimeObservationKind::Shell);
+        assert!(observation.is_error);
+        assert!(observation.summary.contains("shell failed: cargo test"));
+    }
 }
 
 #[expect(

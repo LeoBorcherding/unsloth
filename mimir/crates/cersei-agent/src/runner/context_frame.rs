@@ -5,7 +5,10 @@ use crate::{
     turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
-use super::{context::ContextFrameOutcome, context::ContextManager, request};
+use super::{
+    context::ContextFrameOutcome, context::ContextManager, request,
+    runtime_awareness::RuntimePromptContext,
+};
 
 pub(super) fn selection_for_current_session(agent: &Agent) -> ModeSelection {
     let session_mode = agent.mode();
@@ -23,11 +26,13 @@ pub(super) fn build_analyzed_request(
     agent: &Agent,
     nudges: &[ContractNudge],
     selection: &ModeSelection,
+
+    runtime_context: Option<RuntimePromptContext>,
 ) -> (
     request::CompletionRequestBundle,
     ContextAnalysis,
     ContextFrameOutcome,
 ) {
-    let frame = ContextManager::new(agent).build_request(nudges, selection);
+    let frame = ContextManager::new(agent).build_request(nudges, selection, runtime_context);
     (frame.request_bundle, frame.analysis, frame.outcome)
 }

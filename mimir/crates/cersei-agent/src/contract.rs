@@ -152,6 +152,47 @@ pub enum StatusItemState {
     Failed,
 }
 
+/// Dynamic runtime awareness exposed to the contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeAwarenessSnapshot {
+    pub current_turn: u32,
+    pub max_turns: Option<u32>,
+    pub turns_after_current: Option<u32>,
+    pub elapsed_seconds: u64,
+    pub shell: Option<RuntimeShellAwareness>,
+    pub background_processes: Vec<RuntimeBackgroundProcess>,
+    pub observations: Vec<RuntimeAwarenessObservation>,
+}
+
+/// Shell state visible to runtime awareness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeShellAwareness {
+    pub cwd: Option<String>,
+    pub exported_env_vars: usize,
+    pub removed_env_vars: usize,
+}
+
+/// Background shell process visible to runtime awareness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeBackgroundProcess {
+    pub pid: u32,
+    pub cwd: String,
+    pub command: String,
+    pub log_path: String,
+}
+
+/// Recent tool observation visible to runtime awareness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeAwarenessObservation {
+    pub sequence: u64,
+    pub kind: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub is_error: bool,
+    pub duration_millis: Option<u64>,
+    pub paths: Vec<String>,
+}
+
 /// Options for rendering the complete agent contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentContractOptions {
@@ -167,6 +208,8 @@ pub struct AgentContractOptions {
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
     pub status_update: Option<StatusUpdate>,
+
+    pub runtime_awareness: Option<RuntimeAwarenessSnapshot>,
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
     pub nudges: Vec<ContractNudge>,
@@ -189,6 +232,8 @@ impl Default for AgentContractOptions {
             git_status: None,
             mcp_instructions: Vec::new(),
             status_update: None,
+
+            runtime_awareness: None,
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
             nudges: Vec::new(),
@@ -311,6 +356,12 @@ fn render_plan_system_prompt(
             &nudges_block(opts, false),
         );
     }
+    push_xml_block(
+        &mut dynamic_blocks,
+        "runtime_awareness",
+        &runtime_awareness_block(opts),
+    );
+
     push_xml_block(
         &mut dynamic_blocks,
         "dynamic_context",
@@ -450,6 +501,12 @@ fn build_dynamic_prompt_blocks(
             &nudges_block(opts, status_updates_allowed),
         );
     }
+    push_xml_block(
+        &mut dynamic_blocks,
+        "runtime_awareness",
+        &runtime_awareness_block(opts),
+    );
+
     push_xml_block(
         &mut dynamic_blocks,
         "dynamic_context",
@@ -884,6 +941,76 @@ fn memory_context_block(opts: &AgentContractOptions) -> String {
     opts.memory_context.clone().unwrap_or_default()
 }
 
+fn runtime_awareness_block(opts: &AgentContractOptions) -> String {
+    let Some(snapshot) = &opts.runtime_awareness else {
+        return String::new();
+    };
+
+    let mut text = String::new();
+    let _ = write!(
+        text,
+        "- Run: turn {}{}; elapsed {}s",
+        snapshot.current_turn,
+        snapshot
+            .max_turns
+            .map(|max_turns| format!("/{max_turns}"))
+            .unwrap_or_default(),
+        snapshot.elapsed_seconds
+    );
+    if let Some(turns_after_current) = snapshot.turns_after_current {
+        let _ = write!(text, "; turns_after_current {turns_after_current}");
+    }
+    text.push('\n');
+
+    if let Some(shell) = &snapshot.shell {
+        let cwd = shell.cwd.as_deref().unwrap_or("<workspace>");
+        let _ = writeln!(
+            text,
+            "- Shell: cwd {cwd}; exported_env_vars {}; removed_env_vars {}",
+            shell.exported_env_vars, shell.removed_env_vars
+        );
+    }
+
+    if !snapshot.background_processes.is_empty() {
+        text.push_str("- Background processes:");
+        for process in &snapshot.background_processes {
+            let _ = write!(
+                text,
+                "\n  - pid {} cwd {} command: {} log: {}",
+                process.pid, process.cwd, process.command, process.log_path
+            );
+        }
+        text.push('\n');
+    }
+
+    if !snapshot.observations.is_empty() {
+        text.push_str("- Recent runtime observations:");
+        for observation in &snapshot.observations {
+            let error = if observation.is_error { " error" } else { "" };
+            let duration = observation
+                .duration_millis
+                .map(|duration| format!(" {duration}ms"))
+                .unwrap_or_default();
+            let _ = write!(
+                text,
+                "\n  - #{} {}:{}{}{} — {}",
+                observation.sequence,
+                observation.kind,
+                observation.tool_name,
+                duration,
+                error,
+                observation.summary
+            );
+            if !observation.paths.is_empty() {
+                let _ = write!(text, " paths: {}", observation.paths.join(", "));
+            }
+        }
+        text.push('\n');
+    }
+
+    text.trim_end().to_string()
+}
+
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
     for block in &opts.mcp_instructions {
@@ -1280,6 +1407,23 @@ mod tests {
                 ..Default::default()
             }),
             nudges: vec![ContractNudge::Custom("local nudge".to_string())],
+
+            runtime_awareness: Some(RuntimeAwarenessSnapshot {
+                current_turn: 2,
+                max_turns: Some(5),
+                turns_after_current: Some(3),
+                elapsed_seconds: 12,
+                observations: vec![RuntimeAwarenessObservation {
+                    sequence: 7,
+                    kind: "shell".to_string(),
+                    tool_name: "shell".to_string(),
+                    summary: "shell completed: cargo test".to_string(),
+                    is_error: false,
+                    duration_millis: Some(1200),
+                    paths: Vec::new(),
+                }],
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -1296,6 +1440,12 @@ mod tests {
         assert!(!contract.stable_system_prompt.contains("<current_status>"));
         assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
 
+        assert!(
+            !contract
+                .stable_system_prompt
+                .contains("<runtime_awareness>")
+        );
+
         let response = prompt
             .find("## RESPONSE FORMAT")
             .expect("stable response format should render");
@@ -1305,6 +1455,10 @@ mod tests {
         let nudge = prompt
             .find("<request_local_guidance>")
             .expect("nudge should render dynamically");
+
+        let runtime = prompt
+            .find("<runtime_awareness>")
+            .expect("runtime awareness should render dynamically");
         let dynamic = prompt
             .find("<dynamic_context>")
             .expect("dynamic context should render dynamically");
@@ -1314,7 +1468,11 @@ mod tests {
 
         assert!(response < status);
         assert!(status < nudge);
-        assert!(nudge < dynamic);
+        assert!(nudge < runtime);
+        assert!(runtime < dynamic);
+        assert!(prompt.contains("turn 2/5"));
+        assert!(prompt.contains("turns_after_current 3"));
+        assert!(prompt.contains("#7 shell:shell 1200ms"));
         assert!(dynamic < effective);
     }
 }

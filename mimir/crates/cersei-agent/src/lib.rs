@@ -90,6 +90,10 @@ impl Drop for Agent {
             self.runtime
                 .tool_runtime
                 .clear_session_shell_state(session_id);
+
+            self.runtime
+                .tool_runtime
+                .clear_session_runtime_observations(session_id);
         }
     }
 }
