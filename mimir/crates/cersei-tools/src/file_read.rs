@@ -90,13 +90,13 @@ impl Tool for ReadFileTool {
         crate::explicit_contract(
             self,
             "Read one or more regular text files.",
-            "Capability: returns text from existing regular files at concrete paths. Inputs are paths plus an optional inclusive start_line/end_line range applied to every path. Directory paths are not valid. Output is one section per file, or a hash notice for unchanged full-file rereads; full-file reads above 50 KiB are rejected, so specify a line range for large files. Set include_anchors=true when the output will supply full-line anchors for edit_file; anchored output uses Anchor§line. Compaction resets the read hash state.",
+            "Capability: returns text from existing regular files at concrete paths. Inputs are paths plus an optional inclusive start_line/end_line range applied to every path. Directory paths are not valid. Output is one section per file, or a hash notice for unchanged full-file rereads; full-file reads and open-ended ranges above 50 KiB are rejected, so specify a bounded line range for large files. Set include_anchors=true when the output will supply full-line anchors for edit_file; anchored output uses Anchor§line. Compaction resets the read hash state.",
             &[
                 r#"{"paths":["crates/mimir-cli/src/app/mod.rs"],"start_line":120,"end_line":180}"#,
                 r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,
                 r#"{"paths":["Cargo.toml","crates/cersei-tools/Cargo.toml"]}"#,
             ],
-            "If a path is missing, copy an exact path from search results and retry. If output is compacted or capped, rerun read_file with a narrower start_line/end_line range. To edit, read the affected range with include_anchors=true so you have current full-line anchors; never invent anchor words from code text.",
+            "If a path is missing, copy an exact path from search results and retry. If a full or open-ended read is rejected as too large, rerun read_file with both start_line and end_line for the smaller range you need. To edit, read the affected range with include_anchors=true so you have current full-line anchors; never invent anchor words from code text.",
         )
     }
 
@@ -229,6 +229,20 @@ async fn read_one_file(
         ))
     })?;
     let file_hash = line_anchors::content_hash_hex(&raw);
+    let split = line_anchors::split_file_text(&raw);
+    let total_lines = if raw.is_empty() && !input.include_anchors {
+        0
+    } else {
+        split.lines.len()
+    };
+    let (start_index, end_index) = selected_bounds(total_lines, input.start_line, input.end_line);
+    let visible_lines = &split.lines[start_index..end_index];
+    if let Some(message) =
+        large_open_ended_selection_error(requested_path, input, visible_lines, split.newline)
+    {
+        return Err(contract_error(message));
+    }
+
     ctx.tool_runtime
         .record_file_context(&ctx.session_id, &path, &raw, FileContextSource::ReadTool);
     if let Some(last_hash) = unchanged_full_read_hash(input, ctx, &path, full_file_read, &file_hash)
@@ -241,19 +255,11 @@ async fn read_one_file(
         });
     }
 
-    let split = line_anchors::split_file_text(&raw);
     let anchors = if input.include_anchors {
         Some(reconcile_read_anchors(ctx, &path, &split.lines).map_err(ToolResult::error)?)
     } else {
         None
     };
-    let total_lines = if raw.is_empty() && !input.include_anchors {
-        0
-    } else {
-        split.lines.len()
-    };
-    let (start_index, end_index) = selected_bounds(total_lines, input.start_line, input.end_line);
-    let visible_lines = &split.lines[start_index..end_index];
     let lines_returned = visible_lines.len();
     let rendered = match anchors.as_deref() {
         Some(anchors) => format_anchored_lines(&split.lines, anchors, start_index, end_index),
@@ -356,6 +362,36 @@ async fn reject_large_full_file(
         metadata.len(),
         MAX_FULL_FILE_READ_BYTES
     )))
+}
+
+fn large_open_ended_selection_error(
+    requested_path: &str,
+    input: &ReadFileInput,
+    visible_lines: &[String],
+    newline: line_anchors::NewlineStyle,
+) -> Option<String> {
+    if input.end_line.is_some() {
+        return None;
+    }
+
+    let selected_bytes = selected_text_bytes(visible_lines, newline);
+    if selected_bytes <= MAX_FULL_FILE_READ_BYTES {
+        return None;
+    }
+
+    Some(format!(
+        "Open-ended read rejected for {requested_path}: selected range is {selected_bytes} bytes, above the {MAX_FULL_FILE_READ_BYTES} byte limit. Recovery: rerun read_file with both start_line and end_line for the smaller range you need."
+    ))
+}
+
+fn selected_text_bytes(lines: &[String], newline: line_anchors::NewlineStyle) -> u64 {
+    let line_bytes = lines
+        .iter()
+        .map(|line| usize_to_u64(line.len()))
+        .fold(0_u64, u64::saturating_add);
+    let separator_bytes = usize_to_u64(lines.len().saturating_sub(1))
+        .saturating_mul(usize_to_u64(newline.as_str().len()));
+    line_bytes.saturating_add(separator_bytes)
 }
 
 fn selected_bounds(
@@ -872,6 +908,68 @@ mod tests {
         assert!(result.content.contains("Full-file read rejected"));
         assert!(result.content.contains("start_line"));
         assert!(result.content.contains("end_line"));
+    }
+
+    #[tokio::test]
+    async fn open_ended_range_over_limit_fails_without_recording_context() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("large.txt");
+        std::fs::write(
+            &path,
+            (1..=8_000)
+                .map(|index| format!("line {index} {}", "x".repeat(20)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({ "paths": ["large.txt"], "start_line": 1 }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert_eq!(result.retry_policy, ToolRetryPolicy::ContractRejected);
+        assert!(result.content.contains("Open-ended read rejected"));
+        assert!(result.content.contains("both start_line and end_line"));
+        assert!(
+            ctx.tool_runtime
+                .drain_file_context_records(&ctx.session_id)
+                .is_empty()
+        );
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
+    }
+
+    #[tokio::test]
+    async fn small_open_ended_range_succeeds() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("large.txt"),
+            (1..=8_000)
+                .map(|index| format!("line {index} {}", "x".repeat(20)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({ "paths": ["large.txt"], "start_line": 7_999 }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("line 7999"));
+        assert!(result.content.contains("line 8000"));
+        assert!(!result.content.contains("line 7998"));
     }
 
     #[tokio::test]

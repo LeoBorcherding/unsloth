@@ -473,6 +473,13 @@ async fn emit_completed_without_mutation(
 /// output-token check separate for hard overflow rejection.
 const DEFAULT_COMPACTION_RESERVE_TOKENS: u64 = 16_384;
 
+/// Fixed early-compaction buffer before the hard context boundary.
+///
+/// This absorbs estimator drift and one-turn prompt/tool growth without
+/// reintroducing the old 85% haircut. It only changes the auto-compaction
+/// trigger; hard overflow rejection still uses the exact request size.
+const COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS: u64 = 4_096;
+
 pub(super) fn request_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
     total_tokens.saturating_add(u64::from(max_output_tokens))
 }
@@ -493,7 +500,11 @@ pub(super) fn compaction_trigger_tokens(context_window: u64, threshold: f64) -> 
         return 0;
     }
     let threshold = threshold.clamp(0.0, 1.0);
-    (context_window as f64 * threshold) as u64
+    let threshold_tokens = (context_window as f64 * threshold) as u64;
+    if context_window <= COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS {
+        return threshold_tokens;
+    }
+    threshold_tokens.min(context_window - COMPACTION_TRIGGER_SAFETY_MARGIN_TOKENS)
 }
 
 fn compactable_tokens(breakdown: &ContextTokenBreakdown) -> u64 {
