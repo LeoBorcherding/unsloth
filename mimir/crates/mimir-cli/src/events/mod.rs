@@ -4,7 +4,7 @@ use cersei_agent::{
     AgentOutput, SessionMode,
     events::{
         ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
-        LifecycleEvent, PlanEvent, ProviderRetryScheduled, RunEvent, SessionEvent, StreamEvent,
+        LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
         ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     },
     turn_mode::{ModeSelection, ModeSelectionOrigin},
@@ -68,7 +68,7 @@ pub(crate) enum EventOutcome<'a> {
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
     RunStatus(&'a str),
-    ProviderRetryScheduled(&'a ProviderRetryScheduled),
+    ModelRetryScheduled(&'a ModelRetryScheduled),
     RunError(&'a str),
     RunComplete(&'a AgentOutput),
     Lifecycle(&'a LifecycleEvent),
@@ -278,7 +278,7 @@ impl<'a> EventOutcome<'a> {
     fn from_run(event: &'a RunEvent) -> Self {
         match event {
             RunEvent::Status(status) => Self::RunStatus(status),
-            RunEvent::ProviderRetryScheduled(retry) => Self::ProviderRetryScheduled(retry),
+            RunEvent::ModelRetryScheduled(retry) => Self::ModelRetryScheduled(retry),
             RunEvent::Error(message) => Self::RunError(message),
             RunEvent::Complete(output) => Self::RunComplete(output),
         }
@@ -311,7 +311,7 @@ impl<'a> EventOutcome<'a> {
             | Self::TokenWarning
             | Self::CumulativeUsage(_)
             | Self::RunStatus(_)
-            | Self::ProviderRetryScheduled(_)
+            | Self::ModelRetryScheduled(_)
             | Self::RunError(_)
             | Self::Lifecycle(_) => None,
         }
@@ -461,7 +461,7 @@ impl EventRunState {
             | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
             | EventOutcome::RunStatus(_)
-            | EventOutcome::ProviderRetryScheduled(_)
+            | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::Lifecycle(_) => {}
         }
     }
@@ -602,7 +602,7 @@ impl EventRunStats {
             | EventOutcome::TokenWarning
             | EventOutcome::CumulativeUsage(_)
             | EventOutcome::RunStatus(_)
-            | EventOutcome::ProviderRetryScheduled(_)
+            | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::RunError(_)
             | EventOutcome::Lifecycle(_) => {
                 self.record_turn(outcome.turn());

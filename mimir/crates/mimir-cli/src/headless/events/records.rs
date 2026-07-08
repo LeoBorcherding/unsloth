@@ -217,12 +217,14 @@ pub(in crate::headless) fn event_record(
             "event": "status",
             "status": status,
         }),
-        EventOutcome::ProviderRetryScheduled(retry) => json!({
-            "event": "provider_retry_scheduled",
+        EventOutcome::ModelRetryScheduled(retry) => json!({
+            "event": "model_retry_scheduled",
             "attempt": retry.attempt,
             "max_attempts": retry.max_attempts,
             "delay_ms": retry.delay.as_millis(),
             "retry_after_ms": retry.retry_after.map(|delay| delay.as_millis()),
+
+            "removed_from_active_context": retry.removed_from_active_context,
         }),
         EventOutcome::RunError(message) => json!({
             "event": "error",

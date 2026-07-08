@@ -468,16 +468,9 @@ impl CompletionStream {
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
         while let Some(event) = self.rx.recv().await {
-            if let StreamEvent::Error {
-                message,
-                retryable,
-                retry_after,
-            } = &event
-            {
+            if let StreamEvent::Error { failure } = &event {
                 return Err(CerseiError::ProviderStream {
-                    message: message.clone(),
-                    retryable: *retryable,
-                    retry_after: *retry_after,
+                    failure: failure.clone(),
                 });
             }
             acc.process_event(event);
@@ -499,9 +492,7 @@ mod completion_stream_tests {
     async fn collect_preserves_stream_error_retryability() {
         let (tx, rx) = mpsc::channel(1);
         tx.send(StreamEvent::Error {
-            message: "stream stalled".to_string(),
-            retryable: true,
-            retry_after: None,
+            failure: cersei_types::classify_provider_stream_failure("stream stalled", true, None),
         })
         .await
         .expect("test stream receiver should be open");
@@ -514,11 +505,8 @@ mod completion_stream_tests {
 
         assert!(matches!(
             error,
-            CerseiError::ProviderStream {
-                message,
-                retryable: true,
-                retry_after: None,
-            } if message == "stream stalled"
+            CerseiError::ProviderStream { failure }
+                if failure.message == "stream stalled" && failure.is_retryable()
         ));
     }
 }

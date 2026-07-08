@@ -2,7 +2,10 @@
 
 use crate::compaction::ContextTokenBreakdown;
 use chrono::{DateTime, Utc};
-use std::time::Duration;
+use std::{
+    fmt::{Display, Formatter},
+    time::Duration,
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum CerseiError {
@@ -12,12 +15,8 @@ pub enum CerseiError {
     #[error("Provider error {status}: {message}")]
     ProviderStatus { status: u16, message: String },
 
-    #[error("Provider stream error: {message}")]
-    ProviderStream {
-        message: String,
-        retryable: bool,
-        retry_after: Option<Duration>,
-    },
+    #[error("Provider stream error: {failure}")]
+    ProviderStream { failure: ProviderFailure },
 
     #[error("Authentication error: {0}")]
     Auth(String),
@@ -63,10 +62,89 @@ pub enum CerseiError {
     Other(#[from] anyhow::Error),
 }
 
+/// Provider failure classes used for retry and overflow decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailureKind {
+    RateLimit,
+    Server,
+    Transport,
+    StreamDecode,
+    StreamEnded,
+    ContextOverflow,
+    Quota,
+    Auth,
+    ContentPolicy,
+    InvalidRequest,
+    Unknown,
+}
+
+impl ProviderFailureKind {
+    /// Returns whether this failure kind is transient.
+    #[must_use]
+    pub const fn is_retryable(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimit
+                | Self::Server
+                | Self::Transport
+                | Self::StreamDecode
+                | Self::StreamEnded
+        )
+    }
+}
+
+/// A classified provider failure with minimal retry metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderFailure {
+    pub kind: ProviderFailureKind,
+    pub message: String,
+    pub retry_after: Option<Duration>,
+}
+
+impl ProviderFailure {
+    /// Creates a provider failure classification.
+    #[must_use]
+    pub fn new(
+        kind: ProviderFailureKind,
+        message: impl Into<String>,
+        retry_after: Option<Duration>,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            retry_after,
+        }
+    }
+
+    /// Returns whether this failure should be retried.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        self.kind.is_retryable()
+    }
+
+    /// Returns whether this failure is a provider-reported context overflow.
+    #[must_use]
+    pub const fn is_context_overflow(&self) -> bool {
+        matches!(self.kind, ProviderFailureKind::ContextOverflow)
+    }
+
+    /// Returns a provider retry delay hint, if present.
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
+}
+
+impl Display for ProviderFailure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Provider HTTP statuses that are safe to retry.
 ///
-/// Includes 520 because some gateways use it for transient upstream failures.
-pub const RETRYABLE_PROVIDER_STATUSES: [u16; 7] = [429, 500, 502, 503, 504, 520, 529];
+/// Includes 520 and 524 because gateways use them for transient upstream failures.
+pub const RETRYABLE_PROVIDER_STATUSES: [u16; 8] = [429, 500, 502, 503, 504, 520, 524, 529];
 
 /// Returns whether a provider HTTP status is transient.
 #[must_use]
@@ -87,6 +165,36 @@ pub fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> Option<
                 .and_then(|value| value.to_str().ok())
                 .and_then(retry_after_seconds_or_date)
         })
+}
+
+/// Classifies a provider HTTP failure.
+#[must_use]
+pub fn classify_provider_http_failure(
+    status: u16,
+    body: &str,
+    retry_after: Option<Duration>,
+) -> ProviderFailure {
+    let kind = classify_http_failure_kind(status, body);
+    ProviderFailure::new(kind, format!("HTTP {status}: {body}"), retry_after)
+}
+
+/// Classifies a provider stream failure.
+#[must_use]
+pub fn classify_provider_stream_failure(
+    message: impl Into<String>,
+    retryable_hint: bool,
+    retry_after: Option<Duration>,
+) -> ProviderFailure {
+    let message = message.into();
+    if let Some(status) = provider_message_status(&message) {
+        let body = message
+            .split_once(':')
+            .map_or(message.as_str(), |(_, body)| body.trim());
+        return classify_provider_http_failure(status, body, retry_after);
+    }
+
+    let kind = classify_message_failure_kind(&message, retryable_hint);
+    ProviderFailure::new(kind, message, retry_after)
 }
 
 fn retry_after_millis(value: &str) -> Option<Duration> {
@@ -119,16 +227,232 @@ fn provider_message_status(message: &str) -> Option<u16> {
     status.trim().parse().ok()
 }
 
+fn classify_http_failure_kind(status: u16, body: &str) -> ProviderFailureKind {
+    if is_context_overflow_text(body) {
+        return ProviderFailureKind::ContextOverflow;
+    }
+    if is_quota_text(body) {
+        return ProviderFailureKind::Quota;
+    }
+    if status == 401 || status == 403 || is_auth_text(body) {
+        return ProviderFailureKind::Auth;
+    }
+    if is_content_policy_text(body) {
+        return ProviderFailureKind::ContentPolicy;
+    }
+    if status == 429 {
+        return ProviderFailureKind::RateLimit;
+    }
+    if is_retryable_provider_status(status) {
+        return ProviderFailureKind::Server;
+    }
+    if is_transient_error_text(body) {
+        return ProviderFailureKind::Transport;
+    }
+    if matches!(status, 400 | 404 | 409 | 422) {
+        return ProviderFailureKind::InvalidRequest;
+    }
+    ProviderFailureKind::Unknown
+}
+
+fn classify_message_failure_kind(message: &str, retryable_hint: bool) -> ProviderFailureKind {
+    if is_context_overflow_text(message) {
+        return ProviderFailureKind::ContextOverflow;
+    }
+    if is_quota_text(message) {
+        return ProviderFailureKind::Quota;
+    }
+    if is_auth_text(message) {
+        return ProviderFailureKind::Auth;
+    }
+    if is_content_policy_text(message) {
+        return ProviderFailureKind::ContentPolicy;
+    }
+    if is_stream_ended_text(message) {
+        return ProviderFailureKind::StreamEnded;
+    }
+    if is_stream_decode_text(message) {
+        return ProviderFailureKind::StreamDecode;
+    }
+    if is_transient_error_text(message) {
+        return ProviderFailureKind::Transport;
+    }
+    if is_invalid_request_text(message) {
+        return ProviderFailureKind::InvalidRequest;
+    }
+    if retryable_hint {
+        return ProviderFailureKind::Transport;
+    }
+    ProviderFailureKind::Unknown
+}
+
+fn lower_contains_any(text: &str, needles: &[&str]) -> bool {
+    let lower = text.to_ascii_lowercase();
+    needles.iter().any(|needle| lower.contains(needle))
+}
+
+fn is_context_overflow_text(text: &str) -> bool {
+    if lower_contains_any(text, &["rate limit", "too many requests", "throttl"]) {
+        return false;
+    }
+    lower_contains_any(
+        text,
+        &[
+            "context_length_exceeded",
+            "context length exceeded",
+            "request_too_large",
+            "prompt is too long",
+            "maximum context length",
+            "maximum prompt length",
+            "maximum allowed input length",
+            "context window",
+            "input token count",
+            "input length",
+            "too many tokens",
+            "reduce the length of the messages",
+            "input is too long",
+            "token limit exceeded",
+            "exceeded model token limit",
+            "exceeds the available context size",
+            "greater than the context length",
+            "context window exceeds limit",
+            "model_context_window_exceeded",
+            "prompt too long",
+            "prompt has",
+        ],
+    )
+}
+
+fn is_quota_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "gousagelimiterror",
+            "freeusagelimiterror",
+            "monthly usage limit reached",
+            "available balance",
+            "insufficient_quota",
+            "insufficient quota",
+            "out of budget",
+            "quota exceeded",
+            "billing",
+        ],
+    )
+}
+
+fn is_auth_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "invalid api key",
+            "incorrect api key",
+            "missing api key",
+            "unauthorized",
+            "authentication",
+            "permission denied",
+            "forbidden",
+        ],
+    )
+}
+
+fn is_content_policy_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "content_policy",
+            "content policy",
+            "content_filter",
+            "content filter",
+            "safety policy",
+            "policy violation",
+        ],
+    )
+}
+
+fn is_stream_ended_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "ended before a terminal",
+            "ended without",
+            "stream ended before",
+            "unexpected end of stream",
+            "incomplete stream",
+        ],
+    )
+}
+
+fn is_stream_decode_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "decode",
+            "deserializ",
+            "invalid json",
+            "json parse",
+            "parse error",
+            "malformed stream",
+        ],
+    )
+}
+
+fn is_transient_error_text(text: &str) -> bool {
+    lower_contains_any(
+        text,
+        &[
+            "you can retry your request",
+            "try your request again",
+            "please retry your request",
+            "try again later",
+            "rate limit",
+            "ratelimit",
+            "too many requests",
+            "throttl",
+            "overloaded",
+            "provider returned error",
+            "server error",
+            "internal error",
+            "temporarily unavailable",
+            "service unavailable",
+            "serviceunavailable",
+            "upstream connect",
+            "connection error",
+            "connection refused",
+            "connection reset",
+            "connection closed",
+            "connection lost",
+            "other side closed",
+            "fetch failed",
+            "socket hang up",
+            "http2 request did not get a response",
+            "http/2 request did not get a response",
+            "timeout",
+            "timed out",
+            "terminated",
+            "websocket closed",
+            "websocket error",
+            "network",
+            "retry delay",
+        ],
+    )
+}
+
+fn is_invalid_request_text(text: &str) -> bool {
+    lower_contains_any(text, &["bad request", "invalid request", "invalid_request"])
+}
+
 impl CerseiError {
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(self, CerseiError::RateLimit { .. })
             || match self {
-                CerseiError::ProviderStatus { status, .. } => is_retryable_provider_status(*status),
-                CerseiError::Provider(message) => {
-                    provider_message_status(message).is_some_and(is_retryable_provider_status)
+                CerseiError::ProviderStatus { status, message } => {
+                    classify_provider_http_failure(*status, message, None).is_retryable()
                 }
-                CerseiError::ProviderStream { retryable, .. } => *retryable,
+                CerseiError::Provider(message) => {
+                    classify_provider_stream_failure(message.clone(), false, None).is_retryable()
+                }
+                CerseiError::ProviderStream { failure } => failure.is_retryable(),
                 _ => false,
             }
     }
@@ -136,16 +460,25 @@ impl CerseiError {
     #[must_use]
     pub const fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::RateLimit { retry_after } | Self::ProviderStream { retry_after, .. } => {
-                *retry_after
-            }
+            Self::RateLimit { retry_after } => *retry_after,
+            Self::ProviderStream { failure } => failure.retry_after(),
             _ => None,
         }
     }
 
     #[must_use]
     pub fn is_context_limit(&self) -> bool {
-        matches!(self, CerseiError::ContextOverflow { .. })
+        match self {
+            Self::ContextOverflow { .. } => true,
+            Self::ProviderStatus { status, message } => {
+                classify_provider_http_failure(*status, message, None).is_context_overflow()
+            }
+            Self::Provider(message) => {
+                classify_provider_stream_failure(message.clone(), false, None).is_context_overflow()
+            }
+            Self::ProviderStream { failure } => failure.is_context_overflow(),
+            _ => false,
+        }
     }
 }
 

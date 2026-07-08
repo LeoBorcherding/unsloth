@@ -71,7 +71,7 @@ edit the saved plan when available and then call submit instead."
         crate::explicit_contract(
             self,
             "Answer a Plan Mode side question without replacing the saved plan.",
-            "Use this when the user asks a side question during plan review and no saved plan changes are required. Keep the answer concise and grounded in the current plan/code context. Do not use this for approvals, implementation requests, or plan changes.",
+            "Capability: returns a concise answer to a Plan Mode side question without replacing the saved plan. Input is the complete answer text. The answer should stay grounded in the current plan/code context and is not an approval, implementation request, or plan-change mechanism.",
             &[
                 r#"{"full_answer":"The current plan keeps the API unchanged; it only updates the CLI-side request builder and tests."}"#,
             ],

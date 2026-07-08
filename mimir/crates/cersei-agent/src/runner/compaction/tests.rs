@@ -1209,7 +1209,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
 
     assert_eq!(persisted.summary, completed.summary);
     assert!(persisted.first_kept_entry_id.is_some());
-    assert_eq!(projected.len(), 2);
+    assert_eq!(projected.len(), completed.messages_after);
     assert_eq!(persisted.tokens_before, completed.tokens_before);
     assert_eq!(
         persisted.details.and_then(|details| details.strategy),
@@ -1717,6 +1717,27 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
     );
     assert_eq!(agent.messages(), original_messages);
     assert_eq!(compaction_count, 0);
+}
+#[test]
+fn compaction_pressure_uses_fixed_reserve_without_eighty_five_percent_haircut() {
+    let context_window = 262_144;
+    let max_output_tokens = 16_384;
+    let trigger_tokens = compaction_trigger_tokens(context_window, 1.0);
+
+    assert_eq!(trigger_tokens, context_window);
+    assert_eq!(
+        compaction_pressure_tokens(245_760, max_output_tokens),
+        context_window
+    );
+    assert_eq!(
+        compaction_pressure_tokens(245_761, max_output_tokens),
+        context_window + 1
+    );
+}
+
+#[test]
+fn kept_suffix_budget_matches_default_recent_tokens_cap() {
+    assert_eq!(kept_suffix_token_budget(200_000), 20_000);
 }
 
 #[tokio::test]

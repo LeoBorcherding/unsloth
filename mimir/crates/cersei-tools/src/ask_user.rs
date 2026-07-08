@@ -108,7 +108,7 @@ impl Tool for AskUserQuestionTool {
         crate::explicit_contract(
             self,
             "Ask structured clarification questions and wait for the user's reply.",
-            "Use ask_user only when the answer cannot be discovered from the request or project. Ask at most three questions. Prefer predefined choices over open-ended questions; options are for bounded choices, max four per question, with the recommended option first and no '(recommended)' suffix. Set allow_multiple only when the user may reasonably pick more than one option. Architecture-choice options must include Mermaid diagrams.",
+            "Capability: asks the user up to three structured clarification questions and pauses for a reply. Inputs are question objects; predefined choices are preferred for bounded decisions, with at most four options and the best default first without a '(recommended)' suffix. Set allow_multiple only when more than one option can reasonably apply. Architecture-choice options must include Mermaid diagrams. User interruption is appropriate only when the answer cannot be discovered from the request or project context.",
             &[
                 r#"{"questions":[{"id":"target_file","prompt":"Which file should I edit?","options":[{"label":"Current file","description":"Use the file already under discussion."},{"label":"Nearest match","description":"Use the closest codebase match."}]}]}"#,
             ],

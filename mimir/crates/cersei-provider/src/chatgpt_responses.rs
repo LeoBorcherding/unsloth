@@ -913,13 +913,11 @@ fn websocket_create_message(mut body: serde_json::Value) -> serde_json::Value {
 }
 
 async fn send_websocket_stream_error(tx: &mpsc::Sender<StreamEvent>, message: &str) {
-    let _ = tx
-        .send(StreamEvent::Error {
-            message: message.to_string(),
-            retryable: true,
-            retry_after: None,
-        })
-        .await;
+    crate::provider_http::send_stream_error(
+        tx,
+        crate::provider_http::stream_failure(message, true),
+    )
+    .await;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -980,13 +978,11 @@ fn chatgpt_websocket_event_error(json: &serde_json::Value) -> Option<ChatGptApiS
 }
 
 async fn send_chatgpt_api_stream_error(tx: &mpsc::Sender<StreamEvent>, error: &ChatGptApiStreamError) {
-    let _ = tx
-        .send(StreamEvent::Error {
-            message: error.to_string(),
-            retryable: false,
-            retry_after: None,
-        })
-        .await;
+    crate::provider_http::send_stream_error(
+        tx,
+        crate::provider_http::stream_failure(error.to_string(), false),
+    )
+    .await;
 }
 
 #[derive(Debug)]
@@ -1091,7 +1087,7 @@ async fn run_sse(
                 crate::provider_http::send_http_error(
                     &tx,
                     response,
-                    crate::provider_http::retryable_chatgpt_response,
+                    crate::provider_http::chatgpt_response_failure,
                 )
                 .await;
                 return;
@@ -1388,17 +1384,18 @@ mod tests {
 
     #[test]
     fn classifies_terminal_usage_limits_as_non_retryable() {
-        assert!(!crate::provider_http::retryable_chatgpt_response(
+        assert!(!crate::provider_http::chatgpt_response_failure(
             429,
-            "Monthly usage limit reached"
-        ));
-        assert!(crate::provider_http::retryable_chatgpt_response(
-            429,
-            "try again later"
-        ));
-        assert!(crate::provider_http::retryable_chatgpt_response(
-            503,
-            "overloaded"
-        ));
+            "Monthly usage limit reached",
+            None,
+        )
+        .is_retryable());
+        assert!(
+            crate::provider_http::chatgpt_response_failure(429, "try again later", None)
+                .is_retryable()
+        );
+        assert!(
+            crate::provider_http::chatgpt_response_failure(503, "overloaded", None).is_retryable()
+        );
     }
 }

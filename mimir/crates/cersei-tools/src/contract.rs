@@ -45,7 +45,7 @@ impl ToolContract {
         text.push_str("\nDescription:\n");
         text.push_str(self.summary.trim());
         if self.usage.trim() != self.summary.trim() && !self.usage.trim().is_empty() {
-            text.push('\n');
+            text.push_str("\n\nUsage:\n");
             text.push_str(self.usage.trim());
         }
         if !self.examples.is_empty() {
@@ -55,7 +55,7 @@ impl ToolContract {
             }
         }
         if !self.recovery.trim().is_empty() {
-            let _ = write!(text, "\nRecovery: {}", self.recovery.trim());
+            let _ = write!(text, "\n\nRecovery:\n{}", self.recovery.trim());
         }
     }
 }
@@ -270,8 +270,9 @@ pub enum ToolCategory {
 mod tests {
     use super::*;
     use crate::{
+        anchor_edit::EditFileTool, code_search::CodeSearchTool, file_create::CreateFileTool,
         file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
-        submit::SubmitTool,
+        submit::SubmitTool, web_fetch::WebFetchTool, web_search::WebSearchTool,
     };
 
     #[test]
@@ -286,6 +287,45 @@ mod tests {
 
         for contract in contracts {
             assert_closed_object_schemas(&contract.name, &contract.schema, "$");
+        }
+    }
+    #[test]
+    fn rendered_contract_labels_usage_examples_and_recovery() {
+        let description = ReadFileTool.contract().to_definition().description;
+        assert!(description.starts_with("Description:\nRead one or more regular text files."));
+        assert!(description.contains("\n\nUsage:\n"));
+        assert!(description.contains("\n\nExamples:\n"));
+        assert!(description.contains("\n\nRecovery:\n"));
+    }
+
+    #[test]
+    fn selected_tool_contracts_avoid_broad_tool_suppression_phrases() {
+        let contracts = [
+            ReadFileTool.contract(),
+            ShellTool.contract(),
+            GrepTool.contract(),
+            GlobTool.contract(),
+            CodeSearchTool::new().contract(),
+            EditFileTool.contract(),
+            CreateFileTool.contract(),
+            WebFetchTool.contract(),
+            WebSearchTool::new().contract(),
+        ];
+        let prohibited = [
+            "only if necessary",
+            "use sparingly",
+            "use tools less",
+            "avoid using tools",
+        ];
+        for contract in contracts {
+            let description = contract.to_definition().description.to_lowercase();
+            for phrase in prohibited {
+                assert!(
+                    !description.contains(phrase),
+                    "{} contract contains broad suppression phrase `{phrase}`",
+                    contract.name
+                );
+            }
         }
     }
 

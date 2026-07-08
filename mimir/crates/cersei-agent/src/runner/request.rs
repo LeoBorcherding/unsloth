@@ -1,12 +1,8 @@
-use std::{
-    fmt::Write as _,
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{fmt::Write as _, path::Path, time::Duration};
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
 use cersei_types::{
-    CerseiError, Message, MessageContent, MessageMetadata, StopReason,
+    CerseiError, Message, MessageContent, MessageMetadata, Result, StopReason,
     StreamEvent as ProviderStreamEvent, Usage,
 };
 use sha2::{Digest, Sha256};
@@ -30,8 +26,9 @@ use super::{cancel, context_events::emit_agent_event, tool_invocation::tool_pres
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
-const PROVIDER_MAX_RETRIES: u32 = 5;
-const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
+const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
+const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
+const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const CACHE_FAMILY_VERSION: u32 = 2;
 
 pub(super) struct CompletionRequestBundle {
@@ -49,15 +46,9 @@ pub(super) struct StreamRequestContext<'a> {
 }
 
 #[derive(Debug)]
-pub(super) struct StreamCollectionError {
-    pub(super) error: CerseiError,
-    pub(super) replay_safe: bool,
-}
-
-#[derive(Debug)]
-pub(super) enum StreamOpenError {
+pub(super) enum ModelAttemptError {
     Cancelled { graceful: bool },
-    Error(CerseiError),
+    Failed(CerseiError),
 }
 
 #[cfg(test)]
@@ -203,68 +194,50 @@ fn model_visible_tool(
     turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan)
 }
 
-pub(super) async fn open_stream_with_retry(
+pub(super) async fn open_stream(
     agent: &Agent,
     request: CompletionRequest,
-    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
-) -> std::result::Result<(mpsc::Receiver<ProviderStreamEvent>, StreamAccumulator), StreamOpenError>
+) -> std::result::Result<(mpsc::Receiver<ProviderStreamEvent>, StreamAccumulator), ModelAttemptError>
 {
-    let mut retry_count = 0u32;
-
-    loop {
-        if cancel::hard_cancelled(agent, run_cancel) {
-            return Err(StreamOpenError::Cancelled { graceful: false });
-        }
-        if graceful_cancel.is_cancelled() {
-            return Err(StreamOpenError::Cancelled { graceful: true });
-        }
-        let complete_result = tokio::select! {
-            result = agent.provider.complete(request.clone()) => result,
-            () = agent.runtime.cancel_token.cancelled() => {
-                return Err(StreamOpenError::Cancelled { graceful: false });
-            }
-            () = run_cancel.cancelled() => {
-                return Err(StreamOpenError::Cancelled { graceful: false });
-            }
-            () = graceful_cancel.cancelled() => {
-                return Err(StreamOpenError::Cancelled {
-                    graceful: !cancel::hard_cancelled(agent, run_cancel),
-                });
-            }
-            control = control_rx.recv() => {
-                if matches!(control, Some(AgentControl::Cancel)) {
-                    graceful_cancel.cancel();
-                } else {
-                    run_cancel.cancel();
-                }
-                return Err(StreamOpenError::Cancelled {
-                    graceful: matches!(control, Some(AgentControl::Cancel))
-                        && !cancel::hard_cancelled(agent, run_cancel),
-                });
-            }
-        };
-
-        match complete_result {
-            Ok(stream) => return Ok((stream.into_receiver(), StreamAccumulator::new())),
-            Err(error) if error.is_retryable() && can_retry_provider(retry_count) => {
-                retry_count = retry_count.saturating_add(1);
-                wait_before_provider_retry(
-                    agent,
-                    event_tx,
-                    control_rx,
-                    run_cancel,
-                    graceful_cancel,
-                    retry_count,
-                    &error,
-                )
-                .await?;
-            }
-            Err(error) => return Err(StreamOpenError::Error(error)),
-        }
+    if cancel::hard_cancelled(agent, run_cancel) {
+        return Err(ModelAttemptError::Cancelled { graceful: false });
     }
+    if graceful_cancel.is_cancelled() {
+        return Err(ModelAttemptError::Cancelled { graceful: true });
+    }
+
+    let complete_result = tokio::select! {
+        result = agent.provider.complete(request) => result,
+        () = agent.runtime.cancel_token.cancelled() => {
+            return Err(ModelAttemptError::Cancelled { graceful: false });
+        }
+        () = run_cancel.cancelled() => {
+            return Err(ModelAttemptError::Cancelled { graceful: false });
+        }
+        () = graceful_cancel.cancelled() => {
+            return Err(ModelAttemptError::Cancelled {
+                graceful: !cancel::hard_cancelled(agent, run_cancel),
+            });
+        }
+        control = control_rx.recv() => {
+            if matches!(control, Some(AgentControl::Cancel)) {
+                graceful_cancel.cancel();
+            } else {
+                run_cancel.cancel();
+            }
+            return Err(ModelAttemptError::Cancelled {
+                graceful: matches!(control, Some(AgentControl::Cancel))
+                    && !cancel::hard_cancelled(agent, run_cancel),
+            });
+        }
+    };
+
+    complete_result
+        .map(|stream| (stream.into_receiver(), StreamAccumulator::new()))
+        .map_err(ModelAttemptError::Failed)
 }
 
 pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
@@ -284,12 +257,29 @@ pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
     }
 }
 
+pub(super) fn provider_error_response(model: &str, error: &CerseiError) -> CompletionResponse {
+    let usage = Usage::default();
+    CompletionResponse {
+        message: Message::assistant_with_metadata(
+            MessageContent::Text(error.to_string()),
+            MessageMetadata {
+                model: Some(model.to_string()),
+                usage: Some(usage.clone()),
+                stop_reason: Some(StopReason::Error),
+                ..MessageMetadata::default()
+            },
+        ),
+        usage,
+        stop_reason: StopReason::Error,
+    }
+}
+
 pub(super) async fn collect_stream_response(
     agent: &Agent,
     mut rx: mpsc::Receiver<ProviderStreamEvent>,
     mut accumulator: StreamAccumulator,
     context: StreamRequestContext<'_>,
-) -> std::result::Result<CompletionResponse, StreamCollectionError> {
+) -> std::result::Result<CompletionResponse, ModelAttemptError> {
     let StreamRequestContext {
         event_tx,
         control_rx,
@@ -297,14 +287,10 @@ pub(super) async fn collect_stream_response(
         graceful_cancel,
         model,
     } = context;
-    let mut saw_model_progress = false;
 
     loop {
         if cancel::hard_cancelled(agent, run_cancel) {
-            return Err(StreamCollectionError {
-                error: CerseiError::Cancelled,
-                replay_safe: false,
-            });
+            return Err(ModelAttemptError::Cancelled { graceful: false });
         }
         tokio::select! {
             event = rx.recv() => {
@@ -312,76 +298,51 @@ pub(super) async fn collect_stream_response(
                     break;
                 };
 
-                let progress_before_event = saw_model_progress;
-                saw_model_progress |= stream_event_has_model_progress(&event);
-                process_stream_event(agent, event_tx, &event, progress_before_event).await?;
+                process_stream_event(agent, event_tx, &event)
+                    .await
+                    .map_err(ModelAttemptError::Failed)?;
                 accumulator.process_event(event);
             }
             () = agent.runtime.cancel_token.cancelled() => {
-                return Err(StreamCollectionError {
-                    error: CerseiError::Cancelled,
-                    replay_safe: false,
-                });
+                return Err(ModelAttemptError::Cancelled { graceful: false });
             }
             () = run_cancel.cancelled() => {
-                return Err(StreamCollectionError {
-                    error: CerseiError::Cancelled,
-                    replay_safe: false,
-                });
+                return Err(ModelAttemptError::Cancelled { graceful: false });
             }
             () = graceful_cancel.cancelled() => {
                 if cancel::hard_cancelled(agent, run_cancel) {
-                    return Err(StreamCollectionError {
-                        error: CerseiError::Cancelled,
-                        replay_safe: false,
-                    });
+                    return Err(ModelAttemptError::Cancelled { graceful: false });
                 }
                 return accumulator
                     .into_cancelled_response(model)
-                    .map_err(|error| StreamCollectionError {
-                        error,
-                        replay_safe: false,
-                    });
+                    .map_err(ModelAttemptError::Failed);
             }
             control = control_rx.recv() => {
                 if matches!(control, Some(AgentControl::Cancel)) {
                     graceful_cancel.cancel();
                     if cancel::hard_cancelled(agent, run_cancel) {
-                        return Err(StreamCollectionError {
-                            error: CerseiError::Cancelled,
-                            replay_safe: false,
-                        });
+                        return Err(ModelAttemptError::Cancelled { graceful: false });
                     }
                     return accumulator
                         .into_cancelled_response(model)
-                        .map_err(|error| StreamCollectionError {
-                            error,
-                            replay_safe: false,
-                        });
+                        .map_err(ModelAttemptError::Failed);
                 }
                 run_cancel.cancel();
-                return Err(StreamCollectionError {
-                    error: CerseiError::Cancelled,
-                    replay_safe: false,
-                });
+                return Err(ModelAttemptError::Cancelled { graceful: false });
             }
         }
     }
 
     accumulator
         .into_response()
-        .map_err(|error| StreamCollectionError {
-            error,
-            replay_safe: false,
-        })
+        .map_err(ModelAttemptError::Failed)
 }
 
 async fn process_stream_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     event: &ProviderStreamEvent,
-    progress_before_event: bool,
-) -> std::result::Result<(), StreamCollectionError> {
+) -> Result<()> {
     match event {
         ProviderStreamEvent::ContentBlockStart {
             index,
@@ -462,17 +423,8 @@ async fn process_stream_event(
             .await;
             Ok(())
         }
-        ProviderStreamEvent::Error {
-            message,
-            retryable,
-            retry_after,
-        } => Err(StreamCollectionError {
-            error: CerseiError::ProviderStream {
-                message: message.clone(),
-                retryable: *retryable,
-                retry_after: *retry_after,
-            },
-            replay_safe: *retryable && !progress_before_event,
+        ProviderStreamEvent::Error { failure } => Err(CerseiError::ProviderStream {
+            failure: failure.clone(),
         }),
         ProviderStreamEvent::MessageStart { .. }
         | ProviderStreamEvent::ThinkingSignatureDelta { .. }
@@ -490,22 +442,6 @@ async fn emit_session_stream_event(
     let event = SessionEvent::Stream(stream_event);
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
-}
-
-fn stream_event_has_model_progress(event: &ProviderStreamEvent) -> bool {
-    match event {
-        ProviderStreamEvent::TextDelta { text, .. } => !text.is_empty(),
-        ProviderStreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
-        ProviderStreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
-        ProviderStreamEvent::ThinkingSignatureDelta { signature, .. } => !signature.is_empty(),
-        ProviderStreamEvent::ContentBlockStart { .. }
-        | ProviderStreamEvent::ContentBlockStop { .. }
-        | ProviderStreamEvent::MessageDelta { .. }
-        | ProviderStreamEvent::MessageStop => true,
-        ProviderStreamEvent::MessageStart { .. }
-        | ProviderStreamEvent::Error { .. }
-        | ProviderStreamEvent::Ping => false,
-    }
 }
 
 fn contract_options_for_turn(
@@ -727,11 +663,15 @@ fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
     prompt.map(str::trim).filter(|prompt| !prompt.is_empty())
 }
 
-pub(super) fn can_retry_provider(retry_count: u32) -> bool {
-    retry_count < PROVIDER_MAX_RETRIES
+pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
+    retry_count < ASSISTANT_RETRY_MAX_RETRIES
 }
 
-pub(super) async fn wait_before_provider_retry(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retry wait needs explicit event, cancellation, and failure context"
+)]
+pub(super) async fn wait_before_assistant_retry(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
@@ -739,31 +679,34 @@ pub(super) async fn wait_before_provider_retry(
     graceful_cancel: &CancellationToken,
     retry_count: u32,
     error: &CerseiError,
-) -> std::result::Result<(), StreamOpenError> {
+    removed_from_active_context: bool,
+) -> std::result::Result<(), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
-        return Err(StreamOpenError::Cancelled { graceful: false });
+        return Err(ModelAttemptError::Cancelled { graceful: false });
     }
     if graceful_cancel.is_cancelled() {
-        return Err(StreamOpenError::Cancelled { graceful: true });
+        return Err(ModelAttemptError::Cancelled { graceful: true });
     }
-    let delay = provider_retry_wait_duration(error, retry_count);
+    let delay = assistant_retry_wait_duration(error, retry_count);
     tracing::warn!(
         error = %error,
         retry_count,
-        max_retries = PROVIDER_MAX_RETRIES,
+        max_retries = ASSISTANT_RETRY_MAX_RETRIES,
         retry_delay_ms = delay.as_millis(),
-        "provider request failed with retryable error; retrying"
+        removed_from_active_context,
+        "model attempt failed with retryable provider error; retrying assistant turn"
     );
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::Run(crate::events::RunEvent::ProviderRetryScheduled(
-            crate::events::ProviderRetryScheduled {
+        SessionEvent::Run(crate::events::RunEvent::ModelRetryScheduled(
+            crate::events::ModelRetryScheduled {
                 attempt: retry_count,
-                max_attempts: PROVIDER_MAX_RETRIES,
+                max_attempts: ASSISTANT_RETRY_MAX_RETRIES,
                 delay,
                 retry_after: error.retry_after(),
                 reason: error.to_string(),
+                removed_from_active_context,
             },
         )),
     )
@@ -771,13 +714,13 @@ pub(super) async fn wait_before_provider_retry(
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),
         () = agent.runtime.cancel_token.cancelled() => {
-            Err(StreamOpenError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled { graceful: false })
         }
         () = run_cancel.cancelled() => {
-            Err(StreamOpenError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled { graceful: false })
         }
         () = graceful_cancel.cancelled() => {
-            Err(StreamOpenError::Cancelled {
+            Err(ModelAttemptError::Cancelled {
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
             })
         }
@@ -787,7 +730,7 @@ pub(super) async fn wait_before_provider_retry(
             } else {
                 run_cancel.cancel();
             }
-            Err(StreamOpenError::Cancelled {
+            Err(ModelAttemptError::Cancelled {
                 graceful: matches!(control, Some(AgentControl::Cancel))
                     && !cancel::hard_cancelled(agent, run_cancel),
             })
@@ -795,26 +738,18 @@ pub(super) async fn wait_before_provider_retry(
     }
 }
 
-fn provider_retry_delay(retry_count: u32) -> Duration {
-    let delay_ms = (1000 * 2u64.pow(retry_count.saturating_sub(1))).min(30_000);
-    let jitter = delay_ms / 4;
-    Duration::from_millis(delay_ms + (rand_jitter() % jitter.max(1)))
+fn assistant_retry_delay(retry_count: u32) -> Duration {
+    let factor = 2u32.saturating_pow(retry_count.saturating_sub(1));
+    ASSISTANT_RETRY_BASE_DELAY
+        .saturating_mul(factor)
+        .min(ASSISTANT_RETRY_MAX_DELAY)
 }
 
-fn provider_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
+fn assistant_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
     error.retry_after().map_or_else(
-        || provider_retry_delay(retry_count),
-        |delay| delay.min(PROVIDER_MAX_RETRY_AFTER),
+        || assistant_retry_delay(retry_count),
+        |delay| delay.min(ASSISTANT_RETRY_MAX_DELAY),
     )
-}
-
-fn rand_jitter() -> u64 {
-    let seed = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    let seed = u64::from(seed);
-    seed ^ (seed >> 16) ^ (seed << 7)
 }
 
 #[cfg(test)]
@@ -1395,12 +1330,12 @@ mod tests {
     }
 
     #[test]
-    fn provider_retry_wait_honors_and_caps_retry_after() {
+    fn assistant_retry_wait_honors_and_caps_retry_after() {
         let retry_after = CerseiError::RateLimit {
             retry_after: Some(Duration::from_secs(2)),
         };
         assert_eq!(
-            provider_retry_wait_duration(&retry_after, 4),
+            assistant_retry_wait_duration(&retry_after, 4),
             Duration::from_secs(2)
         );
 
@@ -1408,15 +1343,23 @@ mod tests {
             retry_after: Some(Duration::from_mins(2)),
         };
         assert_eq!(
-            provider_retry_wait_duration(&excessive_retry_after, 1),
-            PROVIDER_MAX_RETRY_AFTER
+            assistant_retry_wait_duration(&excessive_retry_after, 1),
+            ASSISTANT_RETRY_MAX_DELAY
         );
 
-        let fallback = provider_retry_wait_duration(
-            &CerseiError::Provider("HTTP 503: overloaded".to_string()),
-            1,
+        assert_eq!(
+            assistant_retry_wait_duration(
+                &CerseiError::Provider("HTTP 503: overloaded".to_string()),
+                1
+            ),
+            Duration::from_secs(2)
         );
-        assert!(fallback >= Duration::from_secs(1));
-        assert!(fallback < Duration::from_millis(1_250));
+        assert_eq!(
+            assistant_retry_wait_duration(
+                &CerseiError::Provider("HTTP 503: overloaded".to_string()),
+                2
+            ),
+            Duration::from_secs(4)
+        );
     }
 }

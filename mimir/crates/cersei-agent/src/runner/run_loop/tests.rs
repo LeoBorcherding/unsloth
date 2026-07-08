@@ -9,14 +9,14 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
+use cersei_hooks::{Hook, HookContext, HookEvent, HookOutcome};
 use cersei_memory::SessionStore as _;
 use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
 use cersei_types::{
     CerseiError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
-    PlanTab, Role, StreamEvent, ThinkingKind,
+    PlanTab, Role, StreamEvent, ThinkingKind, classify_provider_stream_failure,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
@@ -134,8 +134,14 @@ struct RetryableStreamErrorProvider {
 }
 
 #[derive(Clone, Default)]
+struct AlwaysRetryableStreamErrorProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+}
+
+#[derive(Clone, Default)]
 struct ProgressThenRetryableStreamErrorProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,7 +158,7 @@ struct LifecycleHookRecord {
 struct LifecycleRecordingHook {
     events: Vec<HookEvent>,
     records: Arc<Mutex<Vec<LifecycleHookRecord>>>,
-    action: HookAction,
+    outcome: HookOutcome,
 }
 
 struct UnavailableReadTool;
@@ -392,6 +398,15 @@ impl RetryableStreamErrorProvider {
     }
 }
 
+impl AlwaysRetryableStreamErrorProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
+}
+
 impl ProgressThenRetryableStreamErrorProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
@@ -524,7 +539,7 @@ impl Hook for LifecycleRecordingHook {
         &self.events
     }
 
-    async fn on_event(&self, ctx: &HookContext) -> HookAction {
+    async fn on_event(&self, ctx: &HookContext) -> HookOutcome {
         let model = ctx.model.as_ref();
         self.records
             .lock()
@@ -539,7 +554,7 @@ impl Hook for LifecycleRecordingHook {
                     .map(|metadata| metadata.request_local_guidance.clone())
                     .unwrap_or_default(),
             });
-        self.action.clone()
+        self.outcome.clone()
     }
 }
 
@@ -899,6 +914,36 @@ impl Provider for RetryableStreamErrorProvider {
 }
 
 #[async_trait]
+impl Provider for AlwaysRetryableStreamErrorProvider {
+    fn name(&self) -> &'static str {
+        "always-retryable-stream-error"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        Ok(streaming_error_response_with_retry_after(
+            "HTTP 503: transient provider outage",
+            Duration::ZERO,
+        ))
+    }
+}
+
+#[async_trait]
 impl Provider for ProgressThenRetryableStreamErrorProvider {
     fn name(&self) -> &'static str {
         "progress-then-retryable-stream-error"
@@ -921,10 +966,15 @@ impl Provider for ProgressThenRetryableStreamErrorProvider {
             .lock()
             .expect("request capture mutex should not be poisoned")
             .push(request);
-        Ok(streaming_text_then_error_response(
-            "OpenAI-compatible stream timed out after 180s without provider data",
-            true,
-        ))
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_text_then_error_response(
+                "OpenAI-compatible stream timed out after 180s without provider data",
+                true,
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
     }
 }
 
@@ -973,9 +1023,22 @@ fn streaming_error_response(message: &'static str) -> CompletionStream {
     tokio::spawn(async move {
         let _ = tx
             .send(StreamEvent::Error {
-                message: message.to_string(),
-                retryable: true,
-                retry_after: None,
+                failure: classify_provider_stream_failure(message, true, None),
+            })
+            .await;
+    });
+    CompletionStream::new(rx)
+}
+
+fn streaming_error_response_with_retry_after(
+    message: &'static str,
+    retry_after: Duration,
+) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::Error {
+                failure: classify_provider_stream_failure(message, true, Some(retry_after)),
             })
             .await;
     });
@@ -1008,9 +1071,7 @@ fn streaming_text_then_error_response(message: &'static str, retryable: bool) ->
             .await;
         let _ = tx
             .send(StreamEvent::Error {
-                message: message.to_string(),
-                retryable,
-                retry_after: None,
+                failure: classify_provider_stream_failure(message, retryable, None),
             })
             .await;
     });
@@ -1810,7 +1871,7 @@ async fn lifecycle_hooks_observe_model_turn_order_and_metadata() {
             HookEvent::TurnComplete,
         ],
         records: Arc::clone(&records),
-        action: HookAction::Continue,
+        outcome: HookOutcome::no_op(),
     };
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -1857,12 +1918,12 @@ async fn observe_only_lifecycle_hooks_do_not_short_circuit_on_action() {
     let blocking_hook = LifecycleRecordingHook {
         events: vec![HookEvent::TurnStart],
         records: Arc::clone(&records),
-        action: HookAction::Block("ignored".to_string()),
+        outcome: HookOutcome::deny("ignored"),
     };
     let observing_hook = LifecycleRecordingHook {
         events: vec![HookEvent::TurnStart],
         records: Arc::clone(&records),
-        action: HookAction::Continue,
+        outcome: HookOutcome::no_op(),
     };
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -1952,7 +2013,7 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
     reason = "test fixture keeps request-frame messages inline"
 )]
 async fn request_frame_preserves_old_tool_results_before_model_call() {
-    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
@@ -2063,7 +2124,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
 
 #[tokio::test]
 async fn request_frame_preserves_persisted_history_content() {
-    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
     let captured = provider.clone();
     let memory = cersei_memory::InMemorySessionStore::new();
     let old_source = "old source lines ".repeat(2_500);
@@ -2234,6 +2295,35 @@ async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
 }
 
 #[tokio::test]
+async fn output_token_headroom_aborts_before_provider_call() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .max_tokens(75_000)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    let error = run_agent(&agent, RunInput::new("hi"))
+        .await
+        .expect_err("reserved output tokens should count against provider context");
+
+    let CerseiError::ContextOverflow {
+        used,
+        limit,
+        breakdown,
+    } = error
+    else {
+        panic!("expected context overflow before provider call");
+    };
+    assert!(breakdown.total_tokens < limit);
+    assert!(used > limit);
+    assert!(captured.requests().is_empty());
+}
+
+#[tokio::test]
 async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
@@ -2244,7 +2334,7 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
             .provider(provider)
             .auto_compact(false)
             .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry)) = event {
+                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
                     recorded_retries.lock().unwrap().push(retry.clone());
                 }
             })
@@ -2259,14 +2349,15 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry))
-                if retry.attempt == 1 && retry.max_attempts == 5
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
+                if retry.attempt == 1 && retry.max_attempts == 3 && !retry.removed_from_active_context
         )
     }));
     let retries = handler_retries.lock().unwrap();
     assert_eq!(retries.len(), 1);
     assert_eq!(retries[0].attempt, 1);
-    assert_eq!(retries[0].max_attempts, 5);
+    assert_eq!(retries[0].max_attempts, 3);
+    assert!(!retries[0].removed_from_active_context);
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -2298,11 +2389,11 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
     );
     let mut stream = agent.run_stream(RunInput::new("cancel during retry"));
 
-    wait_for_stream_event(&mut stream, "provider retry status", |event| {
+    wait_for_stream_event(&mut stream, "model retry status", |event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::ProviderRetryScheduled(retry))
-                if retry.attempt == 1
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
+                if retry.attempt == 1 && retry.removed_from_active_context
         )
     })
     .await;
@@ -2321,7 +2412,62 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
 }
 
 #[tokio::test]
-async fn retryable_stream_error_after_model_progress_does_not_replay() {
+async fn retry_budget_exhaustion_persists_final_failed_attempt() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let provider = AlwaysRetryableStreamErrorProvider::default();
+    let captured = provider.clone();
+    let retries = Arc::new(Mutex::new(Vec::new()));
+    let recorded_retries = Arc::clone(&retries);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory.clone())
+            .session_id("retry-budget-exhausted")
+            .auto_compact(false)
+            .on_event(move |event| {
+                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
+                    recorded_retries.lock().unwrap().push(retry.clone());
+                }
+            })
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let error = run_agent(&agent, RunInput::new("retry until exhausted"))
+        .await
+        .expect_err("retry budget should eventually surface provider failure");
+
+    assert!(matches!(error, CerseiError::ProviderStream { .. }));
+    assert_eq!(captured.requests().len(), 4);
+    {
+        let retries = retries.lock().unwrap();
+        assert_eq!(retries.len(), 3);
+        assert!(
+            retries
+                .iter()
+                .all(|retry| retry.max_attempts == 3 && retry.removed_from_active_context)
+        );
+    }
+
+    let stored = cersei_memory::SessionStore::load(&memory, "retry-budget-exhausted")
+        .await
+        .expect("history should load after exhausted retry");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "retry until exhausted");
+    let Message::Assistant(assistant) = &stored[1] else {
+        panic!("expected final failed assistant message");
+    };
+    assert_eq!(assistant.stop_reason, Some(StopReason::Error));
+    assert!(
+        stored[1]
+            .display_text()
+            .contains("transient provider outage")
+    );
+}
+
+#[tokio::test]
+async fn retryable_stream_error_after_model_progress_retries_from_last_committed_state() {
     let provider = ProgressThenRetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
@@ -2335,7 +2481,7 @@ async fn retryable_stream_error_after_model_progress_does_not_replay() {
 
     let events = collect_stream_events(agent, "hello").await;
 
-    assert_eq!(captured.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 2);
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -2345,18 +2491,30 @@ async fn retryable_stream_error_after_model_progress_does_not_replay() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::Error(error))
-                if error.contains("OpenAI-compatible stream timed out")
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
+                if retry.attempt == 1 && retry.max_attempts == 3
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(output))
+                if output.stop_reason == StopReason::EndTurn
         )
     }));
     assert!(
-        !events.iter().any(|event| {
-            matches!(
-                event,
-                SessionEvent::Run(RunEvent::ProviderRetryScheduled(_))
-            )
-        }),
-        "retrying after streamed progress can duplicate model output"
+        !events
+            .iter()
+            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
+    );
+
+    let retry_request = captured.requests().pop().expect("retry request captured");
+    assert!(
+        retry_request
+            .messages
+            .iter()
+            .all(|message| !message.display_text().contains("partial")),
+        "failed partial assistant output must not be replayed in active model context"
     );
 }
 
@@ -3272,17 +3430,15 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
         .build()
         .await
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
     graceful_cancel.cancel();
     run_cancel.cancel();
 
-    let result = request::open_stream_with_retry(
+    let result = request::open_stream(
         &agent,
         empty_completion_request(),
-        &event_tx,
         &mut control_rx,
         &run_cancel,
         &graceful_cancel,
@@ -3291,7 +3447,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
 
     assert!(matches!(
         result,
-        Err(request::StreamOpenError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
     ));
 }
 
@@ -3304,7 +3460,6 @@ async fn closed_control_channel_cancels_provider_setup() {
         .build()
         .await
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
     let (control_tx, mut control_rx) = mpsc::channel(1);
     drop(control_tx);
     let run_cancel = CancellationToken::new();
@@ -3312,10 +3467,9 @@ async fn closed_control_channel_cancels_provider_setup() {
 
     let result = tokio::time::timeout(
         Duration::from_millis(200),
-        request::open_stream_with_retry(
+        request::open_stream(
             &agent,
             empty_completion_request(),
-            &event_tx,
             &mut control_rx,
             &run_cancel,
             &graceful_cancel,
@@ -3326,7 +3480,7 @@ async fn closed_control_channel_cancels_provider_setup() {
 
     assert!(matches!(
         result,
-        Err(request::StreamOpenError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
     ));
     assert!(run_cancel.is_cancelled());
     assert!(
@@ -3369,7 +3523,10 @@ async fn closed_control_channel_cancels_stream_collection() {
     .await
     .expect("closed control channel should not hang");
 
-    assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
     assert!(run_cancel.is_cancelled());
 }
 
@@ -3558,5 +3715,8 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
     )
     .await;
 
-    assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
 }

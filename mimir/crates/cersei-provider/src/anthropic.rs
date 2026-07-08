@@ -181,7 +181,7 @@ impl Provider for AnthropicMessages {
                         crate::provider_http::send_http_error(
                             &tx,
                             response,
-                            crate::provider_http::retryable_provider_response,
+                            crate::provider_http::provider_response_failure,
                         )
                         .await;
                         return;
@@ -475,12 +475,10 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
         "message_stop" => Some(StreamEvent::MessageStop),
         "ping" => Some(StreamEvent::Ping),
         "error" => Some(StreamEvent::Error {
-            message: json["error"]["message"]
-                .as_str()
-                .unwrap_or("Unknown error")
-                .to_string(),
-            retryable: false,
-            retry_after: None,
+            failure: crate::provider_http::stream_failure(
+                json["error"]["message"].as_str().unwrap_or("Unknown error"),
+                false,
+            ),
         }),
         _ => None,
     }
@@ -757,9 +755,9 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
         while let Some(event) = rx.recv().await {
             match event {
                 StreamEvent::MessageStart { id, .. } if id == "msg-1" => saw_start = true,
-                StreamEvent::Error {
-                    message, retryable, ..
-                } if message.contains("timed out") && retryable => {
+                StreamEvent::Error { failure }
+                    if failure.message.contains("timed out") && failure.is_retryable() =>
+                {
                     saw_timeout = true;
                 }
                 _ => {}

@@ -5,6 +5,11 @@ use cersei_types::{ContentBlock, Message, MessageContent, Role, ToolResultConten
 const CONTEXT_VIZ_BAR_WIDTH: usize = 40;
 const CONTEXT_VIZ_BAR_WIDTH_TOKENS: u64 = 40;
 
+// Terminal-Bench traces showed provider tokenizers can count dense code, JSON,
+// and shell output at nearly twice the old char/4 heuristic. Use a conservative
+// model-agnostic estimate so compaction runs before provider-side hard limits.
+const APPROX_CHARS_PER_TOKEN: u64 = 2;
+
 // ─── Context categories ─────────────────────────────────────────────────────
 
 /// Token breakdown categories.
@@ -71,7 +76,8 @@ impl ContextAnalysis {
 // ─── Analysis ────────────────────────────────────────────────────────────────
 
 fn estimate_tokens(text: &str) -> u64 {
-    (text.len() as u64) / 4
+    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    len.div_ceil(APPROX_CHARS_PER_TOKEN)
 }
 
 fn tokens_as_f64(tokens: u64) -> f64 {
@@ -308,6 +314,18 @@ mod tests {
         assert!(viz.contains("Context:"));
         assert!(viz.contains("System Prompt"));
         assert!(viz.contains("Compressibility"));
+    }
+
+    #[test]
+    fn dense_trace_text_estimate_is_conservative() {
+        let messages = vec![Message::tool_result(
+            "dense",
+            "shell",
+            "a".repeat(10_000),
+            false,
+        )];
+        let analysis = analyze_context(None, None, &messages);
+        assert_eq!(analysis.tool_results_tokens, 5_000);
     }
 
     #[test]

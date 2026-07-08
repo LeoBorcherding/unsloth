@@ -63,7 +63,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                     crate::provider_http::send_http_error(
                         &tx,
                         response,
-                        crate::provider_http::retryable_provider_response,
+                        crate::provider_http::provider_response_failure,
                     )
                     .await;
                     return;
@@ -180,10 +180,7 @@ async fn handle_chunk(
     let delta = &json["choices"][0]["delta"];
     let finish_reason = json["choices"][0]["finish_reason"].as_str();
 
-    if let Some(thinking) = delta["reasoning_content"]
-        .as_str()
-        .filter(|thinking| !thinking.is_empty())
-    {
+    if let Some(thinking) = reasoning_delta(delta) {
         let index = if let Some(index) = state.thinking_index {
             index
         } else {
@@ -338,6 +335,10 @@ fn tool_call_name(tool_call: &serde_json::Value) -> Option<&str> {
 
 fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
+}
+
+fn reasoning_delta(delta: &serde_json::Value) -> Option<&str> {
+    non_empty_str(&delta["reasoning_content"]).or_else(|| non_empty_str(&delta["reasoning"]))
 }
 
 fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -> u64 {
@@ -619,9 +620,9 @@ mod tests {
         while let Some(event) = rx.recv().await {
             match event {
                 StreamEvent::TextDelta { text, .. } if text == "hi" => saw_text = true,
-                StreamEvent::Error {
-                    message, retryable, ..
-                } if message.contains("timed out") && retryable => {
+                StreamEvent::Error { failure }
+                    if failure.message.contains("timed out") && failure.is_retryable() =>
+                {
                     saw_timeout = true;
                 }
                 _ => {}
@@ -642,6 +643,51 @@ mod tests {
             &serde_json::json!({
                 "choices": [{
                     "delta": { "reasoning_content": "thinking" },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "content": "Hello" },
+                    "finish_reason": "stop"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, .. } if thinking == "thinking"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Text { text } if text == "Hello"
+        ));
+    }
+
+    #[tokio::test]
+    async fn reasoning_streams_as_thinking_block() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "reasoning": "thinking" },
                     "finish_reason": null
                 }]
             }),

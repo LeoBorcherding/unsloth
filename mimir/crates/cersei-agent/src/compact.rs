@@ -24,6 +24,11 @@ pub const CRITICAL_PCT: f64 = 0.95;
 /// Maximum request-local plan guidance included in summary sideband.
 const REQUEST_PLAN_GUIDANCE_CHAR_LIMIT: usize = 8_000;
 
+// Dense benchmark traces contain code, JSON, and shell output that tokenizer
+// estimates can count near two characters per token. Keep compaction accounting
+// aligned with preflight context analysis so success checks are conservative.
+const APPROX_CHARS_PER_TOKEN: u64 = 2;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /// Result of a compaction operation.
@@ -206,10 +211,11 @@ struct PreparedCompaction<'a> {
 
 // ─── Token estimation ────────────────────────────────────────────────────────
 
-/// Rough token estimate for a message (~4 chars per token).
+/// Rough token estimate for a message.
 #[must_use]
 pub fn estimate_tokens(text: &str) -> u64 {
-    (text.len() as u64) / 4
+    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    len.div_ceil(APPROX_CHARS_PER_TOKEN)
 }
 
 /// Estimate tokens for a list of messages.
@@ -1074,9 +1080,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = tx
                 .send(StreamEvent::Error {
-                    message: message.to_string(),
-                    retryable: false,
-                    retry_after: None,
+                    failure: cersei_types::classify_provider_stream_failure(message, false, None),
                 })
                 .await;
         });
@@ -1503,7 +1507,7 @@ mod tests {
 
     #[test]
     fn test_estimate_tokens() {
-        assert_eq!(estimate_tokens("hello world"), 2); // 11 chars / 4
+        assert_eq!(estimate_tokens("hello world"), 6); // 11 chars / 2, rounded up
         assert_eq!(estimate_tokens(""), 0);
         assert!(estimate_tokens(&"x".repeat(1000)) > 200);
     }

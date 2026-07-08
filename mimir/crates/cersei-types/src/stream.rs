@@ -1,9 +1,8 @@
 //! Provider stream and request-facing types.
 
-use crate::{message::ThinkingKind, usage::Usage};
+use crate::{error::ProviderFailure, message::ThinkingKind, usage::Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
 
 // ─── Stop reasons ────────────────────────────────────────────────────────────
 
@@ -16,6 +15,7 @@ pub enum StopReason {
     StopSequence,
     ContentFilter,
     Cancelled,
+    Error,
 }
 
 // ─── Tool definition (sent to providers) ─────────────────────────────────────
@@ -71,9 +71,7 @@ pub enum StreamEvent {
     },
     MessageStop,
     Error {
-        message: String,
-        retryable: bool,
-        retry_after: Option<Duration>,
+        failure: ProviderFailure,
     },
     Ping,
 }

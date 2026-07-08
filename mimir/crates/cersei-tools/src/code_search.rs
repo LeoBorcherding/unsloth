@@ -398,10 +398,9 @@ impl Tool for CodeSearchTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Code search across the codebase. Use natural language queries about behavior, \
+        "Code search across the codebase with natural-language queries about behavior, \
          patterns, or concepts. Returns relevant code snippets with file paths and line numbers. \
-         This is your DEFAULT tool for discovering code -- use it before search_contents_by_grep when you need to \
-         understand how something works rather than find an exact string."
+         For exact strings or regexes, search_contents_by_grep exposes literal content matching."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -435,7 +434,7 @@ impl Tool for CodeSearchTool {
         crate::explicit_contract(
             self,
             "Search code with local BM25 indexing.",
-            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It is the default discovery tool for behavior. Use path and limit filters for large projects. It returns paths and snippets; read_file exact files before making changes.",
+            "Capability: local BM25 search over source-like files for relevant implementations, behavior, and concepts. Inputs are a natural-language query plus optional path and limit filters for large projects. Output is ranked paths and snippets; inspect exact files with read_file before making changes.",
             &[
                 r#"{"query":"where plan mode filters visible tools","path":"crates/cersei-agent/src","limit":10}"#,
             ],

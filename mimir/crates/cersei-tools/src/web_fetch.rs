@@ -55,7 +55,7 @@ impl Tool for WebFetchTool {
         crate::explicit_contract(
             self,
             "Fetch a URL as readable text.",
-            "Use fetch_url when the user provided a URL or when web search results need page content. Set max_chars to bound large pages.",
+            "Capability: fetches a URL and returns readable text for a specific page, including pages supplied by the user or URLs discovered elsewhere. Input is a URL plus optional max_chars to bound large pages. Output is page text or an HTTP/network error.",
             &[r#"{"url":"https://example.com/docs","max_chars":20000}"#],
             "If fetching fails, report the HTTP/network error or try a smaller max_chars when the page is large. Do not include credentials in URLs.",
         )

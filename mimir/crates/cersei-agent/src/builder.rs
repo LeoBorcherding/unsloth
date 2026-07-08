@@ -17,6 +17,14 @@ use crate::{
     contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
+/// Default auto-compaction trigger for request-pressure accounting.
+///
+/// The pressure calculation already reserves output/headroom tokens, so the
+/// default can use the full window instead of an extra percentage haircut. This
+/// mirrors the original fixed-reserve behavior and avoids premature compaction on
+/// large-context models.
+const DEFAULT_AUTO_COMPACT_THRESHOLD: f64 = 1.0;
+
 pub struct AgentBuilder {
     provider: Option<Box<dyn Provider>>,
     router: Option<ModeRouter>,
@@ -88,7 +96,7 @@ impl Default for AgentBuilder {
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 auto_compact: true,
-                auto_compact_threshold: 0.90,
+                auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 project_trusted: true,

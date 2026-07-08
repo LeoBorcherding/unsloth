@@ -84,7 +84,7 @@ impl Tool for CreateFileTool {
         crate::explicit_contract(
             self,
             "Create a new regular file.",
-            "Use create only for new files with complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, use edit_file with visible anchors; do not use create for overwrites or rewrites. Do not use anchors for addressing with create; provide raw final content.",
+            "Capability: creates a new regular file from complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, edit_file handles anchored updates; create does not overwrite or rewrite existing paths. Anchor prefixes are stripped defensively from content, but anchors are not an addressing mechanism for create; provide raw final content.",
             &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
             "If the target already exists, use edit_file instead. If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path.",
         )

@@ -90,7 +90,7 @@ impl Tool for ReadFileTool {
         crate::explicit_contract(
             self,
             "Read one or more regular text files.",
-            "Use read_file when you already have concrete regular file paths. Directory paths are not valid. The same optional inclusive start_line/end_line range is applied to every path. Omit the range to read the full file; full-file reads above 50 KiB are rejected, so use a line range for large files. Set include_anchors=true when you need full-line anchors for edit_file; anchored output uses Anchor§line. An unchanged full-file reread may return only a hash notice; changed content is shown normally, and compaction resets the read hash state.",
+            "Capability: returns text from existing regular files at concrete paths. Inputs are paths plus an optional inclusive start_line/end_line range applied to every path. Directory paths are not valid. Output is one section per file, or a hash notice for unchanged full-file rereads; full-file reads above 50 KiB are rejected, so specify a line range for large files. Set include_anchors=true when the output will supply full-line anchors for edit_file; anchored output uses Anchor§line. Compaction resets the read hash state.",
             &[
                 r#"{"paths":["crates/mimir-cli/src/app/mod.rs"],"start_line":120,"end_line":180}"#,
                 r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,

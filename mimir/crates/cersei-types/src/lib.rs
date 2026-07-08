@@ -20,7 +20,8 @@ pub use compaction::{
 };
 #[doc(inline)]
 pub use error::{
-    CerseiError, RETRYABLE_PROVIDER_STATUSES, Result, is_retryable_provider_status,
+    CerseiError, ProviderFailure, ProviderFailureKind, RETRYABLE_PROVIDER_STATUSES, Result,
+    classify_provider_http_failure, classify_provider_stream_failure, is_retryable_provider_status,
     retry_after_from_headers,
 };
 #[doc(inline)]
@@ -269,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn retryable_errors_include_transient_provider_statuses() {
+    fn retryable_errors_include_transient_provider_failures() {
         for status in RETRYABLE_PROVIDER_STATUSES {
             assert!(
                 CerseiError::ProviderStatus {
@@ -286,20 +287,42 @@ mod tests {
             );
             assert!(
                 CerseiError::ProviderStream {
-                    message: format!("HTTP {status}: provider returned error"),
-                    retryable: true,
-                    retry_after: None,
+                    failure: classify_provider_stream_failure(
+                        format!("HTTP {status}: provider returned error"),
+                        false,
+                        None,
+                    ),
                 }
                 .is_retryable(),
-                "explicit retryable stream error should be retryable"
+                "classified stream error should be retryable"
             );
         }
 
         assert!(CerseiError::RateLimit { retry_after: None }.is_retryable());
+
+        for message in [
+            "fetch failed: other side closed",
+            "upstream connect reset before headers",
+            "HTTP/2 request did not get a response",
+            "Please retry your request later",
+        ] {
+            assert!(
+                classify_provider_stream_failure(message, false, None).is_retryable(),
+                "{message} should be retryable"
+            );
+        }
+        assert!(
+            classify_provider_stream_failure(
+                "OpenAI Responses stream ended before a terminal response event",
+                true,
+                None,
+            )
+            .is_retryable()
+        );
     }
 
     #[test]
-    fn retryable_errors_exclude_auth_and_context_failures() {
+    fn retryable_errors_exclude_auth_quota_and_context_failures() {
         assert!(!CerseiError::Auth("missing key".to_string()).is_retryable());
         assert!(
             !CerseiError::ProviderStatus {
@@ -311,12 +334,22 @@ mod tests {
         assert!(!CerseiError::Provider("HTTP 401: missing auth".to_string()).is_retryable());
         assert!(
             !CerseiError::ProviderStream {
-                message: "HTTP 520: provider returned error".to_string(),
-                retryable: false,
-                retry_after: None,
+                failure: classify_provider_stream_failure(
+                    "HTTP 429: Monthly usage limit reached",
+                    false,
+                    None,
+                ),
             }
             .is_retryable()
         );
+
+        let throttling = classify_provider_stream_failure(
+            "ThrottlingException: Too many tokens, please wait before trying again.",
+            false,
+            None,
+        );
+        assert_eq!(throttling.kind, ProviderFailureKind::Transport);
+        assert!(throttling.is_retryable());
         assert!(
             !CerseiError::ContextOverflow {
                 used: 200_000,
@@ -325,6 +358,29 @@ mod tests {
             }
             .is_retryable()
         );
+
+        for message in [
+            "request_too_large: Request exceeds the maximum size",
+            "The input token count (1196265) exceeds the maximum number of tokens allowed",
+            "prompt too long; exceeded max context length by 1 tokens",
+            "Prompt has 300000 tokens, but the configured context size is 262144 tokens",
+        ] {
+            let failure = classify_provider_stream_failure(message, false, None);
+            assert_eq!(
+                failure.kind,
+                ProviderFailureKind::ContextOverflow,
+                "{message} should be context overflow"
+            );
+            assert!(!failure.is_retryable());
+        }
+
+        let overflow = classify_provider_http_failure(
+            400,
+            "This model's maximum context length is 128000 tokens.",
+            None,
+        );
+        assert_eq!(overflow.kind, ProviderFailureKind::ContextOverflow);
+        assert!(CerseiError::ProviderStream { failure: overflow }.is_context_limit());
     }
 
     #[test]

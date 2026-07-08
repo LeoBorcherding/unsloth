@@ -83,7 +83,7 @@ impl Tool for GrepTool {
         crate::explicit_contract(
             self,
             "Search file contents with a regex.",
-            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path and glob filters, use limit/skip for pagination, and avoid broad `.*` patterns. Use context_lines for nearby code and include_anchors=true when the matched lines may be edited with edit_file.",
+            "Capability: regex search over file contents for exact strings, error messages, config keys, and other literal or regex text. Inputs include pattern plus optional path, glob, case sensitivity, context_lines, limit, and skip; plain text is valid regex when escaped as needed. Output is sorted matches with optional surrounding lines. Scope large searches with path and glob filters, use limit/skip for pagination, avoid broad `.*` patterns, and set include_anchors=true when matched lines may be edited with edit_file.",
             &[
                 r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs","limit":50}"#,
                 r#"{"pattern":"fn render","path":"src","context_lines":2,"include_anchors":true}"#,

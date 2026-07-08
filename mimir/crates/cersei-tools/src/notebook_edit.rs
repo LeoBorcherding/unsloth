@@ -69,7 +69,7 @@ impl Tool for NotebookEditTool {
         crate::explicit_contract(
             self,
             "Edit one Jupyter notebook cell.",
-            "Use edit_notebook only for .ipynb files when you know the zero-based cell_index. Provide the full new_source for that cell and optionally change cell_type to code or markdown.",
+            "Capability: replaces one cell in a .ipynb file addressed by zero-based cell_index. Inputs are file_path, cell_index, full new_source, and optional cell_type changed to code or markdown. The tool rewrites that cell only and expects a known cell index.",
             &[
                 r#"{"file_path":"notebooks/demo.ipynb","cell_index":2,"new_source":"print(\"ok\")","cell_type":"code"}"#,
             ],

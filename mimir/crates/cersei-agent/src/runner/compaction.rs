@@ -175,14 +175,15 @@ fn context_pressure(
     message_count: usize,
 ) -> ContextPressure {
     let context_window = agent.provider.context_window(model);
+    let tokens_used = compaction_pressure_tokens(analysis.total_tokens, agent.model.max_tokens);
     ContextPressure {
         model_name: model.to_string(),
-        tokens_used: analysis.total_tokens,
+        tokens_used,
         input_tokens: analysis.active_input_tokens,
         output_tokens: analysis.active_output_tokens,
         messages_before: message_count,
         context_window,
-        pct_used: context_pct(analysis.total_tokens, context_window),
+        pct_used: context_pct(tokens_used, context_window),
         before_breakdown: token_breakdown(analysis),
     }
 }
@@ -279,14 +280,16 @@ pub(super) async fn complete_preflight_compaction(
         return Err(CerseiError::Cancelled);
     }
     let after_breakdown = token_breakdown(after_analysis);
-    let (status, reason) = compaction_status_and_reason(&pending, after_analysis.total_tokens);
+    let after_pressure_tokens =
+        compaction_pressure_tokens(after_analysis.total_tokens, agent.model.max_tokens);
+    let (status, reason) = compaction_status_and_reason(&pending, after_pressure_tokens);
     let turn = pending.turn;
     let succeeded = status == ContextCompactionStatus::Succeeded;
     if status != ContextCompactionStatus::Succeeded {
         restore_messages(agent, pending.original_messages.clone());
     }
     let tokens_after = if succeeded {
-        after_analysis.total_tokens
+        after_pressure_tokens
     } else {
         pending.tokens_before
     };
@@ -463,6 +466,22 @@ async fn emit_completed_without_mutation(
     .await;
 }
 
+/// the original default compaction reserve, in tokens.
+///
+/// legacy reserves 16,384 tokens regardless of model window size. Cersei uses the
+/// same floor for auto-compaction pressure while keeping the exact requested
+/// output-token check separate for hard overflow rejection.
+const DEFAULT_COMPACTION_RESERVE_TOKENS: u64 = 16_384;
+
+pub(super) fn request_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
+    total_tokens.saturating_add(u64::from(max_output_tokens))
+}
+
+fn compaction_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
+    let reserve_tokens = u64::from(max_output_tokens).max(DEFAULT_COMPACTION_RESERVE_TOKENS);
+    total_tokens.saturating_add(reserve_tokens)
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -487,7 +506,7 @@ fn kept_suffix_token_budget(compactable_tokens: u64) -> u64 {
     if compactable_tokens < 4_000 {
         return 0;
     }
-    (compactable_tokens / 5).clamp(2_048, 16_384)
+    (compactable_tokens / 5).clamp(2_048, 20_000)
 }
 
 fn context_pct(tokens_used: u64, context_window: u64) -> f64 {
@@ -973,8 +992,10 @@ fn summary_max_tokens(compactable_tokens: u64) -> u32 {
     u32::try_from(tokens).unwrap_or(8_192)
 }
 
+const SUMMARY_INPUT_CHARS_PER_TOKEN: u64 = 2;
+
 fn tokens_to_chars(tokens: u64) -> usize {
-    usize::try_from(tokens.saturating_mul(4)).unwrap_or(usize::MAX)
+    usize::try_from(tokens.saturating_mul(SUMMARY_INPUT_CHARS_PER_TOKEN)).unwrap_or(usize::MAX)
 }
 
 fn apply_llm_summary(

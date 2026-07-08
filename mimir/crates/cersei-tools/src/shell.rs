@@ -105,7 +105,7 @@ impl Tool for ShellTool {
     }
 
     fn contract(&self) -> ToolContract {
-        let mut usage = "Use non-interactive commands only. Shell cwd and exported environment changes persist across shell calls, and results include model-only terminal status. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
+        let mut usage = "Capability: executes standard non-interactive terminal commands in the session shell. Shell cwd and exported environment changes persist across shell calls. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
         if cfg!(windows) {
             usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
         }

@@ -422,7 +422,7 @@ fn spawn(
                     crate::provider_http::send_http_error(
                         &tx,
                         response,
-                        crate::provider_http::retryable_provider_response,
+                        crate::provider_http::provider_response_failure,
                     )
                     .await;
                     return;
@@ -502,9 +502,10 @@ pub(crate) async fn parse_byte_stream_with_options<S, B, E>(
 async fn send_missing_terminal_error(tx: &mpsc::Sender<StreamEvent>) {
     crate::provider_http::send_stream_error(
         tx,
-        "OpenAI Responses stream ended before a terminal response event",
-        true,
-        None,
+        crate::provider_http::stream_failure(
+            "OpenAI Responses stream ended before a terminal response event",
+            true,
+        ),
     )
     .await;
 }
@@ -755,13 +756,11 @@ async fn handle_event(
                 .or_else(|| json["message"].as_str())
                 .unwrap_or("OpenAI Responses stream failed")
                 .to_string();
-            let _ = tx
-                .send(StreamEvent::Error {
-                    message,
-                    retryable: false,
-                    retry_after: None,
-                })
-                .await;
+            crate::provider_http::send_stream_error(
+                tx,
+                crate::provider_http::stream_failure(message, false),
+            )
+            .await;
             true
         }
         _ => false,
@@ -2132,7 +2131,8 @@ mod tests {
         assert!(stop);
         assert!(matches!(
             rx.recv().await,
-            Some(StreamEvent::Error { message, retryable: false, .. }) if message == "bad request"
+            Some(StreamEvent::Error { failure })
+                if failure.message == "bad request" && !failure.is_retryable()
         ));
     }
 
@@ -2186,8 +2186,9 @@ mod tests {
         ));
         assert!(matches!(
             rx.recv().await,
-            Some(StreamEvent::Error { message, retryable: true, .. })
-                if message == "OpenAI Responses stream ended before a terminal response event"
+            Some(StreamEvent::Error { failure })
+                if failure.message == "OpenAI Responses stream ended before a terminal response event"
+                    && failure.is_retryable()
         ));
     }
 }

@@ -24,7 +24,7 @@ const PERPLEXITY_SEARCH_URL: &str = "https://api.perplexity.ai/search";
 /// Exa search endpoint.
 const EXA_API_SEARCH_URL: &str = "https://api.exa.ai/search";
 /// Default result count.
-const DEFAULT_NUM_RESULTS: usize = 5;
+const DEFAULT_NUM_RESULTS: usize = 10;
 /// Model-facing maximum result count.
 const MAX_NUM_RESULTS: usize = 10;
 
@@ -203,7 +203,7 @@ impl Tool for WebSearchTool {
                 },
                 "num_results": {
                     "type": "integer",
-                    "description": "Number of results to return (default 5, max 10)",
+                    "description": "Number of results to return (default 10, max 10)",
                     "minimum": 1,
                     "maximum": 10
                 },
@@ -222,8 +222,8 @@ impl Tool for WebSearchTool {
         crate::explicit_contract(
             self,
             "Search the web.",
-            "Use web_search when current public information is needed. Keep queries specific, set mode=\"recent\" only for news or fresh updates, and keep num_results at the smallest useful count.",
-            &[r#"{"query":"Rust async cancellation best practices","num_results":5}"#],
+            "Capability: searches current public web information and returns result titles, URLs, snippets, and provider metadata. Inputs include a query, optional mode, and result count. Keep queries specific, set mode=\"recent\" only for news or fresh updates, and keep num_results at the smallest useful count.",
+            &[r#"{"query":"Rust async cancellation best practices","num_results":10}"#],
             "If unavailable, no configured web search provider has an API key; explain that limitation or use fetch_url when the user supplied a URL.",
         )
     }
@@ -741,6 +741,18 @@ mod tests {
         .expect("request should parse");
         assert_eq!(request.num_results, 1);
         assert_eq!(request.mode, SearchMode::Recent);
+    }
+
+    #[test]
+    fn request_uses_default_result_count() {
+        let request = SearchRequest::from_input(ToolInput {
+            query: "rust".to_string(),
+            num_results: None,
+            mode: None,
+        })
+        .expect("request should parse");
+
+        assert_eq!(request.num_results, 10);
     }
 
     #[test]

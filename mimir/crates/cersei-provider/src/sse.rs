@@ -1,4 +1,4 @@
-use cersei_types::StreamEvent;
+use cersei_types::{ProviderFailure, ProviderFailureKind, StreamEvent};
 use futures::{Stream, StreamExt};
 use std::{fmt::Display, time::Duration};
 use tokio::sync::mpsc;
@@ -107,12 +107,7 @@ impl<S> SseByteStream<S> {
     }
 
     async fn send_error(&self, tx: &mpsc::Sender<StreamEvent>, message: String) {
-        let _ = tx
-            .send(StreamEvent::Error {
-                message,
-                retryable: true,
-                retry_after: None,
-            })
-            .await;
+        let failure = ProviderFailure::new(ProviderFailureKind::Transport, message, None);
+        let _ = tx.send(StreamEvent::Error { failure }).await;
     }
 }

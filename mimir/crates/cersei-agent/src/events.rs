@@ -299,18 +299,20 @@ impl UsageEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderRetryScheduled {
+pub struct ModelRetryScheduled {
     pub attempt: u32,
     pub max_attempts: u32,
     pub delay: Duration,
     pub retry_after: Option<Duration>,
     pub reason: String,
+
+    pub removed_from_active_context: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Status(String),
-    ProviderRetryScheduled(ProviderRetryScheduled),
+    ModelRetryScheduled(ModelRetryScheduled),
 
     Error(String),
     Complete(Box<AgentOutput>),
@@ -321,7 +323,7 @@ impl RunEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
-            Self::ProviderRetryScheduled(_) => "provider_retry_scheduled",
+            Self::ModelRetryScheduled(_) => "model_retry_scheduled",
             Self::Error(_) => "error",
             Self::Complete(_) => "complete",
         }
