@@ -33,33 +33,6 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
     );
 
     Paragraph::new(Span::styled(
-        "Model",
-        Style::default()
-            .fg(accent_color())
-            .bg(modal_bg())
-            .add_modifier(Modifier::BOLD),
-    ))
-    .render(
-        Rect::new(content_x, inner.y.saturating_add(2), content_width, 1),
-        buf,
-    );
-
-    let model_rows = vec![setting_row(
-        "Context",
-        &format!("< {} >", settings.model.context_window_label()),
-        content_width,
-    )];
-    render_selectable_list(
-        model_rows,
-        settings.model_selection(),
-        "",
-        Rect::new(content_x, inner.y.saturating_add(3), content_width, 1),
-        Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
-        buf,
-    );
-
-    Paragraph::new(Span::styled(
         "Runtime",
         Style::default()
             .fg(accent_color())
@@ -67,7 +40,7 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
             .add_modifier(Modifier::BOLD),
     ))
     .render(
-        Rect::new(content_x, inner.y.saturating_add(5), content_width, 1),
+        Rect::new(content_x, inner.y.saturating_add(2), content_width, 1),
         buf,
     );
 
@@ -85,9 +58,9 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
     ];
     render_selectable_list(
         runtime_rows,
-        settings.runtime_selection(),
+        Some(settings.runtime_selection()),
         "",
-        Rect::new(content_x, inner.y.saturating_add(6), content_width, 2),
+        Rect::new(content_x, inner.y.saturating_add(3), content_width, 2),
         Style::default().fg(text_color()).bg(modal_bg()),
         selected_row_style(),
         buf,
@@ -120,7 +93,7 @@ mod tests {
     use cersei_tools::web_search::WebSearchProvider;
     use ratatui::buffer::Cell;
 
-    use crate::{session::ModelSettings, state::SettingsOverlay};
+    use crate::state::SettingsOverlay;
 
     use super::*;
 
@@ -129,10 +102,6 @@ mod tests {
         let area = Rect::new(0, 0, 64, 16);
         let mut buffer = Buffer::empty(area);
         let settings = SettingsOverlay::new(
-            ModelSettings {
-                context_window_tokens: Some(128_000),
-                ..ModelSettings::default()
-            },
             WebSearchProvider::Perplexity,
             "silkcircuit-neon",
             vec!["silkcircuit-neon".to_string()],
@@ -142,11 +111,8 @@ mod tests {
 
         let rendered = buffer.content.iter().map(Cell::symbol).collect::<String>();
         assert!(rendered.contains("Settings"));
-        assert!(rendered.contains("Model"));
         assert!(!rendered.contains("Effort"));
         assert!(!rendered.contains("xhigh"));
-        assert!(rendered.contains("Context"));
-        assert!(rendered.contains("< auto (128k) >"));
         assert!(rendered.contains("Runtime"));
         assert!(rendered.contains("Web search"));
         assert!(rendered.contains("< perplexity >"));

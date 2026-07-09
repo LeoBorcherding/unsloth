@@ -1,5 +1,5 @@
 use crate::commands::{CommandId, CommandPalette, slash_command_tail_for_id};
-use crate::session::{ModelSettings, SessionListItem};
+use crate::session::SessionListItem;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
     OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TextEdit,
@@ -36,7 +36,6 @@ pub(crate) enum OverlayEffect {
 
     SubmitRawPrompt(String),
     TogglePlanMode,
-    SetModelSettings(ModelSettings),
     SetWebSearchProvider(WebSearchProvider),
 
     SetTheme(String),
@@ -223,7 +222,6 @@ fn handle_settings_key(
 
 fn settings_effect(settings: &SettingsOverlay, change: Option<SettingsChange>) -> OverlayEffect {
     match change {
-        Some(SettingsChange::Model) => OverlayEffect::SetModelSettings(settings.model.clone()),
         Some(SettingsChange::WebSearchProvider) => {
             OverlayEffect::SetWebSearchProvider(settings.web_search_provider)
         }
@@ -568,38 +566,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_adjusts_context_window_on_selected_row() {
-        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            ModelSettings::default(),
-            WebSearchProvider::Auto,
-            "silkcircuit-neon",
-            vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
-        )));
-
-        let effect = overlay.handle_input(OverlayInputAction::MoveRight);
-        assert_eq!(
-            effect,
-            OverlayEffect::SetModelSettings(ModelSettings {
-                context_window_tokens: Some(1_000),
-                context_window_tokens_manual: true,
-                ..ModelSettings::default()
-            })
-        );
-    }
-
-    #[test]
     fn settings_adjusts_web_search_provider_on_runtime_row() {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            ModelSettings::default(),
             WebSearchProvider::Auto,
             "silkcircuit-neon",
             vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
-        assert_eq!(
-            overlay.handle_input(OverlayInputAction::Next),
-            OverlayEffect::None
-        );
         assert_eq!(
             overlay.handle_input(OverlayInputAction::MoveRight),
             OverlayEffect::SetWebSearchProvider(WebSearchProvider::Perplexity)

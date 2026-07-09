@@ -55,8 +55,10 @@ impl InMemorySessionStore {
             .get(session_id)
             .cloned()
             .unwrap_or_default();
-        let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        let active_target = SessionLeafTarget::from_owned(leaf_id.clone());
+        let active_target = transcript
+            .normalize_target(&active_leaf)
+            .map_err(|source| checkpoint_error(0, 0, source))?;
+        let leaf_id = transcript.resolved_entry_id(&active_target);
         let projected = transcript
             .active_projection(&active_target)
             .map_err(|source| checkpoint_error(0, 0, source))?;
@@ -192,8 +194,8 @@ impl SessionStore for InMemorySessionStore {
         self.store.lock().get(session_id).map_or_else(
             || Ok(Vec::new()),
             |transcript| {
-                let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-                transcript.active_model_messages(&SessionLeafTarget::from_owned(leaf_id))
+                let active_leaf = transcript.normalize_target(&active_leaf)?;
+                transcript.active_model_messages(&active_leaf)
             },
         )
     }
@@ -275,7 +277,7 @@ impl SessionStore for InMemorySessionStore {
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionTreeSnapshot>> {
         let transcript = self.load_transcript(session_id)?;
-        let active_leaf = normalize_target(&transcript, &active_leaf)?;
+        let active_leaf = transcript.normalize_target(&active_leaf)?;
         Ok(Arc::new(SessionTreeSnapshot::from_transcript(
             session_id.to_string(),
             self.session_generation(session_id),
@@ -290,7 +292,7 @@ impl SessionStore for InMemorySessionStore {
         active_leaf: SessionLeafTarget,
     ) -> Result<Arc<SessionProjectionSnapshot>> {
         let transcript = self.load_transcript(session_id)?;
-        let active_leaf = normalize_target(&transcript, &active_leaf)?;
+        let active_leaf = transcript.normalize_target(&active_leaf)?;
         Ok(Arc::new(SessionProjectionSnapshot::from_transcript(
             session_id.to_string(),
             self.session_generation(session_id),
@@ -307,7 +309,7 @@ impl SessionStore for InMemorySessionStore {
     ) -> Result<SessionMoveOutcome> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
-        let normalized_leaf = normalize_target(transcript, &new_leaf)?;
+        let normalized_leaf = transcript.normalize_target(&new_leaf)?;
         let current_leaf = self.active_target_for_transcript(session_id, transcript);
         let summary = summary.filter(|summary| !summary.summary.trim().is_empty());
         let changed = current_leaf != normalized_leaf || summary.is_some();
@@ -476,16 +478,6 @@ fn prompt_command_ancestor_selection(
         });
     }
     None
-}
-
-fn normalize_target(
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
-) -> Result<SessionLeafTarget> {
-    let path = transcript.active_path_entries(target)?;
-    Ok(SessionLeafTarget::from_path(
-        path.last().map(|entry| entry.id()),
-    ))
 }
 
 fn title_from_message(message: &Message) -> Option<String> {

@@ -11,10 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent,
-    contract::{
-        AgentContractOptions, ContractBlock, ContractNudge, StatusItem, StatusItemState,
-        StatusUpdate, render_agent_contract,
-    },
+    contract::{AgentContractOptions, ContractBlock, ContractNudge, render_agent_contract},
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
     turn_mode::{ModeSelection, tool_policy as turn_tool_policy},
@@ -641,36 +638,11 @@ fn stale_status_nudge(
         .then_some(ContractNudge::StaleStatus)
 }
 
-fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {
-    let snapshot = agent.runtime.tool_runtime.get_status_update(session_id)?;
-    Some(StatusUpdate {
-        analysis: snapshot.analysis,
-        items: snapshot
-            .items
-            .into_iter()
-            .map(|item| StatusItem {
-                step: item.step,
-                status: match item.status {
-                    cersei_tools::status_update::StatusItemStatus::Pending => {
-                        StatusItemState::Pending
-                    }
-                    cersei_tools::status_update::StatusItemStatus::InProgress => {
-                        StatusItemState::InProgress
-                    }
-                    cersei_tools::status_update::StatusItemStatus::Completed => {
-                        StatusItemState::Completed
-                    }
-                    cersei_tools::status_update::StatusItemStatus::Cancelled => {
-                        StatusItemState::Cancelled
-                    }
-                    cersei_tools::status_update::StatusItemStatus::Failed => {
-                        StatusItemState::Failed
-                    }
-                },
-            })
-            .collect(),
-        next_step: snapshot.next_step,
-    })
+fn status_update(
+    agent: &Agent,
+    session_id: &str,
+) -> Option<cersei_tools::status_update::StatusSnapshot> {
+    agent.runtime.tool_runtime.get_status_update(session_id)
 }
 
 fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {

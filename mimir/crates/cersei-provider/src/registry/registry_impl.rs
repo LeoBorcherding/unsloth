@@ -4,7 +4,7 @@ use cersei_types::{CerseiError, Result};
 use super::{
     auth::{AuthStore, resolve_provider_auth},
     builder::build_provider,
-    catalog::{builtin_provider_specs, provider_specs_from_models_dev_json},
+    catalog::builtin_provider_specs,
     spec::{
         AuthRequirement, CostEstimate, ModelPricing, ModelRow, ModelSpec, ProviderSpec,
         ResolvedModel,
@@ -24,30 +24,6 @@ impl ProviderRegistry {
         Self {
             providers: builtin_provider_specs(),
         }
-    }
-
-    /// Creates a registry from a models.dev `api.json` payload.
-    ///
-    /// # Errors
-    /// Returns an error when the payload is not valid models.dev JSON.
-    pub fn from_models_dev_json(input: &str) -> Result<Self> {
-        let providers = provider_specs_from_models_dev_json(input).map_err(CerseiError::Config)?;
-        Ok(Self { providers })
-    }
-
-    /// Creates a models.dev registry with configured provider overrides.
-    ///
-    /// # Errors
-    /// Returns an error when the payload is not valid models.dev JSON.
-    pub fn from_models_dev_json_with_configured<I>(input: &str, configured: I) -> Result<Self>
-    where
-        I: IntoIterator<Item = ProviderSpec>,
-    {
-        let mut registry = Self::from_models_dev_json(input)?;
-        for provider in configured {
-            registry.insert(provider);
-        }
-        Ok(registry)
     }
 
     /// Creates a registry containing built-ins plus configured providers.
@@ -214,7 +190,6 @@ fn provider_model_rows(provider: &ProviderSpec) -> Vec<ModelRow> {
             provider_name: provider.name.clone(),
             model_id: model.id.clone(),
             model_name: model.name.clone(),
-            context_window: model.context_window,
             api_format: model.api_format.unwrap_or(provider.api_format),
             is_default: model.id == provider.default_model,
         })

@@ -21,22 +21,13 @@ pub(super) fn apply_settings_file(
 }
 
 fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &mut Vec<String>) {
-    if let Some(tokens) = value.pointer("/model/contextWindowTokens") {
-        if tokens.is_null() {
-            settings.model.context_window_tokens = None;
-            settings.model.context_window_tokens_manual = false;
-        } else if let Some(tokens) = tokens.as_u64() {
-            settings.model.context_window_tokens = Some(tokens);
-            settings.model.context_window_tokens_manual = true;
-        }
-    }
     if let Some(effort) = value
         .pointer("/model/thinkingEffort")
         .and_then(Value::as_str)
         .map(str::trim)
         .and_then(ThinkingEffort::parse)
     {
-        settings.model.thinking_effort = effort;
+        settings.thinking_effort = effort;
     }
     if let Some(default_provider) = value.get("defaultProvider") {
         settings.default_provider = non_empty_string(default_provider);

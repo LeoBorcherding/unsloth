@@ -1,0 +1,69 @@
+// Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
+
+use std::fmt::Write as _;
+
+use cersei_types::{AcceptedPlanContext, TaskIntent};
+
+const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
+    "[system] The user accepted the saved plan. Implement it now.";
+const CURRENT_SESSION_PLAN_HEADER: &str = "[CURRENT_SESSION_PLAN]";
+const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
+    "A previous agent produced the plan below to accomplish the user's task. ",
+    "Implement the plan in a fresh context. Treat the plan as the source of ",
+    "user intent, re-read files as needed, and carry the work through ",
+    "implementation and verification."
+);
+const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
+const PLAN_REFINEMENT_PREFIX: &str = concat!(
+    "[system] The visible user turn is feedback on the current saved plan. ",
+    "Revise the active plan artifact if needed, preserve valid decisions, ",
+    "apply the feedback, and finish by calling submit without parameters."
+);
+const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
+
+[ACCEPTED_PLAN_EXECUTION_RULES]
+Treat the accepted plan file as the primary execution guide and reviewed design artifact.
+- Execute the `# Delivery Plan` stages strictly in order.
+- Do not skip, reorder, or parallelize stages unless the user explicitly changes the plan.
+- Do not edit the accepted plan file just to track implementation progress; `update_status` is the live work-status surface during implementation.
+- When `update_status` is available, initialize and refresh its complete snapshot from the accepted Delivery Plan stages: completed stages as `completed`, the current stage as `in_progress`, not-yet-started stages as `pending`, blocked unsuccessful stages as `failed`, and abandoned stages as `cancelled`.
+- Keep at most one item `in_progress`; before advancing, update the current stage to `completed` or `failed` and the next stage to `in_progress` in the same `update_status` snapshot.
+- Edit the accepted plan file only when the user explicitly asks to revise the plan itself; otherwise modify project files according to the plan.";
+
+pub(crate) fn render(intent: &TaskIntent, plan_markdown: Option<&str>) -> Option<String> {
+    match intent {
+        TaskIntent::PlanRefine { artifact } => {
+            let current_plan_markdown = plan_markdown.unwrap_or_default();
+            let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
+            let _ = write!(
+                guidance,
+                "\n\nCurrent plan file: {}",
+                artifact.path.display()
+            );
+            let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
+            Some(guidance)
+        }
+        TaskIntent::PlanImplement { artifact, context } => {
+            let plan_markdown = plan_markdown.unwrap_or_default();
+            let (prefix, header) = match context {
+                AcceptedPlanContext::CurrentSession => (
+                    CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
+                    CURRENT_SESSION_PLAN_HEADER,
+                ),
+                AcceptedPlanContext::FreshSession => (
+                    FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
+                    FRESH_SESSION_PLAN_HEADER,
+                ),
+            };
+            let mut guidance = format!("{prefix}\n\n{header}\n{plan_markdown}");
+            let _ = write!(
+                guidance,
+                "\n\n[ACCEPTED_PLAN_FILE]\n{}",
+                artifact.path.display()
+            );
+            guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
+            Some(guidance)
+        }
+        TaskIntent::AutoRoute | TaskIntent::Mode { .. } | TaskIntent::PlanDraft => None,
+    }
+}

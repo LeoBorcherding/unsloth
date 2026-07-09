@@ -3,8 +3,8 @@
 use crate::session_tree::{
     ProjectedMessage, PromptCommandStatus, SessionBranchSummary, SessionEntry,
     SessionFileContextRecord, SessionHeader, SessionLeafTarget, SessionMoveOutcome,
-    SessionProjectionSnapshot, SessionSelection, SessionTranscript, SessionTreeSnapshot,
-    TREE_SESSION_VERSION, branch_messages_after_common_ancestor, parse_tree,
+    SessionPathIndex, SessionProjectionSnapshot, SessionSelection, SessionTranscript,
+    SessionTreeSnapshot, TREE_SESSION_VERSION, branch_messages_after_common_ancestor, parse_tree,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
@@ -250,8 +250,7 @@ impl JsonlSessionStore {
         let (messages, active_leaf) = if matches!(active_leaf, SessionLeafTarget::Root) {
             (Vec::new(), SessionLeafTarget::Root)
         } else {
-            let path = session.active_path_entries(&active_leaf)?;
-            let active_leaf = SessionLeafTarget::from_path(path.last().map(|entry| entry.id()));
+            let active_leaf = session.normalize_target(&active_leaf)?;
             let messages = session
                 .active_projection(&active_leaf)?
                 .into_iter()
@@ -757,10 +756,6 @@ impl JsonlSessionStore {
             .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "checkpoint writes a single ordered append batch and keeps partial-write accounting local"
-    )]
     async fn checkpoint_locked(
         &self,
         session_id: &str,
@@ -779,14 +774,10 @@ impl JsonlSessionStore {
                     CerseiError::Config(format!("Session '{session_id}' is not loaded")),
                 )
             })?;
-            let active_leaf_id = session
-                .active_leaf
-                .clone()
-                .entry_id_or_else(|| session.default_leaf_id());
-            let active_target = SessionLeafTarget::from_owned(active_leaf_id.clone());
-            session
-                .active_path_entries(&active_target)
+            let active_target = session
+                .normalize_target(&session.active_leaf)
                 .map_err(|source| checkpoint_error(0, 0, source))?;
+            let active_leaf_id = session.resolved_entry_id(&active_target);
             let existing_messages = session
                 .active_projection(&active_target)
                 .map_err(|source| checkpoint_error(0, 0, source))?;
@@ -1005,7 +996,7 @@ struct CachedSession {
     header: Option<SessionHeader>,
     entries: Vec<SessionEntry>,
     path: Option<PathBuf>,
-    by_id: HashMap<String, usize>,
+    path_index: SessionPathIndex,
     active_leaf: SessionLeafTarget,
     generation: u64,
 }
@@ -1018,20 +1009,12 @@ impl CachedSession {
         active_leaf: SessionLeafTarget,
         generation: u64,
     ) -> Result<Self> {
-        let mut by_id = HashMap::with_capacity(entries.len());
-        for (index, entry) in entries.iter().enumerate() {
-            if by_id.insert(entry.id().to_string(), index).is_some() {
-                return Err(CerseiError::Config(format!(
-                    "Session transcript contains duplicate entry id '{}'",
-                    entry.id()
-                )));
-            }
-        }
+        let path_index = SessionPathIndex::new(&entries)?;
         Ok(Self {
             header,
             entries,
             path,
-            by_id,
+            path_index,
             active_leaf,
             generation,
         })
@@ -1067,65 +1050,26 @@ impl CachedSession {
     }
 
     fn push_entry(&mut self, entry: SessionEntry, active_leaf: SessionLeafTarget) {
-        self.by_id
-            .insert(entry.id().to_string(), self.entries.len());
+        self.path_index.insert(&entry, self.entries.len());
         self.entries.push(entry);
         self.active_leaf = active_leaf;
         self.generation = self.generation.saturating_add(1);
     }
 
     fn default_leaf_id(&self) -> Option<String> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.is_branch_entry())
-            .map(SessionEntry::id)
-            .filter(|id| !id.trim().is_empty())
-            .map(ToString::to_string)
+        SessionPathIndex::resolved_entry_id(&self.entries, &SessionLeafTarget::Default)
     }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
-        match target {
-            SessionLeafTarget::Default => self.default_leaf_id(),
-            SessionLeafTarget::Root => None,
-            SessionLeafTarget::Entry(id) => Some(id.clone()),
-        }
+        SessionPathIndex::resolved_entry_id(&self.entries, target)
     }
 
     fn active_path_entries(&self, target: &SessionLeafTarget) -> Result<Vec<&SessionEntry>> {
-        let Some(leaf_id) = self.resolved_entry_id(target) else {
-            return Ok(Vec::new());
-        };
-
-        let mut path = Vec::new();
-        let mut current_id = Some(leaf_id.as_str());
-        let mut seen = HashSet::new();
-        while let Some(id) = current_id {
-            if !seen.insert(id.to_string()) {
-                return Err(CerseiError::Config(format!(
-                    "Session branch contains a parent cycle at '{id}'"
-                )));
-            }
-            let entry = self.entry(id).ok_or_else(|| {
-                CerseiError::Config(format!("Session branch references missing entry '{id}'"))
-            })?;
-            if !entry.is_branch_entry() {
-                return Err(CerseiError::Config(format!(
-                    "Session branch references non-branch entry '{id}'"
-                )));
-            }
-            path.push(entry);
-            current_id = entry.parent_id();
-        }
-        path.reverse();
-        Ok(path)
+        self.path_index.active_path_entries(&self.entries, target)
     }
 
     fn normalize_target(&self, target: &SessionLeafTarget) -> Result<SessionLeafTarget> {
-        let path = self.active_path_entries(target)?;
-        Ok(SessionLeafTarget::from_path(
-            path.last().map(|entry| entry.id()),
-        ))
+        self.path_index.normalize_target(&self.entries, target)
     }
 
     fn tree_snapshot(
@@ -1236,9 +1180,7 @@ impl CachedSession {
     }
 
     fn entry(&self, id: &str) -> Option<&SessionEntry> {
-        self.by_id
-            .get(id)
-            .and_then(|index| self.entries.get(*index))
+        self.path_index.entry(&self.entries, id)
     }
 }
 

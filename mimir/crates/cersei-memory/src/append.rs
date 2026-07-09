@@ -150,7 +150,7 @@ impl SessionAppendContext for SessionTranscript {
     }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
-        target.resolved_entry_id(self)
+        Self::resolved_entry_id(self, target)
     }
 
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {

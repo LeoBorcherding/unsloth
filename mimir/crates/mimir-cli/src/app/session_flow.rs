@@ -5,7 +5,7 @@ use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
 use cersei_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
-use crate::session::{ModelSettings, QueuedFollowUp, SessionListItem, load_sessions};
+use crate::session::{QueuedFollowUp, SessionListItem, ThinkingEffort, load_sessions};
 use crate::ui::theme;
 
 use crate::state::{
@@ -77,31 +77,11 @@ impl App {
 
     pub(super) fn open_settings(&mut self) {
         self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            self.session_config.model.clone(),
             self.session_config.web_search_provider,
             self.session_config.theme_name.clone(),
             theme::available_theme_names(),
         )));
         self.state.set_status("Settings");
-    }
-
-    pub(super) fn set_model_settings(&mut self, model: ModelSettings) {
-        self.session_config.model = model;
-        let save_result = self
-            .config_store
-            .save_global_model_settings(&self.session_config.model);
-        self.spawn_agent_rebuild_after_settings_change();
-        if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Settings · save error: {error}"));
-        } else {
-            let model = &self.session_config.model;
-            self.state.set_status(format!(
-                "Settings · effort {} · context {}",
-                model.thinking_effort.as_str(),
-                model.context_window_label()
-            ));
-        }
     }
 
     pub(super) fn set_theme(&mut self, theme_name: &str) {
@@ -135,6 +115,19 @@ impl App {
         } else {
             self.state
                 .set_status(format!("Settings · web search {provider}"));
+        }
+    }
+
+    pub(super) fn set_thinking_effort(&mut self, effort: ThinkingEffort) {
+        self.session_config.thinking_effort = effort;
+        let save_result = self.config_store.save_global_thinking_effort(effort);
+        self.spawn_agent_rebuild_after_settings_change();
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Settings · save error: {error}"));
+        } else {
+            self.state
+                .set_status(format!("Thinking effort switched to {}", effort.as_str()));
         }
     }
 
@@ -301,9 +294,6 @@ impl App {
         provider: &Connection,
         projection: &SessionProjectionSnapshot,
     ) -> color_eyre::Result<()> {
-        self.session_config
-            .model
-            .apply_configured_context_window(provider.configured_context_window_tokens());
         let agent = self.build_agent_for_connection(provider).await?;
         agent.restore_status_state(&projection.model_messages);
         self.session.attach_agent(Arc::new(agent));
@@ -397,9 +387,6 @@ impl App {
         self.trace_recorder = None;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.session_config
-                .model
-                .apply_configured_context_window(provider.configured_context_window_tokens());
             self.spawn_session_agent_attach(provider)?;
             "New session · connecting model"
         } else {
@@ -473,9 +460,6 @@ impl App {
         connection: Connection,
     ) -> color_eyre::Result<()> {
         self.cancel_pending_agent_rebuild();
-        self.session_config
-            .model
-            .apply_configured_context_window(connection.configured_context_window_tokens());
         let supports_thinking = connection.model_supports_thinking();
         let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));

@@ -10,8 +10,6 @@ use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolContract};
 use serde::{Deserialize, Serialize};
 
-use crate::SessionMode;
-
 /// A saved plan artifact made available to the planning prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanPromptContext {
@@ -29,32 +27,37 @@ impl PlanWorker {
         PlanPromptBuilder::new(context).render()
     }
 
-    pub(crate) fn tool_visible(
-        mode: SessionMode,
-        tool: &dyn Tool,
-        has_existing_plan: bool,
-    ) -> bool {
+    /// Returns the complete mode contract for Plan Mode.
+    #[must_use]
+    pub(crate) fn mode_contract(context: &PlanPromptContext) -> String {
+        format!(
+            "{}\n\n{}",
+            PLAN_MODE_PREAMBLE,
+            Self::system_instructions(context)
+        )
+    }
+
+    /// Returns the final-response rule for Plan Mode.
+    #[must_use]
+    pub(crate) const fn response_format() -> &'static str {
+        "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan."
+    }
+
+    pub(crate) fn tool_visible(tool: &dyn Tool, has_existing_plan: bool) -> bool {
         if !tool.is_available() {
             return false;
         }
 
-        match mode {
-            SessionMode::Build => tool.use_scope().visible_in_build_mode(),
-            SessionMode::Plan => {
-                let active_plan_edit =
-                    has_existing_plan && tool.name() == cersei_tools::tool_names::EDIT_FILE;
-                let permitted_level = match tool.permission_level() {
-                    PermissionLevel::Write => active_plan_edit,
-                    PermissionLevel::None
-                    | PermissionLevel::ReadOnly
-                    | PermissionLevel::Execute => true,
-                    PermissionLevel::Dangerous | PermissionLevel::Forbidden => false,
-                };
-                tool.name() != cersei_tools::tool_names::UPDATE_STATUS
-                    && (tool.use_scope().visible_in_plan_mode() || active_plan_edit)
-                    && permitted_level
-            }
-        }
+        let active_plan_edit =
+            has_existing_plan && tool.name() == cersei_tools::tool_names::EDIT_FILE;
+        let permitted_level = match tool.permission_level() {
+            PermissionLevel::Write => active_plan_edit,
+            PermissionLevel::None | PermissionLevel::ReadOnly | PermissionLevel::Execute => true,
+            PermissionLevel::Dangerous | PermissionLevel::Forbidden => false,
+        };
+        tool.name() != cersei_tools::tool_names::UPDATE_STATUS
+            && (tool.use_scope().visible_in_plan_mode() || active_plan_edit)
+            && permitted_level
     }
     pub(crate) fn tool_contract(contract: ToolContract, has_existing_plan: bool) -> ToolContract {
         if has_existing_plan && contract.name == cersei_tools::tool_names::SUBMIT {
@@ -91,6 +94,10 @@ impl PlanWorker {
         }
     }
 }
+
+const PLAN_MODE_PREAMBLE: &str = "### PLAN MODE\n\
+You are operating in [PLAN] mode.\n\
+Investigate first, then finish with submit or intermediate_answer.";
 
 fn is_active_plan_artifact_edit(ctx: &ToolContext, request: &PermissionRequest) -> bool {
     if request.tool_name != cersei_tools::tool_names::EDIT_FILE
@@ -356,8 +363,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    use super::PlanWorker;
-    use crate::SessionMode;
+    use super::{PlanPromptContext, PlanWorker};
 
     struct TestReadTool;
     struct TestWriteTool;
@@ -516,51 +522,16 @@ mod tests {
         let shell = cersei_tools::shell::ShellTool;
         let status_update = cersei_tools::status_update::StatusUpdateTool;
 
-        assert!(PlanWorker::tool_visible(
-            SessionMode::Build,
-            &TestReadTool,
-            false
-        ));
-        assert!(PlanWorker::tool_visible(
-            SessionMode::Build,
-            &TestDefaultOnlyTool,
-            false
-        ));
-        assert!(!PlanWorker::tool_visible(
-            SessionMode::Build,
-            &TestPlanOnlyTool,
-            false
-        ));
-        assert!(PlanWorker::tool_visible(
-            SessionMode::Plan,
-            &TestReadTool,
-            false
-        ));
-        assert!(PlanWorker::tool_visible(
-            SessionMode::Plan,
-            &TestPlanOnlyTool,
-            false
-        ));
-        assert!(!PlanWorker::tool_visible(
-            SessionMode::Plan,
-            &status_update,
-            false
-        ));
-        assert!(!PlanWorker::tool_visible(
-            SessionMode::Plan,
-            &TestDefaultOnlyTool,
-            false
-        ));
-        assert!(PlanWorker::tool_visible(SessionMode::Plan, &shell, false));
-        assert!(!PlanWorker::tool_visible(
-            SessionMode::Plan,
-            &TestWriteTool,
-            false
-        ));
+        assert!(PlanWorker::tool_visible(&TestReadTool, false));
+        assert!(PlanWorker::tool_visible(&TestPlanOnlyTool, false));
+        assert!(!PlanWorker::tool_visible(&status_update, false));
+        assert!(!PlanWorker::tool_visible(&TestDefaultOnlyTool, false));
+        assert!(PlanWorker::tool_visible(&shell, false));
+        assert!(!PlanWorker::tool_visible(&TestWriteTool, false));
 
         let edit = cersei_tools::anchor_edit::EditFileTool;
-        assert!(!PlanWorker::tool_visible(SessionMode::Plan, &edit, false));
-        assert!(PlanWorker::tool_visible(SessionMode::Plan, &edit, true));
+        assert!(!PlanWorker::tool_visible(&edit, false));
+        assert!(PlanWorker::tool_visible(&edit, true));
     }
 
     #[test]
@@ -597,5 +568,31 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn plan_worker_owns_plan_mode_contract_and_existing_artifact_prompt() {
+        let context = PlanPromptContext {
+            existing_plan_path: Some(".mimir/plans/change.md".to_string()),
+        };
+
+        let contract = PlanWorker::mode_contract(&context);
+
+        assert!(contract.contains("You are operating in [PLAN] mode."));
+        assert!(contract.contains("## OBJECTIVE"));
+        assert!(contract.contains("A Plan already exists at `.mimir/plans/change.md`."));
+        assert!(contract.contains("submit tool **without any parameters**"));
+        assert!(!contract.contains("default to `[CODE]`"));
+        assert!(!contract.contains("submit_plan"));
+    }
+
+    #[test]
+    fn plan_worker_response_format_requires_terminal_plan_tool() {
+        let response_format = PlanWorker::response_format();
+
+        assert!(response_format.contains("Plan Mode terminal tool"));
+        assert!(response_format.contains("`submit` with a structured plan"));
+        assert!(response_format.contains("without parameters"));
+        assert!(response_format.contains("`intermediate_answer`"));
     }
 }

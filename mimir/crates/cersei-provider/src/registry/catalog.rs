@@ -1,12 +1,9 @@
 use crate::ProviderCapabilities;
 
 use super::{
-    models_dev::provider_specs_from_json,
-    profiles::fallback_provider_specs,
+    profiles::provider_specs_from_profiles,
     spec::{ApiFormat, ModelModality, ModelSpec, ProviderSpec, ThinkingLevelMap},
 };
-
-const BUILTIN_MODELS_DEV_CATALOG: &str = include_str!("models_dev_snapshot.json");
 
 const FULL: ProviderCapabilities = ProviderCapabilities {
     streaming: true,
@@ -61,12 +58,5 @@ fn default_capabilities(api_format: ApiFormat) -> ProviderCapabilities {
 }
 
 pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
-    provider_specs_from_models_dev_json(BUILTIN_MODELS_DEV_CATALOG)
-        .unwrap_or_else(|_| fallback_provider_specs())
-}
-
-pub(super) fn provider_specs_from_models_dev_json(
-    input: &str,
-) -> Result<Vec<ProviderSpec>, String> {
-    provider_specs_from_json(input)
+    provider_specs_from_profiles()
 }

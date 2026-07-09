@@ -33,7 +33,7 @@ impl ActiveTheme {
     fn default() -> Self {
         Self {
             name: DEFAULT_THEME_NAME.to_string(),
-            theme: app_theme(DEFAULT_THEME_NAME).unwrap_or_else(Theme::default),
+            theme: app_theme(DEFAULT_THEME_NAME).unwrap_or_default(),
             revision: 0,
         }
     }
@@ -493,11 +493,11 @@ mod tests {
     fn theme_picker_excludes_light_themes() {
         let names = available_theme_names();
         assert!(!names.is_empty());
-        assert!(names.iter().all(|name| {
-            app_theme(name)
-                .map(|theme| !theme.is_light())
-                .unwrap_or_default()
-        }));
+        assert!(
+            names
+                .iter()
+                .all(|name| { app_theme(name).is_some_and(|theme| !theme.is_light()) })
+        );
     }
 
     #[test]

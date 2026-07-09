@@ -100,25 +100,7 @@ impl Connection {
 }
 
 pub fn registry_for_session(session_config: &crate::session::SessionConfig) -> ProviderRegistry {
-    registry_from_parts(
-        session_config.models_dev_catalog.as_deref(),
-        &session_config.custom_providers,
-    )
-}
-
-fn registry_from_parts<SCustom: BuildHasher>(
-    models_dev_catalog: Option<&str>,
-    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
-) -> ProviderRegistry {
-    if let Some(catalog) = models_dev_catalog
-        && let Ok(registry) = ProviderRegistry::from_models_dev_json_with_configured(
-            catalog,
-            custom_providers.values().cloned(),
-        )
-    {
-        return registry;
-    }
-    ProviderRegistry::with_configured(custom_providers.values().cloned())
+    ProviderRegistry::with_configured(session_config.custom_providers.values().cloned())
 }
 
 pub fn environment_default_connection_for_session(

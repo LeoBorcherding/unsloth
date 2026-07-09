@@ -1,15 +1,11 @@
 use cersei_tools::web_search::WebSearchProvider;
 
-use crate::session::ModelSettings;
-
-const SETTINGS_ROW_COUNT: usize = 3;
-const CONTEXT_WINDOW_ROW: usize = 0;
-const WEB_SEARCH_ROW: usize = 1;
-const THEME_ROW: usize = 2;
+const SETTINGS_ROW_COUNT: usize = 2;
+const WEB_SEARCH_ROW: usize = 0;
+const THEME_ROW: usize = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsOverlay {
     pub selected: usize,
-    pub model: ModelSettings,
     pub web_search_provider: WebSearchProvider,
 
     pub theme_name: String,
@@ -18,7 +14,6 @@ pub struct SettingsOverlay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsChange {
-    Model,
     WebSearchProvider,
 
     Theme,
@@ -26,7 +21,6 @@ pub enum SettingsChange {
 
 impl SettingsOverlay {
     pub fn new(
-        model: ModelSettings,
         web_search_provider: WebSearchProvider,
         theme_name: impl Into<String>,
         theme_names: Vec<String>,
@@ -35,27 +29,14 @@ impl SettingsOverlay {
         let theme_names = normalize_theme_names(theme_name.clone(), theme_names);
         Self {
             selected: 0,
-            model,
             web_search_provider,
             theme_name,
             theme_names,
         }
     }
 
-    pub const fn model_selection(&self) -> Option<usize> {
-        if self.selected < WEB_SEARCH_ROW {
-            Some(self.selected)
-        } else {
-            None
-        }
-    }
-
-    pub const fn runtime_selection(&self) -> Option<usize> {
-        if self.selected >= WEB_SEARCH_ROW {
-            Some(self.selected - WEB_SEARCH_ROW)
-        } else {
-            None
-        }
+    pub const fn runtime_selection(&self) -> usize {
+        self.selected
     }
 
     pub fn select_previous(&mut self) {
@@ -72,10 +53,6 @@ impl SettingsOverlay {
 
     pub fn decrease_selected(&mut self) -> Option<SettingsChange> {
         let change = match self.selected {
-            CONTEXT_WINDOW_ROW => {
-                self.model.decrease_context_window();
-                SettingsChange::Model
-            }
             WEB_SEARCH_ROW => {
                 self.web_search_provider = self.web_search_provider.previous();
                 SettingsChange::WebSearchProvider
@@ -92,10 +69,6 @@ impl SettingsOverlay {
 
     pub fn increase_selected(&mut self) -> Option<SettingsChange> {
         let change = match self.selected {
-            CONTEXT_WINDOW_ROW => {
-                self.model.increase_context_window();
-                SettingsChange::Model
-            }
             WEB_SEARCH_ROW => {
                 self.web_search_provider = self.web_search_provider.next();
                 SettingsChange::WebSearchProvider

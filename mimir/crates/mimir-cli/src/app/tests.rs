@@ -931,13 +931,13 @@ async fn slash_quit_exits_after_shutdown_event() {
 async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let mut session_config = SessionConfig::with_id(tempdir.path(), "session-a");
-    session_config.model.thinking_effort = crate::session::ThinkingEffort::High;
+    session_config.thinking_effort = crate::session::ThinkingEffort::High;
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     app.submit_prompt(prompt_submission("/effort"));
 
     assert_eq!(
-        app.session_config.model.thinking_effort,
+        app.session_config.thinking_effort,
         crate::session::ThinkingEffort::Max
     );
     assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
@@ -1389,7 +1389,6 @@ async fn model_selector_uses_models_json_and_persists_default() {
             .find(|choice| choice.provider_id == "ollama" && choice.model == "qwen2.5-coder:7b")
             .expect("custom ollama model should be listed");
         assert_eq!(choice.display_label(), "Ollama/Qwen 2.5 Coder");
-        assert_eq!(choice.context_window_tokens, Some(128_000));
         choice.clone()
     };
 
@@ -1406,62 +1405,8 @@ async fn model_selector_uses_models_json_and_persists_default() {
             .as_deref(),
         Some("ollama/qwen2.5-coder:7b")
     );
-    assert_eq!(
-        app.session_config.model.context_window_tokens,
-        Some(128_000)
-    );
-    assert!(!app.session_config.model.context_window_tokens_manual);
     assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
     assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
-}
-
-#[tokio::test]
-async fn qwen_max_model_context_window_applies_from_models_json() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    std::fs::create_dir_all(app.config_store.agent_dir())
-        .expect("agent config dir should be created");
-    std::fs::write(
-        app.config_store.models_path(),
-        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.7-max","limit":{"context":1000000}}]}}}"#,
-    )
-    .expect("models config should be written");
-    std::fs::write(
-        app.config_store.settings_path(),
-        r#"{"defaultProvider":"custom-qwen","defaultModel":"qwen3.7-max"}"#,
-    )
-    .expect("settings config should be written");
-
-    app.open_model_settings();
-    let choice = {
-        let Overlay::Model(model) = &app.state.view.overlay else {
-            panic!("expected model overlay");
-        };
-        let choice = model
-            .choices
-            .iter()
-            .find(|choice| choice.provider_id == "custom-qwen" && choice.model == "qwen3.7-max")
-            .expect("custom qwen model should be listed");
-        assert_eq!(choice.context_window_tokens, Some(1_000_000));
-        choice.clone()
-    };
-
-    app.connect_model_choice(choice).await.unwrap();
-    assert_eq!(
-        app.session_config.model.context_window_tokens,
-        Some(1_000_000)
-    );
-    assert!(!app.session_config.model.context_window_tokens_manual);
-
-    let mut resumed = App::new_with_events(EventHandler::new_for_test());
-    resumed.config_store = app.config_store.clone();
-    resumed.reload_saved_connection_settings();
-    resumed.attach_saved_default_model().await;
-
-    assert_eq!(
-        resumed.session_config.model.context_window_tokens,
-        Some(1_000_000)
-    );
-    assert!(!resumed.session_config.model.context_window_tokens_manual);
 }
 
 #[tokio::test]
@@ -2174,14 +2119,13 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         id: "session-a".to_string(),
         dir: tmp.path().join("sessions"),
         cwd: tmp.path().join("workspace"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4135,14 +4079,13 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4637,14 +4580,13 @@ async fn enter_on_session_resumes_active_branch_projection() {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4726,14 +4668,13 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4818,14 +4759,13 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         id: "current-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
@@ -4951,14 +4891,13 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         id: "session-a".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
-        model: crate::session::ModelSettings::default(),
+        thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
         brainstorm_mode_enabled: true,
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        models_dev_catalog: None,
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),

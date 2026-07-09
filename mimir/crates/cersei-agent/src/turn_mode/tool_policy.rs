@@ -19,7 +19,7 @@ pub fn model_visible_tool(
     }
 
     if selection.session_mode() == SessionMode::Plan {
-        return PlanWorker::tool_visible(SessionMode::Plan, tool, has_existing_plan);
+        return PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
     build_tool_visible(tool)

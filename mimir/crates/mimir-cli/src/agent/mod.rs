@@ -35,7 +35,7 @@ pub async fn build_agent(
     interactive: bool,
     memory_stores: AgentMemoryStores,
 ) -> color_eyre::Result<cersei_agent::Agent> {
-    let provider = provider_for_session(connection, session)?;
+    let provider = provider_for_session(connection)?;
     let classifier_router = classifier_connection
         .map(|connection| {
             connection
@@ -96,12 +96,10 @@ pub async fn build_agent(
     }
 
     if capabilities.thinking {
-        builder = builder.reasoning_effort(session.model.thinking_effort.reasoning_effort());
+        builder = builder.reasoning_effort(session.thinking_effort.reasoning_effort());
     }
 
-    if let Some(tokens) =
-        thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)
-    {
+    if let Some(tokens) = thinking_budget_for_capabilities(session.thinking_effort, capabilities) {
         builder = builder.thinking_budget(tokens);
     }
 

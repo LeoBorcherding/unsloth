@@ -580,10 +580,9 @@ impl App {
     }
 
     fn cycle_thinking_effort_from_command(&mut self) {
-        let mut model = self.session_config.model.clone();
-        model.thinking_effort = model.thinking_effort.next();
-        let effort = model.thinking_effort.as_str().to_string();
-        self.set_model_settings(model);
+        let effort = self.session_config.thinking_effort.next();
+        self.set_thinking_effort(effort);
+        let effort = effort.as_str().to_string();
         let message = format!("Thinking effort switched to {effort}");
         self.state.push_system(message.clone());
         if !self.state.view.status.contains("save error") {

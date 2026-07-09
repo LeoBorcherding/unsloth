@@ -3,7 +3,7 @@ mod paths;
 mod runtime;
 
 pub use list::{SessionListItem, load_sessions, relative_time};
-pub(crate) use paths::{ClassifierSettings, ModelSettings};
+pub(crate) use paths::ClassifierSettings;
 pub use paths::{SessionConfig, ThinkingEffort};
 pub use runtime::MimirSession;
 pub(crate) use runtime::{ActiveStreamKind, QueuedFollowUp, QueuedFollowUpPersistence};

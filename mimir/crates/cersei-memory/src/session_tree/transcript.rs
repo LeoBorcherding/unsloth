@@ -1,10 +1,10 @@
 //! Session branch transcript operations.
 
-use cersei_types::{CerseiError, Message, Result};
-use std::collections::{HashMap, HashSet};
+use cersei_types::{Message, Result};
 use std::path::PathBuf;
 
 use super::leaf::SessionLeafTarget;
+use super::path::{self, SessionPathIndex};
 use super::projection::{
     ProjectedMessage, ProjectedSessionEntry, branch_messages_after_common_ancestor, project_entries,
 };
@@ -22,63 +22,36 @@ impl SessionTranscript {
     /// Returns the default active leaf for this transcript.
     #[must_use]
     pub fn default_leaf_id(&self) -> Option<String> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.is_branch_entry())
-            .map(SessionEntry::id)
-            .filter(|id| !id.trim().is_empty())
-            .map(ToString::to_string)
+        path::default_leaf_id(&self.entries)
     }
 
     /// Returns the current active leaf, or the default branch leaf.
     #[must_use]
     pub fn active_leaf_target(&self) -> SessionLeafTarget {
-        let Some((index, target)) = self
-            .entries
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, entry)| entry.active_leaf_target().map(|target| (index, target)))
-        else {
-            return SessionLeafTarget::from_owned(self.default_leaf_id());
-        };
-
-        self.latest_descendant_after_active_leaf(index, &target)
-            .map(SessionLeafTarget::Entry)
-            .unwrap_or(target)
+        path::active_leaf_target(&self.entries)
     }
 
-    fn latest_descendant_after_active_leaf(
-        &self,
-        active_leaf_index: usize,
-        target: &SessionLeafTarget,
-    ) -> Option<String> {
-        let mut active_ids = HashSet::new();
-        if let Some(id) = target.resolved_entry_id(self) {
-            active_ids.insert(id);
-        }
-
-        let mut latest = None;
-        for entry in self
-            .entries
-            .iter()
-            .skip(active_leaf_index.saturating_add(1))
-        {
-            if !entry.is_branch_entry() {
-                continue;
-            }
-
-            let extends_active_branch = match entry.parent_id() {
-                Some(parent_id) => active_ids.contains(parent_id),
-                None => matches!(target, SessionLeafTarget::Root),
-            };
-            if extends_active_branch {
-                active_ids.insert(entry.id().to_string());
-                latest = Some(entry.id().to_string());
+    /// Resolves a leaf target to a concrete entry id.
+    #[must_use]
+    pub fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
+        match target {
+            SessionLeafTarget::Default => self.default_leaf_id(),
+            SessionLeafTarget::Root => None,
+            SessionLeafTarget::Entry(id) => {
+                let id = id.trim();
+                (!id.is_empty()).then(|| id.to_string())
             }
         }
-        latest
+    }
+
+    /// Normalizes a target to the resolved root or entry leaf.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target branch is absent or cyclic.
+    pub fn normalize_target(&self, target: &SessionLeafTarget) -> Result<SessionLeafTarget> {
+        let index = SessionPathIndex::new(&self.entries)?;
+        index.normalize_target(&self.entries, target)
     }
 
     /// Returns entries on the root-to-leaf path.
@@ -87,41 +60,8 @@ impl SessionTranscript {
     ///
     /// Returns an error if the selected leaf or one of its ancestors is absent.
     pub fn active_path_entries(&self, target: &SessionLeafTarget) -> Result<Vec<&SessionEntry>> {
-        let Some(leaf_id) = target.resolved_entry_id(self) else {
-            return Ok(Vec::new());
-        };
-
-        let mut by_id = HashMap::new();
-        for entry in &self.entries {
-            if !entry.is_branch_entry() {
-                continue;
-            }
-            if by_id.insert(entry.id(), entry).is_some() {
-                return Err(CerseiError::Config(format!(
-                    "Session transcript contains duplicate entry id '{}'",
-                    entry.id()
-                )));
-            }
-        }
-        let mut path = Vec::new();
-        let mut current_id = Some(leaf_id.as_str());
-        let mut seen = HashSet::new();
-
-        while let Some(id) = current_id {
-            if !seen.insert(id.to_string()) {
-                return Err(CerseiError::Config(format!(
-                    "Session branch contains a parent cycle at '{id}'"
-                )));
-            }
-            let entry = by_id.get(id).copied().ok_or_else(|| {
-                CerseiError::Config(format!("Session branch references missing entry '{id}'"))
-            })?;
-            path.push(entry);
-            current_id = entry.parent_id();
-        }
-
-        path.reverse();
-        Ok(path)
+        let index = SessionPathIndex::new(&self.entries)?;
+        index.active_path_entries(&self.entries, target)
     }
 
     /// Returns active entries projected into model messages.

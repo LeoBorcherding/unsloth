@@ -43,10 +43,7 @@ fn looks_non_posix_shell_command(command: &str) -> bool {
         .next()
         .map(|token| token.trim_matches(|ch| ch == '"' || ch == '\''));
     first.is_some_and(|command| {
-        WINDOWS_COMMAND_NAMES.contains(&command)
-            || command.ends_with(".exe")
-            || command.ends_with(".cmd")
-            || command.ends_with(".bat")
+        WINDOWS_COMMAND_NAMES.contains(&command) || has_windows_command_extension(command)
     }) || lower.starts_with("get-")
         || lower.starts_with("set-")
         || lower.starts_with("write-")
@@ -61,6 +58,13 @@ fn looks_non_posix_shell_command(command: &str) -> bool {
         || lower.contains("%errorlevel%")
         || lower.contains("cmd /c")
         || lower.contains("powershell")
+}
+
+fn has_windows_command_extension(command: &str) -> bool {
+    std::path::Path::new(command)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| matches!(extension, "exe" | "cmd" | "bat"))
 }
 
 fn activity_from_command(command: &str) -> Option<ShellActivity> {

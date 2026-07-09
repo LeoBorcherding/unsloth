@@ -2,7 +2,8 @@
 
 use std::fmt::Write as _;
 
-use cersei_tools::ToolContract;
+use cersei_tools::status_update::StatusSnapshot;
+use cersei_tools::{ToolContract, status_update};
 use cersei_types::{SessionMode, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,7 +11,7 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use crate::turn_mode::BuildSubmode;
 use crate::{
-    plan_worker::PlanPromptContext,
+    plan_worker::{PlanPromptContext, PlanWorker},
     turn_mode::{
         ModeSelection, TurnMode,
         prompts::{self as turn_mode_prompts, BuildPromptContext},
@@ -125,33 +126,6 @@ fn tool_outcome_nudge(text: &str) -> String {
     format!("Recent tool outcome guidance:\n{}", text.trim())
 }
 
-/// Runtime status exposed to the contract.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusUpdate {
-    pub analysis: Option<String>,
-    pub items: Vec<StatusItem>,
-    pub next_step: Option<String>,
-}
-
-/// One status item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusItem {
-    pub step: String,
-    pub status: StatusItemState,
-}
-
-/// Status item state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StatusItemState {
-    Pending,
-    InProgress,
-    Completed,
-    Cancelled,
-
-    Failed,
-}
-
 /// Dynamic runtime awareness exposed to the contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeAwarenessSnapshot {
@@ -207,7 +181,7 @@ pub struct AgentContractOptions {
     pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
-    pub status_update: Option<StatusUpdate>,
+    pub status_update: Option<StatusSnapshot>,
 
     pub runtime_awareness: Option<RuntimeAwarenessSnapshot>,
     pub plan_context: PlanPromptContext,
@@ -689,11 +663,7 @@ fn mode_contract(
             opts.brainstorm_spec_path.as_deref(),
             build_context,
         ),
-        SessionMode::Plan => format!(
-            "{}\n\n{}",
-            turn_mode_prompts::plan_mode_contract(),
-            crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context)
-        ),
+        SessionMode::Plan => PlanWorker::mode_contract(&opts.plan_context),
     }
 }
 
@@ -858,34 +828,13 @@ fn git_status_block(opts: &AgentContractOptions) -> String {
 }
 
 fn status_updates_block() -> String {
-    String::from(
-        "- Use the `update_status` tool as the single transient work-status surface for non-trivial multi-step Build/implementation work when the selected mode allows status updates.\n\
-         - Send a complete current snapshot on each call: concise analysis, all relevant items with step/status, and an optional next_step. Do not maintain a second todo list in plan/spec files unless that file is itself the requested deliverable.\n\
-         - Use `update_status` after enough context has been gathered to expose the current work outline/status; update it when the active step, blocker, failure, or verification result changes.\n\
-         - Do not perform an extra status update when the task is completed; answer directly in the final assistant response.\n\
-         - Do not use `update_status` for few-step tasks. If a quick mode evolves into multi-step work, use `update_status` to inform the User.\n\
-         - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
-         - At most one item may be in_progress.",
-    )
+    status_update::prompt_policy_text().to_string()
 }
 
 fn current_status_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::new();
-    if let Some(status) = &opts.status_update {
-        if let Some(analysis) = &status.analysis {
-            let _ = write!(text, "Current analysis: {analysis}");
-        }
-        if !status.items.is_empty() {
-            text.push_str("\nCurrent items:");
-            for item in &status.items {
-                let _ = write!(text, "\n- [{:?}] {}", item.status, item.step);
-            }
-        }
-        if let Some(next) = &status.next_step {
-            let _ = write!(text, "\nNext step: {next}");
-        }
-    }
-    text
+    opts.status_update
+        .as_ref()
+        .map_or_else(String::new, status_update::render_prompt_snapshot)
 }
 
 fn response_format_block(
@@ -927,9 +876,7 @@ fn response_format_block(
                 "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response.\n{outcome}"
             )
         }
-        SessionMode::Plan => {
-            "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan.".to_string()
-        }
+        SessionMode::Plan => PlanWorker::response_format().to_string(),
     }
 }
 
@@ -1411,7 +1358,7 @@ mod tests {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             effective_request: Some("Implement cache support".to_string()),
             dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
-            status_update: Some(StatusUpdate {
+            status_update: Some(StatusSnapshot {
                 analysis: Some("working".to_string()),
                 ..Default::default()
             }),
@@ -1485,5 +1432,46 @@ mod tests {
         assert!(request_context.contains("turns_after_current 3"));
         assert!(request_context.contains("#7 shell:shell 1200ms"));
         assert!(dynamic < effective);
+    }
+
+    #[test]
+    fn current_status_block_renders_canonical_status_snapshot() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            status_update: Some(StatusSnapshot {
+                analysis: Some("all states".to_string()),
+                items: vec![
+                    cersei_tools::status_update::StatusItem {
+                        step: "Queued".to_string(),
+                        status: cersei_tools::status_update::StatusItemStatus::Pending,
+                    },
+                    cersei_tools::status_update::StatusItem {
+                        step: "Working".to_string(),
+                        status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                    },
+                    cersei_tools::status_update::StatusItem {
+                        step: "Done".to_string(),
+                        status: cersei_tools::status_update::StatusItemStatus::Completed,
+                    },
+                    cersei_tools::status_update::StatusItem {
+                        step: "Stopped".to_string(),
+                        status: cersei_tools::status_update::StatusItemStatus::Cancelled,
+                    },
+                    cersei_tools::status_update::StatusItem {
+                        step: "Broken".to_string(),
+                        status: cersei_tools::status_update::StatusItemStatus::Failed,
+                    },
+                ],
+                next_step: Some("Continue".to_string()),
+            }),
+            ..Default::default()
+        };
+
+        let contract =
+            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
+
+        assert!(contract.system_prompt.contains(
+            "<current_status>\nCurrent analysis: all states\nCurrent items:\n- [Pending] Queued\n- [InProgress] Working\n- [Completed] Done\n- [Cancelled] Stopped\n- [Failed] Broken\nNext step: Continue\n</current_status>"
+        ));
     }
 }

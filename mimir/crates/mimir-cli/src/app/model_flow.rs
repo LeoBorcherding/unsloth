@@ -144,7 +144,6 @@ impl App {
                         row.provider_name,
                         row.model_id,
                         row.model_name,
-                        row.context_window,
                     )
                 }),
         );

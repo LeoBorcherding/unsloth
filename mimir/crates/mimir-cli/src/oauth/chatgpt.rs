@@ -95,18 +95,32 @@ enum DevicePollStatus {
     Failed(String),
 }
 
-/// Builds a ChatGPT OAuth browser authorization URL.
+#[derive(Deserialize)]
+struct DeviceCodeResponse {
+    device_auth_id: String,
+    user_code: String,
+    interval: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    refresh_token: String,
+    expires_in: u64,
+}
+
+/// Builds a `ChatGPT` OAuth browser authorization URL.
 #[must_use]
 pub fn create_authorization_flow() -> AuthorizationFlow {
     let verifier = random_base64_url(RANDOM_BYTES);
     let challenge = pkce_challenge(&verifier);
     let state = random_base64_url(16);
-    authorization_flow_for_parts(verifier, challenge, state)
+    authorization_flow_for_parts(verifier, &challenge, state)
 }
 
 fn authorization_flow_for_parts(
     verifier: String,
-    challenge: String,
+    challenge: &str,
     state: String,
 ) -> AuthorizationFlow {
     let mut url = Url::parse(AUTHORIZE_URL).expect("constant URL should parse");
@@ -115,7 +129,7 @@ fn authorization_flow_for_parts(
         .append_pair("client_id", CLIENT_ID)
         .append_pair("redirect_uri", REDIRECT_URI)
         .append_pair("scope", SCOPE)
-        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &state)
         .append_pair("id_token_add_organizations", "true")
@@ -248,10 +262,10 @@ pub fn authorization_code_from_parsed_input(
     input: AuthorizationInput,
     expected_state: Option<&str>,
 ) -> Result<String, String> {
-    if let (Some(actual), Some(expected)) = (input.state.as_deref(), expected_state) {
-        if actual != expected {
-            return Err("ChatGPT OAuth callback state did not match".to_string());
-        }
+    if let (Some(actual), Some(expected)) = (input.state.as_deref(), expected_state)
+        && actual != expected
+    {
+        return Err("ChatGPT OAuth callback state did not match".to_string());
     }
     input
         .code
@@ -317,7 +331,7 @@ fn parse_callback_request(request: &str) -> Result<AuthorizationInput, String> {
     Ok(parse_authorization_input(&url))
 }
 
-/// Refreshes a ChatGPT OAuth credential.
+/// Refreshes a `ChatGPT` OAuth credential.
 ///
 /// # Errors
 /// Returns an error when the token endpoint rejects the refresh token or returns malformed JSON.
@@ -422,13 +436,6 @@ async fn start_device_auth(
         ));
     }
 
-    #[derive(Deserialize)]
-    struct DeviceCodeResponse {
-        device_auth_id: String,
-        user_code: String,
-        interval: Option<Value>,
-    }
-
     let json: DeviceCodeResponse = response
         .json()
         .await
@@ -456,13 +463,6 @@ async fn read_token_response(
         return Err(format!(
             "ChatGPT token {operation} failed ({status}): {body}"
         ));
-    }
-
-    #[derive(Deserialize)]
-    struct TokenResponse {
-        access_token: String,
-        refresh_token: String,
-        expires_in: u64,
     }
 
     let token: TokenResponse = response.json().await.map_err(|error| {
@@ -597,7 +597,7 @@ async fn sleep_or_cancel(
         () = future => Ok(()),
     }
 }
-/// Extracts ChatGPT account ID from a JWT access token.
+/// Extracts `ChatGPT` account ID from a JWT access token.
 #[must_use]
 pub fn extract_account_id(access_token: &str) -> Option<String> {
     let mut parts = access_token.split('.');
@@ -696,58 +696,44 @@ mod tests {
 
     #[test]
     fn authorization_flow_uses_chatgpt_oauth_parameters() {
-        let flow = authorization_flow_for_parts(
-            "verifier".to_string(),
-            "challenge".to_string(),
-            "state".to_string(),
-        );
+        let flow =
+            authorization_flow_for_parts("verifier".to_string(), "challenge", "state".to_string());
         let url = Url::parse(&flow.url).unwrap();
         let params = url
             .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect::<std::collections::HashMap<_, _>>();
 
         assert_eq!(url.as_str().split('?').next(), Some(AUTHORIZE_URL));
         assert_eq!(
-            params.get("response_type").map(|value| value.as_ref()),
+            params.get("response_type").map(String::as_str),
             Some("code")
         );
+        assert_eq!(params.get("client_id").map(String::as_str), Some(CLIENT_ID));
         assert_eq!(
-            params.get("client_id").map(|value| value.as_ref()),
-            Some(CLIENT_ID)
-        );
-        assert_eq!(
-            params.get("redirect_uri").map(|value| value.as_ref()),
+            params.get("redirect_uri").map(String::as_str),
             Some(REDIRECT_URI)
         );
-        assert_eq!(params.get("scope").map(|value| value.as_ref()), Some(SCOPE));
+        assert_eq!(params.get("scope").map(String::as_str), Some(SCOPE));
         assert_eq!(
-            params.get("code_challenge").map(|value| value.as_ref()),
+            params.get("code_challenge").map(String::as_str),
             Some("challenge")
         );
         assert_eq!(
-            params
-                .get("code_challenge_method")
-                .map(|value| value.as_ref()),
+            params.get("code_challenge_method").map(String::as_str),
             Some("S256")
         );
+        assert_eq!(params.get("state").map(String::as_str), Some("state"));
         assert_eq!(
-            params.get("state").map(|value| value.as_ref()),
-            Some("state")
-        );
-        assert_eq!(
-            params
-                .get("id_token_add_organizations")
-                .map(|value| value.as_ref()),
+            params.get("id_token_add_organizations").map(String::as_str),
             Some("true")
         );
         assert_eq!(
-            params
-                .get("codex_cli_simplified_flow")
-                .map(|value| value.as_ref()),
+            params.get("codex_cli_simplified_flow").map(String::as_str),
             Some("true")
         );
         assert_eq!(
-            params.get("originator").map(|value| value.as_ref()),
+            params.get("originator").map(String::as_str),
             Some(ORIGINATOR)
         );
     }

@@ -141,34 +141,9 @@ fn configured_custom_model_context_window_comes_from_connection() {
     let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
         .expect("configured model should resolve");
 
-    let provider = provider_for_session(&connection, &session).expect("provider should build");
+    let provider = provider_for_session(&connection).expect("provider should build");
 
-    assert_eq!(session.model.context_window_tokens, None);
     assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
-}
-
-#[test]
-fn manual_context_window_overrides_configured_connection_window() {
-    let mut session = SessionConfig::with_id(".", "qwen-session");
-    session.model.context_window_tokens = Some(200_000);
-    session.model.context_window_tokens_manual = true;
-    session.custom_providers.insert(
-        "custom-qwen".to_string(),
-        custom_provider(
-            "custom-qwen",
-            "Qwen",
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-            "qwen3.7-max",
-            1_000_000,
-        ),
-    );
-    let auth = HashMap::<String, ProviderCredential>::new();
-    let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
-        .expect("configured model should resolve");
-
-    let provider = provider_for_session(&connection, &session).expect("provider should build");
-
-    assert_eq!(provider.context_window("qwen3.7-max"), 200_000);
 }
 
 #[test]

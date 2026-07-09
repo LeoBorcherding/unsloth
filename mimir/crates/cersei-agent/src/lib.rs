@@ -11,6 +11,7 @@ mod cost;
 pub mod effort;
 pub mod events;
 mod output;
+mod plan_guidance;
 pub mod plan_worker;
 mod run_input;
 mod runner;

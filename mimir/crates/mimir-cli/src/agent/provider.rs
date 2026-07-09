@@ -2,19 +2,13 @@ use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
 };
 
-use crate::{llm::connection::Connection, session::SessionConfig};
+use crate::llm::connection::Connection;
 
 pub(super) fn provider_for_session(
     connection: &Connection,
-    session: &SessionConfig,
 ) -> cersei_types::Result<Box<dyn Provider>> {
     let provider = connection.build_provider()?;
-    let context_window = if session.model.context_window_tokens_manual {
-        session.model.context_window_tokens
-    } else {
-        connection.configured_context_window_tokens()
-    };
-    Ok(match context_window {
+    Ok(match connection.configured_context_window_tokens() {
         Some(context_window) => Box::new(MimirContextWindowProvider {
             inner: provider,
             context_window,

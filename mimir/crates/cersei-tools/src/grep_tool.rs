@@ -9,7 +9,7 @@ use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
     ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
-    ToolUseScope, line_anchors,
+    ToolUseScope, anchored_document, line_anchors,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -322,11 +322,7 @@ async fn load_grep_file_context(
     let raw = tokio::fs::read_to_string(path).await.ok()?;
     let split = line_anchors::split_file_text(&raw);
     let anchors = include_anchors
-        .then(|| {
-            ctx.tool_runtime
-                .reconcile_line_anchors(&ctx.session_id, path, &split.lines)
-                .ok()
-        })
+        .then(|| anchored_document::reconcile(ctx, path, &split.lines).ok())
         .flatten();
     Some(GrepFileContext {
         lines: split.lines,
@@ -354,7 +350,9 @@ fn render_context_match(
     let lines = &file_context.lines[start_index..end_line];
     let body = file_context.anchors.as_ref().map_or_else(
         || numbered_lines(start_line, lines),
-        |anchors| line_anchors::format_lines(lines, &anchors[start_index..end_line]),
+        |anchors| {
+            anchored_document::anchored_range(&file_context.lines, anchors, start_index, end_line)
+        },
     );
     format!(
         "--- {} ---\n[Lines: {start_line}-{end_line} of {total_lines}]\n{body}",

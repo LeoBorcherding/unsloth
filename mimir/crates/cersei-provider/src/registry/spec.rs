@@ -219,7 +219,7 @@ impl ThinkingLevelMap {
         )
     }
 
-    /// Creates a map from models.dev effort values.
+    /// Creates a map from provider effort labels.
     #[must_use]
     pub fn from_effort_values<'value>(values: impl IntoIterator<Item = &'value str>) -> Self {
         let values = values
@@ -355,7 +355,7 @@ pub enum ModelModality {
 }
 
 impl ModelModality {
-    /// Returns the models.dev spelling for this modality.
+    /// Returns the config spelling for this modality.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -367,7 +367,7 @@ impl ModelModality {
         }
     }
 
-    /// Parses a models.dev modality string.
+    /// Parses a config modality string.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
@@ -608,8 +608,6 @@ pub struct ModelRow {
     pub model_id: String,
     /// Optional display name.
     pub model_name: Option<String>,
-    /// Context window in tokens.
-    pub context_window: Option<u64>,
     /// Effective API format.
     pub api_format: ApiFormat,
     /// Whether this is the provider default.

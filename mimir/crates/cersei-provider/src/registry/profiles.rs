@@ -32,12 +32,11 @@ const FULL_THINKING: ProviderCapabilities = ProviderCapabilities {
     caching: true,
 };
 
-const FALLBACK_PRICING_SOURCE: &str = "mimir fallback profile";
+const PROFILE_PRICING_SOURCE: &str = "mimir provider profile";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProviderProfile {
     pub(super) id: &'static str,
-    pub(super) models_dev_id: Option<&'static str>,
     pub(super) name: &'static str,
     pub(super) base_url: &'static str,
     pub(super) env_keys: &'static [&'static str],
@@ -69,7 +68,6 @@ impl ProviderProfile {
 const PROFILES: &[ProviderProfile] = &[
     ProviderProfile {
         id: "anthropic",
-        models_dev_id: Some("anthropic"),
         name: "Anthropic",
         base_url: "https://api.anthropic.com",
         env_keys: &["ANTHROPIC_API_KEY", "ANTHROPIC_KEY"],
@@ -81,7 +79,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "openai",
-        models_dev_id: Some("openai"),
         name: "OpenAI",
         base_url: "https://api.openai.com/v1",
         env_keys: &["OPENAI_API_KEY"],
@@ -93,7 +90,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "chatgpt",
-        models_dev_id: None,
         name: "ChatGPT",
         base_url: "https://chatgpt.com/backend-api",
         env_keys: &[],
@@ -105,7 +101,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "google",
-        models_dev_id: Some("google"),
         name: "Google",
         base_url: "https://generativelanguage.googleapis.com/v1beta",
         env_keys: &["GOOGLE_API_KEY", "GEMINI_API_KEY"],
@@ -117,7 +112,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "mistral",
-        models_dev_id: Some("mistral"),
         name: "Mistral",
         base_url: "https://api.mistral.ai/v1",
         env_keys: &["MISTRAL_API_KEY"],
@@ -129,7 +123,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "groq",
-        models_dev_id: Some("groq"),
         name: "Groq",
         base_url: "https://api.groq.com/openai/v1",
         env_keys: &["GROQ_API_KEY"],
@@ -141,7 +134,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "deepseek",
-        models_dev_id: Some("deepseek"),
         name: "DeepSeek",
         base_url: "https://api.deepseek.com/v1",
         env_keys: &["DEEPSEEK_API_KEY"],
@@ -153,7 +145,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "xai",
-        models_dev_id: Some("xai"),
         name: "xAI",
         base_url: "https://api.x.ai/v1",
         env_keys: &["XAI_API_KEY"],
@@ -165,7 +156,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "together",
-        models_dev_id: Some("togetherai"),
         name: "Together",
         base_url: "https://api.together.xyz/v1",
         env_keys: &["TOGETHER_API_KEY"],
@@ -177,7 +167,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "fireworks",
-        models_dev_id: Some("fireworks-ai"),
         name: "Fireworks",
         base_url: "https://api.fireworks.ai/inference/v1",
         env_keys: &["FIREWORKS_API_KEY"],
@@ -189,7 +178,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "perplexity",
-        models_dev_id: Some("perplexity"),
         name: "Perplexity",
         base_url: "https://api.perplexity.ai",
         env_keys: &["PERPLEXITY_API_KEY"],
@@ -201,7 +189,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "cerebras",
-        models_dev_id: Some("cerebras"),
         name: "Cerebras",
         base_url: "https://api.cerebras.ai/v1",
         env_keys: &["CEREBRAS_API_KEY"],
@@ -213,7 +200,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "openrouter",
-        models_dev_id: Some("openrouter"),
         name: "OpenRouter",
         base_url: "https://openrouter.ai/api/v1",
         env_keys: &["OPENROUTER_API_KEY"],
@@ -225,7 +211,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "cohere",
-        models_dev_id: Some("cohere"),
         name: "Cohere",
         base_url: "https://api.cohere.com/compatibility/v1",
         env_keys: &["COHERE_API_KEY", "CO_API_KEY"],
@@ -237,7 +222,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "sambanova",
-        models_dev_id: Some("sambanova"),
         name: "SambaNova",
         base_url: "https://api.sambanova.ai/v1",
         env_keys: &["SAMBANOVA_API_KEY"],
@@ -249,7 +233,6 @@ const PROFILES: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "ollama",
-        models_dev_id: None,
         name: "Ollama",
         base_url: "http://localhost:11434/v1",
         env_keys: &[],
@@ -361,7 +344,7 @@ pub(super) fn manual_profile_models(profile: ProviderProfile) -> Vec<ModelSpec> 
     }
 }
 
-pub(super) fn fallback_provider_specs() -> Vec<ProviderSpec> {
+pub(super) fn provider_specs_from_profiles() -> Vec<ProviderSpec> {
     profiles()
         .iter()
         .copied()
@@ -403,7 +386,7 @@ fn priced_model(
         pricing: Some(TokenPricing {
             input_per_million,
             output_per_million,
-            source: FALLBACK_PRICING_SOURCE.to_string(),
+            source: PROFILE_PRICING_SOURCE.to_string(),
         }),
         ..model_with_context(id, context_window, max_output_tokens, capabilities)
     }

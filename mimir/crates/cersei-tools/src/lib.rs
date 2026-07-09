@@ -18,6 +18,7 @@
 )]
 
 pub mod anchor_edit;
+mod anchored_document;
 pub mod ask_user;
 pub mod code_search;
 pub mod config_tool;

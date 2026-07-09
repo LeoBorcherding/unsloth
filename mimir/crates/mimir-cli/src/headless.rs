@@ -218,10 +218,6 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
             Ok,
         )
         .map_err(|error| eyre!(error))?;
-    session_config
-        .model
-        .apply_configured_context_window(connection.configured_context_window_tokens());
-
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
     let agent = agent::build_agent(
         &connection,

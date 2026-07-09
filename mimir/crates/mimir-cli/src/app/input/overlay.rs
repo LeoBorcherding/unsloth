@@ -33,9 +33,6 @@ impl App {
                 self.connect_model_choice(choice).await?;
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
-            OverlayEffect::SetModelSettings(model) => {
-                self.set_model_settings(model);
-            }
             OverlayEffect::SetWebSearchProvider(provider) => {
                 self.set_web_search_provider(provider);
             }

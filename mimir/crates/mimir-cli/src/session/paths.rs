@@ -7,14 +7,6 @@ use crate::config::ConfigStore;
 use crate::observability::AgentTraceSettings;
 use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustStore};
 
-/// Model-related settings for a Mimir session.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ModelSettings {
-    pub context_window_tokens: Option<u64>,
-    pub context_window_tokens_manual: bool,
-    pub thinking_effort: ThinkingEffort,
-}
-
 /// Optional lightweight classifier model settings for mode routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierSettings {
@@ -43,15 +35,6 @@ impl ThinkingEffort {
             Self::High => "high",
             Self::Max => "xhigh",
         }
-    }
-
-    pub fn previous(self) -> Self {
-        let index = Self::VALUES
-            .iter()
-            .position(|effort| *effort == self)
-            .unwrap_or_default();
-        let previous = index.checked_sub(1).unwrap_or(Self::VALUES.len() - 1);
-        Self::VALUES[previous]
     }
 
     pub fn next(self) -> Self {
@@ -95,72 +78,19 @@ impl ThinkingEffort {
     }
 }
 
-// Keyboard adjustment should be fine-grained, while the cap preserves the old preset ceiling.
-const CONTEXT_WINDOW_STEP_TOKENS: u64 = 1_000;
-const CONTEXT_WINDOW_MAX_TOKENS: u64 = 2_000_000;
-
-impl ModelSettings {
-    pub fn increase_context_window(&mut self) {
-        let current = self.context_window_tokens.unwrap_or_default();
-        self.context_window_tokens = Some(
-            current
-                .saturating_add(CONTEXT_WINDOW_STEP_TOKENS)
-                .min(CONTEXT_WINDOW_MAX_TOKENS),
-        );
-        self.context_window_tokens_manual = true;
-    }
-
-    pub fn decrease_context_window(&mut self) {
-        self.context_window_tokens = self
-            .context_window_tokens
-            .and_then(|current| current.checked_sub(CONTEXT_WINDOW_STEP_TOKENS))
-            .filter(|tokens| *tokens > 0);
-        self.context_window_tokens_manual = self.context_window_tokens.is_some();
-    }
-
-    pub fn apply_configured_context_window(&mut self, context_window_tokens: Option<u64>) {
-        if !self.context_window_tokens_manual {
-            self.context_window_tokens = context_window_tokens;
-        }
-    }
-
-    pub fn context_window_label(&self) -> String {
-        let Some(tokens) = self.context_window_tokens else {
-            return "auto".to_string();
-        };
-        let tokens = format_context_window_tokens(tokens);
-        if self.context_window_tokens_manual {
-            tokens
-        } else {
-            format!("auto ({tokens})")
-        }
-    }
-}
-
-fn format_context_window_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
-        return format!("{}m", tokens / 1_000_000);
-    }
-    if tokens >= 1_000 && tokens.is_multiple_of(1_000) {
-        return format!("{}k", tokens / 1_000);
-    }
-    tokens.to_string()
-}
-
 /// Session storage settings for a Mimir launch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionConfig {
     pub id: String,
     pub dir: PathBuf,
     pub cwd: PathBuf,
-    pub model: ModelSettings,
+    pub thinking_effort: ThinkingEffort,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub classifier: Option<ClassifierSettings>,
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
-    pub models_dev_catalog: Option<String>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
 
@@ -240,14 +170,13 @@ impl SessionConfig {
             id: id.into(),
             dir,
             cwd,
-            model: ModelSettings::default(),
+            thinking_effort: ThinkingEffort::default(),
             default_provider: None,
             default_model: None,
             classifier: None,
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
-            models_dev_catalog: None,
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
 
@@ -273,14 +202,13 @@ impl SessionConfig {
     }
 
     pub(crate) fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
-        self.model = settings.model;
+        self.thinking_effort = settings.thinking_effort;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
         self.classifier = settings.classifier;
         self.brainstorm_mode_enabled = settings.brainstorm_mode_enabled;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
-        self.models_dev_catalog = settings.models_dev_catalog;
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
 
@@ -304,7 +232,7 @@ mod tests {
         let config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
 
         assert_eq!(config.id, "session-a");
-        assert_eq!(config.model, ModelSettings::default());
+        assert_eq!(config.thinking_effort, ThinkingEffort::default());
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
         )));
@@ -348,7 +276,7 @@ mod tests {
 
         assert!(warnings.is_empty());
         assert!(config.project_trusted);
-        assert_eq!(config.model.thinking_effort, ThinkingEffort::Low);
+        assert_eq!(config.thinking_effort, ThinkingEffort::Low);
     }
 
     #[test]
@@ -372,49 +300,12 @@ mod tests {
 
         assert!(warnings.is_empty());
         assert!(!config.project_trusted);
-        assert_eq!(config.model.thinking_effort, ThinkingEffort::High);
-    }
-
-    #[test]
-    fn model_settings_step_context_window_by_one_thousand_tokens() {
-        let mut settings = ModelSettings::default();
-
-        settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(1_000));
-        assert!(settings.context_window_tokens_manual);
-
-        settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(2_000));
-        assert!(settings.context_window_tokens_manual);
-
-        settings.decrease_context_window();
-        assert_eq!(settings.context_window_tokens, Some(1_000));
-        assert!(settings.context_window_tokens_manual);
-
-        settings.decrease_context_window();
-        assert_eq!(settings.context_window_tokens, None);
-        assert!(!settings.context_window_tokens_manual);
-    }
-
-    #[test]
-    fn model_settings_apply_configured_context_only_when_not_manual() {
-        let mut settings = ModelSettings::default();
-
-        settings.apply_configured_context_window(Some(1_000_000));
-        assert_eq!(settings.context_window_tokens, Some(1_000_000));
-
-        settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(1_001_000));
-        settings.apply_configured_context_window(Some(128_000));
-        assert_eq!(settings.context_window_tokens, Some(1_001_000));
+        assert_eq!(config.thinking_effort, ThinkingEffort::High);
     }
 
     #[test]
     fn thinking_effort_defaults_to_high_and_parses_config_values() {
-        assert_eq!(
-            ModelSettings::default().thinking_effort,
-            ThinkingEffort::High
-        );
+        assert_eq!(ThinkingEffort::default(), ThinkingEffort::High);
         assert_eq!(ThinkingEffort::parse("off"), Some(ThinkingEffort::Off));
         assert_eq!(ThinkingEffort::parse("low"), Some(ThinkingEffort::Low));
         assert_eq!(

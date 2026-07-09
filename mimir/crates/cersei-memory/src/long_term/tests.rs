@@ -138,8 +138,8 @@ fn stable_context_snapshot_is_bounded_and_project_scoped() {
     let (temp, memory) = store();
     let alpha_root = temp.path().join("repo-a");
     let beta_root = temp.path().join("repo-b");
-    std::fs::create_dir_all(&alpha_root).unwrap();
-    std::fs::create_dir_all(&beta_root).unwrap();
+    std::fs::create_dir_all(alpha_root.join(".git")).unwrap();
+    std::fs::create_dir_all(beta_root.join(".git")).unwrap();
     let alpha = ProjectIdentity::for_cwd(&alpha_root);
     let beta = ProjectIdentity::for_cwd(&beta_root);
 

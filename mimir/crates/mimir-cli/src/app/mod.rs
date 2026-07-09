@@ -331,8 +331,6 @@ impl App {
         let mut app = Self::from_session_config_with_store(events, session_config, config_store);
         app.provider_credentials = provider_credentials;
         #[cfg(not(test))]
-        app.spawn_models_dev_catalog_refresh();
-        #[cfg(not(test))]
         app.show_startup_warning(warnings);
         #[cfg(test)]
         let _ = warnings;
@@ -349,18 +347,6 @@ impl App {
     #[cfg(test)]
     fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
         Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
-    }
-
-    #[cfg(not(test))]
-    fn spawn_models_dev_catalog_refresh(&self) {
-        if !self.config_store.models_dev_catalog_is_stale() {
-            return;
-        }
-        let store = self.config_store.clone();
-        tokio::spawn(async move {
-            let client = reqwest::Client::new();
-            let _ = store.refresh_models_dev_catalog(&client).await;
-        });
     }
 
     fn apply_configured_theme(session_config: &mut SessionConfig) -> Option<String> {
@@ -483,7 +469,7 @@ impl App {
 
     pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
         if self.connected_model_supports_thinking {
-            self.session_config.model.thinking_effort.as_str()
+            self.session_config.thinking_effort.as_str()
         } else {
             "off"
         }

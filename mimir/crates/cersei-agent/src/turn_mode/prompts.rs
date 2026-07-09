@@ -73,11 +73,11 @@ pub fn build_interaction_modes_contract(
     text.trim().to_string()
 }
 
-/// Renders mode-selection guidance for any selected mode.
+/// Renders mode-selection guidance for Build-mode selections.
 #[must_use]
 pub fn selection_contract(selection: &ModeSelection) -> String {
-    if selection.single_mode() == Some(TurnMode::Plan) {
-        return plan_mode_contract().to_string();
+    if selection.session_mode() != cersei_types::SessionMode::Build {
+        return String::new();
     }
 
     if let Some(mode) = selection.single_mode() {
@@ -143,14 +143,6 @@ pub fn selection_contract(selection: &ModeSelection) -> String {
         }
     }
     text
-}
-
-/// Renders Plan Mode guidance.
-#[must_use]
-pub fn plan_mode_contract() -> &'static str {
-    "### PLAN MODE\n\
-     You are operating in [PLAN] mode.\n\
-     Investigate first, then finish with submit or intermediate_answer."
 }
 
 fn mode_set_list(modes: &[TurnMode]) -> String {
@@ -503,16 +495,12 @@ mod tests {
     }
 
     #[test]
-    fn plan_selection_contract_is_minimal() {
+    fn selection_contract_does_not_render_plan_mode() {
         let selection = ModeSelection::single(TurnMode::Plan);
 
         let rendered = selection_contract(&selection);
 
-        assert!(rendered.contains("You are operating in [PLAN] mode."));
-        assert!(rendered.contains("finish with submit or intermediate_answer"));
-        assert!(!rendered.contains("selected-mode set"));
-        assert!(!rendered.contains("default to `[CODE]`"));
-        assert!(!rendered.contains("Decision tree"));
+        assert!(rendered.is_empty());
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! File read tool.
 
-use crate::line_anchors;
 use crate::{
     FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolCategory,
     ToolContext, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
     ToolRetryPolicy,
 };
+use crate::{anchored_document, line_anchors};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -262,7 +262,9 @@ async fn read_one_file(
     };
     let lines_returned = visible_lines.len();
     let rendered = match anchors.as_deref() {
-        Some(anchors) => format_anchored_lines(&split.lines, anchors, start_index, end_index),
+        Some(anchors) => {
+            anchored_document::anchored_range(&split.lines, anchors, start_index, end_index)
+        }
         None => line_anchors::join_file_text(visible_lines, split.newline),
     };
     let actual_start_line =
@@ -439,8 +441,7 @@ fn reconcile_read_anchors(
     path: &Path,
     lines: &[String],
 ) -> Result<Vec<String>, String> {
-    ctx.tool_runtime
-        .reconcile_line_anchors(&ctx.session_id, path, lines)
+    anchored_document::reconcile(ctx, path, lines)
         .map_err(|error| anchor_unavailable_message(path, error))
 }
 
@@ -454,18 +455,6 @@ fn anchor_unavailable_message(path: &Path, error: line_anchors::AnchorStateError
             )
         }
     }
-}
-
-fn format_anchored_lines(
-    all_lines: &[String],
-    anchors: &[String],
-    start_index: usize,
-    end_index: usize,
-) -> String {
-    line_anchors::format_lines(
-        &all_lines[start_index..end_index],
-        &anchors[start_index..end_index],
-    )
 }
 
 fn render_file_section(
