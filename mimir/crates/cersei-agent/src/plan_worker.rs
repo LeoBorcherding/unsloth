@@ -40,7 +40,7 @@ impl PlanWorker {
     /// Returns the final-response rule for Plan Mode.
     #[must_use]
     pub(crate) const fn response_format() -> &'static str {
-        "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan."
+        "Finish with a Plan Mode terminal tool: call `submit` with a structured plan for a new plan, call `submit` without parameters after editing an active saved plan artifact, or call `intermediate_answer` for a side question that does not change the plan."
     }
 
     pub(crate) fn tool_visible(tool: &dyn Tool, has_existing_plan: bool) -> bool {
@@ -143,21 +143,9 @@ impl<'a> PlanPromptBuilder<'a> {
             .as_deref()
             .filter(|path| !path.trim().is_empty())
         {
-            let _ = write!(
-                prompt,
-                r"
-
-## EXISTING PLAN
-A Plan already exists at `{path}`.
-**Always** use the **file editing tool** to modify this file — even for major rewrites or full regeneration.
-After editing, call the submit tool **without any parameters** to finalize — the plan content will be read from the file automatically.
-Do NOT duplicate the plan content in the submit call. Do NOT respond with text — always use a tool call.
-
-Note that the user's request in the `<issue_description>`/`<issue_update>` tag can be completely irrelevant to your current plan (let's call it a side question).
-In that case, it is up to you to understand the user's intent and to decide whether to start a new plan from scratch or just answer it as a side question and proceed with the old plan content.
-Abandon your old plan only when there is a clear request from the user to do so. If there is no clear request, consider it a follow-up to the existing plan or as a side question.
-If you answered a user's question using your `intermediate_answer` tool, update the plan if required and then call the submit tool."
-            );
+            let _ = write!(prompt, "\n\n{}", existing_plan_prompt(path));
+        } else {
+            prompt.push_str(NEW_PLAN_PROMPT);
         }
         prompt
     }
@@ -167,7 +155,7 @@ const BASE_PLAN_PROMPT: &str = r#"## ROLE
 You are Mimir, an autonomous planning assistant running in the user's workspace.
 Your job is to produce a Plan for the programming task.
 The Plan consists of multiple proposal tabs (e.g. **Requirements**, **Technical Design**) and a separate **Delivery Steps** — you decide which tabs are needed.
-The Delivery Steps is always required and is passed as a separate `delivery_plan` parameter (not as a proposal tab).
+Delivery Steps are always required. New structured submissions pass them as a separate `delivery_plan` parameter; existing saved plan refinements keep them in the Markdown plan file.
 
 ## OBJECTIVE
 - Understand the user's task.
@@ -186,8 +174,11 @@ The Delivery Steps is always required and is passed as a separate `delivery_plan
    d. Identify architecture patterns and conventions used in the codebase.
 3. If the task is large or complex: ask **Round 1** clarifying questions about vision, requirements, scope, and user stories. Skip if the task and codebase provide enough context.
 4. Investigate deeper based on Round 1 answers (if asked). If the task involves a new pipeline, a new multi-component subsystem, or any change that affects how modules interact, you MUST ask **Round 2** architectural questions with mermaid diagrams comparing 2-3 viable structural options. Otherwise, ask Round 2 only if key architectural decisions remain unclear; skip when the change is a thin, localized addition to existing well-established patterns.
-5. Use the submit tool to submit the `name` (short kebab-case identifier, e.g. `add-user-auth`), the `proposal` (list of Plan tabs, e.g. Requirements, Technical Design), and the `delivery_plan` (list of stages, each with name and description). Do NOT include a "Delivery Steps" tab in the proposal. The plan must be grounded in the code you discovered during investigation.
-6. Update the Plan based on user feedback.
+5. Finish according to the current plan state:
+   a. For a new plan, submit a structured plan.
+   b. For an existing saved plan artifact, edit that artifact and submit it without parameters.
+   c. For a side question that does not change the plan, answer with `intermediate_answer`.
+6. Update the Plan based on user feedback when feedback targets the plan.
 
 ## PROJECT INVESTIGATION
 Before creating a plan, you MUST investigate the project (unless the user explicitly forbids it). A plan without understanding the codebase leads to poor suggestions.
@@ -212,7 +203,8 @@ Your Technical Design must reference **concrete files, classes, and patterns** f
 - **CRITICAL: You are a PLANNING-ONLY agent. You MUST NEVER create, edit, or delete any project source files. ANY modification to project files is a SEVERE VIOLATION. The file editing tool may ONLY be used to edit the active saved plan file when one is provided. Breaking this rule will result in immediate session termination.**
 
 ## PROPOSAL REQUIREMENTS
-The `proposal` field is a list of tabs — each tab has a short `name` and Markdown `content`.
+For a new structured submit, the `proposal` field is a list of tabs — each tab has a short `name` and Markdown `content`.
+For an existing saved plan artifact, keep equivalent Markdown sections in the file and do not pass `proposal` to submit.
 Together, the tabs form the single source of truth for what the agent will do and why.
 The proposal should be concise but clear enough to minimize misunderstandings.
 
@@ -256,13 +248,14 @@ Include key signatures, interfaces, or pseudocode snippets for new or changed AP
 ## ADAPTIVITY
 - Scale the PlanProposal to the task complexity. For trivial tasks (typo fix, rename, simple config change), a brief overview and proposed changes are sufficient — skip sections that add no value.
 - For complex tasks, include all relevant sections to ensure clarity.
-- The `delivery_plan` parameter is always required regardless of task complexity. Always include at least **two** stages.
+- Delivery Plan content is always required regardless of task complexity. Always include at least **two** stages.
 - If the task has multiple distinct functional requirements, each major requirement should map to its own stage.
 - A single stage that covers all functionality is **never acceptable** — it violates the anti-pattern "Create the complete app". Always decompose into smaller deliverable steps (e.g. "create a template", "add this functionality", "add another one").
 
-## DELIVERY PLAN REQUIREMENTS (for the `delivery_plan` parameter)
-The `delivery_plan` parameter is a list of stage objects, each with a `name` and `description`.
-Do NOT include a "Delivery Steps" tab in the `proposal` — use the `delivery_plan` parameter instead.
+## DELIVERY PLAN REQUIREMENTS
+For a new structured submit, the `delivery_plan` parameter is a list of stage objects, each with a `name` and `description`.
+For an existing saved plan artifact, keep the same stage structure in the Markdown Delivery Plan section and submit without parameters.
+Do NOT include a "Delivery Steps" tab in the `proposal` for a new structured submit — use the `delivery_plan` parameter instead.
 Each stage is a concrete, self-contained, executable step that the agent will perform in order.
 A stage represents a deliverable unit of work — not a general architectural or product-level concern.
 
@@ -349,6 +342,29 @@ You may also ask a third round if genuinely needed, but keep it rare.
 - If options are mutually exclusive, always set `allow_multiple: false`.
 - **Never** add an "Other", "Something else", "I'll specify myself", or "You tell" option — every question with options already has a free-form text input built in, so such options are always redundant and must not appear.
 - When questions are truly needed, batch all related questions into a single call — each question can be free-form text, a choice from options (with optional multi-select), or both."#;
+
+const NEW_PLAN_PROMPT: &str = r#"
+
+## NEW PLAN SUBMISSION
+No saved plan artifact is active yet.
+Use the submit tool to submit the `name` (short kebab-case identifier, e.g. `add-user-auth`), the `proposal` (list of Plan tabs, e.g. Requirements, Technical Design), and the `delivery_plan` (list of stages, each with name and description). Do NOT include a "Delivery Steps" tab in the proposal. The plan must be grounded in the code you discovered during investigation."#;
+
+fn existing_plan_prompt(path: &str) -> String {
+    format!(
+        r"## EXISTING PLAN REFINEMENT
+A Plan already exists at `{path}`.
+The saved Markdown file is the source of truth for the plan under review.
+
+Treat the visible user turn as feedback on this plan unless it is clearly a side question.
+When the plan needs changes, use the file editing tool to modify only `{path}` — even for major rewrites or full regeneration.
+Before calling `edit_file`, call `read_file` for `{path}` with `include_anchors=true` unless current anchors for the exact lines are already visible.
+After editing, call the submit tool without any parameters to finalize — the plan content will be read from the file automatically.
+Do NOT include `name`, `proposal`, or `delivery_plan` in the submit call for an existing plan.
+
+If the user asks a side question that does not require changing the plan, call `intermediate_answer` and do not call `submit`; the previous saved plan remains pending review.
+Abandon or replace the old plan only when the user clearly asks for that. Otherwise preserve valid existing decisions while applying the feedback."
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -580,9 +596,23 @@ mod tests {
 
         assert!(contract.contains("You are operating in [PLAN] mode."));
         assert!(contract.contains("## OBJECTIVE"));
+        assert!(contract.contains("## EXISTING PLAN REFINEMENT"));
         assert!(contract.contains("A Plan already exists at `.mimir/plans/change.md`."));
-        assert!(contract.contains("submit tool **without any parameters**"));
+        assert!(contract.contains("read_file"));
+        assert!(contract.contains("include_anchors=true"));
+        assert!(contract.contains("submit tool without any parameters"));
+        assert!(!contract.contains("Use the submit tool to submit the `name`"));
         assert!(!contract.contains("default to `[CODE]`"));
+        assert!(!contract.contains("submit_plan"));
+    }
+
+    #[test]
+    fn plan_worker_new_plan_contract_uses_structured_submit() {
+        let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
+
+        assert!(contract.contains("## NEW PLAN SUBMISSION"));
+        assert!(contract.contains("Use the submit tool to submit the `name`"));
+        assert!(!contract.contains("## EXISTING PLAN REFINEMENT"));
         assert!(!contract.contains("submit_plan"));
     }
 

@@ -98,6 +98,16 @@ fn startup_context_label_uses_home_relative_path() {
 }
 
 struct NoopProvider;
+#[derive(Debug, Default)]
+struct RecordedCompletionRequest {
+    system: String,
+    tool_names: Vec<String>,
+    submit_schema: Option<serde_json::Value>,
+}
+
+struct RecordingProvider {
+    request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+}
 
 #[async_trait::async_trait]
 impl cersei_provider::Provider for NoopProvider {
@@ -119,6 +129,43 @@ impl cersei_provider::Provider for NoopProvider {
     ) -> cersei_types::Result<cersei_provider::CompletionStream> {
         Err(cersei_types::CerseiError::Provider(
             "noop provider should not run".to_string(),
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for RecordingProvider {
+    fn name(&self) -> &'static str {
+        "recording"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        request: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        let recorded = RecordedCompletionRequest {
+            system: request.system.unwrap_or_default(),
+            tool_names: request.tools.iter().map(|tool| tool.name.clone()).collect(),
+            submit_schema: request
+                .tools
+                .iter()
+                .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+                .map(|tool| tool.input_schema.clone()),
+        };
+        *self
+            .request
+            .lock()
+            .expect("recorded request mutex should not be poisoned") = Some(recorded);
+        Err(cersei_types::CerseiError::Provider(
+            "recording provider stops after capturing request".to_string(),
         ))
     }
 }
@@ -301,6 +348,24 @@ fn attach_noop_agent_with_memory(
         .auto_compact(false)
         .build_sync()
         .expect("noop agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+fn attach_recording_agent(
+    app: &mut App,
+    request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+) {
+    let mut tools = cersei_tools::coding();
+    tools.extend(cersei_tools::planning());
+    let agent = cersei_agent::Agent::builder()
+        .provider(RecordingProvider { request })
+        .tools(tools)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .auto_compact(false)
+        .build_sync()
+        .expect("recording agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
 }
@@ -2864,6 +2929,154 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
         }
         event => panic!("expected submit app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let recorded = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&recorded));
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan event should save document")
+        .clone();
+    let reloaded_markdown = document
+        .markdown
+        .replace("Ship the structured plan.", "Reloaded plan body from disk.");
+    std::fs::write(&document.path, reloaded_markdown)
+        .expect("test should update saved plan artifact");
+    app.state.insert_str("tighten the saved plan");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let prompt = match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => prompt,
+        event => panic!("expected submit app event, got {event:?}"),
+    };
+    app.submit_prompt(prompt);
+    assert!(
+        app.session.is_streaming(),
+        "refinement stream should start; status was {}",
+        app.state.view.status
+    );
+    drain_until_idle(&mut app).await;
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Error");
+
+    let recorded = recorded
+        .lock()
+        .expect("recorded request mutex should not be poisoned")
+        .take()
+        .unwrap_or_else(|| {
+            panic!(
+                "provider should capture request; status was {}; transcript={:?}",
+                app.state.view.status, app.state.transcript.turns
+            )
+        });
+    assert!(recorded.system.contains("## EXISTING PLAN REFINEMENT"));
+    assert!(recorded.system.contains("Reloaded plan body from disk."));
+    assert!(
+        recorded
+            .system
+            .contains("feedback on the current saved plan")
+    );
+    assert!(recorded.system.contains("include_anchors=true"));
+    assert!(
+        recorded
+            .system
+            .contains(&document.path.display().to_string())
+    );
+    assert!(
+        recorded
+            .tool_names
+            .iter()
+            .any(|name| name == cersei_tools::tool_names::EDIT_FILE)
+    );
+    assert_eq!(
+        recorded.submit_schema,
+        Some(cersei_tools::submit::existing_plan_submit_schema())
+    );
+}
+
+#[test]
+fn no_new_plan_completion_restores_existing_review_chooser() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state
+        .plan
+        .review_action_mut()
+        .expect("review action should exist")
+        .select_index(1);
+    app.state.plan.mark_submit_pending();
+
+    app.handle_assistant_completion();
+
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::SaveAndStop)
+    );
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+        }
+    );
+    assert_eq!(app.state.view.status, "Plan review");
+}
+
+#[tokio::test]
+async fn slash_plan_feedback_preserves_review_refinement_state() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let recorded = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&recorded));
+    open_plan_review(&mut app);
+    app.state
+        .plan
+        .review_action_mut()
+        .expect("review action should exist")
+        .select_index(1);
+
+    app.submit_prompt(prompt_submission("/plan tighten the saved plan"));
+    assert!(
+        app.session.is_streaming(),
+        "slash refinement stream should start"
+    );
+    drain_until_idle(&mut app).await;
+
+    assert!(
+        recorded
+            .lock()
+            .expect("recorded request mutex should not be poisoned")
+            .is_some()
+    );
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::SaveAndStop)
+    );
+    assert_eq!(app.state.view.status, "Error");
 }
 
 #[tokio::test]

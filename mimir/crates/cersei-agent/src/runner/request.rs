@@ -1255,9 +1255,11 @@ mod tests {
             .as_deref()
             .expect("plan mode should add system instructions");
 
-        assert!(system.contains("## EXISTING PLAN"));
+        assert!(system.contains("## EXISTING PLAN REFINEMENT"));
         assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
-        assert!(system.contains("call the submit tool **without any parameters**"));
+        assert!(system.contains("call the submit tool without any parameters"));
+        assert!(system.contains("include_anchors=true"));
+        assert!(system.contains("Do NOT include `name`, `proposal`, or `delivery_plan`"));
         assert!(!system.contains("submit_plan"));
         assert!(!has_tool(&request, "submit_plan"));
         let submit = request

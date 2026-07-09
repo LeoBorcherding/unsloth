@@ -160,6 +160,7 @@ impl App {
                     }
                     self.mark_agent_turn_cancelled();
                 }
+                self.restore_plan_review_after_refinement_failure();
                 self.state.fail_stream(message);
             }
             EventOutcome::RunComplete(output) => {
@@ -318,6 +319,12 @@ impl App {
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.handle_assistant_completion();
         self.session_active_leaf = cersei_memory::SessionLeafTarget::Default;
+    }
+
+    fn restore_plan_review_after_refinement_failure(&mut self) {
+        if self.state.plan.restore_review_pending_after_refinement() {
+            self.sync_runtime_plan_artifact();
+        }
     }
 
     #[cfg(test)]

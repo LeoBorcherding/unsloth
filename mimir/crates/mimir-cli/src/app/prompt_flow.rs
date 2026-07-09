@@ -3,7 +3,10 @@ use std::fmt::Write as _;
 use crate::app::events::AppEvent;
 use crate::commands::{CommandId, inline_command_id, slash_command_tail_for_id};
 use crate::plan::PlanDocument;
-use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus, SubmittedPrompt};
+use crate::state::{
+    InputMode, PlanAction, PlanActionChooser, PlanCompactionState, PlanControlFocus,
+    SubmittedPrompt,
+};
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
@@ -83,6 +86,9 @@ impl App {
     }
 
     pub(super) fn start_agent_prompt(&mut self, prompt: SubmittedPrompt) {
+        if self.should_reload_plan_before_prompt() && !self.reload_current_plan() {
+            return;
+        }
         let input = self.agent_input_for_current_mode(prompt);
         self.start_agent_input(input);
     }
@@ -118,6 +124,9 @@ impl App {
     }
 
     pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
+        if self.should_reload_plan_before_prompt() {
+            let _ = self.reload_current_plan();
+        }
         let request_id = self.next_background_request_id();
         let command_id = format!("prompt-{request_id}");
         let session_id = self.session_config.id.clone();
@@ -334,7 +343,46 @@ impl App {
         } else {
             true
         };
-        self.start_agent_input_with_user_echo(follow_up.into_input(), echo_user);
+        let input = self.refresh_follow_up_plan_markdown(follow_up.into_input());
+        self.start_agent_input_with_user_echo(input, echo_user);
+    }
+
+    fn should_reload_plan_before_prompt(&self) -> bool {
+        self.session.has_agent()
+            && self.state.is_plan_mode()
+            && self.state.plan.has_document()
+            && !self.state.plan.is_implementing()
+    }
+
+    fn refresh_follow_up_plan_markdown(
+        &mut self,
+        input: cersei_agent::RunInput,
+    ) -> cersei_agent::RunInput {
+        if self.should_reload_plan_before_prompt() {
+            let _ = self.reload_current_plan();
+        }
+        self.input_with_current_plan_markdown(input)
+    }
+
+    fn input_with_current_plan_markdown(
+        &self,
+        input: cersei_agent::RunInput,
+    ) -> cersei_agent::RunInput {
+        let Some(plan) = self.state.plan.document() else {
+            return input;
+        };
+        let matches_plan = match input.task_intent() {
+            cersei_agent::TaskIntent::PlanRefine { artifact }
+            | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
+                artifact.slug == plan.slug && artifact.path == plan.path
+            }
+            _ => false,
+        };
+        if matches_plan {
+            input.with_plan_markdown(plan.markdown.clone())
+        } else {
+            input
+        }
     }
 
     async fn persist_follow_up_status(
@@ -398,52 +446,26 @@ impl App {
         );
         match self.state.plan.workflow().compaction_state(plan.as_ref()) {
             PlanCompactionState::ReviewPending { chooser, .. } => {
-                let selected_action = plan_action_label(chooser.selected_action());
-                let focus = match self.state.plan.control_focus() {
-                    PlanControlFocus::Actions => {
-                        "action list; Enter activates the highlighted action"
-                    }
-                    PlanControlFocus::Prompt => {
-                        "refinement prompt; non-empty Enter submits plan feedback, empty Enter activates the highlighted action"
-                    }
-                };
-                context.push_str("- State: submitted plan pending user review.\n");
-                context.push_str("- The user has not accepted this plan for implementation.\n");
-                writeln!(
+                append_review_pending_compaction_context(
                     &mut context,
-                    "- Highlighted action: {selected_action} (UI selection only; not activated by compaction)."
-                )
-                .expect("writing to String should not fail");
-                writeln!(&mut context, "- Current focus: {focus}.")
-                    .expect("writing to String should not fail");
+                    chooser,
+                    self.state.plan.control_focus(),
+                );
+            }
+            PlanCompactionState::ReviewRefinementPending { chooser, .. } => {
+                append_review_refinement_compaction_context(&mut context, chooser);
             }
             PlanCompactionState::Accepted { document, .. } => {
-                let plan = document?;
-                context.push_str(
+                return Some(path_only_compaction_context(
+                    context,
+                    document?,
                     "- State: accepted plan file is present, but no plan implementation stream is active.\n",
-                );
-                writeln!(&mut context, "- Plan name: {}", plan.display_name())
-                    .expect("writing to String should not fail");
-                writeln!(
-                    &mut context,
-                    "- Plan artifact path: {}",
-                    plan.path.display()
-                )
-                .expect("writing to String should not fail");
-                context.push_str(
-                    "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
-                );
-                return Some(context);
+                    false,
+                ));
             }
 
             PlanCompactionState::Implementing { document } => {
-                context
-                    .push_str("- State: plan implementation has started after user acceptance.\n");
-                if document.is_none() {
-                    context.push_str(
-                        "- Accepted plan file was not available for compaction context.\n",
-                    );
-                }
+                append_implementing_compaction_context(&mut context, document);
             }
             PlanCompactionState::Drafting => {
                 context.push_str(
@@ -456,49 +478,20 @@ impl App {
                 );
             }
             PlanCompactionState::Idle { document } => {
-                let plan = document?;
-                context.push_str(
+                return Some(path_only_compaction_context(
+                    context,
+                    document?,
                     "- State: saved plan is present, but plan mode is idle and chat is active.\n",
-                );
-                context.push_str("- The user has not accepted this plan for implementation.\n");
-                writeln!(&mut context, "- Plan name: {}", plan.display_name())
-                    .expect("writing to String should not fail");
-                writeln!(
-                    &mut context,
-                    "- Plan artifact path: {}",
-                    plan.path.display()
-                )
-                .expect("writing to String should not fail");
-                context.push_str(
-                    "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
-                );
-                return Some(context);
+                    true,
+                ));
             }
         }
-        if let Some(plan) = plan {
-            context.push_str(
-                "- Plan routing: implementation follow-ups attach the full accepted plan; refinement feedback attaches the current plan.\n",
-            );
-            writeln!(&mut context, "- Plan name: {}", plan.display_name())
-                .expect("writing to String should not fail");
-            writeln!(
-                &mut context,
-                "- Plan artifact path: {}",
-                plan.path.display()
-            )
-            .expect("writing to String should not fail");
-            context.push_str("\n[CURRENT_SESSION_PLAN]\n");
-            context.push_str(&plan.markdown);
-        }
+        append_current_plan_compaction_context(&mut context, plan.as_ref());
         Some(context)
     }
 
     fn compaction_plan_document(&self) -> Option<PlanDocument> {
-        if let Some(plan) = self.state.plan.document() {
-            return Some(plan.clone());
-        }
-
-        None
+        self.state.plan.document().cloned()
     }
 
     fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {
@@ -563,7 +556,9 @@ impl App {
                     self.toggle_plan_mode();
                 } else {
                     self.set_input_mode(InputMode::Plan);
-                    self.state.plan.begin_planning();
+                    if !self.state.plan.review_is_pending() {
+                        self.state.plan.begin_planning();
+                    }
                     self.start_agent_prompt(SubmittedPrompt::new(
                         plan_prompt.to_string(),
                         Vec::new(),
@@ -717,6 +712,84 @@ async fn persist_follow_up_status_with_store(
         .await
         .map_err(color_eyre::Report::from)?;
     Ok(())
+}
+
+fn append_review_pending_compaction_context(
+    context: &mut String,
+    chooser: &PlanActionChooser,
+    focus: PlanControlFocus,
+) {
+    let selected_action = plan_action_label(chooser.selected_action());
+    let focus = match focus {
+        PlanControlFocus::Actions => "action list; Enter activates the highlighted action",
+        PlanControlFocus::Prompt => {
+            "refinement prompt; non-empty Enter submits plan feedback, empty Enter activates the highlighted action"
+        }
+    };
+    context.push_str("- State: submitted plan pending user review.\n");
+    context.push_str("- The user has not accepted this plan for implementation.\n");
+    writeln!(
+        context,
+        "- Highlighted action: {selected_action} (UI selection only; not activated by compaction)."
+    )
+    .expect("writing to String should not fail");
+    writeln!(context, "- Current focus: {focus}.").expect("writing to String should not fail");
+}
+
+fn append_review_refinement_compaction_context(context: &mut String, chooser: &PlanActionChooser) {
+    let selected_action = plan_action_label(chooser.selected_action());
+    context.push_str(
+        "- State: plan refinement is in progress for a submitted plan pending user review.\n",
+    );
+    context.push_str("- The user has not accepted this plan for implementation.\n");
+    writeln!(
+        context,
+        "- Preserved highlighted action after refinement: {selected_action}."
+    )
+    .expect("writing to String should not fail");
+}
+
+fn path_only_compaction_context(
+    mut context: String,
+    plan: &PlanDocument,
+    state_line: &str,
+    include_unaccepted_note: bool,
+) -> String {
+    context.push_str(state_line);
+    if include_unaccepted_note {
+        context.push_str("- The user has not accepted this plan for implementation.\n");
+    }
+    append_plan_identity(&mut context, plan);
+    context.push_str(
+        "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
+    );
+    context
+}
+
+fn append_implementing_compaction_context(context: &mut String, document: Option<&PlanDocument>) {
+    context.push_str("- State: plan implementation has started after user acceptance.\n");
+    if document.is_none() {
+        context.push_str("- Accepted plan file was not available for compaction context.\n");
+    }
+}
+
+fn append_current_plan_compaction_context(context: &mut String, plan: Option<&PlanDocument>) {
+    let Some(plan) = plan else {
+        return;
+    };
+    context.push_str(
+        "- Plan routing: implementation follow-ups attach the full accepted plan; refinement feedback attaches the current plan.\n",
+    );
+    append_plan_identity(context, plan);
+    context.push_str("\n[CURRENT_SESSION_PLAN]\n");
+    context.push_str(&plan.markdown);
+}
+
+fn append_plan_identity(context: &mut String, plan: &PlanDocument) {
+    writeln!(context, "- Plan name: {}", plan.display_name())
+        .expect("writing to String should not fail");
+    writeln!(context, "- Plan artifact path: {}", plan.path.display())
+        .expect("writing to String should not fail");
 }
 
 fn init_prompt_text(focus: &str) -> String {

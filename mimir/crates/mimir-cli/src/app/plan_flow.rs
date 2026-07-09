@@ -171,6 +171,12 @@ impl App {
             return;
         }
 
+        if self.state.plan.restore_review_pending_after_refinement() {
+            self.sync_runtime_plan_artifact();
+            self.refresh_plan_status();
+            return;
+        }
+
         if self.state.plan.review_is_pending() {
             self.refresh_plan_status();
             return;

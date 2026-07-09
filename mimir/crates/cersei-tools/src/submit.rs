@@ -183,11 +183,11 @@ pub fn existing_plan_submit_schema() -> Value {
 #[must_use]
 pub fn existing_plan_contract(mut contract: ToolContract) -> ToolContract {
     contract.summary = "Submit the active saved plan artifact for review.".to_string();
-    contract.usage = "Use submit without parameters after editing or verifying the active saved plan artifact. The runtime reads the exact active plan file and reuses it as the replacement proposal; do not include name, proposal, or delivery_plan fields in existing-plan refinement mode.".to_string();
+    contract.usage = "Use submit without parameters after editing the active saved plan artifact, or after verifying it already satisfies the user's feedback. The runtime reads the exact active plan file and reuses it as the replacement proposal; do not include name, proposal, or delivery_plan fields in existing-plan refinement mode.".to_string();
     contract.schema = existing_plan_submit_schema();
     contract.examples.clear();
     contract.recovery =
-        "If the plan needs changes, edit the active plan artifact first, then call submit without adding any fields."
+        "If the plan needs changes, read the active plan artifact with include_anchors=true, edit that artifact first, then call submit without adding any fields."
             .to_string();
     contract
 }
@@ -238,20 +238,14 @@ fn plan_from_submit_input(
     input: Value,
     ctx: &ToolContext,
 ) -> std::result::Result<PlanProposal, String> {
-    if empty_submit_input(&input)
-        && let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id)
-    {
-        let markdown = std::fs::read_to_string(artifact.path()).map_err(|error| {
-            format!(
-                "Could not read saved plan file '{}': {error}",
-                artifact.path().display()
-            )
-        })?;
-        let fallback_name = artifact
-            .name()
-            .map_or_else(|| plan_name_from_path(artifact.path()), ToString::to_string);
-        return proposal_from_markdown(&markdown, &fallback_name)
-            .ok_or_else(|| "Saved plan file is not complete enough to submit".to_string());
+    if let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) {
+        if !empty_submit_input(&input) {
+            return Err(
+                "Existing plan refinement requires submit without parameters; edit the active saved plan artifact first"
+                    .to_string(),
+            );
+        }
+        return plan_from_existing_artifact(&artifact);
     }
 
     if empty_submit_input(&input) {
@@ -259,6 +253,22 @@ fn plan_from_submit_input(
     }
 
     plan_from_structured_submit(input)
+}
+
+fn plan_from_existing_artifact(
+    artifact: &crate::PlanFileArtifact,
+) -> std::result::Result<PlanProposal, String> {
+    let markdown = std::fs::read_to_string(artifact.path()).map_err(|error| {
+        format!(
+            "Could not read saved plan file '{}': {error}",
+            artifact.path().display()
+        )
+    })?;
+    let fallback_name = artifact
+        .name()
+        .map_or_else(|| plan_name_from_path(artifact.path()), ToString::to_string);
+    proposal_from_markdown(&markdown, &fallback_name)
+        .ok_or_else(|| "Saved plan file is not complete enough to submit".to_string())
 }
 
 fn empty_submit_input(input: &Value) -> bool {
@@ -677,6 +687,13 @@ mod tests {
         assert_eq!(contract.name, crate::tool_names::SUBMIT);
         assert_eq!(contract.schema, existing_plan_submit_schema());
         assert!(contract.examples.is_empty());
+        assert!(contract.usage.contains("without parameters"));
+        assert!(
+            contract
+                .usage
+                .contains("do not include name, proposal, or delivery_plan")
+        );
+        assert!(contract.recovery.contains("include_anchors=true"));
     }
 
     #[test]
@@ -772,6 +789,35 @@ The submit tool reads the edited artifact.
             "Wire artifact state"
         );
         assert_eq!(metadata["delivery_stages"], 2);
+    }
+
+    #[tokio::test]
+    async fn existing_plan_submit_rejects_structured_payload() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let plan_path = temp.path().join(".mimir/plans/plan-session-refine-plan.md");
+        std::fs::create_dir_all(plan_path.parent().expect("plan path should have parent"))
+            .expect("plan dir should be created");
+        std::fs::write(
+            &plan_path,
+            "# Requirements\nKeep artifact edits authoritative.\n# Delivery Plan\n1. Preserve file\nRead from disk.",
+        )
+        .expect("plan artifact should be written");
+        let tool = SubmitTool;
+        let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
+        ctx.tool_runtime.set_plan_file(
+            &ctx.session_id,
+            crate::PlanFileArtifact::new(plan_path, Some("refine-plan".into())),
+        );
+
+        let result = tool.execute(valid_plan_json("bypass-plan"), &ctx).await;
+
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("requires submit without parameters")
+        );
+        assert!(result.metadata.is_some());
     }
 
     #[tokio::test]

@@ -742,6 +742,9 @@ mod tests {
         assert!(guidance.contains("feedback on the current saved plan"));
         assert!(guidance.contains("Current plan file: /repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("Current saved plan:\n# Testing\nRun cargo test"));
+        assert!(guidance.contains("source of truth"));
+        assert!(guidance.contains("include_anchors=true"));
+        assert!(guidance.contains("intermediate_answer"));
     }
 
     #[test]

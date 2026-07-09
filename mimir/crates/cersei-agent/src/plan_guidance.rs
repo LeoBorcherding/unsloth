@@ -16,8 +16,12 @@ const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
 const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "[system] The visible user turn is feedback on the current saved plan. ",
-    "Revise the active plan artifact if needed, preserve valid decisions, ",
-    "apply the feedback, and finish by calling submit without parameters."
+    "Treat the saved plan file as the source of truth. Revise the active plan artifact ",
+    "only when needed, preserve valid decisions, apply the feedback, and finish by ",
+    "calling submit without parameters after artifact changes. If this is a side question ",
+    "that does not change the plan, call intermediate_answer and leave the current plan ",
+    "pending review. Before edit_file, read the plan file with include_anchors=true ",
+    "unless current anchors for the exact lines are already visible."
 );
 const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
 

@@ -13,6 +13,7 @@ pub enum PlanWorkflowPhase {
     Drafting,
     SubmitPending,
     ReviewPending { chooser: PlanActionChooser },
+    ReviewRefinementPending { chooser: PlanActionChooser },
     Accepted { chooser: PlanActionChooser },
     Implementing,
     Completed,
@@ -57,7 +58,21 @@ impl PlanWorkflow {
     }
 
     pub(super) fn mark_submit_pending(&mut self) {
-        self.phase = PlanWorkflowPhase::SubmitPending;
+        self.phase = match &self.phase {
+            PlanWorkflowPhase::ReviewPending { chooser } => {
+                PlanWorkflowPhase::ReviewRefinementPending {
+                    chooser: chooser.clone(),
+                }
+            }
+            PlanWorkflowPhase::Idle
+            | PlanWorkflowPhase::Drafting
+            | PlanWorkflowPhase::SubmitPending
+            | PlanWorkflowPhase::ReviewRefinementPending { .. }
+            | PlanWorkflowPhase::Accepted { .. }
+            | PlanWorkflowPhase::Implementing
+            | PlanWorkflowPhase::Completed
+            | PlanWorkflowPhase::Abandoned => PlanWorkflowPhase::SubmitPending,
+        };
     }
 
     pub(super) fn mark_review_pending(&mut self) {
@@ -84,17 +99,47 @@ impl PlanWorkflow {
         self.phase = PlanWorkflowPhase::Abandoned;
     }
 
+    pub(super) fn restore_review_pending_after_refinement(&mut self) -> bool {
+        let PlanWorkflowPhase::ReviewRefinementPending { chooser } = &self.phase else {
+            return false;
+        };
+        self.phase = PlanWorkflowPhase::ReviewPending {
+            chooser: chooser.clone(),
+        };
+        true
+    }
+
     /// Restores workflow phase from durable memory lifecycle state.
     pub(super) fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
         match status {
             cersei_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),
-            cersei_memory::PlanLifecycleStatus::ReviewPending => self.mark_review_pending(),
+            cersei_memory::PlanLifecycleStatus::ReviewPending => self.restore_review_lifecycle(),
             cersei_memory::PlanLifecycleStatus::Accepted => self.mark_accepted(),
             cersei_memory::PlanLifecycleStatus::SavedStopped => self.finish_planning(),
             cersei_memory::PlanLifecycleStatus::Implementing => self.mark_implementing(),
             cersei_memory::PlanLifecycleStatus::Completed => self.mark_completed(),
             cersei_memory::PlanLifecycleStatus::Abandoned => self.mark_abandoned(),
         }
+    }
+
+    fn restore_review_lifecycle(&mut self) {
+        self.phase = match &self.phase {
+            PlanWorkflowPhase::ReviewPending { chooser }
+            | PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
+                PlanWorkflowPhase::ReviewPending {
+                    chooser: chooser.clone(),
+                }
+            }
+            PlanWorkflowPhase::Idle
+            | PlanWorkflowPhase::Drafting
+            | PlanWorkflowPhase::SubmitPending
+            | PlanWorkflowPhase::Accepted { .. }
+            | PlanWorkflowPhase::Implementing
+            | PlanWorkflowPhase::Completed
+            | PlanWorkflowPhase::Abandoned => PlanWorkflowPhase::ReviewPending {
+                chooser: PlanActionChooser::new(),
+            },
+        };
     }
 
     /// Returns true when a submitted plan awaits a user decision.
@@ -127,6 +172,7 @@ impl PlanWorkflow {
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
             | PlanWorkflowPhase::SubmitPending
+            | PlanWorkflowPhase::ReviewRefinementPending { .. }
             | PlanWorkflowPhase::Implementing
             | PlanWorkflowPhase::Completed
             | PlanWorkflowPhase::Abandoned => None,
@@ -141,6 +187,7 @@ impl PlanWorkflow {
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
             | PlanWorkflowPhase::SubmitPending
+            | PlanWorkflowPhase::ReviewRefinementPending { .. }
             | PlanWorkflowPhase::Implementing
             | PlanWorkflowPhase::Completed
             | PlanWorkflowPhase::Abandoned => None,
@@ -155,7 +202,8 @@ impl PlanWorkflow {
             PlanWorkflowPhase::Drafting | PlanWorkflowPhase::SubmitPending => {
                 cersei_memory::PlanLifecycleStatus::Drafting
             }
-            PlanWorkflowPhase::ReviewPending { .. } => {
+            PlanWorkflowPhase::ReviewPending { .. }
+            | PlanWorkflowPhase::ReviewRefinementPending { .. } => {
                 cersei_memory::PlanLifecycleStatus::ReviewPending
             }
             PlanWorkflowPhase::Accepted { .. } => cersei_memory::PlanLifecycleStatus::Accepted,
@@ -174,6 +222,9 @@ impl PlanWorkflow {
         match &self.phase {
             PlanWorkflowPhase::ReviewPending { chooser } => {
                 PlanCompactionState::ReviewPending { chooser, document }
+            }
+            PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
+                PlanCompactionState::ReviewRefinementPending { chooser, document }
             }
             PlanWorkflowPhase::Accepted { chooser } => {
                 PlanCompactionState::Accepted { chooser, document }
@@ -203,6 +254,10 @@ pub enum PlanCompactionState<'a> {
     Drafting,
     SubmitPending,
     ReviewPending {
+        chooser: &'a PlanActionChooser,
+        document: Option<&'a PlanDocument>,
+    },
+    ReviewRefinementPending {
         chooser: &'a PlanActionChooser,
         document: Option<&'a PlanDocument>,
     },

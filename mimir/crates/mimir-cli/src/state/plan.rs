@@ -88,6 +88,10 @@ impl PlanState {
         self.workflow.mark_abandoned();
     }
 
+    pub fn restore_review_pending_after_refinement(&mut self) -> bool {
+        self.workflow.restore_review_pending_after_refinement()
+    }
+
     pub fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
         self.control_focus = PlanControlFocus::Actions;
         self.workflow.restore_lifecycle(status);
@@ -346,6 +350,65 @@ mod tests {
         state.mark_implementing();
         assert!(state.is_implementing());
         assert!(!state.review_is_pending());
+    }
+
+    #[test]
+    fn review_refinement_hides_actions_then_restores_previous_choice() {
+        let mut state = PlanState::new();
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            None,
+            "# One\nA".to_string(),
+        ));
+        state
+            .review_action_mut()
+            .expect("review action should exist")
+            .select_index(1);
+
+        state.mark_submit_pending();
+
+        assert!(!state.review_is_pending());
+        assert!(state.review_action().is_none());
+        assert_eq!(
+            state.workflow().lifecycle_status(),
+            cersei_memory::PlanLifecycleStatus::ReviewPending
+        );
+
+        assert!(state.restore_review_pending_after_refinement());
+
+        assert!(state.review_is_pending());
+        assert_eq!(
+            state.selected_review_action(),
+            Some(PlanAction::SaveAndStop)
+        );
+        assert!(!state.restore_review_pending_after_refinement());
+    }
+
+    #[test]
+    fn restoring_review_lifecycle_preserves_existing_choice() {
+        let mut state = PlanState::new();
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            None,
+            "# One\nA".to_string(),
+        ));
+        state
+            .review_action_mut()
+            .expect("review action should exist")
+            .select_index(1);
+        state.mark_submit_pending();
+
+        state.restore_lifecycle(cersei_memory::PlanLifecycleStatus::ReviewPending);
+
+        assert!(state.review_is_pending());
+        assert_eq!(
+            state.selected_review_action(),
+            Some(PlanAction::SaveAndStop)
+        );
     }
 
     #[test]
