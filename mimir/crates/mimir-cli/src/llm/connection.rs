@@ -13,6 +13,7 @@ use cersei_types::CerseiError;
 pub struct ConnectionDraft {
     provider: ProviderSpec,
     auth: AuthStore,
+    accept_listed_models: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +23,16 @@ pub struct Connection {
 
 impl ConnectionDraft {
     pub fn new(provider: ProviderSpec, auth: AuthStore) -> Self {
-        Self { provider, auth }
+        Self {
+            provider,
+            auth,
+            accept_listed_models: false,
+        }
+    }
+
+    pub fn accept_listed_models(mut self) -> Self {
+        self.accept_listed_models = true;
+        self
     }
 
     pub fn provider_id(&self) -> &str {
@@ -149,46 +159,27 @@ pub fn classifier_connection<S: BuildHasher>(
         .map(Some)
 }
 
-pub fn first_configured_connection<S: BuildHasher>(
+pub fn first_available_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
 ) -> Option<Connection> {
     let registry = registry_for_session(session_config);
-    let rows = registry.model_rows();
-    let mut custom_provider_ids = session_config
-        .custom_providers
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    custom_provider_ids.sort_unstable();
-    for provider_id in custom_provider_ids {
-        let default_model = registry
-            .provider(provider_id)
-            .map(|provider| provider.default_model.trim())
-            .filter(|model| !model.is_empty());
-        if let Some(default_model) = default_model
-            && let Ok(connection) =
-                connection_for_saved_model(provider_id, default_model, session_config, credentials)
-        {
-            return Some(connection);
-        }
-        for row in rows.iter().filter(|row| row.provider_id == provider_id) {
-            if Some(row.model_id.as_str()) == default_model {
-                continue;
-            }
-            if let Ok(connection) =
-                connection_for_saved_model(provider_id, &row.model_id, session_config, credentials)
-            {
-                return Some(connection);
-            }
-        }
-    }
-
     let auth = AuthStore::with_credentials(credentials);
-    for row in registry.available_model_rows(&auth) {
+    let mut rows = registry.available_model_rows(&auth);
+    rows.sort_by_key(|row| {
+        (
+            !row.is_default,
+            row.provider_name.clone(),
+            row.model_name
+                .clone()
+                .unwrap_or_else(|| row.model_id.clone()),
+        )
+    });
+    for row in rows {
         if session_config
-            .custom_providers
-            .contains_key(&row.provider_id)
+            .hidden_models
+            .get(&row.provider_id)
+            .is_some_and(|models| models.iter().any(|model| model == &row.model_id))
         {
             continue;
         }
@@ -215,32 +206,13 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
     Ok(Connection { resolved })
 }
 
-pub fn configured_provider_rows<SAuth: BuildHasher>(
+pub fn selectable_model_rows<SAuth: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> Vec<ModelRow> {
     let registry = registry_for_session(session_config);
-    let mut rows = registry
-        .model_rows()
-        .into_iter()
-        .filter(|row| {
-            session_config
-                .custom_providers
-                .contains_key(&row.provider_id)
-        })
-        .collect::<Vec<_>>();
     let auth = AuthStore::with_credentials(credentials);
-    rows.extend(
-        registry
-            .available_model_rows(&auth)
-            .into_iter()
-            .filter(|row| {
-                !session_config
-                    .custom_providers
-                    .contains_key(&row.provider_id)
-            }),
-    );
-    rows
+    registry.available_model_rows(&auth)
 }
 
 #[cfg(test)]
@@ -284,7 +256,7 @@ pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String>
             .map_err(|error| error.to_string())?;
         match provider.list_models().await {
             Ok(models) => {
-                let models = filter_registered_models(&draft.provider, models);
+                let models = listed_model_rows(&draft, models);
                 if !models.is_empty() {
                     return Ok(models);
                 }
@@ -308,24 +280,39 @@ pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String>
 }
 
 fn registry_model_rows(provider: &ProviderSpec) -> Vec<String> {
-    let models = provider
-        .models
-        .iter()
-        .map(|model| model.id.clone())
-        .collect::<Vec<_>>();
-    normalize_models(models)
+    normalize_models(provider.models.iter().map(|model| model.id.clone()))
+}
+
+fn listed_model_rows(
+    draft: &ConnectionDraft,
+    models: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    if draft.accept_listed_models {
+        normalize_models(models)
+    } else {
+        filter_registered_models(&draft.provider, models)
+    }
 }
 
 fn filter_registered_models(
     provider: &ProviderSpec,
     models: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
-    let models = models
+    normalize_models(models)
+        .into_iter()
+        .filter(|model| provider.model(model).is_some())
+        .collect()
+}
+
+fn normalize_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut models = models
         .into_iter()
         .map(|model| model.trim().to_string())
-        .filter(|model| provider.model(model).is_some())
+        .filter(|model| !model.is_empty())
         .collect::<Vec<_>>();
-    normalize_models(models)
+    models.sort();
+    models.dedup();
+    models
 }
 
 fn blocks_model_fallback(provider: &ProviderSpec, error: &CerseiError) -> bool {
@@ -341,13 +328,6 @@ fn is_auth_error(error: &CerseiError) -> bool {
                 ..
             }
     )
-}
-
-fn normalize_models(mut models: Vec<String>) -> Vec<String> {
-    models.retain(|model| !model.trim().is_empty());
-    models.sort();
-    models.dedup();
-    models
 }
 
 #[cfg(test)]
@@ -390,6 +370,84 @@ mod tests {
     }
 
     #[test]
+    fn listed_models_require_draft_opt_in() {
+        let mut provider = openai_proxy_provider();
+        provider.default_model.clear();
+        provider.models.clear();
+        let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
+
+        let filtered = listed_model_rows(
+            &draft,
+            [
+                "live-b".to_string(),
+                " live-a ".to_string(),
+                "live-b".to_string(),
+            ],
+        );
+        let accepted = listed_model_rows(
+            &draft.accept_listed_models(),
+            [
+                "live-b".to_string(),
+                " live-a ".to_string(),
+                "live-b".to_string(),
+            ],
+        );
+
+        assert!(filtered.is_empty());
+        assert_eq!(accepted, ["live-a", "live-b"]);
+    }
+
+    #[tokio::test]
+    async fn custom_provider_fetch_uses_live_model_listing() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test server should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test server address should be available");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("test server should accept one request");
+            let mut request = [0_u8; 1024];
+            let _ = stream
+                .read(&mut request)
+                .await
+                .expect("request should be readable");
+            let body = r#"{"data":[{"id":"live-b"},{"id":" live-a "},{"id":"live-b"},{"id":""}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("response should be written");
+        });
+        let mut provider = openai_proxy_provider();
+        provider.id = "custom-anyllm".to_string();
+        provider.name = "AnyLLM".to_string();
+        provider.base_url = format!("http://{addr}/v1");
+        provider.default_model.clear();
+        provider.models.clear();
+        let draft =
+            ConnectionDraft::new(provider, AuthStore::no_credentials()).accept_listed_models();
+
+        let models = fetch_models(draft)
+            .await
+            .expect("live model listing should be used");
+
+        assert_eq!(models, ["live-a", "live-b"]);
+        server.await.expect("test server should finish");
+    }
+
+    #[test]
     fn connection_preserves_raw_openrouter_model_id() {
         let mut provider = openai_proxy_provider();
         provider.id = "openrouter".to_string();
@@ -414,14 +472,19 @@ mod tests {
     }
 
     #[test]
-    fn configured_rows_replace_builtin_provider_ids() {
+    fn selectable_rows_replace_builtin_provider_ids() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let mut provider = openai_proxy_provider();
+        provider.auth = AuthRequirement::Required;
+        provider.env_keys = vec!["OPENAI_API_KEY".to_string()];
         config
             .custom_providers
-            .insert("openai".to_string(), openai_proxy_provider());
+            .insert("openai".to_string(), provider);
+        let mut credentials = HashMap::<String, ProviderCredential>::new();
+        credentials.insert("openai".to_string(), ProviderCredential::api_key("key"));
 
-        let rows = configured_provider_rows(&config, &HashMap::<String, ProviderCredential>::new());
+        let rows = selectable_model_rows(&config, &credentials);
         let openai_models = rows
             .iter()
             .filter(|row| row.provider_id == "openai")
@@ -436,16 +499,19 @@ mod tests {
     }
 
     #[test]
-    fn first_configured_connection_prefers_configured_provider_default() {
+    fn first_available_connection_prefers_provider_default() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let mut provider = openai_proxy_provider();
+        provider.auth = AuthRequirement::Required;
+        provider.env_keys = vec!["OPENAI_API_KEY".to_string()];
         config
             .custom_providers
-            .insert("openai".to_string(), openai_proxy_provider());
+            .insert("openai".to_string(), provider);
+        let mut credentials = HashMap::<String, ProviderCredential>::new();
+        credentials.insert("openai".to_string(), ProviderCredential::api_key("key"));
 
-        let connection =
-            first_configured_connection(&config, &HashMap::<String, ProviderCredential>::new())
-                .unwrap();
+        let connection = first_available_connection(&config, &credentials).unwrap();
 
         assert_eq!(connection.provider_id(), "openai");
         assert_eq!(connection.model(), "custom-default");

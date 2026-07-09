@@ -287,6 +287,16 @@ impl ThinkingLevelMap {
             .find_map(|candidate| self.provider_label(candidate))
     }
 
+    /// Returns whether the model exposes this effort level.
+    #[must_use]
+    pub fn supports_effort(&self, effort: ReasoningEffort) -> bool {
+        match self.configured_value(effort) {
+            Some(ThinkingLevelValue::Label(_)) => true,
+            Some(ThinkingLevelValue::Disabled) => false,
+            None => effort != ReasoningEffort::XHigh,
+        }
+    }
+
     fn configured_value(&self, effort: ReasoningEffort) -> Option<&ThinkingLevelValue> {
         match effort {
             ReasoningEffort::Off => self.off.as_ref(),

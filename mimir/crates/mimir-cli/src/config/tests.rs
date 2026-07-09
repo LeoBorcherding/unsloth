@@ -435,6 +435,50 @@ fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
 }
 
 #[test]
+fn models_dev_reasoning_effort_values_ignore_null_entries() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "sarvam": {
+                "id": "sarvam",
+                "name": "Sarvam",
+                "env": ["SARVAM_API_KEY"],
+                "api": "https://api.sarvam.test/v1",
+                "models": {
+                    "sarvam-105b": {
+                        "name": "Sarvam 105B",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "effort", "values": [null, "low", "medium", "high"] }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 128_000, "output": 8_192 }
+                    }
+                }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = &settings.custom_providers["sarvam"].models[0];
+    let map = model
+        .thinking_level_map
+        .as_ref()
+        .expect("effort values should produce a thinking map");
+    assert!(map.supports_effort(cersei_provider::registry::ReasoningEffort::Off));
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Low)
+            .as_deref(),
+        Some("low")
+    );
+    assert!(!map.supports_effort(cersei_provider::registry::ReasoningEffort::Minimal));
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one catalog fixture verifies cross-provider normalization behavior"
@@ -668,6 +712,135 @@ fn local_models_json_overrides_catalog_model_metadata() {
             .as_deref(),
         Some("xhigh")
     );
+}
+
+#[test]
+fn local_models_json_reasoning_override_preserves_catalog_effort_map() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_dev_cache_path(),
+        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high","xhigh"]}],"tool_call":true,"modalities":{"input":["text","image","pdf"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}"#,
+    )
+    .expect("models.dev cache should be written");
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"openai":{"defaultModel":"gpt-5.5","models":{"gpt-5.5":{"limit":{"context":272000},"reasoning":true}}}}}"#,
+    )
+    .expect("models override should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let provider = &settings.custom_providers["openai"];
+    assert_eq!(provider.default_model, "gpt-5.5");
+    let model = provider.model("gpt-5.5").expect("model should load");
+    assert!(model.api_format.is_none());
+    assert_eq!(model.context_window, Some(272_000));
+    assert_eq!(model.max_output_tokens, Some(128_000));
+    assert!(model.supports_image_input());
+    assert!(model.capabilities.tool_use);
+    assert!(model.capabilities.thinking);
+    let map = model
+        .thinking_level_map
+        .as_ref()
+        .expect("catalog effort values should be inherited");
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Off)
+            .as_deref(),
+        Some("none")
+    );
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+            .as_deref(),
+        Some("xhigh")
+    );
+}
+
+#[test]
+fn custom_provider_model_inherits_dominant_exact_catalog_metadata() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_dev_cache_path(),
+        r#"{
+            "zai":{"id":"zai","name":"Z.AI","env":["ZAI_API_KEY"],"api":"https://api.z.ai/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "zhipuai":{"id":"zhipuai","name":"Zhipu AI","env":["ZHIPUAI_API_KEY"],"api":"https://open.bigmodel.cn/api/paas/v4","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "scaleway":{"id":"scaleway","name":"Scaleway","env":["SCALEWAY_API_KEY"],"api":"https://api.scaleway.ai/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":256000,"output":16384}}}}
+        }"#,
+    )
+    .expect("models.dev cache should be written");
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"custom-ttqq":{"name":"ttqq","baseUrl":"https://ttqq.example/v1","api":"openai-chat-completions","auth":"required","models":{"glm-5.2":{}}}}}"#,
+    )
+    .expect("models override should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = settings.custom_providers["custom-ttqq"]
+        .model("glm-5.2")
+        .expect("model should load");
+    assert_eq!(model.context_window, Some(1_000_000));
+    assert_eq!(model.max_output_tokens, Some(131_072));
+    assert!(model.capabilities.thinking);
+    let map = model
+        .thinking_level_map
+        .as_ref()
+        .expect("dominant catalog effort map should load");
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Low)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+            .as_deref(),
+        Some("max")
+    );
+}
+
+#[test]
+fn custom_provider_model_does_not_inherit_tied_catalog_metadata() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_dev_cache_path(),
+        r#"{
+            "alpha":{"id":"alpha","name":"Alpha","env":["ALPHA_API_KEY"],"api":"https://alpha.example/v1","models":{"shared-model":{"name":"Shared","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "beta":{"id":"beta","name":"Beta","env":["BETA_API_KEY"],"api":"https://beta.example/v1","models":{"shared-model":{"name":"Shared","reasoning":false,"reasoning_options":[],"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}
+        }"#,
+    )
+    .expect("models.dev cache should be written");
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"custom-gateway":{"name":"Gateway","baseUrl":"https://gateway.example/v1","api":"openai-chat-completions","auth":"required","models":{"shared-model":{}}}}}"#,
+    )
+    .expect("models override should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = settings.custom_providers["custom-gateway"]
+        .model("shared-model")
+        .expect("model should load");
+    assert_eq!(model.context_window, None);
+    assert_eq!(model.max_output_tokens, None);
+    assert!(!model.capabilities.thinking);
+    assert!(model.thinking_level_map.is_none());
 }
 
 #[test]

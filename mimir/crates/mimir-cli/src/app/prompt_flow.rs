@@ -8,7 +8,7 @@ use crate::state::{
     SubmittedPrompt,
 };
 
-use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
+use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence, ThinkingEffort};
 
 use super::{AgentTurnInterruption, App};
 
@@ -566,7 +566,11 @@ impl App {
                     ));
                 }
             }
-            CommandId::Effort => self.cycle_thinking_effort_from_command(),
+            CommandId::Effort => {
+                let effort =
+                    slash_command_tail_for_id(trimmed, CommandId::Effort).unwrap_or_default();
+                self.handle_thinking_effort_command(effort);
+            }
             CommandId::Model | CommandId::Settings | CommandId::Help => {
                 return false;
             }
@@ -574,15 +578,57 @@ impl App {
         true
     }
 
+    fn handle_thinking_effort_command(&mut self, effort: &str) {
+        let effort = effort.trim();
+        if effort.is_empty() {
+            self.cycle_thinking_effort_from_command();
+            return;
+        }
+
+        let Some(requested) = ThinkingEffort::parse(effort) else {
+            let message = "Unknown thinking effort. Use off, minimal, low, medium, high, or max.";
+            self.state.push_system(message);
+            self.state.set_status(message);
+            return;
+        };
+
+        self.set_thinking_effort_from_command(requested);
+    }
+
     fn cycle_thinking_effort_from_command(&mut self) {
-        let effort = self.session_config.thinking_effort.next();
+        let effort = self.next_thinking_effort_for_current_model();
+        self.set_thinking_effort_from_command(effort);
+    }
+
+    fn set_thinking_effort_from_command(&mut self, requested: ThinkingEffort) {
+        let effort = self.clamp_thinking_effort_for_current_model(requested);
         self.set_thinking_effort(effort);
-        let effort = effort.as_str().to_string();
-        let message = format!("Thinking effort switched to {effort}");
+        let message = thinking_effort_command_message(requested, effort);
         self.state.push_system(message.clone());
         if !self.state.view.status.contains("save error") {
             self.state.set_status(message);
         }
+    }
+
+    fn next_thinking_effort_for_current_model(&self) -> ThinkingEffort {
+        let current = self.session_config.thinking_effort;
+        let Some(connection) = self.connected_provider.as_ref() else {
+            return current.next();
+        };
+        current.next_for_model(
+            connection.model_supports_thinking(),
+            connection.resolved().model.thinking_level_map.as_ref(),
+        )
+    }
+
+    fn clamp_thinking_effort_for_current_model(&self, effort: ThinkingEffort) -> ThinkingEffort {
+        let Some(connection) = self.connected_provider.as_ref() else {
+            return effort;
+        };
+        effort.clamp_for_model(
+            connection.model_supports_thinking(),
+            connection.resolved().model.thinking_level_map.as_ref(),
+        )
     }
 
     fn handle_memory_command(&mut self, command: &str) {
@@ -802,6 +848,17 @@ fn init_prompt_text(focus: &str) -> String {
 
 fn init_run_input(focus: &str) -> cersei_agent::RunInput {
     cersei_agent::RunInput::code_task(init_prompt_text(focus))
+}
+
+fn thinking_effort_command_message(requested: ThinkingEffort, effective: ThinkingEffort) -> String {
+    if requested == effective {
+        return format!("Thinking effort switched to {}", effective.as_str());
+    }
+    format!(
+        "Thinking effort switched to {} (mapped from {})",
+        effective.as_str(),
+        requested.as_str()
+    )
 }
 
 fn non_empty_tail(text: &str) -> Option<String> {

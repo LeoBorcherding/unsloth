@@ -120,7 +120,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let connection = connection::saved_default_connection(&session_config, &credentials)
         .ok()
         .flatten()
-        .or_else(|| connection::first_configured_connection(&session_config, &credentials))
+        .or_else(|| connection::first_available_connection(&session_config, &credentials))
         .map_or_else(
             || connection::environment_default_connection_for_session(&session_config),
             Ok,
@@ -212,7 +212,7 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
     let connection = connection::saved_default_connection(&session_config, &credentials)
         .ok()
         .flatten()
-        .or_else(|| connection::first_configured_connection(&session_config, &credentials))
+        .or_else(|| connection::first_available_connection(&session_config, &credentials))
         .map_or_else(
             || connection::environment_default_connection_for_session(&session_config),
             Ok,

@@ -54,10 +54,7 @@ impl App {
             connection::saved_default_connection(&self.session_config, &self.provider_credentials);
         let saved_error = saved.as_ref().err().map(ToString::to_string);
         let connection = saved.ok().flatten().or_else(|| {
-            connection::first_configured_connection(
-                &self.session_config,
-                &self.provider_credentials,
-            )
+            connection::first_available_connection(&self.session_config, &self.provider_credentials)
         });
 
         let Some(connection) = connection else {
@@ -90,7 +87,7 @@ impl App {
     }
     pub(super) fn open_model_settings(&mut self) {
         let warnings = self.reload_model_config();
-        let choices = self.configured_model_choices();
+        let choices = self.selectable_model_choices();
         let selected_provider = self.session_config.default_provider.as_deref();
         let selected_model = self.session_config.default_model.as_deref();
         let mut overlay = ModelOverlay::new(
@@ -110,12 +107,25 @@ impl App {
         &mut self,
         choice: ModelChoice,
     ) -> color_eyre::Result<()> {
-        let connection = self
-            .connection_for_choice(&choice)
-            .map_err(|error| eyre!(error))?;
-        let connection = self.refreshed_connection_for_attach(connection).await?;
+        let connection = match self.connection_for_choice(&choice) {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.show_model_connection_error(error);
+                return Ok(());
+            }
+        };
+        let connection = match self.refreshed_connection_for_attach(connection).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.show_model_connection_error(error.to_string());
+                return Ok(());
+            }
+        };
 
-        self.attach_connection(connection.clone()).await?;
+        if let Err(error) = self.attach_connection(connection.clone()).await {
+            self.show_model_connection_error(error.to_string());
+            return Ok(());
+        }
         self.state.view.overlay = Overlay::None;
         self.save_default_choice(&choice, &connection);
         self.start_next_follow_up_if_idle();
@@ -133,10 +143,10 @@ impl App {
         warnings
     }
 
-    fn configured_model_choices(&self) -> Vec<ModelChoice> {
+    fn selectable_model_choices(&self) -> Vec<ModelChoice> {
         let mut choices = Vec::new();
         choices.extend(
-            connection::configured_provider_rows(&self.session_config, &self.provider_credentials)
+            connection::selectable_model_rows(&self.session_config, &self.provider_credentials)
                 .into_iter()
                 .map(|row| {
                     ModelChoice::with_name(
@@ -161,6 +171,13 @@ impl App {
         )
     }
 
+    fn show_model_connection_error(&mut self, error: impl Into<String>) {
+        if let Overlay::Model(model) = &mut self.state.view.overlay {
+            model.add_error(error.into());
+        }
+        self.state.set_status("Model unavailable");
+    }
+
     fn save_default_choice(&mut self, choice: &ModelChoice, connection: &Connection) {
         self.session_config.default_provider = Some(choice.provider_id.clone());
         self.session_config.default_model = Some(choice.model.clone());
@@ -180,9 +197,17 @@ impl App {
     }
 
     pub(super) fn open_provider_connector(&mut self) {
-        let providers = connection::registry_for_session(&self.session_config)
+        let mut providers = connection::registry_for_session(&self.session_config)
             .providers()
             .to_vec();
+        providers.sort_by_cached_key(|provider| {
+            let configured = self
+                .provider_credentials
+                .get(provider.id.as_str())
+                .is_some_and(ProviderCredential::has_auth_material)
+                || (provider.requires_auth() && provider.api_key_from_env().is_some());
+            (!configured, provider.name.to_lowercase())
+        });
         let mut login = LoginOverlay::with_provider_credentials_and_providers(
             0,
             self.provider_credentials.clone(),

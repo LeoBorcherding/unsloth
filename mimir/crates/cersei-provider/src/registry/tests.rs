@@ -58,6 +58,20 @@ fn builtin_cache_hint_policies_are_conservative() {
 }
 
 #[test]
+fn thinking_level_map_reports_selectable_efforts() {
+    let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
+
+    assert!(map.supports_effort(ReasoningEffort::Off));
+    assert!(!map.supports_effort(ReasoningEffort::Low));
+    assert!(map.supports_effort(ReasoningEffort::High));
+    assert!(map.supports_effort(ReasoningEffort::XHigh));
+
+    let default_map = ThinkingLevelMap::provider_default();
+    assert!(default_map.supports_effort(ReasoningEffort::High));
+    assert!(!default_map.supports_effort(ReasoningEffort::XHigh));
+}
+
+#[test]
 fn configured_catalog_model_resolves() {
     let registry = ProviderRegistry::with_configured([catalog_provider("openai", "gpt-5.5")]);
     let auth = AuthStore::no_credentials();

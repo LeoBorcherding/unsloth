@@ -137,7 +137,10 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     if let Some(instructions) = slash_command_tail_for_id(&text, CommandId::Compact) {
         return Some(OverlayEffect::CompactContext(non_empty_tail(instructions)));
     }
-    if slash_command_tail_for_id(&text, CommandId::Memory).is_some() {
+    if [CommandId::Memory, CommandId::Effort]
+        .into_iter()
+        .any(|command| slash_command_tail_for_id(&text, command).is_some())
+    {
         return Some(OverlayEffect::SubmitRawPrompt(text));
     }
     slash_command_tail_for_id(&text, CommandId::Init)
@@ -531,6 +534,20 @@ mod tests {
         assert_eq!(
             effect,
             OverlayEffect::CompactContext(Some("preserve tool outputs".to_string()))
+        );
+    }
+
+    #[test]
+    fn command_menu_submits_effort_from_inline_filter() {
+        let mut commands = CommandPalette::inline();
+        commands.filter.insert_str("effort high");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(
+            effect,
+            OverlayEffect::SubmitRawPrompt("/effort high".to_string())
         );
     }
 

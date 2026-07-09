@@ -40,6 +40,7 @@ pub async fn build_agent(
         .map(|connection| provider_for_session(connection).map(|provider| (connection, provider)))
         .transpose()?;
     let model = connection.model();
+    let model_spec = &connection.resolved().model;
     let capabilities = provider.capabilities(model);
     let tool_runtime = cersei_tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive, memory_stores.mimir.clone());
@@ -91,11 +92,16 @@ pub async fn build_agent(
             );
     }
 
+    let thinking_effort = session.thinking_effort.clamp_for_model(
+        capabilities.thinking,
+        model_spec.thinking_level_map.as_ref(),
+    );
+
     if capabilities.thinking {
-        builder = builder.reasoning_effort(session.thinking_effort.reasoning_effort());
+        builder = builder.reasoning_effort(thinking_effort.reasoning_effort());
     }
 
-    if let Some(tokens) = thinking_budget_for_capabilities(session.thinking_effort, capabilities) {
+    if let Some(tokens) = thinking_budget_for_capabilities(thinking_effort, capabilities) {
         builder = builder.thinking_budget(tokens);
     }
 

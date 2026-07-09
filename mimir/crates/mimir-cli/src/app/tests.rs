@@ -285,6 +285,33 @@ fn text_only_connection() -> crate::llm::connection::Connection {
     .expect("text-only test connection should resolve")
 }
 
+fn reasoning_connection(
+    thinking_level_map: Option<cersei_provider::registry::ThinkingLevelMap>,
+) -> crate::llm::connection::Connection {
+    let mut model = cersei_provider::registry::ModelSpec::new("reasoning-model");
+    model.capabilities.thinking = true;
+    model.thinking_level_map = thinking_level_map;
+    let provider = cersei_provider::registry::ProviderSpec {
+        id: "reasoning".to_string(),
+        name: "Reasoning".to_string(),
+        base_url: "http://localhost".to_string(),
+        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+        auth: cersei_provider::registry::AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        default_model: "reasoning-model".to_string(),
+        models: vec![model],
+    };
+    crate::llm::connection::ConnectionDraft::new(
+        provider,
+        cersei_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("reasoning-model")
+    .expect("reasoning test connection should resolve")
+}
+
 fn empty_agent_output() -> cersei_agent::AgentOutput {
     cersei_agent::AgentOutput {
         message: Message::assistant(""),
@@ -1031,6 +1058,43 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
 }
 
 #[tokio::test]
+async fn slash_effort_sets_explicit_thinking_effort() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.submit_prompt(prompt_submission("/effort max"));
+
+    assert_eq!(
+        app.session_config.thinking_effort,
+        crate::session::ThinkingEffort::Max
+    );
+    assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
+}
+
+#[tokio::test]
+async fn slash_effort_maps_explicit_value_to_current_model_capability() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.connected_provider = Some(reasoning_connection(Some(
+        cersei_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]),
+    )));
+    app.connected_model_supports_thinking = true;
+
+    app.submit_prompt(prompt_submission("/effort low"));
+
+    assert_eq!(
+        app.session_config.thinking_effort,
+        crate::session::ThinkingEffort::High
+    );
+    assert_eq!(
+        app.state.view.status,
+        "Thinking effort switched to high (mapped from low)"
+    );
+}
+
+#[tokio::test]
 async fn inline_quit_command_exits_immediately() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut commands = crate::commands::CommandPalette::inline();
@@ -1326,6 +1390,42 @@ fn model_selector_lists_builtin_provider_from_auth_file() {
     );
 }
 
+#[tokio::test]
+async fn model_selector_hides_unconfigured_catalog_models_but_connector_lists_provider() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    std::fs::create_dir_all(app.config_store.agent_dir())
+        .expect("agent config dir should be created");
+    std::fs::write(
+        app.config_store.models_path(),
+        r#"{"providers":{"cortecs-test":{"name":"Cortecs Test","baseUrl":"https://api.cortecs.test/v1","api":"openai-chat-completions","auth":"required","env":["MIMIR_TEST_CORTECS_KEY"],"models":{"model-a":{}}}}}"#,
+    )
+    .expect("models config should be written");
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(
+        model
+            .choices
+            .iter()
+            .all(|choice| choice.provider_id != "cortecs-test")
+    );
+
+    app.open_provider_connector();
+
+    let Overlay::Login(login) = &app.state.view.overlay else {
+        panic!("expected login overlay");
+    };
+    assert!(
+        login
+            .providers()
+            .iter()
+            .any(|provider| provider.id == "cortecs-test")
+    );
+}
+
 #[test]
 fn model_selector_excludes_hidden_models() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -1459,9 +1559,12 @@ async fn model_selector_uses_models_json_and_persists_default() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":{"qwen2.5-coder:7b":{"name":"Qwen 2.5 Coder","limit":{"context":128000}}}}}}"#,
+        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"required","env":["OLLAMA_API_KEY"],"models":{"qwen2.5-coder:7b":{"name":"Qwen 2.5 Coder","limit":{"context":128000}}}}}}"#,
     )
     .expect("models config should be written");
+    app.config_store
+        .save_provider_api_key("ollama", "sk-test")
+        .expect("auth should save");
 
     app.open_model_settings();
     let choice = {
@@ -4270,6 +4373,33 @@ async fn inline_init_command_submits_expanded_prompt() {
             .map(crate::state::Turn::text_content)
             .is_some_and(|text| text.contains("## User Focus\napi"))
     );
+}
+
+#[tokio::test]
+async fn inline_effort_command_preserves_argument() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let mut session_config = SessionConfig::with_id(tempdir.path(), "session-a");
+    session_config.thinking_effort = crate::session::ThinkingEffort::High;
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['e', 'f', 'f', 'o', 'r', 't', ' ', 'l', 'o', 'w'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(
+        app.session_config.thinking_effort,
+        crate::session::ThinkingEffort::Low
+    );
+    assert_eq!(app.state.view.status, "Thinking effort switched to low");
 }
 
 #[tokio::test]

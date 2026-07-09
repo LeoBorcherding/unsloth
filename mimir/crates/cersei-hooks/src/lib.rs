@@ -164,6 +164,8 @@ pub struct HookContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_input: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_is_error: Option<bool>,
@@ -196,6 +198,7 @@ impl HookContext {
             cwd: None,
             tool_name: None,
             tool_input: None,
+            file_path: None,
             tool_result: None,
             tool_is_error: None,
             tool_batch: Vec::new(),
@@ -482,7 +485,8 @@ impl CommandHook {
 
         let mut child = command.spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
-            let payload = serde_json::to_vec(ctx).map_err(std::io::Error::other)?;
+            let payload_context = command_payload_context(ctx);
+            let payload = serde_json::to_vec(&payload_context).map_err(std::io::Error::other)?;
             stdin.write_all(&payload).await?;
         }
         child.wait_with_output().await
@@ -507,6 +511,18 @@ impl CommandHook {
         );
         HookOutcome::no_op()
     }
+}
+
+fn command_payload_context(ctx: &HookContext) -> HookContext {
+    let mut ctx = ctx.clone();
+    if ctx.file_path.is_none() {
+        ctx.file_path = ctx
+            .tool_input
+            .as_ref()
+            .and_then(tool_input_file_path)
+            .map(str::to_string);
+    }
+    ctx
 }
 
 fn apply_env(ctx: &HookContext, command: &mut tokio::process::Command) {
@@ -546,6 +562,15 @@ fn fallback_hook_name(command: &str) -> String {
 }
 
 fn tool_input_file_path(input: &Value) -> Option<&str> {
+    direct_tool_input_file_path(input).or_else(|| {
+        input
+            .get("files")
+            .and_then(Value::as_array)
+            .and_then(|files| files.iter().find_map(direct_tool_input_file_path))
+    })
+}
+
+fn direct_tool_input_file_path(input: &Value) -> Option<&str> {
     input
         .get("path")
         .or_else(|| input.get("file_path"))
@@ -595,6 +620,17 @@ struct CommandHookOutput {
     #[serde(default, alias = "updated_input")]
     updated_input: Option<Value>,
     context: Option<HookContextOutput>,
+    #[serde(default, alias = "additional_context")]
+    additional_context: Option<String>,
+    #[serde(default)]
+    hook_specific_output: Option<HookSpecificOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookSpecificOutput {
+    #[serde(default)]
+    additional_context: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -622,6 +658,15 @@ fn parse_command_hook_stdout(hook_name: &str, stdout: &[u8]) -> HookOutcome {
     let mut outcome = decision_from_output(hook_name, output.decision.as_deref(), output.reason);
     if let Some(updated_input) = output.updated_input {
         outcome.updated_input = Some(updated_input);
+    }
+    if let Some(context) = output.additional_context {
+        push_context(&mut outcome.context, &context);
+    }
+    if let Some(context) = output
+        .hook_specific_output
+        .and_then(|output| output.additional_context)
+    {
+        push_context(&mut outcome.context, &context);
     }
     if let Some(context) = output.context {
         match context {
@@ -722,6 +767,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn command_payload_context_exposes_first_file_path() {
+        let mut ctx = HookContext::new(HookEvent::PostToolUse, 1, 0.0, 1);
+        ctx.tool_name = Some("edit_file".to_string());
+        ctx.tool_input = Some(json!({
+            "files": [
+                { "path": "src/App.tsx" },
+                { "path": "src/App.css" }
+            ]
+        }));
+
+        let payload = serde_json::to_value(command_payload_context(&ctx)).unwrap();
+
+        assert_eq!(payload["file_path"], "src/App.tsx");
+    }
+
     #[tokio::test]
     async fn outcomes_aggregate_in_registration_order() {
         struct StaticHook {
@@ -816,6 +877,24 @@ mod tests {
             Some(json!({ "command": "echo safe" }))
         );
         assert_eq!(outcome.context, vec!["note"]);
+    }
+
+    #[test]
+    fn command_hook_parses_chatgpt_context_envelope() {
+        let outcome = parse_command_hook_stdout(
+            "impeccable",
+            br#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"fix spacing"}}"#,
+        );
+
+        assert_eq!(outcome.context, vec!["fix spacing"]);
+    }
+
+    #[test]
+    fn command_hook_parses_flat_additional_context_envelope() {
+        let outcome =
+            parse_command_hook_stdout("impeccable", br#"{"additionalContext":"fix contrast"}"#);
+
+        assert_eq!(outcome.context, vec!["fix contrast"]);
     }
 
     #[cfg(unix)]

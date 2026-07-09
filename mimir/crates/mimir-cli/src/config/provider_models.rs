@@ -74,7 +74,14 @@ fn apply_catalog_value(
         {
             continue;
         }
-        match parse_provider_spec(provider_id, provider, source, base.as_ref()) {
+        let catalog_fallbacks = catalog_model_fallbacks(provider_id, provider, source, settings);
+        match parse_provider_spec(
+            provider_id,
+            provider,
+            source,
+            base.as_ref(),
+            &catalog_fallbacks,
+        ) {
             Ok(provider) => {
                 settings
                     .custom_providers
@@ -97,6 +104,7 @@ fn parse_provider_spec(
     value: &Value,
     source: CatalogSource,
     base: Option<&ProviderSpec>,
+    catalog_fallbacks: &[ModelSpec],
 ) -> Result<ProviderSpec, String> {
     let provider = value
         .as_object()
@@ -138,6 +146,7 @@ fn parse_provider_spec(
         source,
         spec.cache_hints,
         &spec.models,
+        catalog_fallbacks,
     )? {
         spec.models = models;
     }
@@ -157,6 +166,136 @@ fn parse_provider_spec(
     }
 
     Ok(spec)
+}
+
+fn catalog_model_fallbacks(
+    provider_id: &str,
+    provider: &Value,
+    source: CatalogSource,
+    settings: &MimirSettings,
+) -> Vec<ModelSpec> {
+    if source != CatalogSource::LocalModelsJson {
+        return Vec::new();
+    }
+    let Some(provider) = provider.as_object() else {
+        return Vec::new();
+    };
+    let Some(models) = provider.get("models").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let local_name = provider.get("name").and_then(Value::as_str);
+    let local_base_url = provider.get("baseUrl").and_then(Value::as_str);
+    models
+        .keys()
+        .filter_map(|model_id| {
+            catalog_model_fallback(
+                provider_id,
+                local_name,
+                local_base_url,
+                model_id.trim(),
+                settings,
+            )
+        })
+        .collect()
+}
+
+fn catalog_model_fallback(
+    provider_id: &str,
+    local_name: Option<&str>,
+    local_base_url: Option<&str>,
+    model_id: &str,
+    settings: &MimirSettings,
+) -> Option<ModelSpec> {
+    if model_id.is_empty() {
+        return None;
+    }
+    let candidates = settings
+        .custom_providers
+        .values()
+        .filter(|provider| !provider.id.starts_with("custom-"))
+        .filter_map(|provider| provider.model(model_id).map(|model| (provider, model)))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some((_, model)) = candidates.iter().find(|(provider, _)| {
+        catalog_provider_matches(provider_id, local_name, local_base_url, provider)
+    }) {
+        return Some(portable_model_metadata(model));
+    }
+    dominant_model_metadata(candidates.into_iter().map(|(_, model)| model))
+}
+
+fn catalog_provider_matches(
+    provider_id: &str,
+    local_name: Option<&str>,
+    local_base_url: Option<&str>,
+    provider: &ProviderSpec,
+) -> bool {
+    let provider_id = provider_id
+        .strip_prefix("custom-")
+        .unwrap_or(provider_id)
+        .trim();
+    provider.id.eq_ignore_ascii_case(provider_id)
+        || local_name.is_some_and(|name| {
+            let name = name.trim();
+            provider.id.eq_ignore_ascii_case(name) || provider.name.eq_ignore_ascii_case(name)
+        })
+        || local_base_url.is_some_and(|base_url| same_base_url(base_url, &provider.base_url))
+}
+
+fn same_base_url(left: &str, right: &str) -> bool {
+    left.trim()
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case(right.trim().trim_end_matches('/'))
+}
+
+fn dominant_model_metadata<'model>(
+    models: impl IntoIterator<Item = &'model ModelSpec>,
+) -> Option<ModelSpec> {
+    let mut groups: Vec<(ModelSpec, usize)> = Vec::new();
+    for model in models {
+        let metadata = portable_model_metadata(model);
+        if let Some((_, count)) = groups
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == metadata)
+        {
+            *count += 1;
+        } else {
+            groups.push((metadata, 1));
+        }
+    }
+    let (best_index, (_, best_count)) = groups
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, (_, count))| *count)?;
+    let best_count = *best_count;
+    let tied = groups
+        .iter()
+        .enumerate()
+        .any(|(index, (_, count))| index != best_index && *count == best_count);
+    (!tied).then(|| groups[best_index].0.clone())
+}
+
+fn portable_model_metadata(model: &ModelSpec) -> ModelSpec {
+    let mut metadata = ModelSpec::new(&model.id);
+    metadata.context_window = model.context_window;
+    metadata.max_output_tokens = model.max_output_tokens;
+    metadata
+        .input_modalities
+        .clone_from(&model.input_modalities);
+    metadata
+        .output_modalities
+        .clone_from(&model.output_modalities);
+    metadata.capabilities = model.capabilities;
+    metadata
+        .thinking_level_map
+        .clone_from(&model.thinking_level_map);
+    metadata.thinking_toggle = model.thinking_toggle;
+    metadata
+        .reasoning_options
+        .clone_from(&model.reasoning_options);
+    metadata
 }
 
 fn empty_provider(provider_id: &str) -> ProviderSpec {
@@ -269,6 +408,7 @@ fn parse_models(
     source: CatalogSource,
     cache_hints: ProviderCacheHintPolicy,
     base_models: &[ModelSpec],
+    catalog_fallbacks: &[ModelSpec],
 ) -> Result<Option<Vec<ModelSpec>>, String> {
     let Some(value) = value else {
         return Ok(None);
@@ -282,7 +422,9 @@ fn parse_models(
         if model_id.is_empty() {
             return Err("models must not contain an empty model id".to_string());
         }
-        let base = find_model(&merged, model_id).cloned();
+        let base = find_model(&merged, model_id)
+            .or_else(|| find_model(catalog_fallbacks, model_id))
+            .cloned();
         let parsed = parse_model_spec(model_id, model_value, source, cache_hints, base.as_ref())?;
         upsert_model(&mut merged, parsed.clone());
         if source == CatalogSource::ModelsDev {
@@ -410,7 +552,11 @@ fn apply_model_capabilities(
         None
     };
 
-    spec.thinking_toggle = reasoning && parsed_reasoning.toggle;
+    spec.thinking_toggle = if reasoning_options_value.is_some() {
+        reasoning && parsed_reasoning.toggle
+    } else {
+        reasoning && spec.thinking_toggle
+    };
     spec.thinking_level_map = if reasoning {
         if explicit_map_present {
             explicit_map
@@ -419,6 +565,7 @@ fn apply_model_capabilities(
         } else if reasoning_options_value.is_some() {
             None
         } else if source == CatalogSource::LocalModelsJson
+            && spec.thinking_level_map.is_none()
             && (reasoning_field == Some(true) || (base.is_none() && reasoning))
         {
             Some(ThinkingLevelMap::provider_default())
@@ -802,8 +949,11 @@ fn parse_reasoning_options(
                 let values = option
                     .get("values")
                     .ok_or_else(|| format!("reasoningOptions[{index}].values is required"))?;
-                let values =
-                    parse_string_array(values, &format!("reasoningOptions[{index}].values"))?;
+                let values = parse_reasoning_effort_values(
+                    values,
+                    &format!("reasoningOptions[{index}].values"),
+                    source,
+                )?;
                 parsed.level_map = Some(ThinkingLevelMap::from_effort_values(
                     values.iter().map(String::as_str),
                 ));
@@ -813,6 +963,26 @@ fn parse_reasoning_options(
         }
     }
     Ok(parsed)
+}
+
+fn parse_reasoning_effort_values(
+    value: &Value,
+    label: &str,
+    source: CatalogSource,
+) -> Result<Vec<String>, String> {
+    if source == CatalogSource::LocalModelsJson {
+        return parse_string_array(value, label);
+    }
+    let values = value
+        .as_array()
+        .ok_or_else(|| format!("{label} must be an array"))?;
+    Ok(values
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLevelMap>, String> {

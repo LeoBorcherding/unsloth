@@ -74,7 +74,7 @@ const COMMANDS: &[CommandItem] = &[
     CommandItem {
         id: CommandId::Effort,
         name: "/effort",
-        description: "Cycle thinking effort",
+        description: "[off|minimal|low|medium|high|max] Set thinking effort",
     },
     CommandItem {
         id: CommandId::Quit,
@@ -211,7 +211,11 @@ fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init | CommandId::Plan | CommandId::Compact | CommandId::Memory
+        CommandId::Init
+            | CommandId::Plan
+            | CommandId::Compact
+            | CommandId::Memory
+            | CommandId::Effort
     )
 }
 
@@ -348,6 +352,19 @@ mod tests {
     }
 
     #[test]
+    fn effort_command_advertises_levels() {
+        let commands = filtered_commands("effort");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Effort);
+        assert!(
+            commands[0]
+                .description
+                .contains("[off|minimal|low|medium|high|max]")
+        );
+    }
+
+    #[test]
     fn includes_quit_command() {
         let commands = filtered_commands("quit");
 
@@ -367,7 +384,7 @@ mod tests {
         assert_eq!(inline_command_id("/resume"), Some(CommandId::Sessions));
         assert_eq!(inline_command_id("/clear"), Some(CommandId::New));
         assert_eq!(inline_command_id("/effort"), Some(CommandId::Effort));
-        assert_eq!(inline_command_id("/effort extra"), None);
+        assert_eq!(inline_command_id("/effort high"), Some(CommandId::Effort));
     }
 
     #[test]
@@ -394,6 +411,7 @@ mod tests {
         let init_commands = filtered_commands("/init ttttest");
         let plan_commands = filtered_commands("/plan refactor");
         let compact_commands = filtered_commands("/compact custom summary");
+        let effort_commands = filtered_commands("/effort high");
 
         assert_eq!(init_commands.len(), 1);
         assert_eq!(init_commands[0].id, CommandId::Init);
@@ -401,6 +419,8 @@ mod tests {
         assert_eq!(plan_commands[0].id, CommandId::Plan);
         assert_eq!(compact_commands.len(), 1);
         assert_eq!(compact_commands[0].id, CommandId::Compact);
+        assert_eq!(effort_commands.len(), 1);
+        assert_eq!(effort_commands[0].id, CommandId::Effort);
     }
 
     #[test]

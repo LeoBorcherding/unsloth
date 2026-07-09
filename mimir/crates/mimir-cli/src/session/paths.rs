@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use cersei_provider::registry::ProviderSpec;
+use cersei_provider::registry::{ProviderSpec, ThinkingLevelMap};
 use cersei_tools::web_search::WebSearchProvider;
 
 use crate::config::ConfigStore;
@@ -17,6 +17,7 @@ pub struct ClassifierSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThinkingEffort {
     Off,
+    Minimal,
     Low,
     Medium,
     #[default]
@@ -25,11 +26,19 @@ pub enum ThinkingEffort {
 }
 
 impl ThinkingEffort {
-    const VALUES: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::Max];
+    const VALUES: [Self; 6] = [
+        Self::Off,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Max,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
@@ -46,12 +55,13 @@ impl ThinkingEffort {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value.as_bytes() {
-            b"off" => Some(Self::Off),
-            b"low" => Some(Self::Low),
-            b"medium" => Some(Self::Medium),
-            b"high" => Some(Self::High),
-            b"xhigh" | b"max" => Some(Self::Max),
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Self::Off),
+            "minimal" | "min" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "max" | "maximum" => Some(Self::Max),
             _ => None,
         }
     }
@@ -59,7 +69,7 @@ impl ThinkingEffort {
     pub fn thinking_budget_tokens(self) -> Option<u32> {
         let effort = match self {
             Self::Off => return None,
-            Self::Low => cersei_agent::EffortLevel::Low,
+            Self::Minimal | Self::Low => cersei_agent::EffortLevel::Low,
             Self::Medium => cersei_agent::EffortLevel::Medium,
             Self::High => cersei_agent::EffortLevel::High,
             Self::Max => cersei_agent::EffortLevel::Max,
@@ -67,9 +77,68 @@ impl ThinkingEffort {
         Some(effort.thinking_budget_tokens())
     }
 
+    pub fn supported_for_model(
+        reasoning: bool,
+        thinking_level_map: Option<&ThinkingLevelMap>,
+    ) -> Vec<Self> {
+        if !reasoning {
+            return vec![Self::Off];
+        }
+        Self::VALUES
+            .into_iter()
+            .filter(|effort| {
+                thinking_level_map.map_or(*effort != Self::Max, |map| {
+                    map.supports_effort(effort.reasoning_effort())
+                })
+            })
+            .collect()
+    }
+
+    pub fn clamp_for_model(
+        self,
+        reasoning: bool,
+        thinking_level_map: Option<&ThinkingLevelMap>,
+    ) -> Self {
+        let available = Self::supported_for_model(reasoning, thinking_level_map);
+        if available.contains(&self) {
+            return self;
+        }
+
+        let index = Self::VALUES
+            .iter()
+            .position(|effort| *effort == self)
+            .unwrap_or_default();
+        Self::VALUES[index..]
+            .iter()
+            .chain(Self::VALUES[..index].iter().rev())
+            .copied()
+            .find(|candidate| available.contains(candidate))
+            .unwrap_or(Self::Off)
+    }
+
+    pub fn next_for_model(
+        self,
+        reasoning: bool,
+        thinking_level_map: Option<&ThinkingLevelMap>,
+    ) -> Self {
+        let available = Self::supported_for_model(reasoning, thinking_level_map);
+        if available.is_empty() {
+            return Self::Off;
+        }
+        let index = available
+            .iter()
+            .position(|effort| *effort == self)
+            .map_or(0, |index| index + 1);
+        available
+            .get(index % available.len())
+            .copied()
+            .unwrap_or(Self::Off)
+    }
+
     pub const fn reasoning_effort(self) -> cersei_provider::registry::ReasoningEffort {
         match self {
             Self::Off => cersei_provider::registry::ReasoningEffort::Off,
+            Self::Minimal => cersei_provider::registry::ReasoningEffort::Minimal,
             Self::Low => cersei_provider::registry::ReasoningEffort::Low,
             Self::Medium => cersei_provider::registry::ReasoningEffort::Medium,
             Self::High => cersei_provider::registry::ReasoningEffort::High,
@@ -307,6 +376,10 @@ mod tests {
     fn thinking_effort_defaults_to_high_and_parses_config_values() {
         assert_eq!(ThinkingEffort::default(), ThinkingEffort::High);
         assert_eq!(ThinkingEffort::parse("off"), Some(ThinkingEffort::Off));
+        assert_eq!(
+            ThinkingEffort::parse("minimal"),
+            Some(ThinkingEffort::Minimal)
+        );
         assert_eq!(ThinkingEffort::parse("low"), Some(ThinkingEffort::Low));
         assert_eq!(
             ThinkingEffort::parse("medium"),
@@ -316,6 +389,28 @@ mod tests {
         assert_eq!(ThinkingEffort::parse("xhigh"), Some(ThinkingEffort::Max));
         assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
         assert_eq!(ThinkingEffort::Max.as_str(), "xhigh");
-        assert_eq!(ThinkingEffort::parse("HIGH"), None);
+        assert_eq!(ThinkingEffort::parse("HIGH"), Some(ThinkingEffort::High));
+    }
+
+    #[test]
+    fn thinking_effort_clamps_to_model_reasoning_levels() {
+        let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
+
+        assert_eq!(
+            ThinkingEffort::Low.clamp_for_model(true, Some(&map)),
+            ThinkingEffort::High
+        );
+        assert_eq!(
+            ThinkingEffort::Max.clamp_for_model(true, Some(&map)),
+            ThinkingEffort::Max
+        );
+        assert_eq!(
+            ThinkingEffort::Max.clamp_for_model(true, None),
+            ThinkingEffort::High
+        );
+        assert_eq!(
+            ThinkingEffort::High.clamp_for_model(false, Some(&map)),
+            ThinkingEffort::Off
+        );
     }
 }

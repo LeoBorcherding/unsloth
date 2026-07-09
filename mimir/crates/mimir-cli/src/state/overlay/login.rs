@@ -150,7 +150,8 @@ impl LoginOverlay {
                 models: Vec::new(),
             },
             auth_store,
-        ))
+        )
+        .accept_listed_models())
     }
 
     pub fn custom_provider_name(&self) -> Result<String, String> {

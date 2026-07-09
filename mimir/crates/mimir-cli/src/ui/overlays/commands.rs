@@ -317,6 +317,25 @@ mod tests {
     }
 
     #[test]
+    fn inline_menu_keeps_effort_command_visible_with_argument() {
+        let mut commands = CommandPalette::inline();
+        commands.filter.insert_str("effort high");
+        let area = Rect::new(0, 0, 80, 24);
+        let prompt_area = Rect::new(2, 20, 76, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_command_menu(&commands, area, prompt_area, &mut buffer);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("/effort"));
+        assert!(!text.contains("No commands found"));
+    }
+
+    #[test]
     fn inline_menu_uses_muted_left_marker_without_background() {
         let commands = CommandPalette::inline();
         let area = Rect::new(0, 0, 80, 24);
