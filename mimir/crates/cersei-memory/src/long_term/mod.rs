@@ -5,6 +5,9 @@
 
 const MAX_MEMORY_VALUE_BYTES: usize = 1_000;
 const MAX_DAILY_ENTRY_BYTES: usize = 16 * 1024;
+
+// Keep recent context for direct reads/search while preventing unbounded daily log growth.
+const DAILY_LOG_RETENTION_DAYS: i64 = 3;
 const MAX_SEARCH_LIMIT: usize = 50;
 
 mod markdown;

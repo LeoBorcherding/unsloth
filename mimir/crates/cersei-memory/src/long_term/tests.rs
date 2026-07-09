@@ -6,6 +6,17 @@ fn store() -> (tempfile::TempDir, MimirMemory) {
     (temp, memory)
 }
 
+fn daily_file(agent_dir: &std::path::Path, date: &str) -> std::path::PathBuf {
+    agent_dir
+        .join("memory")
+        .join("daily")
+        .join(format!("{date}.md"))
+}
+
+fn days_ago(days: i64) -> String {
+    (chrono::Utc::now().date_naive() - chrono::Duration::days(days)).to_string()
+}
+
 #[test]
 fn remember_and_search_current_memory() {
     let (temp, memory) = store();
@@ -120,6 +131,68 @@ fn daily_log_append_read_search_and_list() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert!(hits[0].source_path.contains("daily"));
+}
+
+#[test]
+fn daily_log_retention_deletes_logs_older_than_three_days() {
+    let (_temp, memory) = store();
+    let expired = days_ago(DAILY_LOG_RETENTION_DAYS + 1);
+    let cutoff = days_ago(DAILY_LOG_RETENTION_DAYS);
+    let today = days_ago(0);
+    let daily_dir = memory.path().join("memory").join("daily");
+    let manual_file = daily_dir.join("manual.md");
+
+    std::fs::write(
+        daily_file(memory.path(), &expired),
+        "expired-prune-marker should be deleted.",
+    )
+    .unwrap();
+    std::fs::write(
+        daily_file(memory.path(), &cutoff),
+        "Cutoff daily context should be kept.",
+    )
+    .unwrap();
+    std::fs::write(daily_file(memory.path(), &today), "Fresh daily context.").unwrap();
+    std::fs::write(&manual_file, "Manual notes are not date-named daily logs.").unwrap();
+
+    let dates = memory.list_daily_logs().unwrap();
+
+    assert!(!dates.contains(&expired));
+    assert!(dates.contains(&cutoff));
+    assert!(dates.contains(&today));
+    assert!(!daily_file(memory.path(), &expired).exists());
+    assert!(daily_file(memory.path(), &cutoff).exists());
+    assert!(manual_file.exists());
+    assert!(
+        memory
+            .read_daily_log(Some(&expired), None, true)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(memory.stats().unwrap().daily_blocks, 2);
+    assert!(
+        memory
+            .search("expired-prune-marker", 10, None, true)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn opening_memory_prunes_expired_daily_logs() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let expired = days_ago(DAILY_LOG_RETENTION_DAYS + 1);
+    let retained = days_ago(DAILY_LOG_RETENTION_DAYS);
+    let daily_dir = temp.path().join("memory").join("daily");
+    std::fs::create_dir_all(&daily_dir).unwrap();
+    std::fs::write(daily_file(temp.path(), &expired), "Expired startup log.").unwrap();
+    std::fs::write(daily_file(temp.path(), &retained), "Retained startup log.").unwrap();
+
+    let memory = MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
+
+    assert!(!daily_file(memory.path(), &expired).exists());
+    assert!(daily_file(memory.path(), &retained).exists());
+    assert_eq!(memory.list_daily_logs().unwrap(), vec![retained]);
 }
 
 #[test]
