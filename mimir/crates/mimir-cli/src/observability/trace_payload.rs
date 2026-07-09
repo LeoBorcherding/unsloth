@@ -405,8 +405,6 @@ fn context_snapshot(snapshot: &ContextSnapshot) -> Value {
         "message_count": snapshot.message_count,
         "token_estimate": snapshot.token_estimate,
 
-        "request_token_estimate": snapshot.request_token_estimate,
-        "output_reserve_tokens": snapshot.output_reserve_tokens,
         "system_prompt_tokens": snapshot.system_prompt_tokens,
         "tool_definitions_tokens": snapshot.tool_definitions_tokens,
         "conversation_history_tokens": snapshot.conversation_history_tokens,

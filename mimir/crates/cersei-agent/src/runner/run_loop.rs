@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, SessionMode, ToolCallRecord,
+    context_analyzer::ContextAnalysis,
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
@@ -23,6 +24,7 @@ use cersei_types::{PromptIntent, TaskIntent};
 use super::{
     cancel::{self, ActiveRunGuard},
     compaction,
+    context::ContextFrameOutcome,
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
         emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
@@ -699,7 +701,7 @@ async fn stream_model_turn(
 
     let request_plan_guidance = plan_guidance_nudge(&nudges);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context));
+        context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context))?;
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
@@ -736,8 +738,12 @@ async fn stream_model_turn(
             compaction::abort_pending_compaction(agent, pending_compaction);
             return Ok(request::cancelled_response(&request_bundle.model));
         }
-        (request_bundle, analysis, context_outcome) =
-            context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context));
+        (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
+            agent,
+            &nudges,
+            selection,
+            Some(runtime_context),
+        )?;
         let completed = compaction::complete_preflight_compaction(
             agent,
             event_tx,
@@ -762,13 +768,10 @@ async fn stream_model_turn(
                 &nudges,
                 selection,
                 Some(runtime_context),
-            );
+            )?;
         }
     }
     tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
-    let context_window = agent.provider.context_window(&request_bundle.model);
-    let request_pressure_tokens =
-        compaction::request_pressure_tokens(analysis.total_tokens, agent.model.max_tokens);
     emit_context_snapshot(
         agent,
         event_tx,
@@ -778,13 +781,6 @@ async fn stream_model_turn(
         &request_bundle.model,
     )
     .await;
-    if context_window > 0 && request_pressure_tokens > context_window {
-        return Err(CerseiError::ContextOverflow {
-            used: request_pressure_tokens,
-            limit: context_window,
-            breakdown: compaction::token_breakdown(&analysis, u64::from(agent.model.max_tokens)),
-        });
-    }
     emit_model_request_start(
         agent,
         event_tx,
@@ -806,8 +802,9 @@ async fn stream_model_turn(
     .await;
 
     let mut retry_count = 0u32;
+    let mut overflow_recovery_attempted = false;
     loop {
-        let (rx, accumulator) = match request::open_stream(
+        let attempt_error = match request::open_stream(
             agent,
             request_bundle.request.clone(),
             control_rx,
@@ -816,37 +813,55 @@ async fn stream_model_turn(
         )
         .await
         {
-            Ok(stream) => stream,
+            Ok(stream) => Ok(stream),
             Err(request::ModelAttemptError::Cancelled { graceful: true }) => {
                 return Ok(request::cancelled_response(&request_bundle.model));
             }
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
             }
-            Err(request::ModelAttemptError::Failed(error)) => {
-                match handle_provider_attempt_failure(
+            Err(request::ModelAttemptError::Failed(error)) => Err(error),
+        };
+
+        let (rx, accumulator) = match attempt_error {
+            Ok(stream) => stream,
+            Err(error) => {
+                match handle_failed_provider_attempt(
                     agent,
                     event_tx,
                     control_rx,
                     run_cancel,
                     graceful_cancel,
                     turn,
-                    &request_bundle.model,
+                    &nudges,
+                    selection,
+                    runtime_context,
+                    request_plan_guidance,
                     &mut retry_count,
+                    &mut overflow_recovery_attempted,
+                    tool_state,
+                    &mut request_bundle,
+                    &mut analysis,
+                    &mut context_outcome,
                     error,
                 )
-                .await?
+                .await
                 {
-                    ProviderAttemptAction::Retry => continue,
-                    ProviderAttemptAction::Cancelled => {
+                    Ok(()) => {}
+                    Err(CerseiError::Cancelled)
+                        if graceful_cancel.is_cancelled()
+                            && !cancel::hard_cancelled(agent, run_cancel) =>
+                    {
                         return Ok(request::cancelled_response(&request_bundle.model));
                     }
+                    Err(error) => return Err(error),
                 }
+                continue;
             }
         };
         emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
 
-        match request::collect_stream_response(
+        let attempt_error = match request::collect_stream_response(
             agent,
             rx,
             accumulator,
@@ -879,34 +894,217 @@ async fn stream_model_turn(
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
             }
-            Err(request::ModelAttemptError::Failed(error)) => {
-                match handle_provider_attempt_failure(
-                    agent,
-                    event_tx,
-                    control_rx,
-                    run_cancel,
-                    graceful_cancel,
-                    turn,
-                    &request_bundle.model,
-                    &mut retry_count,
-                    error,
-                )
-                .await?
+            Err(request::ModelAttemptError::Failed(error)) => error,
+        };
+
+        match handle_failed_provider_attempt(
+            agent,
+            event_tx,
+            control_rx,
+            run_cancel,
+            graceful_cancel,
+            turn,
+            &nudges,
+            selection,
+            runtime_context,
+            request_plan_guidance,
+            &mut retry_count,
+            &mut overflow_recovery_attempted,
+            tool_state,
+            &mut request_bundle,
+            &mut analysis,
+            &mut context_outcome,
+            attempt_error,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(CerseiError::Cancelled)
+                if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
+            {
+                return Ok(request::cancelled_response(&request_bundle.model));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+enum ProviderAttemptAction {
+    Retry,
+    Cancelled,
+    RecoverOverflow(CerseiError),
+}
+
+type RecoveredProviderRequest = (
+    request::CompletionRequestBundle,
+    ContextAnalysis,
+    ContextFrameOutcome,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "failed attempt handling owns retry, overflow recovery, and request state updates"
+)]
+async fn handle_failed_provider_attempt(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    turn: u32,
+    nudges: &[ContractNudge],
+    selection: &ModeSelection,
+    runtime_context: runtime_awareness::RuntimePromptContext,
+    request_plan_guidance: Option<&str>,
+    retry_count: &mut u32,
+    overflow_recovery_attempted: &mut bool,
+    tool_state: &mut ToolExecutionState,
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &mut ContextAnalysis,
+    context_outcome: &mut ContextFrameOutcome,
+    error: CerseiError,
+) -> Result<()> {
+    match handle_provider_attempt_failure(
+        agent,
+        event_tx,
+        control_rx,
+        run_cancel,
+        graceful_cancel,
+        turn,
+        &request_bundle.model,
+        retry_count,
+        error,
+    )
+    .await?
+    {
+        ProviderAttemptAction::Retry => Ok(()),
+        ProviderAttemptAction::Cancelled => Err(CerseiError::Cancelled),
+        ProviderAttemptAction::RecoverOverflow(error) => {
+            match recover_after_provider_context_overflow(
+                agent,
+                event_tx,
+                run_cancel,
+                graceful_cancel,
+                turn,
+                nudges,
+                selection,
+                runtime_context,
+                request_plan_guidance,
+                overflow_recovery_attempted,
+                request_bundle,
+                analysis,
+            )
+            .await?
+            {
+                Some((next_request_bundle, next_analysis, next_context_outcome)) => {
+                    *request_bundle = next_request_bundle;
+                    *analysis = next_analysis;
+                    *context_outcome = next_context_outcome;
+                    tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
+                    Ok(())
+                }
+                None if graceful_cancel.is_cancelled()
+                    && !cancel::hard_cancelled(agent, run_cancel) =>
                 {
-                    ProviderAttemptAction::Retry => {}
-                    ProviderAttemptAction::Cancelled => {
-                        return Ok(request::cancelled_response(&request_bundle.model));
-                    }
+                    Err(CerseiError::Cancelled)
+                }
+                None => {
+                    let failed_response =
+                        request::provider_error_response(&request_bundle.model, &error);
+                    record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+                    Err(error)
                 }
             }
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProviderAttemptAction {
-    Retry,
-    Cancelled,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "overflow recovery rebuilds the same request state as the provider turn"
+)]
+async fn recover_after_provider_context_overflow(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    turn: u32,
+    nudges: &[ContractNudge],
+    selection: &ModeSelection,
+    runtime_context: runtime_awareness::RuntimePromptContext,
+    request_plan_guidance: Option<&str>,
+    recovery_attempted: &mut bool,
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+) -> Result<Option<RecoveredProviderRequest>> {
+    if *recovery_attempted || !agent.runtime.auto_compact {
+        return Ok(None);
+    }
+    *recovery_attempted = true;
+
+    let Some(pending_compaction) = (tokio::select! {
+        result = compaction::compact_context_for_request(
+            agent,
+            event_tx,
+            turn,
+            None,
+            compaction::ContextCompactionRequest::new(
+                &request_bundle.model,
+                analysis,
+                request_bundle.message_count,
+                request_plan_guidance,
+            ),
+        ) => result?,
+        () = graceful_cancel.cancelled() => {
+            if cancel::hard_cancelled(agent, run_cancel) {
+                return Err(CerseiError::Cancelled);
+            }
+            return Ok(None);
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    }) else {
+        return Ok(None);
+    };
+
+    if cancel::hard_cancelled(agent, run_cancel) {
+        compaction::abort_pending_compaction(agent, pending_compaction);
+        return Err(CerseiError::Cancelled);
+    }
+    if graceful_cancel.is_cancelled() {
+        compaction::abort_pending_compaction(agent, pending_compaction);
+        return Ok(None);
+    }
+
+    let (next_request_bundle, next_analysis, next_context_outcome) =
+        context_frame::build_analyzed_request(agent, nudges, selection, Some(runtime_context))?;
+    let completed = compaction::complete_preflight_compaction(
+        agent,
+        event_tx,
+        pending_compaction,
+        &next_analysis,
+        run_cancel,
+        graceful_cancel,
+    )
+    .await;
+    let completed = match completed {
+        Ok(completed) => completed,
+        Err(CerseiError::Cancelled)
+            if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    if !completed {
+        return Ok(None);
+    }
+
+    Ok(Some((
+        next_request_bundle,
+        next_analysis,
+        next_context_outcome,
+    )))
 }
 
 #[expect(
@@ -925,10 +1123,10 @@ async fn handle_provider_attempt_failure(
     error: CerseiError,
 ) -> Result<ProviderAttemptAction> {
     let failed_response = request::provider_error_response(model, &error);
-    if error.is_retryable()
-        && !error.is_context_limit()
-        && request::can_retry_assistant(*retry_count)
-    {
+    if error.is_context_limit() {
+        return Ok(ProviderAttemptAction::RecoverOverflow(error));
+    }
+    if error.is_retryable() && request::can_retry_assistant(*retry_count) {
         *retry_count = retry_count.saturating_add(1);
         let removed_from_active_context =
             persist_retry_failed_attempt(agent, &failed_response).await?;

@@ -1721,7 +1721,6 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
 #[test]
 fn compaction_pressure_uses_fixed_reserve_without_eighty_five_percent_haircut() {
     let context_window = 262_144;
-    let max_output_tokens = 131_072;
     let trigger_tokens = compaction_trigger_tokens(context_window, 1.0);
 
     assert_eq!(trigger_tokens, context_window);
@@ -1729,14 +1728,6 @@ fn compaction_pressure_uses_fixed_reserve_without_eighty_five_percent_haircut() 
     assert_eq!(compaction_trigger_tokens(context_window, 0.5), 131_072);
     assert_eq!(compaction_output_reserve_tokens(), 16_384);
     assert_eq!(compaction_pressure_tokens(131_072), 147_456);
-    assert_eq!(
-        request_pressure_tokens(131_072, max_output_tokens),
-        context_window
-    );
-    assert_eq!(
-        request_pressure_tokens(131_073, max_output_tokens),
-        context_window + 1
-    );
 }
 
 #[tokio::test]

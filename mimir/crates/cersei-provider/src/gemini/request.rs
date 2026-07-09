@@ -174,7 +174,7 @@ fn gemini_contents(
         if matches!(message, Message::ToolResult(_)) {
             let mut parts = Vec::new();
             while let Some(Message::ToolResult(tool_result)) = messages.get(index) {
-                parts.push(function_response_part(tool_result, tool_name_map));
+                parts.extend(function_response_parts(tool_result, tool_name_map));
                 index = index.saturating_add(1);
             }
             contents.push(serde_json::json!({
@@ -194,22 +194,37 @@ fn gemini_contents(
     contents
 }
 
-fn function_response_part(
+fn function_response_parts(
     tool_result: &ToolResultMessage,
     tool_name_map: &HashMap<String, String>,
-) -> serde_json::Value {
+) -> Vec<serde_json::Value> {
     let func_name = tool_name_map
         .get(&tool_result.tool_call_id)
         .cloned()
         .unwrap_or_else(|| ProviderToolNameMapper::to_provider_name(&tool_result.tool_name));
-    serde_json::json!({
+    let mut parts = vec![serde_json::json!({
         "functionResponse": {
             "name": func_name,
             "response": {
                 "content": tool_result.model_content_text(),
             },
         },
-    })
+    })];
+    if tool_result.has_model_images() {
+        parts.extend(
+            tool_result
+                .model_content_blocks()
+                .into_iter()
+                .filter_map(|block| {
+                    if let ContentBlock::Image { source } = block {
+                        image_part(&source)
+                    } else {
+                        None
+                    }
+                }),
+        );
+    }
+    parts
 }
 
 fn tool_name_map(messages: &[Message]) -> HashMap<String, String> {
@@ -416,6 +431,8 @@ mod tests {
                     media_type: Some("image/png".to_string()),
                     data: Some("abc123".to_string()),
                     url: None,
+
+                    detail: Some(cersei_types::ImageDetail::High),
                 },
             },
         ]));

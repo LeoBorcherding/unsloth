@@ -26,8 +26,9 @@ pub use error::{
 };
 #[doc(inline)]
 pub use message::{
-    AssistantMessage, CitationsConfig, ContentBlock, DocumentSource, ImageSource, Message,
-    MessageContent, MessageMetadata, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY,
+    AssistantMessage, CitationsConfig, ContentBlock, DocumentSource, IMAGE_SOURCE_TYPE_BASE64,
+    IMAGE_SOURCE_TYPE_LOCAL_PATH, IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource,
+    Message, MessageContent, MessageMetadata, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY,
     ThinkingKind, ToolResultContent, ToolResultMessage, UserMessage,
 };
 #[doc(inline)]

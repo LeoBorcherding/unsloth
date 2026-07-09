@@ -26,6 +26,7 @@ impl ProviderProfile {
             env_keys: self.env_keys.iter().map(|key| (*key).to_string()).collect(),
             headers: Vec::new(),
             cache_hints: self.cache_hints,
+            cache_hints_configured: false,
             default_model: String::new(),
             models: Vec::new(),
         }

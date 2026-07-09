@@ -267,8 +267,32 @@ pub enum ToolResultContent {
     Blocks(Vec<ContentBlock>),
 }
 
+pub const IMAGE_SOURCE_TYPE_BASE64: &str = "base64";
+pub const IMAGE_SOURCE_TYPE_LOCAL_PATH: &str = "local_path";
+pub const IMAGE_SOURCE_TYPE_SESSION_ARTIFACT: &str = "session_artifact";
+
 /// Details key for guidance that is sent to models only.
 pub const TOOL_RESULT_MODEL_GUIDANCE_KEY: &str = "model_guidance";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDetail {
+    Auto,
+    Low,
+    High,
+}
+
+impl ImageDetail {
+    /// Returns the provider-facing detail label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImageSource {
@@ -280,6 +304,60 @@ pub struct ImageSource {
     pub data: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ImageDetail>,
+}
+
+impl ImageSource {
+    /// Creates a model-ready base64 image source.
+    #[must_use]
+    pub fn base64(
+        media_type: impl Into<String>,
+        data: impl Into<String>,
+        detail: Option<ImageDetail>,
+    ) -> Self {
+        Self {
+            source_type: IMAGE_SOURCE_TYPE_BASE64.to_string(),
+            media_type: Some(media_type.into()),
+            data: Some(data.into()),
+            url: None,
+            detail,
+        }
+    }
+
+    /// Creates a local file image source.
+    #[must_use]
+    pub fn local_path(path: impl Into<String>, detail: Option<ImageDetail>) -> Self {
+        Self {
+            source_type: IMAGE_SOURCE_TYPE_LOCAL_PATH.to_string(),
+            media_type: None,
+            data: None,
+            url: Some(path.into()),
+            detail,
+        }
+    }
+
+    /// Creates a session-artifact image source.
+    #[must_use]
+    pub fn session_artifact(path: impl Into<String>, detail: Option<ImageDetail>) -> Self {
+        Self {
+            source_type: IMAGE_SOURCE_TYPE_SESSION_ARTIFACT.to_string(),
+            media_type: None,
+            data: None,
+            url: Some(path.into()),
+            detail,
+        }
+    }
+
+    /// Returns the local path stored in this source, if any.
+    #[must_use]
+    pub fn local_source_path(&self) -> Option<&str> {
+        matches!(
+            self.source_type.as_str(),
+            IMAGE_SOURCE_TYPE_LOCAL_PATH | IMAGE_SOURCE_TYPE_SESSION_ARTIFACT
+        )
+        .then(|| self.url.as_deref().filter(|path| !path.trim().is_empty()))?
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -361,6 +439,32 @@ impl ToolResultMessage {
     #[must_use]
     pub fn model_content_text(&self) -> String {
         append_model_guidance(self.display_content_text(), &self.details)
+    }
+
+    /// Collects structured content plus model-only guidance.
+    #[must_use]
+    pub fn model_content_blocks(&self) -> Vec<ContentBlock> {
+        let mut blocks = match &self.content {
+            ToolResultContent::Text(text) => vec![ContentBlock::Text { text: text.clone() }],
+            ToolResultContent::Blocks(blocks) => blocks.clone(),
+        };
+        if let Some(guidance) = model_guidance(&self.details) {
+            blocks.push(ContentBlock::ModelContext {
+                text: guidance.to_string(),
+            });
+        }
+        blocks
+    }
+
+    /// Returns true when the model-visible result contains images.
+    #[must_use]
+    pub fn has_model_images(&self) -> bool {
+        match &self.content {
+            ToolResultContent::Text(_) => false,
+            ToolResultContent::Blocks(blocks) => blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image { .. })),
+        }
     }
 }
 
@@ -628,11 +732,7 @@ fn tool_result_content_text(content: &ToolResultContent) -> String {
 }
 
 fn append_model_guidance(mut content: String, details: &Value) -> String {
-    let Some(guidance) = details
-        .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
-        .and_then(Value::as_str)
-        .filter(|guidance| !guidance.trim().is_empty())
-    else {
+    let Some(guidance) = model_guidance(details) else {
         return content;
     };
 
@@ -641,4 +741,11 @@ fn append_model_guidance(mut content: String, details: &Value) -> String {
     }
     content.push_str(guidance);
     content
+}
+
+fn model_guidance(details: &Value) -> Option<&str> {
+    details
+        .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
+        .and_then(Value::as_str)
+        .filter(|guidance| !guidance.trim().is_empty())
 }

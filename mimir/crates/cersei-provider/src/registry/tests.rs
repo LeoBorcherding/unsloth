@@ -11,6 +11,7 @@ fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: crate::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: model_id.to_string(),
         models: vec![ModelSpec {
             id: model_id.to_string(),
@@ -83,6 +84,43 @@ fn configured_catalog_model_resolves() {
     assert_eq!(resolved.api_format, ApiFormat::OpenAiChatCompletions);
     assert_eq!(resolved.context_window(), Some(128_000));
     assert_eq!(resolved.max_output_tokens(), Some(16_384));
+}
+
+#[test]
+fn model_api_override_infers_responses_cache_policy() {
+    let mut provider = catalog_provider("acme", "gpt-5.5");
+    provider.models[0].api_format = Some(ApiFormat::OpenAiResponses);
+    let registry = ProviderRegistry::with_configured([provider]);
+    let auth = AuthStore::no_credentials();
+
+    let resolved = registry
+        .resolve_model("acme", "gpt-5.5", &auth)
+        .expect("configured catalog model should resolve");
+
+    assert_eq!(resolved.api_format, ApiFormat::OpenAiResponses);
+    assert_eq!(
+        resolved.cache_hints,
+        crate::ProviderCacheHintPolicy::openai_responses()
+    );
+}
+
+#[test]
+fn explicit_cache_hints_are_not_replaced_by_model_api_default() {
+    let mut provider = catalog_provider("acme", "gpt-5.5");
+    provider.cache_hints = crate::ProviderCacheHintPolicy::disabled();
+    provider.cache_hints_configured = true;
+    provider.models[0].api_format = Some(ApiFormat::OpenAiResponses);
+    let registry = ProviderRegistry::with_configured([provider]);
+    let auth = AuthStore::no_credentials();
+
+    let resolved = registry
+        .resolve_model("acme", "gpt-5.5", &auth)
+        .expect("configured catalog model should resolve");
+
+    assert_eq!(
+        resolved.cache_hints,
+        crate::ProviderCacheHintPolicy::disabled()
+    );
 }
 
 #[test]

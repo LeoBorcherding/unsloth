@@ -36,20 +36,26 @@ impl ToolExecutionState {
         drop(messages);
 
         Self {
-            tool_ctx: ToolContext {
-                working_dir,
-                session_id: agent
-                    .conversation
-                    .session_id
-                    .clone()
-                    .expect("agent session id is assigned during build"),
-                permission_scope_id: agent.runtime.permission_scope_id.clone(),
-                cancel_token,
-                permissions: agent.runtime.permission_policy.clone(),
-                task_store: agent.runtime.task_store.clone(),
-                tool_runtime: agent.runtime.tool_runtime.clone(),
-                mcp_manager: agent.integrations.mcp_manager.clone(),
-                extensions: cersei_tools::Extensions::default(),
+            tool_ctx: {
+                let extensions = cersei_tools::Extensions::default();
+                extensions.insert(cersei_tools::view_image::ImageInputSupport::new(
+                    crate::images::model_accepts_images(agent),
+                ));
+                ToolContext {
+                    working_dir,
+                    session_id: agent
+                        .conversation
+                        .session_id
+                        .clone()
+                        .expect("agent session id is assigned during build"),
+                    permission_scope_id: agent.runtime.permission_scope_id.clone(),
+                    cancel_token,
+                    permissions: agent.runtime.permission_policy.clone(),
+                    task_store: agent.runtime.task_store.clone(),
+                    tool_runtime: agent.runtime.tool_runtime.clone(),
+                    mcp_manager: agent.integrations.mcp_manager.clone(),
+                    extensions,
+                }
             },
             visible_anchor_words,
             tool_error_counts: HashMap::new(),

@@ -1,8 +1,8 @@
 use crate::{
     Tool, anchor_edit, ask_user, code_search, config_tool, cron, file_create, file_read, glob_tool,
     grep_tool, intermediate_answer, notebook_edit, remote_trigger, send_message,
-    shell as shell_tool, sleep, status_update, submit, synthetic_output, tasks, web_fetch,
-    web_search, worktree,
+    shell as shell_tool, sleep, status_update, submit, synthetic_output, tasks, view_image,
+    web_fetch, web_search, worktree,
 };
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
@@ -38,7 +38,7 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 
 /// File system tools: `read_file`, `create`, `edit_file`,
 /// `search_paths_by_glob`, `search_contents_by_grep`, `search_code`,
-/// `edit_notebook`.
+/// `edit_notebook`, `view_image`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
@@ -49,6 +49,7 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
         Box::new(grep_tool::GrepTool),
         Box::new(code_search::CodeSearchTool::new()),
         Box::new(notebook_edit::NotebookEditTool),
+        Box::new(view_image::ViewImageTool),
     ]
 }
 

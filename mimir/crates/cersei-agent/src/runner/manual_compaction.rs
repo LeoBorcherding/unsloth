@@ -39,7 +39,7 @@ pub(crate) async fn compact_context_streaming(
 
     let runtime_context = None;
     let (mut request_bundle, mut analysis, _) =
-        context_frame::build_analyzed_request(agent, &[], &selection, runtime_context);
+        context_frame::build_analyzed_request(agent, &[], &selection, runtime_context)?;
 
     if let Some(pending_compaction) = tokio::select! {
         result = compaction::compact_context_for_request(
@@ -73,7 +73,7 @@ pub(crate) async fn compact_context_streaming(
             return Ok(cancelled_output(agent));
         }
         (request_bundle, analysis, _) =
-            context_frame::build_analyzed_request(agent, &[], &selection, runtime_context);
+            context_frame::build_analyzed_request(agent, &[], &selection, runtime_context)?;
         let completed = compaction::complete_preflight_compaction(
             agent,
             &event_tx,
@@ -95,11 +95,11 @@ pub(crate) async fn compact_context_streaming(
         };
         if !completed {
             (request_bundle, analysis, _) =
-                context_frame::build_analyzed_request(agent, &[], &selection, runtime_context);
+                context_frame::build_analyzed_request(agent, &[], &selection, runtime_context)?;
         }
     } else {
         (request_bundle, analysis, _) =
-            context_frame::build_analyzed_request(agent, &[], &selection, runtime_context);
+            context_frame::build_analyzed_request(agent, &[], &selection, runtime_context)?;
     }
 
     emit_context_snapshot(

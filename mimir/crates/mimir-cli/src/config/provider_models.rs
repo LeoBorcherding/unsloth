@@ -144,7 +144,9 @@ fn parse_provider_spec(
     if let Some(models) = parse_models(
         provider.get("models"),
         source,
+        spec.api_format,
         spec.cache_hints,
+        spec.cache_hints_configured,
         &spec.models,
         catalog_fallbacks,
     )? {
@@ -309,6 +311,7 @@ fn empty_provider(provider_id: &str) -> ProviderSpec {
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: String::new(),
         models: Vec::new(),
     }
@@ -326,10 +329,15 @@ fn apply_local_provider_fields(
     }
 
     if let Some(api) = provider.get("api") {
-        spec.api_format = api
+        let api_format = api
             .as_str()
             .and_then(ApiFormat::parse)
             .ok_or_else(|| format!("api must be one of: {API_FORMATS}"))?;
+        if spec.api_format != api_format && provider.get("cacheHints").is_none() {
+            spec.cache_hints = ProviderCacheHintPolicy::disabled();
+            spec.cache_hints_configured = false;
+        }
+        spec.api_format = api_format;
     } else if base.is_none() {
         return Err(format!("api must be one of: {API_FORMATS}"));
     }
@@ -357,6 +365,7 @@ fn apply_local_provider_fields(
     }
     if let Some(cache_hints) = provider.get("cacheHints") {
         spec.cache_hints = parse_cache_hints(cache_hints)?;
+        spec.cache_hints_configured = true;
     }
     if provider.get("credential").is_none() && base.is_none() {
         spec.credential_kind = default_credential_kind(spec.api_format);
@@ -406,7 +415,9 @@ fn default_credential_kind(api_format: ApiFormat) -> CredentialKind {
 fn parse_models(
     value: Option<&Value>,
     source: CatalogSource,
+    provider_api_format: ApiFormat,
     cache_hints: ProviderCacheHintPolicy,
+    cache_hints_configured: bool,
     base_models: &[ModelSpec],
     catalog_fallbacks: &[ModelSpec],
 ) -> Result<Option<Vec<ModelSpec>>, String> {
@@ -425,7 +436,15 @@ fn parse_models(
         let base = find_model(&merged, model_id)
             .or_else(|| find_model(catalog_fallbacks, model_id))
             .cloned();
-        let parsed = parse_model_spec(model_id, model_value, source, cache_hints, base.as_ref())?;
+        let parsed = parse_model_spec(
+            model_id,
+            model_value,
+            source,
+            provider_api_format,
+            cache_hints,
+            cache_hints_configured,
+            base.as_ref(),
+        )?;
         upsert_model(&mut merged, parsed.clone());
         if source == CatalogSource::ModelsDev {
             for mode in parse_models_dev_modes(model_id, model_value, &parsed)? {
@@ -452,7 +471,9 @@ fn parse_model_spec(
     model_id: &str,
     value: &Value,
     source: CatalogSource,
+    provider_api_format: ApiFormat,
     cache_hints: ProviderCacheHintPolicy,
+    cache_hints_configured: bool,
     base: Option<&ModelSpec>,
 ) -> Result<ModelSpec, String> {
     let model = value
@@ -524,9 +545,29 @@ fn parse_model_spec(
         spec.headers = parse_headers(headers)?;
     }
 
+    let effective_api_format = spec.api_format.unwrap_or(provider_api_format);
+    let cache_hints = effective_cache_hints(
+        provider_api_format,
+        effective_api_format,
+        cache_hints,
+        cache_hints_configured,
+    );
     apply_model_capabilities(&mut spec, model, source, cache_hints, base)?;
 
     Ok(spec)
+}
+
+fn effective_cache_hints(
+    provider_api_format: ApiFormat,
+    model_api_format: ApiFormat,
+    cache_hints: ProviderCacheHintPolicy,
+    cache_hints_configured: bool,
+) -> ProviderCacheHintPolicy {
+    if cache_hints_configured || (cache_hints.enabled && model_api_format == provider_api_format) {
+        cache_hints
+    } else {
+        model_api_format.default_cache_hint_policy()
+    }
 }
 
 fn apply_model_capabilities(

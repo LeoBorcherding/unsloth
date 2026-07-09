@@ -672,7 +672,7 @@ fn contract_dump_tools(
     interactive: bool,
 ) -> Result<Vec<Box<dyn cersei_tools::Tool>>> {
     let memory = cersei_memory::MimirMemory::for_agent_dir(&session.dir)?;
-    Ok(crate::agent::tools::mimir_toolset(session, interactive, memory).tools)
+    Ok(crate::agent::tools::mimir_toolset(session, interactive, memory, false).tools)
 }
 
 fn string_arg(arg: OsString) -> Result<String> {

@@ -2,9 +2,9 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use cersei_types::{
-    AcceptedPlanContext, ModeSelection, PlanArtifactRef, PromptCommandLineRange,
-    PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill, PromptIntent,
-    TaskIntent,
+    AcceptedPlanContext, ImageDetail, ImageSource, ModeSelection, PlanArtifactRef,
+    PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
+    PromptIntent, TaskIntent,
 };
 
 /// Input for one agent run.
@@ -41,8 +41,7 @@ pub struct RunSkill {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunImage {
     placeholder: String,
-    media_type: String,
-    data: String,
+    source: ImageSource,
 }
 
 /// The filesystem kind selected by a prompt reference.
@@ -356,18 +355,33 @@ impl RunInput {
 }
 
 impl RunImage {
-    /// Creates a run image attachment from base64 image data.
+    /// Creates a run image attachment from a source descriptor.
     #[must_use]
-    pub fn new(
-        placeholder: impl Into<String>,
-        media_type: impl Into<String>,
-        data: impl Into<String>,
-    ) -> Self {
+    pub fn new(placeholder: impl Into<String>, source: ImageSource) -> Self {
         Self {
             placeholder: placeholder.into(),
-            media_type: media_type.into(),
-            data: data.into(),
+            source,
         }
+    }
+
+    /// Creates a run image attachment from a local file path.
+    #[must_use]
+    pub fn local_path(
+        placeholder: impl Into<String>,
+        path: impl Into<String>,
+        detail: Option<ImageDetail>,
+    ) -> Self {
+        Self::new(placeholder, ImageSource::local_path(path, detail))
+    }
+
+    /// Creates a run image attachment from a session artifact path.
+    #[must_use]
+    pub fn session_artifact(
+        placeholder: impl Into<String>,
+        path: impl Into<String>,
+        detail: Option<ImageDetail>,
+    ) -> Self {
+        Self::new(placeholder, ImageSource::session_artifact(path, detail))
     }
 
     /// Returns the user-visible image placeholder.
@@ -376,16 +390,10 @@ impl RunImage {
         &self.placeholder
     }
 
-    /// Returns the image media type.
+    /// Returns the image source descriptor.
     #[must_use]
-    pub fn media_type(&self) -> &str {
-        &self.media_type
-    }
-
-    /// Returns base64-encoded image data.
-    #[must_use]
-    pub fn data(&self) -> &str {
-        &self.data
+    pub const fn source(&self) -> &ImageSource {
+        &self.source
     }
 }
 
@@ -571,15 +579,14 @@ impl From<&RunImage> for PromptCommandImage {
     fn from(image: &RunImage) -> Self {
         Self {
             placeholder: image.placeholder().to_string(),
-            media_type: image.media_type().to_string(),
-            data: image.data().to_string(),
+            source: image.source().clone(),
         }
     }
 }
 
 impl From<PromptCommandImage> for RunImage {
     fn from(image: PromptCommandImage) -> Self {
-        Self::new(image.placeholder, image.media_type, image.data)
+        Self::new(image.placeholder, image.source)
     }
 }
 
@@ -820,7 +827,11 @@ mod tests {
         let input = RunInput::new("ship it")
             .with_reference(reference.clone())
             .with_skill(skill.clone())
-            .with_image(RunImage::new("[Image #1]", "image/png", "abc123"))
+            .with_image(RunImage::local_path(
+                "[Image #1]",
+                "/tmp/image.png",
+                Some(ImageDetail::High),
+            ))
             .realtime_follow_up()
             .with_prompt_command_id("prompt-1");
 
@@ -836,8 +847,10 @@ mod tests {
 
         assert_eq!(restored.images().len(), 1);
         assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
-        assert_eq!(restored.images()[0].media_type(), "image/png");
-        assert_eq!(restored.images()[0].data(), "abc123");
+        assert_eq!(
+            restored.images()[0].source(),
+            &ImageSource::local_path("/tmp/image.png", Some(ImageDetail::High))
+        );
     }
 
     #[test]

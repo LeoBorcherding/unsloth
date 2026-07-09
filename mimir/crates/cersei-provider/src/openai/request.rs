@@ -184,14 +184,22 @@ fn apply_thinking_options(
 }
 
 fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) {
-    if let Some(cache_family) = request
+    let cache_family = request
         .options
         .cache_hints
         .cache_family
         .as_deref()
-        .filter(|family| !family.trim().is_empty())
-    {
-        body["prompt_cache_key"] = serde_json::json!(cache_family);
+        .filter(|family| !family.trim().is_empty());
+
+    if let Some(cache_family) = cache_family {
+        let cache_key = request
+            .options
+            .cache_hints
+            .provider_session_id
+            .as_deref()
+            .filter(|session_id| !session_id.trim().is_empty())
+            .unwrap_or(cache_family);
+        body["prompt_cache_key"] = serde_json::json!(cache_key);
     }
 
     if let Some(session_id) = request
@@ -213,11 +221,17 @@ fn user_content(message: &Message) -> serde_json::Value {
     let Some(MessageContent::Blocks(blocks)) = message.content() else {
         return serde_json::json!(message.model_text());
     };
-    let image_urls = blocks
+    let image_sources = blocks
         .iter()
-        .filter_map(crate::multimodal::image_block_data_url)
+        .filter_map(|block| {
+            if let ContentBlock::Image { source } = block {
+                Some(source)
+            } else {
+                None
+            }
+        })
         .collect::<Vec<_>>();
-    if image_urls.is_empty() {
+    if image_sources.is_empty() {
         return serde_json::json!(message.model_text());
     }
 
@@ -226,11 +240,17 @@ fn user_content(message: &Message) -> serde_json::Value {
     if !text.is_empty() {
         content.push(serde_json::json!({ "type": "text", "text": text }));
     }
-    content.extend(image_urls.into_iter().map(|url| {
-        serde_json::json!({
+    content.extend(image_sources.into_iter().filter_map(|source| {
+        let mut image_url = serde_json::json!({
+            "url": crate::multimodal::image_source_data_url(source)?,
+        });
+        if let Some(detail) = source.detail {
+            image_url["detail"] = serde_json::json!(detail.as_str());
+        }
+        Some(serde_json::json!({
             "type": "image_url",
-            "image_url": { "url": url },
-        })
+            "image_url": image_url,
+        }))
     }));
     serde_json::Value::Array(content)
 }
@@ -405,6 +425,8 @@ mod tests {
                     media_type: Some("image/png".to_string()),
                     data: Some("abc123".to_string()),
                     url: None,
+
+                    detail: Some(cersei_types::ImageDetail::High),
                 },
             },
         ]));
@@ -417,6 +439,11 @@ mod tests {
         assert_eq!(
             body["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/png;base64,abc123"
+        );
+
+        assert_eq!(
+            body["messages"][0]["content"][1]["image_url"]["detail"],
+            "high"
         );
     }
 
@@ -490,9 +517,20 @@ mod tests {
 
         let body = build_body(&request, "local", true, None, false);
 
-        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
+        assert_eq!(body["prompt_cache_key"], "mimir-session");
         assert_eq!(body["session_id"], "mimir-session");
         assert_eq!(body["cache_prompt"], true);
+    }
+
+    #[test]
+    fn session_only_cache_hints_do_not_emit_prompt_cache_key() {
+        let mut request = CompletionRequest::new("local");
+        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+
+        let body = build_body(&request, "local", true, None, false);
+
+        assert!(body.get("prompt_cache_key").is_none());
+        assert_eq!(body["session_id"], "mimir-session");
     }
 
     #[test]

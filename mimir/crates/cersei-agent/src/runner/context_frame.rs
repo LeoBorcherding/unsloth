@@ -5,6 +5,8 @@ use crate::{
     turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
+use cersei_types::Result;
+
 use super::{
     context::ContextFrameOutcome, context::ContextManager, request,
     runtime_awareness::RuntimePromptContext,
@@ -26,13 +28,12 @@ pub(super) fn build_analyzed_request(
     agent: &Agent,
     nudges: &[ContractNudge],
     selection: &ModeSelection,
-
     runtime_context: Option<RuntimePromptContext>,
-) -> (
+) -> Result<(
     request::CompletionRequestBundle,
     ContextAnalysis,
     ContextFrameOutcome,
-) {
-    let frame = ContextManager::new(agent).build_request(nudges, selection, runtime_context);
-    (frame.request_bundle, frame.analysis, frame.outcome)
+)> {
+    let frame = ContextManager::new(agent).build_request(nudges, selection, runtime_context)?;
+    Ok((frame.request_bundle, frame.analysis, frame.outcome))
 }

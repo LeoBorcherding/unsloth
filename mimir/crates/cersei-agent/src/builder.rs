@@ -491,6 +491,8 @@ impl AgentBuilder {
                 permission_scope_id,
                 task_store: self.runtime.task_store,
                 tool_runtime: self.runtime.tool_runtime,
+
+                image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
                 auto_compact: self.runtime.auto_compact,
                 auto_compact_threshold: self.runtime.auto_compact_threshold,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),

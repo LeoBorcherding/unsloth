@@ -2,6 +2,7 @@
 //! realtime event streaming, and broadcast channels.
 
 mod builder;
+
 pub mod compact;
 pub mod context_analyzer;
 pub mod contract;
@@ -10,6 +11,7 @@ pub mod coordinator;
 mod cost;
 pub mod effort;
 pub mod events;
+mod images;
 mod output;
 mod plan_guidance;
 pub mod plan_worker;
@@ -36,6 +38,8 @@ use cersei_tools::Tool;
 use cersei_tools::permissions::PermissionPolicy;
 use cersei_tools::status_update::StatusItem;
 use cersei_types::{CerseiError, Message, ModeSelection, Usage};
+use std::collections::HashMap;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
@@ -122,6 +126,8 @@ struct RuntimeSettings {
     permission_scope_id: String,
     task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,
+    image_cache:
+        parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
     auto_compact: bool,
     auto_compact_threshold: f64,
     cancel_token: tokio_util::sync::CancellationToken,

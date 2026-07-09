@@ -31,6 +31,8 @@ tempfile = { workspace = true }
 similar = { workspace = true }
 uuid = { workspace = true }
 reqwest = { workspace = true }
+
+image = { workspace = true }
 html2text = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }

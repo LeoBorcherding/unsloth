@@ -622,8 +622,7 @@ pub struct SessionPromptCommand {
 #[serde(rename_all = "camelCase")]
 pub struct PromptCommandImage {
     pub placeholder: String,
-    pub media_type: String,
-    pub data: String,
+    pub source: cersei_types::ImageSource,
 }
 
 /// Lifecycle status for an agent run.

@@ -1,15 +1,8 @@
 //! Multimodal request conversion helpers.
 
-use cersei_types::{ContentBlock, ImageSource, Message, MessageContent};
+use cersei_types::{ContentBlock, ImageSource, Message, MessageContent, ToolResultMessage};
 
 const DEFAULT_IMAGE_MEDIA_TYPE: &str = "image/png";
-
-pub(crate) fn image_block_data_url(block: &ContentBlock) -> Option<String> {
-    let ContentBlock::Image { source } = block else {
-        return None;
-    };
-    image_source_data_url(source)
-}
 
 pub(crate) fn image_source_data_url(source: &ImageSource) -> Option<String> {
     if let Some(url) = source.url.as_deref().filter(|url| !url.is_empty()) {
@@ -29,8 +22,8 @@ pub(crate) fn image_source_media_type(source: &ImageSource) -> &str {
         .unwrap_or(DEFAULT_IMAGE_MEDIA_TYPE)
 }
 pub(crate) fn responses_user_message_item(message: &Message) -> serde_json::Value {
-    let image_urls = message_image_data_urls(message);
-    if image_urls.is_empty() {
+    let image_sources = message_image_sources(message);
+    if image_sources.is_empty() {
         return serde_json::json!({
             "role": "user",
             "content": [{
@@ -45,23 +38,68 @@ pub(crate) fn responses_user_message_item(message: &Message) -> serde_json::Valu
     if !text.is_empty() {
         content.push(serde_json::json!({ "type": "input_text", "text": text }));
     }
-    content.extend(image_urls.into_iter().map(|url| {
-        serde_json::json!({
-            "type": "input_image",
-            "image_url": url,
-        })
-    }));
+    content.extend(
+        image_sources
+            .into_iter()
+            .filter_map(responses_image_content),
+    );
     serde_json::json!({
         "role": "user",
         "content": content,
     })
 }
 
-fn message_image_data_urls(message: &Message) -> Vec<String> {
+pub(crate) fn responses_tool_result_output(tool_result: &ToolResultMessage) -> serde_json::Value {
+    if !tool_result.has_model_images() {
+        return serde_json::json!(tool_result.model_content_text());
+    }
+
+    serde_json::Value::Array(responses_content_blocks(
+        &tool_result.model_content_blocks(),
+    ))
+}
+
+fn responses_content_blocks(blocks: &[ContentBlock]) -> Vec<serde_json::Value> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+                Some(serde_json::json!({ "type": "input_text", "text": text }))
+            }
+            ContentBlock::Image { source } => responses_image_content(source),
+            ContentBlock::DisplayText { .. }
+            | ContentBlock::ToolCall { .. }
+            | ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. }
+            | ContentBlock::Document { .. }
+            | ContentBlock::Unknown { .. } => None,
+        })
+        .collect()
+}
+
+fn responses_image_content(source: &ImageSource) -> Option<serde_json::Value> {
+    let mut content = serde_json::json!({
+        "type": "input_image",
+        "image_url": image_source_data_url(source)?,
+    });
+    if let Some(detail) = source.detail {
+        content["detail"] = serde_json::json!(detail.as_str());
+    }
+    Some(content)
+}
+
+fn message_image_sources(message: &Message) -> Vec<&ImageSource> {
     match message.content() {
-        Some(MessageContent::Blocks(blocks)) => {
-            blocks.iter().filter_map(image_block_data_url).collect()
-        }
+        Some(MessageContent::Blocks(blocks)) => blocks
+            .iter()
+            .filter_map(|block| {
+                if let ContentBlock::Image { source } = block {
+                    Some(source)
+                } else {
+                    None
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

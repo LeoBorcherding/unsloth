@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei_tools::{ToolPresentation, ToolResult};
-use cersei_types::{Message, Result, ToolResultContent};
+use cersei_types::{ContentBlock, Message, Result, ToolResultContent};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -87,16 +87,43 @@ pub(super) async fn record_tool_results(
             presentation: result.presentation_or(ToolPresentation::default()),
             duration,
         });
+        let model_content = model_visible_tool_result_content(agent, &result, &content)?;
         result_blocks.push(Message::tool_result_with_details(
             tool_id,
             tool_name,
-            ToolResultContent::Text(content),
+            model_content,
             result.is_error,
             details,
         ));
     }
 
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await
+}
+
+fn model_visible_tool_result_content(
+    agent: &Agent,
+    result: &ToolResult,
+    finalized_text: &str,
+) -> Result<ToolResultContent> {
+    let Some(blocks) = result.model_content() else {
+        return Ok(ToolResultContent::Text(finalized_text.to_string()));
+    };
+
+    let mut model_blocks = vec![ContentBlock::Text {
+        text: finalized_text.to_string(),
+    }];
+    for block in blocks {
+        match block {
+            ContentBlock::Image { source } => {
+                model_blocks.push(crate::images::prepare_image_block(agent, source)?);
+            }
+            ContentBlock::Text { .. }
+            | ContentBlock::DisplayText { .. }
+            | ContentBlock::ModelContext { .. } => {}
+            other => model_blocks.push(other.clone()),
+        }
+    }
+    Ok(ToolResultContent::Blocks(model_blocks))
 }
 
 fn transcript_group_id(agent: &Agent) -> String {

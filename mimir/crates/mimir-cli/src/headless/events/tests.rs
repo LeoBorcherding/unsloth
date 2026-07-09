@@ -31,6 +31,7 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: model.to_string(),
         models: vec![ModelSpec::new(model)],
     };
@@ -68,8 +69,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             message_count: 3,
             token_estimate: 1_500,
 
-            request_token_estimate: 1_800,
-            output_reserve_tokens: 300,
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
@@ -223,8 +222,6 @@ fn event_records_include_context_breakdown_fields() {
             message_count: 3,
             token_estimate: 1_500,
 
-            request_token_estimate: 1_800,
-            output_reserve_tokens: 300,
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
@@ -238,9 +235,6 @@ fn event_records_include_context_breakdown_fields() {
         })),
         &state,
     );
-
-    assert_eq!(context_record["request_token_estimate"], 1_800);
-    assert_eq!(context_record["output_reserve_tokens"], 300);
 
     assert_eq!(request_record["system_prompt_tokens"], 500);
     assert_eq!(request_record["tool_definitions_tokens"], 400);

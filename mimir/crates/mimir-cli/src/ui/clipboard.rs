@@ -1,46 +1,48 @@
 // Mimir adapted clipboard path conversion under Apache-2.0. See crates/mimir-cli/NOTICE.
 
 use std::{
-    fmt,
+    fmt, fs,
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use base64::Engine as _;
-use image::{DynamicImage, GenericImageView as _, imageops::FilterType};
+use cersei_types::{ImageDetail, ImageSource};
+use image::{DynamicImage, ImageFormat};
+use sha2::{Digest, Sha256};
 
-// Match the original inline image guardrails: large enough for screenshots, below common 5 MB
-// provider inline-image limits, and small enough to avoid long JSON/session-save spikes.
-const IMAGE_MAX_WIDTH: u32 = 2000;
-const IMAGE_MAX_HEIGHT: u32 = 2000;
-const IMAGE_MAX_BASE64_BYTES: usize = 4 * 1024 * 1024 + 512 * 1024;
-const IMAGE_DOWNSCALE_NUMERATOR: u32 = 3;
-const IMAGE_DOWNSCALE_DENOMINATOR: u32 = 4;
-const JPEG_QUALITY_STEPS: &[u8] = &[80, 70, 55, 40];
+const PNG_MEDIA_TYPE: &str = "image/png";
+const CLIPBOARD_IMAGE_ARTIFACT_ROOT: &str = "artifacts/images";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClipboardPaste {
-    Text(String),
-    Image(ClipboardImage),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClipboardImage {
-    media_type: String,
-    data: String,
+pub enum ClipboardImage {
+    LocalPath(PathBuf),
+    Bytes {
+        media_type: &'static str,
+        bytes: Vec<u8>,
+    },
 }
 
 impl ClipboardImage {
-    fn new(media_type: impl Into<String>, data: impl Into<String>) -> Self {
-        Self {
-            media_type: media_type.into(),
-            data: data.into(),
-        }
+    fn local_path(path: impl Into<PathBuf>) -> Self {
+        Self::LocalPath(path.into())
     }
 
-    pub(crate) fn into_parts(self) -> (String, String) {
-        (self.media_type, self.data)
+    fn bytes(media_type: &'static str, bytes: Vec<u8>) -> Self {
+        Self::Bytes { media_type, bytes }
+    }
+
+    pub(crate) fn into_source(self, session_dir: &Path) -> Result<ImageSource, ImageReadError> {
+        match self {
+            Self::LocalPath(path) => Ok(ImageSource::local_path(
+                path.to_string_lossy(),
+                Some(ImageDetail::High),
+            )),
+            Self::Bytes { media_type, bytes } => {
+                write_image_artifact(session_dir, media_type, &bytes)
+            }
+        }
     }
 }
 
@@ -49,6 +51,8 @@ pub(crate) enum ImageReadError {
     ClipboardUnavailable(String),
     NoImage(String),
     EncodeFailed(String),
+
+    StoreFailed(String),
 }
 
 impl fmt::Display for ImageReadError {
@@ -59,6 +63,8 @@ impl fmt::Display for ImageReadError {
             }
             Self::NoImage(message) => write!(formatter, "no image on clipboard: {message}"),
             Self::EncodeFailed(message) => write!(formatter, "could not encode image: {message}"),
+
+            Self::StoreFailed(message) => write!(formatter, "could not store image: {message}"),
         }
     }
 }
@@ -101,17 +107,22 @@ fn read_direct_clipboard_image(
         .map_err(|_| ImageReadError::EncodeFailed("clipboard image height is too large".into()))?;
     let rgba = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
         .ok_or_else(|| ImageReadError::EncodeFailed("invalid RGBA clipboard buffer".into()))?;
-    encode_processed_image(&DynamicImage::ImageRgba8(rgba))
+    encode_png_bytes(&DynamicImage::ImageRgba8(rgba))
 }
 
 pub(crate) fn read_image_path(path: &Path) -> Result<ClipboardImage, ImageReadError> {
-    let image = image::open(path).map_err(|error| {
+    validate_image_path(path)?;
+    Ok(ClipboardImage::local_path(path.to_path_buf()))
+}
+
+pub(crate) fn validate_image_path(path: &Path) -> Result<(), ImageReadError> {
+    image::open(path).map_err(|error| {
         ImageReadError::NoImage(format!(
             "{} is not a readable image: {error}",
             path.display()
         ))
     })?;
-    encode_processed_image(&image)
+    Ok(())
 }
 
 pub(crate) fn normalize_pasted_path(pasted: &str) -> Option<PathBuf> {
@@ -205,111 +216,57 @@ fn is_probably_wsl() -> bool {
         || std::env::var_os("WSL_INTEROP").is_some()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EncodedImage {
-    data: String,
-    media_type: &'static str,
-}
-
-fn encode_processed_image(image: &DynamicImage) -> Result<ClipboardImage, ImageReadError> {
-    let (mut width, mut height) = bounded_dimensions(image.dimensions());
-    loop {
-        let resized = if (width, height) == image.dimensions() {
-            image.clone()
-        } else {
-            image.resize_exact(width, height, FilterType::Lanczos3)
-        };
-        if let Some(encoded) = first_encoded_candidate_within_limit(&resized)? {
-            return Ok(ClipboardImage::new(encoded.media_type, encoded.data));
-        }
-
-        if width == 1 && height == 1 {
-            return Err(ImageReadError::EncodeFailed(
-                "image remains too large after downscaling".to_string(),
-            ));
-        }
-        width = next_downscaled_dimension(width);
-        height = next_downscaled_dimension(height);
-    }
-}
-
-fn bounded_dimensions((width, height): (u32, u32)) -> (u32, u32) {
-    let mut target_width = width.max(1);
-    let mut target_height = height.max(1);
-
-    if target_width > IMAGE_MAX_WIDTH {
-        target_height = scaled_dimension(target_height, IMAGE_MAX_WIDTH, target_width);
-        target_width = IMAGE_MAX_WIDTH;
-    }
-    if target_height > IMAGE_MAX_HEIGHT {
-        target_width = scaled_dimension(target_width, IMAGE_MAX_HEIGHT, target_height);
-        target_height = IMAGE_MAX_HEIGHT;
-    }
-
-    (target_width.max(1), target_height.max(1))
-}
-
-fn scaled_dimension(value: u32, numerator: u32, denominator: u32) -> u32 {
-    let scaled = u64::from(value)
-        .saturating_mul(u64::from(numerator))
-        .checked_div(u64::from(denominator).max(1))
-        .unwrap_or(1);
-    u32::try_from(scaled.max(1)).unwrap_or(u32::MAX)
-}
-
-fn next_downscaled_dimension(value: u32) -> u32 {
-    if value <= 1 {
-        1
-    } else {
-        scaled_dimension(
-            value,
-            IMAGE_DOWNSCALE_NUMERATOR,
-            IMAGE_DOWNSCALE_DENOMINATOR,
-        )
-        .min(value.saturating_sub(1))
-        .max(1)
-    }
-}
-
-fn first_encoded_candidate_within_limit(
-    image: &DynamicImage,
-) -> Result<Option<EncodedImage>, ImageReadError> {
-    let png = encode_png(image)?;
-    if png.data.len() <= IMAGE_MAX_BASE64_BYTES {
-        return Ok(Some(png));
-    }
-
-    for quality in JPEG_QUALITY_STEPS {
-        let jpeg = encode_jpeg(image, *quality)?;
-        if jpeg.data.len() <= IMAGE_MAX_BASE64_BYTES {
-            return Ok(Some(jpeg));
-        }
-    }
-
-    Ok(None)
-}
-
-fn encode_png(image: &DynamicImage) -> Result<EncodedImage, ImageReadError> {
+fn encode_png_bytes(image: &DynamicImage) -> Result<ClipboardImage, ImageReadError> {
     let mut png = Cursor::new(Vec::new());
     image
-        .write_to(&mut png, image::ImageFormat::Png)
+        .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
-    Ok(EncodedImage {
-        data: base64::engine::general_purpose::STANDARD.encode(png.into_inner()),
-        media_type: "image/png",
-    })
+    Ok(ClipboardImage::bytes(PNG_MEDIA_TYPE, png.into_inner()))
 }
 
-fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<EncodedImage, ImageReadError> {
-    let mut jpeg = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality);
-    encoder
-        .encode_image(image)
-        .map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
-    Ok(EncodedImage {
-        data: base64::engine::general_purpose::STANDARD.encode(jpeg),
-        media_type: "image/jpeg",
-    })
+fn write_image_artifact(
+    session_dir: &Path,
+    media_type: &'static str,
+    bytes: &[u8],
+) -> Result<ImageSource, ImageReadError> {
+    let sha256 = sha256_hex(bytes);
+    let extension = image_extension(media_type);
+    let relative_path =
+        PathBuf::from(CLIPBOARD_IMAGE_ARTIFACT_ROOT).join(format!("{sha256}.{extension}"));
+    let full_path = session_dir.join(&relative_path);
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
+    }
+    if !full_path.exists() {
+        fs::write(&full_path, bytes)
+            .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
+    }
+    Ok(ImageSource::session_artifact(
+        relative_path.to_string_lossy(),
+        Some(ImageDetail::High),
+    ))
+}
+
+fn image_extension(media_type: &str) -> &'static str {
+    match media_type {
+        PNG_MEDIA_TYPE => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "img",
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,23 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn image_processing_downscales_large_images() {
-        let source = image::RgbaImage::from_pixel(2100, 10, image::Rgba([0, 0, 0, 255]));
-        let image =
-            encode_processed_image(&DynamicImage::ImageRgba8(source)).expect("image should encode");
-        let (_, data) = image.into_parts();
-        assert!(data.len() <= IMAGE_MAX_BASE64_BYTES);
-
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .expect("image data should be base64");
-        let decoded = image::load_from_memory(&bytes).expect("encoded image should decode");
-
-        assert!(decoded.width() <= IMAGE_MAX_WIDTH);
-        assert!(decoded.height() <= IMAGE_MAX_HEIGHT);
-    }
-
-    #[test]
     fn normalize_pasted_path_handles_file_url() {
         let path = normalize_pasted_path("file:///tmp/example.png").expect("path should parse");
 
@@ -472,10 +412,8 @@ mod tests {
             .expect("test image should be written");
 
         let image = read_image_path(&path).expect("image path should attach");
-        let (media_type, data) = image.into_parts();
 
-        assert_eq!(media_type, "image/png");
-        assert!(!data.is_empty());
+        assert_eq!(image, ClipboardImage::LocalPath(path));
     }
 
     #[test]

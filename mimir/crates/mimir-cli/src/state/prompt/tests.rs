@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use cersei_agent::LineRange;
+
 use cersei_tools::skills::SkillMeta;
+use cersei_types::ImageSource;
 
 use super::*;
 
@@ -9,6 +11,10 @@ fn large_paste(character: char) -> String {
     character
         .to_string()
         .repeat(LARGE_PASTE_CHAR_THRESHOLD + 10)
+}
+
+fn test_image_source(data: &str) -> ImageSource {
+    ImageSource::base64("image/png", data, None)
 }
 
 fn move_cursor_to_byte_offset(prompt: &mut PromptComposer, offset: usize) {
@@ -117,7 +123,7 @@ fn prepare_submission_does_not_clear_large_paste_draft() {
 fn image_insert_uses_placeholder_and_submits_attachment() {
     let mut prompt = PromptComposer::new();
 
-    let placeholder = prompt.insert_image("image/png", "abc123");
+    let placeholder = prompt.insert_image(test_image_source("abc123"));
 
     assert_eq!(placeholder, "[Image #1]");
     assert_eq!(prompt.text(), "[Image #1]");
@@ -125,21 +131,19 @@ fn image_insert_uses_placeholder_and_submits_attachment() {
     assert_eq!(submitted.text(), "[Image #1]");
     assert_eq!(submitted.images().len(), 1);
     assert_eq!(submitted.images()[0].placeholder(), "[Image #1]");
-    assert_eq!(submitted.images()[0].media_type(), "image/png");
-    assert_eq!(submitted.images()[0].data(), "abc123");
+    assert_eq!(submitted.images()[0].source, test_image_source("abc123"));
 
     let input = submitted.into_agent_input();
     assert_eq!(input.images().len(), 1);
     assert_eq!(input.images()[0].placeholder(), "[Image #1]");
-    assert_eq!(input.images()[0].media_type(), "image/png");
-    assert_eq!(input.images()[0].data(), "abc123");
+    assert_eq!(input.images()[0].source(), &test_image_source("abc123"));
     assert!(prompt.history().is_empty());
 }
 
 #[test]
 fn duplicate_image_placeholder_submits_single_attachment() {
     let mut prompt = PromptComposer::new();
-    let placeholder = prompt.insert_image("image/png", "abc123");
+    let placeholder = prompt.insert_image(test_image_source("abc123"));
     prompt.insert_str(" ");
     prompt.insert_str(&placeholder);
 
@@ -147,30 +151,33 @@ fn duplicate_image_placeholder_submits_single_attachment() {
     let submitted = prompt.submit().expect("image placeholder should submit");
     assert_eq!(submitted.text(), "[Image #1] [Image #1]");
     assert_eq!(submitted.images().len(), 1);
-    assert_eq!(submitted.images()[0].data(), "abc123");
+    assert_eq!(submitted.images()[0].source, test_image_source("abc123"));
 }
 
 #[test]
 fn image_placeholders_get_incrementing_numbers() {
     let mut prompt = PromptComposer::new();
 
-    prompt.insert_image("image/png", "first");
+    prompt.insert_image(test_image_source("first"));
     prompt.insert_str(" ");
-    let second = prompt.insert_image("image/jpeg", "second");
+    let second = prompt.insert_image(ImageSource::base64("image/jpeg", "second", None));
 
     assert_eq!(second, "[Image #2]");
     assert_eq!(prompt.text(), "[Image #1] [Image #2]");
     let submitted = prompt.submit().expect("images should submit");
     assert_eq!(submitted.images().len(), 2);
-    assert_eq!(submitted.images()[0].data(), "first");
-    assert_eq!(submitted.images()[1].media_type(), "image/jpeg");
+    assert_eq!(submitted.images()[0].source, test_image_source("first"));
+    assert_eq!(
+        submitted.images()[1].source,
+        ImageSource::base64("image/jpeg", "second", None)
+    );
 }
 #[test]
 fn image_placeholder_skips_user_typed_placeholder_text() {
     let mut prompt = PromptComposer::new();
 
     prompt.insert_str("already [Image #1] ");
-    let placeholder = prompt.insert_image("image/png", "abc123");
+    let placeholder = prompt.insert_image(test_image_source("abc123"));
 
     assert_eq!(placeholder, "[Image #2]");
     assert_eq!(prompt.image_count(), 1);
@@ -184,7 +191,7 @@ fn image_placeholder_skips_user_typed_placeholder_text() {
 fn backspace_inside_image_placeholder_deletes_whole_attachment() {
     let mut prompt = PromptComposer::new();
 
-    prompt.insert_image("image/png", "abc123");
+    prompt.insert_image(test_image_source("abc123"));
     move_cursor_to_byte_offset(&mut prompt, "[Image".len());
     prompt.apply_edit(TextEdit::backspace());
 
@@ -197,7 +204,7 @@ fn backspace_inside_image_placeholder_deletes_whole_attachment() {
 fn editing_image_placeholder_drops_attachment_payload() {
     let mut prompt = PromptComposer::new();
 
-    prompt.insert_image("image/png", "abc123");
+    prompt.insert_image(test_image_source("abc123"));
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 

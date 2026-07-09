@@ -262,7 +262,7 @@ fn build_body(
                 input.push(serde_json::json!({
                     "type": "function_call_output",
                     "call_id": tool_result.tool_call_id,
-                    "output": tool_result.model_content_text(),
+                    "output": crate::multimodal::responses_tool_result_output(tool_result),
                 }));
             }
         }
@@ -300,21 +300,21 @@ fn build_body(
         body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
 
-    if let Some(cache_key) = request
+    let cache_family = request
         .options
         .cache_hints
-        .provider_session_id
+        .cache_family
         .as_deref()
-        .filter(|session_id| !session_id.trim().is_empty())
-        .or_else(|| {
-            request
-                .options
-                .cache_hints
-                .cache_family
-                .as_deref()
-                .filter(|family| !family.trim().is_empty())
-        })
-    {
+        .filter(|family| !family.trim().is_empty());
+
+    if let Some(cache_family) = cache_family {
+        let cache_key = request
+            .options
+            .cache_hints
+            .provider_session_id
+            .as_deref()
+            .filter(|session_id| !session_id.trim().is_empty())
+            .unwrap_or(cache_family);
         body["prompt_cache_key"] = serde_json::json!(cache_key);
     }
 
@@ -1513,6 +1513,8 @@ mod tests {
                     media_type: Some("image/png".to_string()),
                     data: Some("abc123".to_string()),
                     url: None,
+
+                    detail: Some(cersei_types::ImageDetail::High),
                 },
             },
         ]));
@@ -1526,6 +1528,8 @@ mod tests {
             body["input"][0]["content"][1]["image_url"],
             "data:image/png;base64,abc123"
         );
+
+        assert_eq!(body["input"][0]["content"][1]["detail"], "high");
     }
 
     #[test]
@@ -1581,6 +1585,16 @@ mod tests {
         let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
 
         assert_eq!(body["prompt_cache_key"], "mimir-session");
+    }
+
+    #[test]
+    fn responses_session_only_cache_hints_do_not_emit_prompt_cache_key() {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+
+        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
+
+        assert!(body.get("prompt_cache_key").is_none());
     }
 
     #[test]

@@ -120,6 +120,7 @@ impl ProviderRegistry {
         let api_format = model.api_format.unwrap_or(provider.api_format);
         let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
         let headers = merged_headers(&provider.headers, &model.headers);
+        let cache_hints = provider.effective_cache_hints(api_format);
         Ok(ResolvedModel {
             provider: provider.clone(),
             model,
@@ -127,6 +128,7 @@ impl ProviderRegistry {
             base_url: provider.base_url.clone(),
             auth: resolved_auth,
             headers,
+            cache_hints,
         })
     }
 
@@ -151,6 +153,7 @@ impl ProviderRegistry {
     ) -> Result<Box<dyn Provider>> {
         let api_format = provider.api_format;
         let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
+        let cache_hints = provider.effective_cache_hints(api_format);
         let resolved = ResolvedModel {
             provider: provider.clone(),
             model: ModelSpec::new(String::new()),
@@ -158,6 +161,7 @@ impl ProviderRegistry {
             base_url: provider.base_url.clone(),
             auth: resolved_auth,
             headers: provider.headers.clone(),
+            cache_hints,
         };
         build_provider(&resolved)
     }
@@ -200,6 +204,7 @@ fn merge_provider(existing: &mut ProviderSpec, incoming: ProviderSpec) {
     existing.env_keys = incoming.env_keys;
     existing.headers = incoming.headers;
     existing.cache_hints = incoming.cache_hints;
+    existing.cache_hints_configured = incoming.cache_hints_configured;
     existing.default_model = incoming.default_model;
 
     existing.models = incoming.models;

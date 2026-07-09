@@ -473,16 +473,7 @@ async fn emit_completed_without_mutation(
 }
 
 /// the original default auto-compaction reserve, in tokens.
-///
-/// This is intentionally fixed and separate from hard request overflow checks.
-/// A large model output cap must not make threshold compaction fire at half the
-/// context window.
 const DEFAULT_COMPACTION_RESERVE_TOKENS: u64 = 16_384;
-
-/// Exact request pressure used only for the pre-provider hard overflow guard.
-pub(super) fn request_pressure_tokens(total_tokens: u64, max_output_tokens: u32) -> u64 {
-    total_tokens.saturating_add(u64::from(max_output_tokens))
-}
 
 fn compaction_pressure_tokens(total_tokens: u64) -> u64 {
     total_tokens.saturating_add(compaction_output_reserve_tokens())

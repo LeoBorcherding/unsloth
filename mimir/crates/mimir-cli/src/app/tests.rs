@@ -8,7 +8,9 @@ use cersei_agent::events::{
 };
 use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
+use cersei_types::{
+    ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
+};
 use ratatui::termina::{
     Event as TerminalEvent, WindowSize,
     event::{
@@ -37,6 +39,10 @@ fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
         ),
     )
     .expect("openrouter catalog should be written");
+}
+
+fn test_image_source(data: &str) -> ImageSource {
+    ImageSource::base64("image/png", data, None)
 }
 
 fn instruction_file(
@@ -274,6 +280,7 @@ fn text_only_connection() -> crate::llm::connection::Connection {
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: "text-only-model".to_string(),
         models: vec![cersei_provider::registry::ModelSpec::new("text-only-model")],
     };
@@ -301,6 +308,7 @@ fn reasoning_connection(
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: "reasoning-model".to_string(),
         models: vec![model],
     };
@@ -3557,8 +3565,7 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     .with_skill(skill.clone())
     .with_image(cersei_agent::RunImage::new(
         "[Image #1]",
-        "image/png",
-        "abc123",
+        test_image_source("abc123"),
     ))
     .realtime_follow_up()
     .with_prompt_command_id("prompt-1");
@@ -3605,8 +3612,7 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
 
     assert_eq!(restored.images().len(), 1);
     assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
-    assert_eq!(restored.images()[0].media_type(), "image/png");
-    assert_eq!(restored.images()[0].data(), "abc123");
+    assert_eq!(restored.images()[0].source(), &test_image_source("abc123"));
     assert!(matches!(
         restored.task_intent(),
         cersei_agent::TaskIntent::PlanImplement { .. }
@@ -4818,7 +4824,7 @@ async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
     app.connected_provider = Some(text_only_connection());
 
     attach_noop_agent(&mut app);
-    app.state.insert_image("image/png", "abc123");
+    app.state.insert_image(test_image_source("abc123"));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -4841,7 +4847,7 @@ async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
 #[tokio::test]
 async fn image_submit_blocks_no_agent_and_preserves_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.insert_image("image/png", "abc123");
+    app.state.insert_image(test_image_source("abc123"));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -4860,7 +4866,7 @@ async fn image_submit_blocks_no_agent_and_preserves_draft() {
 async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
     let mut shell_app = App::new_with_events(EventHandler::new_for_test());
     shell_app.set_input_mode(crate::state::InputMode::Shell);
-    shell_app.state.insert_image("image/png", "abc123");
+    shell_app.state.insert_image(test_image_source("abc123"));
     shell_app
         .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -4873,7 +4879,7 @@ async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
 
     let mut slash_app = App::new_with_events(EventHandler::new_for_test());
     slash_app.state.insert_str("/plan ");
-    slash_app.state.insert_image("image/png", "abc123");
+    slash_app.state.insert_image(test_image_source("abc123"));
     slash_app
         .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -4886,7 +4892,7 @@ async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
 
     let mut count_app = App::new_with_events(EventHandler::new_for_test());
     for _ in 0..5 {
-        count_app.state.insert_image("image/png", "abc123");
+        count_app.state.insert_image(test_image_source("abc123"));
         count_app.state.insert_str(" ");
     }
     count_app

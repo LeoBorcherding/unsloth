@@ -302,6 +302,45 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
 }
 
 #[test]
+fn models_json_model_api_override_infers_responses_cache_hints() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"anyllm":{"name":"AnyLLM","baseUrl":"http://localhost:8000/v1","api":"openai-chat-completions","auth":"none","models":{"gpt-5.5":{"api":"openai-responses","reasoning":true}}}}}"#,
+    )
+    .expect("models should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let provider = settings
+        .custom_providers
+        .get("anyllm")
+        .expect("provider should load");
+    let model = provider.model("gpt-5.5").expect("model should load");
+    assert!(model.capabilities.caching);
+
+    let registry = cersei_provider::registry::ProviderRegistry::with_configured(
+        settings.custom_providers.values().cloned(),
+    );
+    let resolved = registry
+        .resolve_model(
+            "anyllm",
+            "gpt-5.5",
+            &cersei_provider::registry::AuthStore::no_credentials(),
+        )
+        .expect("model should resolve");
+    assert_eq!(
+        resolved.cache_hints,
+        cersei_provider::ProviderCacheHintPolicy::openai_responses()
+    );
+}
+
+#[test]
 fn models_json_model_body_params_load() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

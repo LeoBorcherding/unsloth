@@ -43,6 +43,7 @@ fn custom_provider(
         env_keys: Vec::new(),
         headers: Vec::new(),
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
         default_model: model_id.to_string(),
         models: vec![ModelSpec {
             id: model_id.to_string(),
@@ -79,7 +80,7 @@ fn mimir_toolset_for_test(
     session: &SessionConfig,
     interactive: bool,
 ) -> super::tools::MimirToolset {
-    mimir_toolset(session, interactive, test_mimir_memory())
+    mimir_toolset(session, interactive, test_mimir_memory(), false)
 }
 
 fn test_mimir_memory() -> MimirMemory {

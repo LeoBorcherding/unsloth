@@ -8,6 +8,8 @@ use std::{
 
 use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill};
 
+use cersei_types::ImageSource;
+
 use super::text_editor::{TextEdit, TextEditor, normalize_paste_newlines};
 use references::{
     PromptReference, active_reference_token, reference_text_for_path, references_for_submission,
@@ -45,20 +47,14 @@ impl PromptPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmittedImage {
     placeholder: String,
-    media_type: String,
-    data: String,
+    source: ImageSource,
 }
 
 impl SubmittedImage {
-    pub(crate) fn new(
-        placeholder: String,
-        media_type: impl Into<String>,
-        data: impl Into<String>,
-    ) -> Self {
+    pub(crate) fn new(placeholder: String, source: ImageSource) -> Self {
         Self {
             placeholder,
-            media_type: media_type.into(),
-            data: data.into(),
+            source,
         }
     }
 
@@ -66,20 +62,8 @@ impl SubmittedImage {
         &self.placeholder
     }
 
-    pub(crate) fn media_type(&self) -> &str {
-        &self.media_type
-    }
-
-    pub(crate) fn data(&self) -> &str {
-        &self.data
-    }
-
     fn into_run_image(self) -> RunImage {
-        RunImage::new(
-            self.placeholder().to_string(),
-            self.media_type().to_string(),
-            self.data().to_string(),
-        )
+        RunImage::new(self.placeholder, self.source)
     }
 }
 
@@ -248,11 +232,7 @@ impl PromptComposer {
 
         self.insert_str(&text);
     }
-    pub fn insert_image(
-        &mut self,
-        media_type: impl Into<String>,
-        data: impl Into<String>,
-    ) -> String {
+    pub fn insert_image(&mut self, source: ImageSource) -> String {
         self.leave_history_browse();
         self.prune_missing_payloads();
         let placeholder = self.next_image_placeholder();
@@ -260,13 +240,31 @@ impl PromptComposer {
         self.editor.insert_str(&placeholder);
         self.payloads.push(PromptPayload::Image(SubmittedImage::new(
             placeholder.clone(),
-            media_type,
-            data,
+            source,
         )));
         self.sync_references_after_text_change(&old_text);
 
         self.bump_revision();
         placeholder
+    }
+
+    pub fn insert_image_at_token(
+        &mut self,
+        token: &ReferenceToken,
+        source: ImageSource,
+    ) -> Option<String> {
+        self.leave_history_browse();
+        self.prune_missing_payloads();
+        let placeholder = self.next_image_placeholder();
+        if !self.replace_range(token.start, token.end, &placeholder) {
+            return None;
+        }
+        self.payloads.push(PromptPayload::Image(SubmittedImage::new(
+            placeholder.clone(),
+            source,
+        )));
+        self.bump_revision();
+        Some(placeholder)
     }
 
     pub fn image_count(&self) -> usize {

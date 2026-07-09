@@ -48,6 +48,19 @@ impl ApiFormat {
             _ => None,
         }
     }
+
+    /// Returns the prompt-cache policy for this API format.
+    #[must_use]
+    pub const fn default_cache_hint_policy(self) -> ProviderCacheHintPolicy {
+        match self {
+            Self::AnthropicMessages => ProviderCacheHintPolicy::anthropic_messages(),
+            Self::OpenAiResponses => ProviderCacheHintPolicy::openai_responses(),
+            Self::ChatGptResponses => ProviderCacheHintPolicy::chatgpt_responses(),
+            Self::OpenAiChatCompletions | Self::GoogleGenerativeAi => {
+                ProviderCacheHintPolicy::disabled()
+            }
+        }
+    }
 }
 
 /// Credential material accepted by a provider.
@@ -486,6 +499,8 @@ pub struct ProviderSpec {
     pub headers: Vec<HeaderSpec>,
     /// Safe automatic prompt-cache hints for this provider.
     pub cache_hints: ProviderCacheHintPolicy,
+    /// Whether `cache_hints` came from user config and must not follow API overrides.
+    pub cache_hints_configured: bool,
     /// Default model ID.
     pub default_model: String,
     /// Known models.
@@ -542,6 +557,18 @@ impl ProviderSpec {
         self.model(model).and_then(|model| model.context_window)
     }
 
+    /// Returns the cache policy for an effective model API format.
+    #[must_use]
+    pub fn effective_cache_hints(&self, api_format: ApiFormat) -> ProviderCacheHintPolicy {
+        if self.cache_hints_configured
+            || (self.cache_hints.enabled && api_format == self.api_format)
+        {
+            self.cache_hints
+        } else {
+            api_format.default_cache_hint_policy()
+        }
+    }
+
     fn canonical_model_id<'model>(&self, model: &'model str) -> &'model str {
         let Some((provider, model_id)) = model.split_once('/') else {
             return model;
@@ -565,6 +592,8 @@ pub struct ResolvedModel {
     pub auth: ResolvedAuth,
     /// Static request headers.
     pub headers: Vec<HeaderSpec>,
+    /// Effective prompt-cache policy for this provider/model transport.
+    pub cache_hints: ProviderCacheHintPolicy,
 }
 
 impl ResolvedModel {

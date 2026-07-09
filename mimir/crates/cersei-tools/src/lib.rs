@@ -51,12 +51,14 @@ pub mod sleep;
 pub mod status_update;
 pub mod submit;
 pub mod synthetic_output;
+
 pub mod tasks;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tool_names;
 pub mod tool_presentation;
 pub mod tool_primitives;
+pub mod view_image;
 pub mod web_fetch;
 pub mod web_search;
 pub mod worktree;

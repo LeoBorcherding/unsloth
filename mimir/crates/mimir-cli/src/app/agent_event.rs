@@ -487,8 +487,6 @@ mod tests {
                 message_count: 11,
                 token_estimate: 15_700,
 
-                request_token_estimate: 17_000,
-                output_reserve_tokens: 1_300,
                 system_prompt_tokens: 8_000,
                 tool_definitions_tokens: 2_000,
                 conversation_history_tokens: 4_500,
@@ -596,8 +594,6 @@ mod tests {
                 message_count: 12,
                 token_estimate: 22_000,
 
-                request_token_estimate: 24_000,
-                output_reserve_tokens: 2_000,
                 system_prompt_tokens: 8_000,
                 tool_definitions_tokens: 6_000,
                 conversation_history_tokens: 8_000,

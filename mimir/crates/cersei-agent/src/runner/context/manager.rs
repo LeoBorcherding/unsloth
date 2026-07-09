@@ -1,4 +1,4 @@
-use cersei_types::Message;
+use cersei_types::{Message, Result};
 
 use crate::{
     Agent, context_analyzer::ContextAnalysis, contract::ContractNudge, turn_mode::ModeSelection,
@@ -36,7 +36,7 @@ impl<'a> ContextManager<'a> {
         selection: &ModeSelection,
 
         runtime_context: Option<RuntimePromptContext>,
-    ) -> ContextRequestFrame {
+    ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let preliminary = request::build_completion_request_with_nudges(
             self.agent,
@@ -45,7 +45,8 @@ impl<'a> ContextManager<'a> {
             selection,
             runtime_context,
         );
-        let (messages, outcome) = Self::frame_messages(preliminary.request.messages);
+        let (mut messages, outcome) = Self::frame_messages(preliminary.request.messages);
+        crate::images::prepare_message_images(self.agent, &mut messages)?;
         let request_bundle = request::build_completion_request_with_nudges(
             self.agent,
             messages,
@@ -55,11 +56,11 @@ impl<'a> ContextManager<'a> {
         );
         let analysis = request_context_analysis(&request_bundle.request);
 
-        ContextRequestFrame {
+        Ok(ContextRequestFrame {
             request_bundle,
             analysis,
             outcome,
-        }
+        })
     }
 
     pub(super) fn frame_messages(

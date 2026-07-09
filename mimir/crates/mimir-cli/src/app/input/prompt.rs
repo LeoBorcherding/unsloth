@@ -4,6 +4,7 @@ use crate::{
     state::{AppState, InputMode, SubmittedPrompt, TextEdit},
     ui::clipboard,
 };
+use cersei_types::{ImageDetail, ImageSource};
 
 use super::super::App;
 use super::super::events::{AppEvent, Event};
@@ -180,9 +181,7 @@ impl App {
         self.state.set_status("Reading image clipboard...");
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
-            let result = clipboard::read_image_paste()
-                .map(clipboard::ClipboardPaste::Image)
-                .map_err(|error| error.to_string());
+            let result = clipboard::read_image_paste().map_err(|error| error.to_string());
             let _ = sender.send(Event::App(AppEvent::ClipboardPasteFinished {
                 request_id,
                 result,
@@ -193,7 +192,7 @@ impl App {
     pub(crate) fn handle_clipboard_paste_finished(
         &mut self,
         request_id: u64,
-        result: Result<clipboard::ClipboardPaste, String>,
+        result: Result<clipboard::ClipboardImage, String>,
     ) {
         if self.pending_clipboard_paste != Some(request_id) {
             return;
@@ -201,11 +200,7 @@ impl App {
         self.pending_clipboard_paste = None;
 
         match result {
-            Ok(clipboard::ClipboardPaste::Text(text)) => {
-                self.handle_paste(&text);
-                self.state.set_status("Pasted clipboard text");
-            }
-            Ok(clipboard::ClipboardPaste::Image(image)) => self.insert_clipboard_image(image),
+            Ok(image) => self.insert_clipboard_image(image),
             Err(error) => self.handle_clipboard_paste_error(&error),
         }
     }
@@ -224,8 +219,15 @@ impl App {
             ));
             return;
         }
-        let (media_type, data) = image.into_parts();
-        let placeholder = self.state.insert_image(media_type, data);
+        let source = match image.into_source(&self.session_config.dir) {
+            Ok(source) => source,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Paste image failed: {error}"));
+                return;
+            }
+        };
+        let placeholder = self.state.insert_image(source);
         self.state.mentions.close();
         self.state.set_status(format!("Attached {placeholder}"));
     }
@@ -300,6 +302,14 @@ impl App {
             MentionSelection::File(selected) => {
                 let suffix = token.line_range_suffix().to_string();
                 let selected_kind = selected.kind;
+                if selected_kind == cersei_agent::RunReferenceKind::File
+                    && suffix.is_empty()
+                    && self.attach_selected_image(&token, &selected)
+                {
+                    self.state.mentions.close();
+                    return;
+                }
+
                 self.state
                     .prompt
                     .insert_reference(&token, selected.path, selected_kind, &suffix);
@@ -310,6 +320,29 @@ impl App {
                 }
             }
         }
+    }
+
+    fn attach_selected_image(
+        &mut self,
+        token: &crate::state::ReferenceToken,
+        selected: &crate::file_reference::FileReferenceMatch,
+    ) -> bool {
+        let path = selected.root.join(&selected.path);
+        if clipboard::validate_image_path(&path).is_err() {
+            return false;
+        }
+        if self.state.prompt.image_count() >= MAX_PROMPT_IMAGES {
+            self.state.set_status(format!(
+                "Attach at most {MAX_PROMPT_IMAGES} images per message"
+            ));
+            return true;
+        }
+        let source = ImageSource::local_path(path.to_string_lossy(), Some(ImageDetail::High));
+        if let Some(placeholder) = self.state.prompt.insert_image_at_token(token, source) {
+            self.state.view.dirty = true;
+            self.state.set_status(format!("Attached {placeholder}"));
+        }
+        true
     }
 
     fn refresh_mention_picker(&mut self) {

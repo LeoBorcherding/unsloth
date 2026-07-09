@@ -4,7 +4,7 @@ use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultComp
 use cersei_memory::SessionProjectionSnapshot;
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionTranscript};
-use cersei_types::Message;
+use cersei_types::{ImageSource, Message};
 
 use crate::file_reference::MentionPicker;
 
@@ -456,12 +456,8 @@ impl AppState {
         self.prompt.insert_paste(text);
         self.view.dirty = true;
     }
-    pub fn insert_image(
-        &mut self,
-        media_type: impl Into<String>,
-        data: impl Into<String>,
-    ) -> String {
-        let placeholder = self.prompt.insert_image(media_type, data);
+    pub fn insert_image(&mut self, source: ImageSource) -> String {
+        let placeholder = self.prompt.insert_image(source);
         self.view.dirty = true;
         placeholder
     }

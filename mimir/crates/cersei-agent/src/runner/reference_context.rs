@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_types::{CerseiError, ContentBlock, ImageSource, Message, Result};
+use cersei_types::{CerseiError, ContentBlock, Message, Result};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
 
@@ -24,15 +24,22 @@ const MAX_DIRECTORY_ENTRIES: usize = 200;
 const MAX_DIRECTORY_DEPTH: usize = 3;
 
 pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
-    if input.references().is_empty() && input.skills().is_empty() {
-        return Ok(user_message_with_model_context(input, ""));
+    if !input.images().is_empty() {
+        crate::images::require_image_input(agent)?;
     }
-
-    let model_context = resolve_model_context(agent, input)?;
-    Ok(user_message_with_model_context(input, &model_context))
+    let model_context = if input.references().is_empty() && input.skills().is_empty() {
+        String::new()
+    } else {
+        resolve_model_context(agent, input)?
+    };
+    user_message_with_model_context(agent, input, &model_context)
 }
 
-fn user_message_with_model_context(input: &RunInput, model_context: &str) -> Message {
+fn user_message_with_model_context(
+    agent: &crate::Agent,
+    input: &RunInput,
+    model_context: &str,
+) -> Result<Message> {
     let mut text = input.model_text();
     if !model_context.is_empty() {
         text.push('\n');
@@ -44,15 +51,10 @@ fn user_message_with_model_context(input: &RunInput, model_context: &str) -> Mes
         },
         ContentBlock::ModelContext { text },
     ];
-    blocks.extend(input.images().iter().map(|image| ContentBlock::Image {
-        source: ImageSource {
-            source_type: "base64".to_string(),
-            media_type: Some(image.media_type().to_string()),
-            data: Some(image.data().to_string()),
-            url: None,
-        },
-    }));
-    Message::user_blocks(blocks)
+    for image in input.images() {
+        blocks.push(crate::images::prepare_image_block(agent, image.source())?);
+    }
+    Ok(Message::user_blocks(blocks))
 }
 
 fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
@@ -496,7 +498,49 @@ mod tests {
 
     use super::*;
 
-    use cersei_types::MessageContent;
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+    use cersei_types::{IMAGE_SOURCE_TYPE_BASE64, ImageSource, MessageContent};
+    use image::{ImageBuffer, Rgba};
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            128_000
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                vision: true,
+                ..ProviderCapabilities::default()
+            }
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            unreachable!("reference context tests never call the provider")
+        }
+    }
+
+    fn agent(root: &Path) -> crate::Agent {
+        crate::Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(root)
+            .tool_output_artifact_dir(root)
+            .build_sync()
+            .expect("agent should build")
+    }
+
+    fn write_png(path: &Path) {
+        ImageBuffer::<Rgba<u8>, _>::from_pixel(2, 2, Rgba([255, 0, 0, 255]))
+            .save(path)
+            .expect("test image should be written");
+    }
 
     #[test]
     fn reference_context_is_hidden_from_display_text() {
@@ -523,7 +567,9 @@ mod tests {
     fn realtime_follow_up_tags_are_hidden_from_display_text() {
         let input = RunInput::new("about sun actually").realtime_follow_up();
 
-        let message = user_message_with_model_context(&input, "");
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let message = user_message_with_model_context(&agent, &input, "").expect("message");
 
         assert_eq!(message.display_text(), "about sun actually");
         assert_eq!(
@@ -534,13 +580,16 @@ mod tests {
 
     #[test]
     fn user_message_preserves_image_blocks_for_model_requests() {
+        let temp = tempdir().expect("temp dir");
+        let path = temp.path().join("image.png");
+        write_png(&path);
+        let agent = agent(temp.path());
         let input = RunInput::new("look [Image #1]").with_image(crate::RunImage::new(
             "[Image #1]",
-            "image/png",
-            "abc123",
+            ImageSource::local_path(path.to_string_lossy().into_owned(), None),
         ));
 
-        let message = user_message_with_model_context(&input, "");
+        let message = user_message_with_model_context(&agent, &input, "").expect("message");
         let Some(MessageContent::Blocks(blocks)) = message.content() else {
             panic!("user message should use content blocks");
         };
@@ -553,9 +602,9 @@ mod tests {
         assert!(matches!(
             &blocks[2],
             ContentBlock::Image { source }
-                if source.source_type == "base64"
+                if source.source_type == IMAGE_SOURCE_TYPE_BASE64
                     && source.media_type.as_deref() == Some("image/png")
-                    && source.data.as_deref() == Some("abc123")
+                    && source.data.as_deref().is_some()
         ));
     }
 

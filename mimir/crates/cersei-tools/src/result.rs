@@ -1,4 +1,4 @@
-use cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY;
+use cersei_types::{ContentBlock, TOOL_RESULT_MODEL_GUIDANCE_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -8,6 +8,8 @@ use crate::tool_presentation::ToolPresentation;
 #[derive(Debug, Clone)]
 pub struct ToolResult {
     pub content: String,
+
+    pub model_content: Option<Vec<ContentBlock>>,
     pub is_error: bool,
     pub metadata: Option<Value>,
     pub output_profile: ToolOutputProfile,
@@ -45,6 +47,8 @@ impl ToolResult {
         Self {
             content: content.into(),
             is_error: false,
+
+            model_content: None,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
             presentation: None,
@@ -57,6 +61,8 @@ impl ToolResult {
         Self {
             content: content.into(),
             is_error: true,
+
+            model_content: None,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
             presentation: None,
@@ -69,6 +75,18 @@ impl ToolResult {
     pub fn with_metadata(mut self, meta: Value) -> Self {
         self.metadata = Some(meta);
         self
+    }
+    /// Stores structured content sent to the model for this result.
+    #[must_use]
+    pub fn with_model_content(mut self, blocks: Vec<ContentBlock>) -> Self {
+        self.model_content = Some(blocks);
+        self
+    }
+
+    /// Returns structured model-visible content, when present.
+    #[must_use]
+    pub fn model_content(&self) -> Option<&[ContentBlock]> {
+        self.model_content.as_deref()
     }
 
     #[must_use]

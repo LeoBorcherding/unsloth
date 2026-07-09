@@ -310,9 +310,22 @@ fn anthropic_tool_result_block(tool_result: &ToolResultMessage) -> serde_json::V
     serde_json::json!({
         "type": "tool_result",
         "tool_use_id": tool_result.tool_call_id,
-        "content": tool_result.model_content_text(),
+        "content": anthropic_tool_result_content(tool_result),
         "is_error": tool_result.is_error,
     })
+}
+
+fn anthropic_tool_result_content(tool_result: &ToolResultMessage) -> serde_json::Value {
+    if !tool_result.has_model_images() {
+        return serde_json::json!(tool_result.model_content_text());
+    }
+    serde_json::Value::Array(
+        tool_result
+            .model_content_blocks()
+            .iter()
+            .filter_map(anthropic_content_block)
+            .collect(),
+    )
 }
 
 fn anthropic_content(content: &MessageContent) -> serde_json::Value {
@@ -361,7 +374,7 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
         })),
         ContentBlock::Image { source } => Some(serde_json::json!({
             "type": "image",
-            "source": source,
+            "source": anthropic_image_source(source),
         })),
         ContentBlock::DisplayText { .. } => None,
         ContentBlock::Document {
@@ -387,6 +400,14 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
         }
         _ => None,
     }
+}
+
+fn anthropic_image_source(source: &ImageSource) -> serde_json::Value {
+    serde_json::json!({
+        "type": "base64",
+        "media_type": crate::multimodal::image_source_media_type(source),
+        "data": source.data.as_deref().unwrap_or_default(),
+    })
 }
 
 // ─── SSE parser ──────────────────────────────────────────────────────────────
@@ -665,6 +686,8 @@ mod tests {
                     media_type: Some("image/png".to_string()),
                     data: Some("abc123".to_string()),
                     url: None,
+
+                    detail: Some(cersei_types::ImageDetail::High),
                 },
             },
             ContentBlock::Document {

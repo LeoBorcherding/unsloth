@@ -4,7 +4,8 @@ use cersei_agent::events::StreamEvent;
 use cersei_memory::{SessionCompaction, SessionCompactionDetails, SessionEntry, SessionTranscript};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
-    ContentBlock, Message, MessageContent, MessageMetadata, ThinkingKind, ToolResultContent, Usage,
+    ContentBlock, ImageSource, Message, MessageContent, MessageMetadata, ThinkingKind,
+    ToolResultContent, Usage,
 };
 
 use super::AppState;
@@ -356,7 +357,7 @@ fn submit_input_trims_and_records_history() {
 #[test]
 fn prepare_input_submission_keeps_draft_until_commit() {
     let mut state = AppState::new();
-    state.insert_image("image/png", "abc123");
+    state.insert_image(ImageSource::base64("image/png", "abc123", None));
 
     let submitted = state
         .prepare_input_submission()

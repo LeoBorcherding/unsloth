@@ -144,6 +144,13 @@ struct ProgressThenRetryableStreamErrorProvider {
     calls: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Default)]
+struct ContextOverflowProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+    retry_overflows: bool,
+}
+
 #[derive(Debug, Clone)]
 struct LifecycleHookRecord {
     event: HookEvent,
@@ -408,6 +415,22 @@ impl AlwaysRetryableStreamErrorProvider {
 }
 
 impl ProgressThenRetryableStreamErrorProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
+}
+
+impl ContextOverflowProvider {
+    fn retry_overflows() -> Self {
+        Self {
+            retry_overflows: true,
+            ..Self::default()
+        }
+    }
+
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
             .lock()
@@ -971,6 +994,40 @@ impl Provider for ProgressThenRetryableStreamErrorProvider {
             Ok(streaming_text_then_error_response(
                 "OpenAI-compatible stream timed out after 180s without provider data",
                 true,
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for ContextOverflowProvider {
+    fn name(&self) -> &'static str {
+        "context-overflow"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 || (self.retry_overflows && call_index >= 2) {
+            Ok(streaming_error_response(
+                "HTTP 400: {\"error\":{\"message\":\"prompt too long\"}}",
             ))
         } else {
             Ok(streaming_text_response(StopReason::EndTurn))
@@ -2290,7 +2347,7 @@ async fn request_frame_preserves_persisted_history_content() {
 }
 
 #[tokio::test]
-async fn full_request_pressure_triggers_preflight_compaction() {
+async fn threshold_pressure_triggers_preflight_compaction() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 128_000);
     let captured = provider.clone();
     let agent = Arc::new(
@@ -2341,26 +2398,7 @@ async fn guidance_nudges_survive_preflight_compaction() {
 }
 
 #[tokio::test]
-async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
-    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 1);
-    let captured = provider.clone();
-    let agent = Agent::builder()
-        .provider(provider)
-        .auto_compact_threshold(0.0)
-        .build()
-        .await
-        .expect("agent should build");
-
-    let error = run_agent(&agent, RunInput::new("hi"))
-        .await
-        .expect_err("run should stop before provider call");
-
-    assert!(matches!(error, CerseiError::ContextOverflow { .. }));
-    assert!(captured.requests().is_empty());
-}
-
-#[tokio::test]
-async fn output_token_headroom_aborts_before_provider_call() {
+async fn large_output_limit_does_not_abort_before_provider_call() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
     let captured = provider.clone();
     let agent = Agent::builder()
@@ -2371,21 +2409,141 @@ async fn output_token_headroom_aborts_before_provider_call() {
         .await
         .expect("agent should build");
 
-    let error = run_agent(&agent, RunInput::new("hi"))
+    run_agent(&agent, RunInput::new("hi"))
         .await
-        .expect_err("reserved output tokens should count against provider context");
+        .expect("large output limit should not block provider request");
 
-    let CerseiError::ContextOverflow {
-        used,
-        limit,
-        breakdown,
-    } = error
-    else {
-        panic!("expected context overflow before provider call");
-    };
-    assert!(breakdown.total_tokens < limit);
-    assert!(used > limit);
-    assert!(captured.requests().is_empty());
+    assert_eq!(captured.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn provider_context_overflow_compacts_and_retries_once() {
+    let provider = ContextOverflowProvider::default();
+    let captured = provider.clone();
+    let old_context = "old context ".repeat(5_000);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .with_messages(vec![
+                Message::user(old_context.clone()),
+                Message::assistant("old answer"),
+            ])
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "new ask").await;
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::CompactionCompleted(outcome))
+                if outcome.status == cersei_types::ContextCompactionStatus::Succeeded
+        )
+    }));
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 3);
+    let retry_request = &requests[2];
+    assert!(
+        retry_request
+            .messages
+            .iter()
+            .any(|message| crate::compact::is_checkpoint_summary(&message.model_text()))
+    );
+    assert!(
+        !retry_request
+            .messages
+            .iter()
+            .any(|message| message.model_text().contains(&old_context))
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(output))
+                if output.stop_reason == StopReason::EndTurn
+        )
+    }));
+}
+
+#[tokio::test]
+async fn provider_context_overflow_recovery_is_attempted_once() {
+    let provider = ContextOverflowProvider::retry_overflows();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .with_messages(vec![
+                Message::user("old context ".repeat(5_000)),
+                Message::assistant("old answer"),
+            ])
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "new ask").await;
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::CompactionCompleted(outcome))
+                if outcome.status == cersei_types::ContextCompactionStatus::Succeeded
+        )
+    }));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Context(ContextEvent::CompactionStarted(_))
+                )
+            })
+            .count(),
+        1
+    );
+    assert_eq!(captured.requests().len(), 3);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Error(message)) if message.contains("prompt too long")
+        )
+    }));
+}
+
+#[tokio::test]
+async fn provider_context_overflow_does_not_compact_when_auto_compact_disabled() {
+    let provider = ContextOverflowProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .with_messages(vec![
+                Message::user("old context ".repeat(5_000)),
+                Message::assistant("old answer"),
+            ])
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "new ask").await;
+
+    assert_eq!(captured.requests().len(), 1);
+    assert!(!events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::CompactionStarted(_))
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Error(message)) if message.contains("prompt too long")
+        )
+    }));
 }
 
 #[tokio::test]

@@ -444,7 +444,7 @@ fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
                 input.push(serde_json::json!({
                     "type": "function_call_output",
                     "call_id": tool_result.tool_call_id,
-                    "output": tool_result.model_content_text(),
+                    "output": crate::multimodal::responses_tool_result_output(tool_result),
                 }));
             }
         }
@@ -1260,6 +1260,8 @@ mod tests {
                     media_type: Some("image/png".to_string()),
                     data: Some("abc123".to_string()),
                     url: None,
+
+                    detail: Some(cersei_types::ImageDetail::High),
                 },
             },
         ]));
@@ -1273,6 +1275,8 @@ mod tests {
             body["input"][0]["content"][1]["image_url"],
             "data:image/png;base64,abc123"
         );
+
+        assert_eq!(body["input"][0]["content"][1]["detail"], "high");
     }
 
     #[test]

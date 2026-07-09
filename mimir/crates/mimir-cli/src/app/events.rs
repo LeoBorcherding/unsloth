@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use crate::llm::connection::Connection;
 use crate::oauth::chatgpt::DeviceCodeInfo;
 use crate::session::SessionListItem;
-use crate::ui::clipboard::ClipboardPaste;
+use crate::ui::clipboard::ClipboardImage;
 
 use crate::state::SubmittedPrompt;
 use cersei_provider::registry::ProviderCredential;
@@ -27,7 +27,7 @@ pub enum AppEvent {
 
     ClipboardPasteFinished {
         request_id: u64,
-        result: Result<ClipboardPaste, String>,
+        result: Result<ClipboardImage, String>,
     },
     ShellCommandFinished {
         request_id: u64,
