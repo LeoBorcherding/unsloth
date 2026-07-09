@@ -430,13 +430,15 @@ mod tests {
     use crate::llm::connection::Connection;
     use crate::session::SessionConfig;
     use crate::ui::layout::PROMPT_HEIGHT;
-    use cersei_provider::registry::{AuthStore, ProviderRegistry};
+    use cersei_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
 
     fn model_connection(model: &str) -> Connection {
-        let provider = ProviderRegistry::builtin()
+        let mut provider = ProviderRegistry::builtin()
             .provider("openrouter")
             .expect("openrouter provider should exist")
             .clone();
+        provider.default_model = model.to_string();
+        provider.models.push(ModelSpec::new(model));
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         crate::llm::connection::ConnectionDraft::new(provider, auth)

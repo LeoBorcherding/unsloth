@@ -8,39 +8,48 @@ pub(super) fn provider_for_session(
     connection: &Connection,
 ) -> cersei_types::Result<Box<dyn Provider>> {
     let provider = connection.build_provider()?;
-    Ok(match connection.configured_context_window_tokens() {
-        Some(context_window) => Box::new(MimirContextWindowProvider {
-            inner: provider,
-            context_window,
-        }),
-        None => provider,
-    })
+    Ok(Box::new(MimirCatalogProvider {
+        inner: provider,
+        catalog_model_id: connection.model().to_string(),
+        api_model_id: connection.resolved().api_model_id().to_string(),
+        context_window: connection.configured_context_window_tokens(),
+        capabilities: connection.resolved().capabilities(),
+    }))
 }
 
-pub(super) struct MimirContextWindowProvider {
+pub(super) struct MimirCatalogProvider {
     pub(super) inner: Box<dyn Provider>,
-    pub(super) context_window: u64,
+    pub(super) catalog_model_id: String,
+    pub(super) api_model_id: String,
+    pub(super) context_window: Option<u64>,
+    pub(super) capabilities: ProviderCapabilities,
 }
 
 #[async_trait::async_trait]
-impl Provider for MimirContextWindowProvider {
+impl Provider for MimirCatalogProvider {
     fn name(&self) -> &str {
         self.inner.name()
     }
 
     fn context_window(&self, _model: &str) -> u64 {
-        self.context_window
+        self.context_window.unwrap_or_default()
     }
 
-    fn capabilities(&self, model: &str) -> ProviderCapabilities {
-        self.inner.capabilities(model)
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        self.capabilities
     }
 
     fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
         self.inner.cache_hint_policy()
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(
+        &self,
+        mut request: CompletionRequest,
+    ) -> cersei_types::Result<CompletionStream> {
+        if request.model.trim().is_empty() || request.model == self.catalog_model_id {
+            request.model.clone_from(&self.api_model_id);
+        }
         self.inner.complete(request).await
     }
 
@@ -53,6 +62,11 @@ impl Provider for MimirContextWindowProvider {
         messages: &[cersei_types::Message],
         model: &str,
     ) -> cersei_types::Result<u64> {
+        let model = if model.trim().is_empty() || model == self.catalog_model_id {
+            self.api_model_id.as_str()
+        } else {
+            model
+        };
         self.inner.count_tokens(messages, model).await
     }
 }

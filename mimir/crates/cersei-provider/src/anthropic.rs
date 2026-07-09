@@ -1,5 +1,6 @@
 //! AnthropicMessages provider: Claude API client with streaming SSE support.
 
+use crate::body_params::apply_body_params;
 use crate::registry::HeaderSpec;
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_names::ProviderToolNameMapper;
@@ -23,6 +24,7 @@ pub struct AnthropicMessages {
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
     thinking_budget: Option<u32>,
+    body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
 }
 
@@ -35,10 +37,11 @@ impl AnthropicMessages {
         Self {
             auth,
             base_url,
-            default_model: "claude-sonnet-4-6".to_string(),
+            default_model: String::new(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::anthropic_messages(),
             thinking_budget: None,
+            body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -71,13 +74,8 @@ impl Provider for AnthropicMessages {
         "anthropic"
     }
 
-    fn context_window(&self, model: &str) -> u64 {
-        match model {
-            m if m.contains("opus") => 200_000,
-            m if m.contains("sonnet") => 200_000,
-            m if m.contains("haiku") => 200_000,
-            _ => 200_000,
-        }
+    fn context_window(&self, _model: &str) -> u64 {
+        0
     }
 
     fn capabilities(&self, _model: &str) -> ProviderCapabilities {
@@ -151,6 +149,7 @@ impl Provider for AnthropicMessages {
                 "budget_tokens": budget,
             });
         }
+        apply_body_params(&mut body, &self.body_params, ANTHROPIC_RESERVED_BODY_PARAMS);
 
         // Build HTTP request
         let url = format!("{}/v1/messages", self.base_url);
@@ -577,6 +576,7 @@ pub struct AnthropicMessagesBuilder {
     headers: Vec<HeaderSpec>,
     cache_hints: Option<ProviderCacheHintPolicy>,
     thinking_budget: Option<u32>,
+    body_params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl AnthropicMessagesBuilder {
@@ -615,6 +615,11 @@ impl AnthropicMessagesBuilder {
         self
     }
 
+    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.body_params = params;
+        self
+    }
+
     pub fn build(self) -> Result<AnthropicMessages> {
         let auth = self.auth.ok_or_else(|| {
             CerseiError::Auth("No API key provided. Set ANTHROPIC_API_KEY or use .api_key()".into())
@@ -625,18 +630,26 @@ impl AnthropicMessagesBuilder {
             base_url: self
                 .base_url
                 .unwrap_or_else(|| ANTHROPIC_API_BASE.to_string()),
-            default_model: self
-                .model
-                .unwrap_or_else(|| "claude-sonnet-4-6".to_string()),
+            default_model: self.model.unwrap_or_default(),
             headers: self.headers,
             cache_hints: self
                 .cache_hints
                 .unwrap_or_else(ProviderCacheHintPolicy::anthropic_messages),
             thinking_budget: self.thinking_budget,
+            body_params: self.body_params,
             client: reqwest::Client::new(),
         })
     }
 }
+
+const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
+    "model",
+    "max_tokens",
+    "messages",
+    "stream",
+    "system",
+    "tools",
+];
 
 #[cfg(test)]
 mod tests {

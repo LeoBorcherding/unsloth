@@ -1,11 +1,18 @@
 //! GoogleGenerativeAi request construction helpers.
 
 use crate::CompletionRequest;
+use crate::body_params::apply_body_params;
+use crate::registry::{ReasoningEffort, ThinkingLevelMap};
 use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{ContentBlock, ImageSource, Message, MessageContent, ToolResultMessage};
 use std::collections::HashMap;
 
-pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
+pub(crate) fn build_body(
+    request: &CompletionRequest,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    thinking_toggle: bool,
+    body_params: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
     let tool_name_map = tool_name_map(&request.messages);
     let contents = gemini_contents(&request.messages, &tool_name_map);
 
@@ -28,6 +35,10 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
 
     if !request.stop_sequences.is_empty() {
         body["generationConfig"]["stopSequences"] = serde_json::json!(request.stop_sequences);
+    }
+
+    if let Some(thinking_config) = thinking_config(request, thinking_level_map, thinking_toggle) {
+        body["generationConfig"]["thinkingConfig"] = thinking_config;
     }
 
     if !request.tools.is_empty() {
@@ -54,8 +65,93 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
         { "category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_ONLY_HIGH" },
     ]);
 
+    apply_google_body_params(&mut body, body_params);
     body
 }
+
+fn thinking_config(
+    request: &CompletionRequest,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    thinking_toggle: bool,
+) -> Option<serde_json::Value> {
+    let requested = request.options.reasoning_effort.or_else(|| {
+        request
+            .options
+            .thinking_budget
+            .map(ReasoningEffort::from_budget_tokens)
+    });
+    let enabled = requested != Some(ReasoningEffort::Off);
+    if !enabled {
+        return None;
+    }
+
+    let mut config = serde_json::Map::new();
+    if thinking_toggle || thinking_level_map.is_some() || request.options.thinking_budget.is_some()
+    {
+        config.insert("includeThoughts".to_string(), serde_json::Value::Bool(true));
+    }
+    if let Some(effort) = requested
+        && let Some(level) = thinking_level_map.and_then(|map| map.map(effort))
+    {
+        config.insert(
+            "thinkingLevel".to_string(),
+            serde_json::Value::String(level),
+        );
+    } else if let Some(budget) = request.options.thinking_budget {
+        config.insert("thinkingBudget".to_string(), serde_json::json!(budget));
+    }
+
+    (!config.is_empty()).then_some(serde_json::Value::Object(config))
+}
+
+fn apply_google_body_params(
+    body: &mut serde_json::Value,
+    params: &serde_json::Map<String, serde_json::Value>,
+) {
+    let mut top_level_params = serde_json::Map::new();
+    for (key, value) in params {
+        if key == "generationConfig" {
+            if let Some(params) = value.as_object() {
+                apply_body_params(
+                    &mut body["generationConfig"],
+                    params,
+                    GOOGLE_GENERATION_CONFIG_RESERVED_PARAMS,
+                );
+            }
+        } else if GOOGLE_GENERATION_CONFIG_BODY_PARAMS.contains(&key.as_str()) {
+            let mut params = serde_json::Map::new();
+            params.insert(key.clone(), value.clone());
+            apply_body_params(
+                &mut body["generationConfig"],
+                &params,
+                GOOGLE_GENERATION_CONFIG_RESERVED_PARAMS,
+            );
+        } else {
+            top_level_params.insert(key.clone(), value.clone());
+        }
+    }
+    apply_body_params(body, &top_level_params, GOOGLE_RESERVED_BODY_PARAMS);
+}
+
+const GOOGLE_RESERVED_BODY_PARAMS: &[&str] = &[
+    "contents",
+    "systemInstruction",
+    "tools",
+    "safetySettings",
+    "generationConfig",
+];
+
+const GOOGLE_GENERATION_CONFIG_RESERVED_PARAMS: &[&str] =
+    &["maxOutputTokens", "temperature", "stopSequences"];
+
+const GOOGLE_GENERATION_CONFIG_BODY_PARAMS: &[&str] = &[
+    "thinkingConfig",
+    "topP",
+    "topK",
+    "candidateCount",
+    "responseMimeType",
+    "responseSchema",
+];
 
 fn system_with_request_context(request: &CompletionRequest) -> Option<String> {
     let system = request.system.as_deref().unwrap_or_default();
@@ -258,6 +354,10 @@ fn function_call_part(
 mod tests {
     use super::*;
 
+    fn build_test_body(request: &CompletionRequest) -> serde_json::Value {
+        build_body(request, None, false, &serde_json::Map::new())
+    }
+
     #[test]
     fn tool_definitions_and_replayed_calls_use_provider_safe_names() {
         let mut request = CompletionRequest::new("gemini");
@@ -281,7 +381,7 @@ mod tests {
             false,
         ));
 
-        let body = build_body(&request);
+        let body = build_test_body(&request);
         let declaration = body["tools"][0]["functionDeclarations"][0]["name"]
             .as_str()
             .expect("declaration name should exist");
@@ -320,7 +420,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request);
+        let body = build_test_body(&request);
 
         assert_eq!(body["contents"][0]["parts"][0]["text"], "look [Image #1]");
         assert_eq!(
@@ -360,7 +460,7 @@ mod tests {
             .messages
             .push(Message::tool_result("call-2", "grep", "grep output", false));
 
-        let body = build_body(&request);
+        let body = build_test_body(&request);
         let contents = body["contents"]
             .as_array()
             .expect("contents should be an array");
@@ -374,5 +474,64 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["functionResponse"]["name"], "read_file");
         assert_eq!(parts[1]["functionResponse"]["name"], "grep");
+    }
+
+    #[test]
+    fn thinking_level_map_emits_google_thinking_config() {
+        let mut request = CompletionRequest::new("gemini");
+        request.options.reasoning_effort = Some(ReasoningEffort::High);
+        let map = ThinkingLevelMap::from_effort_values(["low", "medium", "high"]);
+
+        let body = build_body(&request, Some(&map), false, &serde_json::Map::new());
+
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
+    }
+
+    #[test]
+    fn thinking_budget_emits_google_thinking_budget_without_effort_map() {
+        let mut request = CompletionRequest::new("gemini");
+        request.options.thinking_budget = Some(16_000);
+
+        let body = build_body(&request, None, false, &serde_json::Map::new());
+
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            16_000
+        );
+    }
+
+    #[test]
+    fn google_body_params_merge_generation_config_without_overriding_core_fields() {
+        let request = CompletionRequest::new("gemini");
+        let mut params = serde_json::Map::new();
+        params.insert("maxOutputTokens".to_string(), serde_json::json!(1));
+        params.insert(
+            "thinkingConfig".to_string(),
+            serde_json::json!({ "includeThoughts": true, "thinkingLevel": "high" }),
+        );
+        params.insert("cachedContent".to_string(), serde_json::json!("cache/123"));
+
+        let body = build_body(&request, None, false, &params);
+
+        assert_eq!(
+            body["generationConfig"]["maxOutputTokens"],
+            request.max_tokens
+        );
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
+        assert_eq!(body["cachedContent"], "cache/123");
     }
 }

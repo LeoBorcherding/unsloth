@@ -1,6 +1,6 @@
 //! OpenAI Responses API adapter.
 
-use crate::openai::{supports_glm52_reasoning_effort, supports_reasoning_effort};
+use crate::body_params::apply_body_params;
 use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_args::tool_arguments_json;
@@ -21,6 +21,7 @@ pub struct OpenAiResponses {
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
     thinking_level_map: Option<ThinkingLevelMap>,
+    body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
 }
 
@@ -31,10 +32,11 @@ impl OpenAiResponses {
         Self {
             auth,
             base_url: OPENAI_API_BASE.to_string(),
-            default_model: "gpt-5.4-2026-03-05".to_string(),
+            default_model: String::new(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::openai_responses(),
             thinking_level_map: None,
+            body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -62,21 +64,16 @@ impl Provider for OpenAiResponses {
         "openai"
     }
 
-    fn context_window(&self, model: &str) -> u64 {
-        match model {
-            m if m.contains("gpt-5") => 1_000_000,
-            m if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") => 200_000,
-            m if m.contains("gpt-4o") => 128_000,
-            _ => 128_000,
-        }
+    fn context_window(&self, _model: &str) -> u64 {
+        0
     }
 
-    fn capabilities(&self, model: &str) -> ProviderCapabilities {
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
         ProviderCapabilities {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: supports_reasoning_effort(model),
+            thinking: self.thinking_level_map.is_some(),
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -93,7 +90,12 @@ impl Provider for OpenAiResponses {
             request.model.clone()
         };
         apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
-        let body = build_body(&request, &model, self.thinking_level_map.as_ref());
+        let body = build_body(
+            &request,
+            &model,
+            self.thinking_level_map.as_ref(),
+            &self.body_params,
+        );
         let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
 
         let (tx, rx) = mpsc::channel(256);
@@ -143,6 +145,7 @@ pub struct OpenAiResponsesBuilder {
     headers: Vec<HeaderSpec>,
     cache_hints: Option<ProviderCacheHintPolicy>,
     thinking_level_map: Option<ThinkingLevelMap>,
+    body_params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl OpenAiResponsesBuilder {
@@ -195,6 +198,13 @@ impl OpenAiResponsesBuilder {
         self
     }
 
+    /// Sets static request body parameters.
+    #[must_use]
+    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.body_params = params;
+        self
+    }
+
     /// Builds the provider.
     ///
     /// # Errors
@@ -206,14 +216,13 @@ impl OpenAiResponsesBuilder {
         Ok(OpenAiResponses {
             auth,
             base_url: self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string()),
-            default_model: self
-                .model
-                .unwrap_or_else(|| "gpt-5.4-2026-03-05".to_string()),
+            default_model: self.model.unwrap_or_default(),
             headers: self.headers,
             cache_hints: self
                 .cache_hints
                 .unwrap_or_else(ProviderCacheHintPolicy::openai_responses),
             thinking_level_map: self.thinking_level_map,
+            body_params: self.body_params,
             client: reqwest::Client::new(),
         })
     }
@@ -230,6 +239,7 @@ fn build_body(
     request: &CompletionRequest,
     model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
+    body_params: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Value {
     let mut input = Vec::new();
 
@@ -324,8 +334,18 @@ fn build_body(
         body["tools"] = serde_json::Value::Array(tools);
     }
 
+    apply_body_params(&mut body, body_params, RESPONSES_RESERVED_BODY_PARAMS);
     body
 }
+
+const RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
+    "model",
+    "input",
+    "max_output_tokens",
+    "stream",
+    "store",
+    "tools",
+];
 
 fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value {
     serde_json::json!({
@@ -398,7 +418,7 @@ fn openai_responses_item_id(provider_data: &serde_json::Value) -> Option<&str> {
 
 fn reasoning_effort(
     request: &CompletionRequest,
-    model: &str,
+    _model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
 ) -> Option<String> {
     let effort = request.options.reasoning_effort.or_else(|| {
@@ -407,37 +427,7 @@ fn reasoning_effort(
             .thinking_budget
             .map(ReasoningEffort::from_budget_tokens)
     })?;
-    if let Some(map) = thinking_level_map {
-        return map.map(effort);
-    }
-
-    if !supports_reasoning_effort(model) {
-        return None;
-    }
-    let raw = if supports_glm52_reasoning_effort(model) {
-        glm52_reasoning_effort_for_budget(effort)
-    } else {
-        openai_reasoning_effort(effort)
-    }?;
-    Some(raw.to_string())
-}
-
-fn openai_reasoning_effort(effort: ReasoningEffort) -> Option<&'static str> {
-    match effort {
-        ReasoningEffort::Off => None,
-        ReasoningEffort::Low => Some("low"),
-        ReasoningEffort::Medium => Some("medium"),
-        ReasoningEffort::High => Some("high"),
-        ReasoningEffort::XHigh => Some("xhigh"),
-    }
-}
-
-fn glm52_reasoning_effort_for_budget(effort: ReasoningEffort) -> Option<&'static str> {
-    match effort {
-        ReasoningEffort::Off => None,
-        ReasoningEffort::Low | ReasoningEffort::Medium | ReasoningEffort::High => Some("high"),
-        ReasoningEffort::XHigh => Some("max"),
-    }
+    thinking_level_map?.map(effort)
 }
 
 fn spawn(
@@ -1486,8 +1476,9 @@ mod tests {
             description: "Search files".to_string(),
             input_schema: serde_json::json!({"type": "object"}),
         });
+        let map = ThinkingLevelMap::canonical();
 
-        let body = build_body(&request, "gpt-5.4", None);
+        let body = build_body(&request, "gpt-5.4", Some(&map), &serde_json::Map::new());
 
         assert_eq!(body["model"], "gpt-5.4");
         assert_eq!(body["max_output_tokens"], 2048);
@@ -1526,7 +1517,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "gpt-4o", None);
+        let body = build_body(&request, "gpt-4o", None, &serde_json::Map::new());
 
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][0]["text"], "look [Image #1]");
@@ -1541,17 +1532,34 @@ mod tests {
     fn explicit_thinking_map_can_override_xhigh() {
         let mut request = CompletionRequest::new("openrouter/openai/gpt-5.4");
         request.options.thinking_budget = Some(32_768);
-        let map = ThinkingLevelMap::new(
-            None,
-            Some("low".to_string()),
-            Some("medium".to_string()),
-            Some("high".to_string()),
-            Some("xhigh".to_string()),
+        let map = ThinkingLevelMap::canonical();
+
+        let body = build_body(
+            &request,
+            "openrouter/openai/gpt-5.4",
+            Some(&map),
+            &serde_json::Map::new(),
         );
 
-        let body = build_body(&request, "openrouter/openai/gpt-5.4", Some(&map));
-
         assert_eq!(body["reasoning"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn responses_body_params_are_sent_without_overriding_core_fields() {
+        let request = CompletionRequest::new("gpt-5.4");
+        let mut params = serde_json::Map::new();
+        params.insert("model".to_string(), serde_json::json!("wrong-model"));
+        params.insert("service_tier".to_string(), serde_json::json!("flex"));
+        params.insert(
+            "metadata".to_string(),
+            serde_json::json!({ "mode": "fast" }),
+        );
+
+        let body = build_body(&request, "gpt-5.4", None, &params);
+
+        assert_eq!(body["model"], "gpt-5.4");
+        assert_eq!(body["service_tier"], "flex");
+        assert_eq!(body["metadata"]["mode"], "fast");
     }
 
     #[test]
@@ -1559,7 +1567,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.4");
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None);
+        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
 
         assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
     }
@@ -1570,7 +1578,7 @@ mod tests {
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None);
+        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
 
         assert_eq!(body["prompt_cache_key"], "mimir-session");
     }
@@ -1597,7 +1605,7 @@ mod tests {
         request.messages.push(Message::user("hello"));
         request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None);
+        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
 
         assert_eq!(body["input"][0]["role"], "user");
         assert_eq!(body["input"][1]["role"], "system");
@@ -1642,7 +1650,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "gpt-5.5", None);
+        let body = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
         let input = body["input"].as_array().expect("input should be an array");
 
         assert_eq!(input[0]["type"], "function_call");
@@ -1659,12 +1667,13 @@ mod tests {
     fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
         let mut request = CompletionRequest::new("glm-5.2");
         request.options.thinking_budget = Some(8_192);
+        let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
 
-        let body = build_body(&request, "glm-5.2", None);
+        let body = build_body(&request, "glm-5.2", Some(&map), &serde_json::Map::new());
         assert_eq!(body["reasoning"]["effort"], "high");
 
         request.options.thinking_budget = Some(32_768);
-        let body = build_body(&request, "glm-5.2", None);
+        let body = build_body(&request, "glm-5.2", Some(&map), &serde_json::Map::new());
         assert_eq!(body["reasoning"]["effort"], "max");
     }
 

@@ -4,7 +4,7 @@ use super::hooks::project_hooks_path;
 use cersei_hooks::Hook as _;
 
 use cersei_tools::web_search::WebSearchProvider;
-use std::{fs, sync::Mutex};
+use std::{fs, sync::Mutex, time::Duration};
 
 use crate::session::ThinkingEffort;
 
@@ -244,7 +244,7 @@ fn saved_default_and_models_json_provider_reload() {
 
     fs::write(
             ConfigStore::from_env().models_path(),
-            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen","limit":{"context":128000},"modalities":{"input":["text"],"output":["text"]}}]}}}"#,
+            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":{"qwen2.5-coder:7b":{"name":"Qwen","limit":{"context":128000},"input":["text"],"output":["text"]}}}}}"#,
         )
         .expect("models should be written");
     store
@@ -279,7 +279,7 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
 
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"llama":{"name":"llama.cpp","baseUrl":"http://localhost:8080/v1","api":"openai-chat-completions","auth":"none","cacheHints":{"sessionId":true,"localCachePrompt":true},"models":[{"id":"qwen"}]}}}"#,
+        r#"{"providers":{"llama":{"name":"llama.cpp","baseUrl":"http://localhost:8080/v1","api":"openai-chat-completions","auth":"none","cacheHints":{"sessionId":true,"localCachePrompt":true},"models":{"qwen":{}}}}}"#,
     )
     .expect("models should be written");
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
@@ -311,7 +311,7 @@ fn models_json_model_body_params_load() {
 
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.6-27b-fp8","bodyParams":{"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0}}]}}}"#,
+        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":{"qwen3.6-27b-fp8":{"bodyParams":{"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0}}}}}}"#,
     )
     .expect("models should be written");
 
@@ -335,7 +335,7 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
 
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"api":{"name":"API","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","models":[{"id":"model-a"}]},"oauth":{"name":"OAuth","baseUrl":"https://example.test","api":"chatgpt-responses","auth":"required","credential":"oauth","models":[{"id":"model-b"}]}}}"#,
+        r#"{"providers":{"api":{"name":"API","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","models":{"model-a":{}}},"oauth":{"name":"OAuth","baseUrl":"https://example.test","api":"chatgpt-responses","auth":"required","credential":"oauth","models":{"model-b":{}}}}}"#,
     )
     .expect("models should be written");
 
@@ -362,7 +362,7 @@ fn models_json_reasoning_toggle_accepts_budget_metadata() {
 
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"alibaba-cn":{"name":"Alibaba","baseUrl":"https://dashscope.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"required","models":[{"id":"qwen3.7-max","reasoning":true,"reasoning_options":[{"type":"toggle"},{"type":"budget_tokens","max":262144}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]}}]}}}"#,
+        r#"{"providers":{"alibaba-cn":{"name":"Alibaba","baseUrl":"https://dashscope.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"required","models":{"qwen3.7-max":{"reasoning":true,"reasoningOptions":[{"type":"toggle"},{"type":"budget_tokens","max":262144}],"toolCall":true,"input":["text"],"output":["text"]}}}}}"#,
     )
     .expect("models should be written");
 
@@ -385,7 +385,7 @@ fn models_json_budget_only_reasoning_omits_request_effort_map() {
 
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.6-27b-fp8","reasoning":true,"reasoning_options":[{"type":"budget_tokens","max":262144}],"tool_call":true}]}}}"#,
+        r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":{"qwen3.6-27b-fp8":{"reasoning":true,"reasoningOptions":[{"type":"budget_tokens","max":262144}],"toolCall":true}}}}}"#,
     )
     .expect("models should be written");
 
@@ -399,6 +399,427 @@ fn models_json_budget_only_reasoning_omits_request_effort_map() {
 }
 
 #[test]
+fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "acme": {
+                "id": "acme",
+                "name": "Acme",
+                "env": ["ACME_API_KEY"],
+                "api": "https://api.acme.test/v1",
+                "models": {
+                    "reasoning-only": {
+                        "name": "Reasoning Only",
+                        "reasoning": true,
+                        "reasoning_options": [],
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 128_000, "output": 8_192 }
+                    }
+                }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = &settings.custom_providers["acme"].models[0];
+    assert!(model.capabilities.thinking);
+    assert!(!model.thinking_toggle);
+    assert!(model.thinking_level_map.is_none());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one catalog fixture verifies cross-provider normalization behavior"
+)]
+fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "openai": {
+                "id": "openai",
+                "name": "OpenAI",
+                "env": ["OPENAI_API_KEY"],
+                "api": null,
+                "npm": "@ai-sdk/openai",
+                "models": {
+                    "gpt-5.5": {
+                        "name": "GPT 5.5",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "effort", "values": ["minimal", "low", "medium", "high"] }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 128_000, "output": 8192 }
+                    }
+                }
+            },
+            "anthropic": {
+                "id": "anthropic",
+                "name": "Anthropic",
+                "env": ["ANTHROPIC_API_KEY"],
+                "api": null,
+                "models": {
+                    "claude-haiku-4-5": {
+                        "name": "Claude Haiku 4.5",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "budget_tokens", "min": 1024 }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 200_000, "output": 8192 }
+                    }
+                }
+            },
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "env": ["GEMINI_API_KEY"],
+                "api": null,
+                "models": {
+                    "gemini-3.1-pro-preview": {
+                        "name": "Gemini 3.1 Pro Preview",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "effort", "values": ["low", "medium", "high"] }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 1_048_576, "output": 65_536 }
+                    }
+                }
+            },
+            "openrouter": {
+                "id": "openrouter",
+                "name": "OpenRouter",
+                "env": ["OPENROUTER_API_KEY"],
+                "api": "https://openrouter.ai/api/v1",
+                "models": {
+                    "z-ai/glm-5.2": {
+                        "name": "GLM 5.2",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "effort", "values": ["high", "max"] }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 1_000_000, "output": 131_072 }
+                    }
+                }
+            },
+            "minimax": {
+                "id": "minimax",
+                "name": "MiniMax",
+                "env": ["MINIMAX_API_KEY"],
+                "api": "https://api.minimax.test/anthropic/v1",
+                "npm": "@ai-sdk/anthropic",
+                "models": {
+                    "minimax-m3": {
+                        "name": "MiniMax M3",
+                        "reasoning": true,
+                        "reasoning_options": [{ "type": "toggle" }],
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 256_000, "output": 32_000 }
+                    }
+                }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let openai = &settings.custom_providers["openai"];
+    assert_eq!(openai.base_url, "https://api.openai.com/v1");
+    assert_eq!(
+        openai.api_format,
+        cersei_provider::registry::ApiFormat::OpenAiResponses
+    );
+    assert_eq!(openai.models[0].max_output_tokens, Some(8_192));
+    assert!(openai.models[0].supports_image_input());
+    assert!(openai.models[0].capabilities.thinking);
+
+    assert!(
+        settings.custom_providers["anthropic"].models[0]
+            .capabilities
+            .thinking
+    );
+    assert!(
+        settings.custom_providers["google"].models[0]
+            .capabilities
+            .thinking
+    );
+    assert_eq!(
+        settings.custom_providers["minimax"].api_format,
+        cersei_provider::registry::ApiFormat::AnthropicMessages
+    );
+
+    let openrouter_model = &settings.custom_providers["openrouter"].models[0];
+    let map = openrouter_model
+        .thinking_level_map
+        .as_ref()
+        .expect("glm effort map should be derived from catalog values");
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Low)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+            .as_deref(),
+        Some("max")
+    );
+}
+
+#[test]
+fn models_dev_catalog_projects_experimental_modes_as_models() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "acme": {
+                "id": "acme",
+                "name": "Acme",
+                "env": ["ACME_API_KEY"],
+                "api": "https://api.acme.test/v1",
+                "models": {
+                    "gpt-5.4": {
+                        "name": "GPT 5.4",
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 1_050_000, "output": 128_000 },
+                        "experimental": {
+                            "modes": {
+                                "fast": {
+                                    "provider": {
+                                        "headers": { "x-mode": "fast" },
+                                        "body": { "service_tier": "priority" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let provider = &settings.custom_providers["acme"];
+    assert!(provider.model("gpt-5.4").is_some());
+    let fast = provider
+        .model("gpt-5.4-fast")
+        .expect("mode should be projected as a model");
+    assert_eq!(fast.name.as_deref(), Some("GPT 5.4 Fast"));
+    assert_eq!(fast.api_model_id.as_deref(), Some("gpt-5.4"));
+    assert_eq!(fast.headers[0].name, "x-mode");
+    assert_eq!(fast.headers[0].value, "fast");
+    assert_eq!(
+        fast.body_params.get("service_tier"),
+        Some(&serde_json::json!("priority"))
+    );
+}
+
+#[test]
+fn local_models_json_overrides_catalog_model_metadata() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_dev_cache_path(),
+        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}}"#,
+    )
+    .expect("models.dev cache should be written");
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"openai":{"models":{"gpt-5.5":{"limit":{"context":1050000,"output":65536},"input":["text","image"],"reasoning":true,"reasoningOptions":[{"type":"effort","values":["minimal","low","medium","high","xhigh"]}],"toolCall":true}}}}}"#,
+    )
+    .expect("models override should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = settings.custom_providers["openai"]
+        .models
+        .iter()
+        .find(|model| model.id == "gpt-5.5")
+        .expect("model should load");
+    assert_eq!(model.context_window, Some(1_050_000));
+    assert_eq!(model.max_output_tokens, Some(65_536));
+    assert!(model.supports_image_input());
+    assert!(model.capabilities.tool_use);
+    assert!(model.capabilities.thinking);
+    assert_eq!(
+        model
+            .thinking_level_map
+            .as_ref()
+            .and_then(|map| map.map(cersei_provider::registry::ReasoningEffort::XHigh))
+            .as_deref(),
+        Some("xhigh")
+    );
+}
+
+#[test]
+fn local_models_json_limit_override_preserves_unspecified_catalog_fields() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_dev_cache_path(),
+        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}}"#,
+    )
+    .expect("models.dev cache should be written");
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"openai":{"models":{"gpt-5.5":{"limit":{"context":1050000}}}}}}"#,
+    )
+    .expect("models override should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = settings.custom_providers["openai"]
+        .models
+        .iter()
+        .find(|model| model.id == "gpt-5.5")
+        .expect("model should load");
+    assert_eq!(model.context_window, Some(1_050_000));
+    assert_eq!(model.max_output_tokens, Some(8_192));
+}
+
+#[test]
+fn local_thinking_level_map_matches_null_and_label_semantics() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"zai":{"name":"Z.ai","baseUrl":"https://api.z.ai/v1","api":"openai-chat-completions","auth":"required","models":{"glm-5.2":{"reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"high","medium":"high","high":"high","xhigh":"max"}}}}}}"#,
+    )
+    .expect("models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let map = settings.custom_providers["zai"].models[0]
+        .thinking_level_map
+        .as_ref()
+        .expect("thinking map should load");
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Off),
+        None
+    );
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::Minimal)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+            .as_deref(),
+        Some("max")
+    );
+}
+
+#[test]
+fn models_dev_cache_reads_fresh_disk_without_fetching() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    fs::write(&cache_path, r#"{"openai":{"name":"cached"}}"#).expect("cache should be written");
+    let options = super::models_dev::ModelsDevOptions::for_test(cache_path);
+    let mut warnings = Vec::new();
+
+    let value =
+        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
+            panic!("fresh cache should not fetch")
+        })
+        .expect("fresh cache should load");
+
+    assert!(warnings.is_empty());
+    assert_eq!(value["openai"]["name"], "cached");
+}
+
+#[test]
+fn models_dev_cache_refreshes_stale_disk_successfully() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
+    let options = super::models_dev::ModelsDevOptions::for_test(cache_path.clone())
+        .with_url("https://models.example.test/api.json")
+        .with_ttl(Duration::ZERO);
+    let mut warnings = Vec::new();
+
+    let value =
+        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |url| {
+            assert_eq!(url, "https://models.example.test/api.json");
+            Ok(r#"{"openai":{"name":"fresh"}}"#.to_string())
+        })
+        .expect("refreshed cache should load");
+
+    assert!(warnings.is_empty());
+    assert_eq!(value["openai"]["name"], "fresh");
+    assert!(
+        fs::read_to_string(cache_path)
+            .expect("cache should read")
+            .contains("fresh")
+    );
+}
+
+#[test]
+fn models_dev_cache_uses_stale_disk_when_refresh_fails() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
+    let options =
+        super::models_dev::ModelsDevOptions::for_test(cache_path).with_ttl(Duration::ZERO);
+    let mut warnings = Vec::new();
+
+    let value =
+        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
+            Err("network down".to_string())
+        })
+        .expect("stale cache should load");
+
+    assert_eq!(value["openai"]["name"], "stale");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("network down"));
+}
+
+#[test]
+fn models_dev_fetch_disabled_uses_only_disk_cache() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let options = super::models_dev::ModelsDevOptions::for_test(
+        tempdir.path().join("missing-models.dev.json"),
+    )
+    .with_disable_fetch(true);
+    let mut warnings = Vec::new();
+
+    let value =
+        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
+            panic!("disabled fetch should not fetch")
+        });
+
+    assert!(value.is_none());
+    assert!(warnings.is_empty());
+}
+
+#[test]
 fn malformed_env_keys_and_headers_reject_provider() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -408,7 +829,7 @@ fn malformed_env_keys_and_headers_reject_provider() {
 
     fs::write(
             ConfigStore::from_env().models_path(),
-            r#"{"providers":{"bad-env":{"name":"Bad Env","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","envKeys":["GOOD_KEY",7],"models":[{"id":"model-a"}]},"bad-header":{"name":"Bad Header","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"none","headers":{"X-Provider":false},"models":[{"id":"model-b"}]}}}"#,
+            r#"{"providers":{"bad-env":{"name":"Bad Env","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","env":["GOOD_KEY",7],"models":{"model-a":{}}},"bad-header":{"name":"Bad Header","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"none","headers":{"X-Provider":false},"models":{"model-b":{}}}}}"#,
         )
         .expect("models should be written");
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
@@ -418,7 +839,7 @@ fn malformed_env_keys_and_headers_reject_provider() {
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("envKeys[1] must be a non-empty string"))
+            .any(|warning| warning.contains("env[1] must be a non-empty string"))
     );
     assert!(
         warnings
@@ -597,19 +1018,19 @@ fn hidden_models_toggle_in_settings() {
 
     assert!(
         ConfigStore::from_env()
-            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .toggle_hidden_model("openrouter", "anthropic/claude-sonnet-4.5")
             .unwrap()
     );
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
     assert!(warnings.is_empty());
     assert_eq!(
         settings.hidden_models.get("openrouter"),
-        Some(&vec!["openrouter/auto".to_string()])
+        Some(&vec!["anthropic/claude-sonnet-4.5".to_string()])
     );
 
     assert!(
         !ConfigStore::from_env()
-            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .toggle_hidden_model("openrouter", "anthropic/claude-sonnet-4.5")
             .unwrap()
     );
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
@@ -669,7 +1090,7 @@ fn malformed_settings_and_auth_are_not_rewritten_by_new_mutators() {
     );
     assert!(
         ConfigStore::from_env()
-            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .toggle_hidden_model("openrouter", "anthropic/claude-sonnet-4.5")
             .is_err()
     );
     assert!(

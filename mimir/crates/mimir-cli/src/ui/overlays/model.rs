@@ -308,7 +308,7 @@ mod tests {
             vec![crate::state::ModelChoice::new(
                 "openrouter".to_string(),
                 "OpenRouter".to_string(),
-                "openrouter/auto".to_string(),
+                "anthropic/claude-sonnet-4.5".to_string(),
             )],
             std::collections::HashMap::new(),
             None,
@@ -324,7 +324,7 @@ mod tests {
         assert!(text.contains("+ Connect provider"));
         assert!(text.contains("Search"));
         assert!(text.contains("OpenRouter"));
-        assert!(text.contains("openrouter/auto"));
+        assert!(text.contains("anthropic/claude-sonnet-4.5"));
         assert!(text.contains("Manage models"));
     }
 

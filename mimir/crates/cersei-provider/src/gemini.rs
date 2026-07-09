@@ -4,7 +4,7 @@
 //! shim, enabling access to native GoogleGenerativeAi features like safety settings,
 //! grounding, and proper multimodal support.
 
-use crate::registry::HeaderSpec;
+use crate::registry::{HeaderSpec, ThinkingLevelMap};
 use crate::*;
 use cersei_types::*;
 use tokio::sync::mpsc;
@@ -21,6 +21,9 @@ pub struct GoogleGenerativeAi {
     base_url: String,
     default_model: String,
     headers: Vec<HeaderSpec>,
+    thinking_level_map: Option<ThinkingLevelMap>,
+    thinking_toggle: bool,
+    body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
 }
 
@@ -33,8 +36,11 @@ impl GoogleGenerativeAi {
         Self {
             auth: Auth::ApiKey(api_key.into()),
             base_url,
-            default_model: "gemini-3.1-pro-preview".to_string(),
+            default_model: String::new(),
             headers: Vec::new(),
+            thinking_level_map: None,
+            thinking_toggle: false,
+            body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -58,15 +64,8 @@ impl Provider for GoogleGenerativeAi {
         "google"
     }
 
-    fn context_window(&self, model: &str) -> u64 {
-        match model {
-            m if m.contains("gemini-3.1") => 2_000_000,
-            m if m.contains("gemini-3.0") => 1_000_000,
-            m if m.contains("gemini-2.0") => 1_000_000,
-            m if m.contains("gemini-1.5-pro") => 2_000_000,
-            m if m.contains("gemini-1.5-flash") => 1_000_000,
-            _ => 1_000_000,
-        }
+    fn context_window(&self, _model: &str) -> u64 {
+        0
     }
 
     fn capabilities(&self, _model: &str) -> ProviderCapabilities {
@@ -74,7 +73,7 @@ impl Provider for GoogleGenerativeAi {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: false,
+            thinking: self.thinking_toggle || self.thinking_level_map.is_some(),
             system_prompt: true,
             caching: true,
         }
@@ -87,7 +86,12 @@ impl Provider for GoogleGenerativeAi {
             request.model.clone()
         };
 
-        let body = request::build_body(&request);
+        let body = request::build_body(
+            &request,
+            self.thinking_level_map.as_ref(),
+            self.thinking_toggle,
+            &self.body_params,
+        );
 
         // SECURITY: never put the API key in the URL. Use the
         // `x-goog-api-key` header so that reqwest's error `Display` (which
@@ -130,6 +134,9 @@ pub struct GoogleGenerativeAiBuilder {
     base_url: Option<String>,
     model: Option<String>,
     headers: Vec<HeaderSpec>,
+    thinking_level_map: Option<ThinkingLevelMap>,
+    thinking_toggle: bool,
+    body_params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl GoogleGenerativeAiBuilder {
@@ -158,6 +165,21 @@ impl GoogleGenerativeAiBuilder {
         self
     }
 
+    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
+        self.thinking_level_map = map;
+        self
+    }
+
+    pub const fn thinking_toggle(mut self, supported: bool) -> Self {
+        self.thinking_toggle = supported;
+        self
+    }
+
+    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.body_params = params;
+        self
+    }
+
     pub fn build(self) -> Result<GoogleGenerativeAi> {
         let auth = if let Some(auth) = self.auth {
             auth
@@ -173,10 +195,11 @@ impl GoogleGenerativeAiBuilder {
             base_url: self
                 .base_url
                 .unwrap_or_else(|| GOOGLE_GENERATIVE_AI_API_BASE.to_string()),
-            default_model: self
-                .model
-                .unwrap_or_else(|| "gemini-3.1-pro-preview".to_string()),
+            default_model: self.model.unwrap_or_default(),
             headers: self.headers,
+            thinking_level_map: self.thinking_level_map,
+            thinking_toggle: self.thinking_toggle,
+            body_params: self.body_params,
             client: reqwest::Client::new(),
         })
     }

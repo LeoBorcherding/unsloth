@@ -356,7 +356,7 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 mod tests {
     use super::*;
     use crate::llm::connection::Connection;
-    use cersei_provider::registry::{AuthStore, ProviderRegistry};
+    use cersei_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans
@@ -370,6 +370,9 @@ mod tests {
             .provider("openrouter")
             .expect("openrouter provider should exist")
             .clone();
+        let mut provider = provider;
+        provider.default_model = model.to_string();
+        provider.models = vec![ModelSpec::new(model)];
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         crate::llm::connection::ConnectionDraft::new(provider, auth)

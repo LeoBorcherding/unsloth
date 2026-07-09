@@ -20,7 +20,8 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .auth(auth)
                 .headers(headers)
                 .cache_hint_policy(resolved.provider.cache_hints)
-                .model(resolved.model_id())
+                .model(resolved.api_model_id())
+                .body_params(resolved.model.body_params.clone())
                 .build()?,
         ),
         ApiFormat::OpenAiChatCompletions => Box::new(
@@ -29,7 +30,7 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .auth(auth)
                 .headers(headers)
                 .cache_hint_policy(resolved.provider.cache_hints)
-                .model(resolved.model_id())
+                .model(resolved.api_model_id())
                 .thinking_level_map(resolved.model.thinking_level_map.clone())
                 .thinking_toggle(resolved.model.thinking_toggle)
                 .body_params(resolved.model.body_params.clone())
@@ -41,8 +42,9 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .auth(auth)
                 .headers(headers)
                 .cache_hint_policy(resolved.provider.cache_hints)
-                .model(resolved.model_id())
+                .model(resolved.api_model_id())
                 .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .body_params(resolved.model.body_params.clone())
                 .build()?,
         ),
 
@@ -53,7 +55,9 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .account_id(resolved.auth.account_id().map(str::to_string))
                 .headers(headers)
                 .cache_hint_policy(resolved.provider.cache_hints)
-                .model(resolved.model_id())
+                .model(resolved.api_model_id())
+                .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .body_params(resolved.model.body_params.clone())
                 .build()?,
         ),
         ApiFormat::GoogleGenerativeAi => Box::new(
@@ -61,7 +65,10 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .base_url(&resolved.base_url)
                 .auth(auth)
                 .headers(headers)
-                .model(resolved.model_id())
+                .model(resolved.api_model_id())
+                .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .thinking_toggle(resolved.model.thinking_toggle)
+                .body_params(resolved.model.body_params.clone())
                 .build()?,
         ),
     };

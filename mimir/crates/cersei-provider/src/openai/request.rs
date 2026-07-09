@@ -1,12 +1,11 @@
 //! `OpenAI` request construction helpers.
 
+use crate::body_params::apply_body_params;
 use crate::registry::{ReasoningEffort, ThinkingLevelMap};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use crate::{Auth, CompletionRequest};
 use cersei_types::{ContentBlock, Message, MessageContent};
-
-use super::{supports_glm52_reasoning_effort, supports_reasoning_effort};
 
 #[cfg(test)]
 pub(crate) fn build_body(
@@ -101,18 +100,10 @@ pub(crate) fn build_body_with_params(
         }));
     }
 
-    let use_new_param =
-        model.starts_with("gpt-5") || model.starts_with("o1") || model.starts_with("o3");
-    let token_field = if use_new_param {
-        "max_completion_tokens"
-    } else {
-        "max_tokens"
-    };
-
     let mut body = serde_json::json!({
         "model": model,
         "messages": api_messages,
-        token_field: request.max_tokens,
+        "max_tokens": request.max_tokens,
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -137,7 +128,11 @@ pub(crate) fn build_body_with_params(
 
     apply_tools(&mut body, request);
 
-    apply_body_params(&mut body, body_params);
+    apply_body_params(
+        &mut body,
+        body_params,
+        CHAT_COMPLETIONS_RESERVED_BODY_PARAMS,
+    );
 
     body
 }
@@ -163,32 +158,15 @@ fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
     body["tools"] = serde_json::Value::Array(tools);
 }
 
-fn apply_body_params(
-    body: &mut serde_json::Value,
-    params: &serde_json::Map<String, serde_json::Value>,
-) {
-    let Some(body) = body.as_object_mut() else {
-        return;
-    };
-    for (key, value) in params {
-        if !is_reserved_body_param(key) {
-            body.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-    }
-}
-
-fn is_reserved_body_param(key: &str) -> bool {
-    matches!(
-        key,
-        "model"
-            | "messages"
-            | "max_tokens"
-            | "max_completion_tokens"
-            | "stream"
-            | "stream_options"
-            | "tools"
-    )
-}
+const CHAT_COMPLETIONS_RESERVED_BODY_PARAMS: &[&str] = &[
+    "model",
+    "messages",
+    "max_tokens",
+    "max_completion_tokens",
+    "stream",
+    "stream_options",
+    "tools",
+];
 
 fn apply_thinking_options(
     body: &mut serde_json::Value,
@@ -259,23 +237,11 @@ fn user_content(message: &Message) -> serde_json::Value {
 
 fn reasoning_effort(
     request: &CompletionRequest,
-    model: &str,
+    _model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
 ) -> Option<String> {
     let effort = requested_reasoning_effort(request)?;
-    if let Some(map) = thinking_level_map {
-        return map.map(effort);
-    }
-
-    if !supports_reasoning_effort(model) {
-        return None;
-    }
-    let raw = if supports_glm52_reasoning_effort(model) {
-        glm52_reasoning_effort_for_budget(effort)
-    } else {
-        openai_reasoning_effort(effort)
-    }?;
-    Some(raw.to_string())
+    thinking_level_map?.map(effort)
 }
 
 fn requested_reasoning_effort(request: &CompletionRequest) -> Option<ReasoningEffort> {
@@ -289,24 +255,6 @@ fn requested_reasoning_effort(request: &CompletionRequest) -> Option<ReasoningEf
 
 fn thinking_toggle_enabled(request: &CompletionRequest) -> Option<bool> {
     requested_reasoning_effort(request).map(|effort| effort != ReasoningEffort::Off)
-}
-
-fn openai_reasoning_effort(effort: ReasoningEffort) -> Option<&'static str> {
-    match effort {
-        ReasoningEffort::Off => None,
-        ReasoningEffort::Low => Some("low"),
-        ReasoningEffort::Medium => Some("medium"),
-        ReasoningEffort::High => Some("high"),
-        ReasoningEffort::XHigh => Some("xhigh"),
-    }
-}
-
-fn glm52_reasoning_effort_for_budget(effort: ReasoningEffort) -> Option<&'static str> {
-    match effort {
-        ReasoningEffort::Off => None,
-        ReasoningEffort::Low | ReasoningEffort::Medium | ReasoningEffort::High => Some("high"),
-        ReasoningEffort::XHigh => Some("max"),
-    }
 }
 
 pub(crate) fn auth_header(auth: &Auth) -> Option<String> {
@@ -494,10 +442,11 @@ mod tests {
     fn reasoning_budget_sets_openai_reasoning_effort_for_supported_models() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.thinking_budget = Some(8_192);
+        let map = ThinkingLevelMap::provider_default();
 
-        let body = build_body(&request, "gpt-5.5", false, None, false);
+        let body = build_body(&request, "gpt-5.5", false, Some(&map), false);
 
-        assert_eq!(body["reasoning_effort"], "high");
+        assert_eq!(body["reasoning_effort"], "medium");
     }
 
     #[test]
@@ -549,15 +498,16 @@ mod tests {
     #[test]
     fn glm52_reasoning_budget_uses_high_and_max_efforts() {
         let mut request = CompletionRequest::new("glm-5.2-urg");
+        let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
 
         for (budget, effort) in [(1_024, "high"), (4_096, "high"), (8_192, "high")] {
             request.options.thinking_budget = Some(budget);
-            let body = build_body(&request, "glm-5.2-urg", true, None, false);
+            let body = build_body(&request, "glm-5.2-urg", true, Some(&map), false);
             assert_eq!(body["reasoning_effort"], effort);
         }
 
         request.options.thinking_budget = Some(32_768);
-        let body = build_body(&request, "glm-5.2-urg", true, None, false);
+        let body = build_body(&request, "glm-5.2-urg", true, Some(&map), false);
         assert_eq!(body["reasoning_effort"], "max");
     }
 
@@ -565,8 +515,9 @@ mod tests {
     fn max_reasoning_budget_sets_xhigh_effort_for_supported_models() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.thinking_budget = Some(32_768);
+        let map = ThinkingLevelMap::canonical();
 
-        let body = build_body(&request, "gpt-5.5", false, None, false);
+        let body = build_body(&request, "gpt-5.5", false, Some(&map), false);
 
         assert_eq!(body["reasoning_effort"], "xhigh");
     }
@@ -575,13 +526,7 @@ mod tests {
     fn thinking_level_map_overrides_chat_completion_effort_labels() {
         let mut request = CompletionRequest::new("openrouter/openai/gpt-5.5");
         request.options.thinking_budget = Some(32_768);
-        let map = ThinkingLevelMap::new(
-            None,
-            Some("low".to_string()),
-            Some("medium".to_string()),
-            Some("high".to_string()),
-            Some("max".to_string()),
-        );
+        let map = ThinkingLevelMap::from_effort_values(["low", "medium", "high", "max"]);
 
         let body = build_body(
             &request,

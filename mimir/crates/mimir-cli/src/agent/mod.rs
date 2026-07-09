@@ -37,11 +37,7 @@ pub async fn build_agent(
 ) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection)?;
     let classifier_router = classifier_connection
-        .map(|connection| {
-            connection
-                .build_provider()
-                .map(|provider| (connection, provider))
-        })
+        .map(|connection| provider_for_session(connection).map(|provider| (connection, provider)))
         .transpose()?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);

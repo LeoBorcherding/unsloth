@@ -22,6 +22,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
+    let cache_path = store.models_dev_cache_path();
+    std::fs::create_dir_all(
+        cache_path
+            .parent()
+            .expect("models.dev cache should have parent"),
+    )
+    .expect("cache dir should be created");
+    std::fs::write(
+        cache_path,
+        format!(
+            r#"{{"openrouter":{{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"api":"https://openrouter.ai/api/v1","models":{{"{model}":{{"name":"OpenRouter Test","reasoning":false,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":128000,"output":8192}}}}}}}}}}"#
+        ),
+    )
+    .expect("openrouter catalog should be written");
+}
+
 fn instruction_file(
     path: PathBuf,
     scope: InstructionScope,
@@ -1291,6 +1308,7 @@ fn model_selector_opens_without_credentials_ui() {
 #[test]
 fn model_selector_lists_builtin_provider_from_auth_file() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    seed_openrouter_catalog(&app.config_store, "anthropic/claude-sonnet-4.5");
     app.config_store
         .save_provider_api_key("openrouter", "sk-test")
         .expect("auth should save");
@@ -1311,11 +1329,13 @@ fn model_selector_lists_builtin_provider_from_auth_file() {
 #[test]
 fn model_selector_excludes_hidden_models() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let hidden_model = "anthropic/claude-sonnet-4.5";
+    seed_openrouter_catalog(&app.config_store, hidden_model);
     app.config_store
         .save_provider_api_key("openrouter", "sk-test")
         .expect("auth should save");
     app.config_store
-        .toggle_hidden_model("openrouter", "openrouter/auto")
+        .toggle_hidden_model("openrouter", hidden_model)
         .expect("model should hide");
 
     app.open_model_settings();
@@ -1327,13 +1347,13 @@ fn model_selector_excludes_hidden_models() {
         model
             .visible_choices()
             .iter()
-            .all(|choice| choice.model != "openrouter/auto")
+            .all(|choice| choice.model != hidden_model)
     );
     assert!(
         model
             .managed_choices()
             .iter()
-            .any(|choice| choice.model == "openrouter/auto")
+            .any(|choice| choice.model == hidden_model)
     );
 }
 
@@ -1344,7 +1364,7 @@ fn manage_models_toggles_visibility() {
         vec![crate::state::ModelChoice::new(
             "openrouter".to_string(),
             "OpenRouter".to_string(),
-            "openrouter/auto".to_string(),
+            "anthropic/claude-sonnet-4.5".to_string(),
         )],
         std::collections::HashMap::new(),
         None,
@@ -1357,7 +1377,7 @@ fn manage_models_toggles_visibility() {
     app.toggle_model_visibility(&crate::state::ModelChoice::new(
         "openrouter".to_string(),
         "OpenRouter".to_string(),
-        "openrouter/auto".to_string(),
+        "anthropic/claude-sonnet-4.5".to_string(),
     ));
 
     let (settings, warnings) = app
@@ -1366,7 +1386,7 @@ fn manage_models_toggles_visibility() {
     assert!(warnings.is_empty());
     assert_eq!(
         settings.hidden_models.get("openrouter"),
-        Some(&vec!["openrouter/auto".to_string()])
+        Some(&vec!["anthropic/claude-sonnet-4.5".to_string()])
     );
 }
 
@@ -1386,7 +1406,7 @@ fn manage_models_reports_project_visibility_override() {
     let choice = crate::state::ModelChoice::new(
         "openrouter".to_string(),
         "OpenRouter".to_string(),
-        "openrouter/auto".to_string(),
+        "anthropic/claude-sonnet-4.5".to_string(),
     );
     app.state.view.overlay = Overlay::Model(Box::new(crate::state::ModelOverlay::new(
         vec![choice.clone()],
@@ -1439,7 +1459,7 @@ async fn model_selector_uses_models_json_and_persists_default() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","limit":{"context":128000}}]}}}"#,
+        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":{"qwen2.5-coder:7b":{"name":"Qwen 2.5 Coder","limit":{"context":128000}}}}}}"#,
     )
     .expect("models config should be written");
 

@@ -573,7 +573,7 @@ fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
     assert_eq!(state.stats.cumulative_input_tokens, 17);
     assert_eq!(state.stats.cumulative_output_tokens, 8);
     assert_eq!(state.stats.cumulative_reasoning_tokens, 2);
-    assert!((state.stats.cost_usd - 0.500_105).abs() < 1e-12);
+    assert!((state.stats.cost_usd - 0.5).abs() < 1e-12);
 }
 
 #[test]

@@ -1,52 +1,34 @@
 use super::*;
 
+fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
+    ProviderSpec {
+        id: provider_id.to_string(),
+        name: provider_id.to_string(),
+        base_url: "https://example.test/v1".to_string(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        credential_kind: CredentialKind::ApiKey,
+        auth: AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: crate::ProviderCacheHintPolicy::disabled(),
+        default_model: model_id.to_string(),
+        models: vec![ModelSpec {
+            id: model_id.to_string(),
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            ..ModelSpec::new(model_id)
+        }],
+    }
+}
+
 #[test]
-fn builtin_registry_resolves_current_providers() {
+fn builtin_registry_keeps_transport_profiles_without_model_metadata() {
     let registry = ProviderRegistry::builtin();
-    let mut auth = AuthStore::no_credentials();
-    auth.insert_provider_key("openai", "key");
-    auth.insert_provider_key("anthropic", "key");
-    auth.insert_provider_key("google", "key");
 
-    auth.insert_provider_credential(
-        "chatgpt",
-        ProviderCredential::oauth(
-            "access-token",
-            "refresh-token",
-            1_800_000_000_000,
-            Some("account-123".to_string()),
-        ),
-    );
-
-    assert_eq!(
-        registry
-            .resolve_model("openai", "gpt-5.4-2026-03-05", &auth)
-            .unwrap()
-            .api_format,
-        ApiFormat::OpenAiResponses
-    );
-    assert_eq!(
-        registry
-            .resolve_model("anthropic", "claude-sonnet-4-6", &auth)
-            .unwrap()
-            .api_format,
-        ApiFormat::AnthropicMessages
-    );
-    assert_eq!(
-        registry
-            .resolve_model("google", "gemini-3.1-pro-preview", &auth)
-            .unwrap()
-            .api_format,
-        ApiFormat::GoogleGenerativeAi
-    );
-    let chatgpt = registry
-        .resolve_model("chatgpt", "gpt-5.5", &auth)
-        .expect("chatgpt should resolve with OAuth credentials");
-    assert_eq!(chatgpt.api_format, ApiFormat::ChatGptResponses);
-    assert!(matches!(
-        chatgpt.auth,
-        ResolvedAuth::OAuth { account_id: Some(ref account_id), .. } if account_id == "account-123"
-    ));
+    assert!(registry.provider("openai").unwrap().models.is_empty());
+    assert!(registry.provider("anthropic").unwrap().models.is_empty());
+    assert!(registry.provider("google").unwrap().models.is_empty());
+    assert!(registry.provider("chatgpt").unwrap().models.is_empty());
 }
 
 #[test]
@@ -76,61 +58,97 @@ fn builtin_cache_hint_policies_are_conservative() {
 }
 
 #[test]
+fn configured_catalog_model_resolves() {
+    let registry = ProviderRegistry::with_configured([catalog_provider("openai", "gpt-5.5")]);
+    let auth = AuthStore::no_credentials();
+
+    let resolved = registry
+        .resolve_model("openai", "gpt-5.5", &auth)
+        .expect("configured catalog model should resolve");
+
+    assert_eq!(resolved.api_format, ApiFormat::OpenAiChatCompletions);
+    assert_eq!(resolved.context_window(), Some(128_000));
+    assert_eq!(resolved.max_output_tokens(), Some(16_384));
+}
+
+#[test]
+fn resolved_model_keeps_catalog_id_and_exposes_api_model_id() {
+    let mut provider = catalog_provider("acme", "gpt-5.4-fast");
+    provider.headers.push(HeaderSpec {
+        name: "x-provider".to_string(),
+        value: "base".to_string(),
+    });
+    provider.models[0].api_model_id = Some("gpt-5.4".to_string());
+    provider.models[0].headers.push(HeaderSpec {
+        name: "x-mode".to_string(),
+        value: "fast".to_string(),
+    });
+    let registry = ProviderRegistry::with_configured([provider]);
+    let auth = AuthStore::no_credentials();
+
+    let resolved = registry
+        .resolve_model("acme", "gpt-5.4-fast", &auth)
+        .expect("configured mode model should resolve");
+
+    assert_eq!(resolved.model_id(), "gpt-5.4-fast");
+    assert_eq!(resolved.api_model_id(), "gpt-5.4");
+    assert_eq!(resolved.headers.len(), 2);
+    assert!(
+        resolved
+            .headers
+            .iter()
+            .any(|header| header.name == "x-mode")
+    );
+}
+
+#[test]
+fn unknown_model_resolution_fails_without_catalog_entry() {
+    let registry = ProviderRegistry::with_configured([catalog_provider("openai", "gpt-5.5")]);
+    let auth = AuthStore::no_credentials();
+
+    let error = registry
+        .resolve_model("openai", "gpt-6", &auth)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("Unknown model"));
+    assert!(error.contains("gpt-6"));
+}
+
+#[test]
 fn custom_provider_specs_replace_builtin_models() {
-    let custom = ProviderSpec {
-        id: "openai".to_string(),
-        name: "OpenAI Proxy".to_string(),
-        base_url: "http://localhost:8080/v1".to_string(),
-        api_format: ApiFormat::OpenAiChatCompletions,
-
-        credential_kind: CredentialKind::ApiKey,
-        auth: AuthRequirement::None,
-        env_keys: Vec::new(),
-        headers: Vec::new(),
-        cache_hints: crate::ProviderCacheHintPolicy::disabled(),
-        default_model: "local-default".to_string(),
-        models: vec![ModelSpec {
-            id: "local-default".to_string(),
-            name: Some("Local Default".to_string()),
-            context_window: Some(64_000),
-            ..ModelSpec::new("local-default")
-        }],
-    };
-
-    let registry = ProviderRegistry::with_configured([custom]);
+    let registry = ProviderRegistry::with_configured([catalog_provider("openai", "local-default")]);
     let provider = registry.provider("openai").unwrap();
 
-    assert_eq!(provider.name, "OpenAI Proxy");
+    assert_eq!(provider.base_url, "https://example.test/v1");
     assert!(provider.model("gpt-4o").is_none());
     assert!(provider.model("local-default").is_some());
 }
 
 #[test]
 fn auth_resolution_handles_required_optional_and_none() {
-    let required = ProviderRegistry::builtin()
-        .provider("openai")
-        .unwrap()
-        .clone();
+    let mut required = catalog_provider("openai", "gpt-5.5");
+    required.auth = AuthRequirement::Required;
     let mut optional = required.clone();
     optional.id = "optional".to_string();
     optional.auth = AuthRequirement::Optional;
     let mut none = required.clone();
     none.id = "none".to_string();
     none.auth = AuthRequirement::None;
-    let registry = ProviderRegistry::with_configured([optional, none]);
+    let registry = ProviderRegistry::with_configured([required, optional, none]);
     let empty = AuthStore::no_credentials();
 
-    assert!(registry.resolve_model("openai", "gpt-4o", &empty).is_err());
+    assert!(registry.resolve_model("openai", "gpt-5.5", &empty).is_err());
     assert!(matches!(
         registry
-            .resolve_model("optional", "gpt-4o", &empty)
+            .resolve_model("optional", "gpt-5.5", &empty)
             .unwrap()
             .auth,
         ResolvedAuth::None
     ));
     assert!(matches!(
         registry
-            .resolve_model("none", "gpt-4o", &empty)
+            .resolve_model("none", "gpt-5.5", &empty)
             .unwrap()
             .auth,
         ResolvedAuth::None
@@ -139,7 +157,11 @@ fn auth_resolution_handles_required_optional_and_none() {
 
 #[test]
 fn chatgpt_provider_requires_oauth_credentials() {
-    let registry = ProviderRegistry::builtin();
+    let mut chatgpt = catalog_provider("chatgpt", "gpt-5.5");
+    chatgpt.api_format = ApiFormat::ChatGptResponses;
+    chatgpt.credential_kind = CredentialKind::OAuth;
+    chatgpt.auth = AuthRequirement::Required;
+    let registry = ProviderRegistry::with_configured([chatgpt]);
     let mut auth = AuthStore::no_credentials();
 
     let missing = registry.resolve_model("chatgpt", "gpt-5.5", &auth);
@@ -152,7 +174,9 @@ fn chatgpt_provider_requires_oauth_credentials() {
 
 #[test]
 fn api_key_providers_reject_oauth_credentials() {
-    let registry = ProviderRegistry::builtin();
+    let mut openai = catalog_provider("openai", "gpt-5.5");
+    openai.auth = AuthRequirement::Required;
+    let registry = ProviderRegistry::with_configured([openai]);
     let mut auth = AuthStore::no_credentials();
     auth.insert_provider_credential(
         "openai",
@@ -165,32 +189,12 @@ fn api_key_providers_reject_oauth_credentials() {
     );
 
     let error = registry
-        .resolve_model("openai", "gpt-5.4-2026-03-05", &auth)
+        .resolve_model("openai", "gpt-5.5", &auth)
         .unwrap_err()
         .to_string();
 
     assert!(error.contains("API key"));
     assert!(error.contains("not OAuth"));
-}
-
-#[test]
-fn chatgpt_catalog_exposes_explicit_chatgpt_models() {
-    let registry = ProviderRegistry::builtin();
-    let provider = registry.provider("chatgpt").unwrap();
-    let models = provider
-        .models
-        .iter()
-        .map(|model| model.id.as_str())
-        .collect::<Vec<_>>();
-
-    assert_eq!(provider.base_url, "https://chatgpt.com/backend-api");
-    assert_eq!(provider.default_model, "gpt-5.5");
-    assert_eq!(
-        models,
-        vec!["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-chatgpt-spark",]
-    );
-    assert_eq!(provider.context_window("gpt-5.3-chatgpt-spark"), 128_000);
-    assert_eq!(provider.context_window("gpt-5.5"), 1_050_000);
 }
 
 #[test]
@@ -214,17 +218,11 @@ fn debug_redacts_auth_store_and_header_values() {
 }
 
 #[test]
-fn pricing_lookup_accepts_first_party_provider_prefix() {
-    let estimate = estimate_cost("openai/gpt-4o", 1_000_000, 1_000_000).unwrap();
-
-    assert_eq!(estimate.pricing.provider, "openai");
-    assert_eq!(estimate.pricing.model, "gpt-4o");
-    assert!((estimate.total_usd - 12.5).abs() < f64::EPSILON);
-}
-
-#[test]
 fn registry_model_lookup_preserves_model_ids_with_slashes() {
-    let registry = ProviderRegistry::builtin();
+    let registry = ProviderRegistry::with_configured([catalog_provider(
+        "together",
+        "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+    )]);
     let provider = registry.provider("together").unwrap();
 
     assert!(
@@ -237,11 +235,4 @@ fn registry_model_lookup_preserves_model_ids_with_slashes() {
             .model("together/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
             .is_some()
     );
-}
-
-#[test]
-fn estimate_cost_unknown_model_is_none() {
-    assert!(estimate_cost("custom-provider/my-model", 1_000, 1_000).is_none());
-    assert!(estimate_cost("llama3.1", 1_000, 1_000).is_none());
-    assert!(estimate_cost("openrouter/anthropic/claude-sonnet-4-6", 1_000, 1_000).is_none());
 }

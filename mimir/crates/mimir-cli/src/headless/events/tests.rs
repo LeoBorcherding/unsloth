@@ -9,7 +9,7 @@ use cersei_agent::{
     },
 };
 use cersei_provider::registry::{
-    ApiFormat, AuthRequirement, AuthStore, CredentialKind, ProviderSpec,
+    ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
 };
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{Message, StopReason, Usage};
@@ -32,7 +32,7 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         headers: Vec::new(),
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
         default_model: model.to_string(),
-        models: Vec::new(),
+        models: vec![ModelSpec::new(model)],
     };
     crate::llm::connection::ConnectionDraft::new(provider, AuthStore::no_credentials())
         .with_model(model)

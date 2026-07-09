@@ -5,10 +5,7 @@ use super::{
     auth::{AuthStore, resolve_provider_auth},
     builder::build_provider,
     catalog::builtin_provider_specs,
-    spec::{
-        AuthRequirement, CostEstimate, ModelPricing, ModelRow, ModelSpec, ProviderSpec,
-        ResolvedModel,
-    },
+    spec::{AuthRequirement, HeaderSpec, ModelRow, ModelSpec, ProviderSpec, ResolvedModel},
 };
 
 /// Provider registry with built-in and configured providers.
@@ -114,19 +111,22 @@ impl ProviderRegistry {
         } else {
             model_id
         };
-        let model = provider
-            .model(model_id)
-            .cloned()
-            .unwrap_or_else(|| ModelSpec::dynamic(model_id, provider));
+        let model = provider.model(model_id).cloned().ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Unknown model: '{model_id}' for provider '{}'",
+                provider.id
+            ))
+        })?;
         let api_format = model.api_format.unwrap_or(provider.api_format);
         let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
+        let headers = merged_headers(&provider.headers, &model.headers);
         Ok(ResolvedModel {
             provider: provider.clone(),
             model,
             api_format,
             base_url: provider.base_url.clone(),
             auth: resolved_auth,
-            headers: provider.headers.clone(),
+            headers,
         })
     }
 
@@ -138,53 +138,47 @@ impl ProviderRegistry {
         build_provider(resolved)
     }
 
-    /// Looks up static pricing for a known model ID.
-    #[must_use]
-    pub fn pricing_for_model(&self, model: &str) -> Option<ModelPricing> {
-        self.providers.iter().find_map(|provider| {
-            let model = provider.model(model)?;
-            let pricing = model.pricing.as_ref()?;
-            Some(pricing.for_model(&provider.id, &model.id))
-        })
-    }
-
-    /// Estimates USD cost for known model IDs.
-    #[must_use]
-    pub fn estimate_cost(
-        &self,
-        model: &str,
-        input_tokens: u64,
-        output_tokens: u64,
-    ) -> Option<CostEstimate> {
-        self.pricing_for_model(model)
-            .map(|pricing| pricing.estimate(input_tokens, output_tokens))
+    /// Builds a provider without requiring model metadata.
+    ///
+    /// This is intended for transport-only operations such as remote model
+    /// listing, where strict catalog resolution would otherwise block discovery.
+    ///
+    /// # Errors
+    /// Returns an error when adapter construction or auth resolution fails.
+    pub fn build_provider_for_listing(
+        provider: &ProviderSpec,
+        auth: &AuthStore,
+    ) -> Result<Box<dyn Provider>> {
+        let api_format = provider.api_format;
+        let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
+        let resolved = ResolvedModel {
+            provider: provider.clone(),
+            model: ModelSpec::new(String::new()),
+            api_format,
+            base_url: provider.base_url.clone(),
+            auth: resolved_auth,
+            headers: provider.headers.clone(),
+        };
+        build_provider(&resolved)
     }
 }
 
-/// Looks up static pricing in the built-in registry.
-#[must_use]
-pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
-    ProviderRegistry::builtin().pricing_for_model(model)
-}
-
-/// Estimates USD cost using the built-in registry.
-#[must_use]
-pub fn estimate_cost(model: &str, input_tokens: u64, output_tokens: u64) -> Option<CostEstimate> {
-    ProviderRegistry::builtin().estimate_cost(model, input_tokens, output_tokens)
+fn merged_headers(
+    provider_headers: &[HeaderSpec],
+    model_headers: &[HeaderSpec],
+) -> Vec<HeaderSpec> {
+    let mut headers = provider_headers.to_vec();
+    for header in model_headers {
+        headers.retain(|existing| !existing.name.eq_ignore_ascii_case(&header.name));
+        headers.push(header.clone());
+    }
+    headers
 }
 
 fn provider_model_rows(provider: &ProviderSpec) -> Vec<ModelRow> {
-    let mut models = provider.models.clone();
-    if !provider.default_model.trim().is_empty()
-        && !models
-            .iter()
-            .any(|model| model.id == provider.default_model)
-    {
-        models.insert(0, ModelSpec::dynamic(&provider.default_model, provider));
-    }
-
-    models
-        .into_iter()
+    provider
+        .models
+        .iter()
         .map(|model| ModelRow {
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),

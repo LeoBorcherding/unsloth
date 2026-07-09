@@ -1,13 +1,7 @@
-use cersei_provider::registry::estimate_cost;
 use cersei_types::Usage;
 
-pub(crate) fn usage_with_model_cost(usage: &Usage, model: &str) -> Usage {
-    let mut usage = usage.clone();
-    if usage.cost_usd.is_none() || usage.cost_usd == Some(0.0) {
-        usage.cost_usd = estimate_cost(model, usage.input_tokens, usage.output_tokens)
-            .map(|estimate| estimate.total_usd);
-    }
-    usage
+pub(crate) fn usage_with_model_cost(usage: &Usage, _model: &str) -> Usage {
+    usage.clone()
 }
 
 #[cfg(test)]
@@ -16,20 +10,20 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn usage_cost_uses_provider_registry_pricing() {
+    fn usage_cost_preserves_provider_reported_cost() {
         let usage = usage_with_model_cost(
             &Usage {
                 input_tokens: 1_000_000,
                 output_tokens: 2_000_000,
                 total_tokens: 3_000_000,
-                cost_usd: None,
+                cost_usd: Some(12.34),
                 provider_usage: Value::Null,
                 ..Default::default()
             },
             "claude-sonnet-4-6",
         );
 
-        assert_eq!(usage.cost_usd, Some(33.0));
+        assert_eq!(usage.cost_usd, Some(12.34));
     }
 
     #[test]

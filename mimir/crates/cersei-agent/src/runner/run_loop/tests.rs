@@ -1261,7 +1261,7 @@ async fn end_turn_run_does_not_checkpoint_live_history() {
 }
 
 #[tokio::test]
-async fn usage_events_include_provider_registry_cost_estimate() {
+async fn usage_events_do_not_invent_model_cost() {
     let agent = Arc::new(
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -1302,8 +1302,8 @@ async fn usage_events_include_provider_registry_cost_estimate() {
     assert_eq!(input_tokens, 10);
     assert_eq!(output_tokens, 5);
     assert_eq!(reasoning_tokens, 0);
-    assert!((turn_cost - 0.000_105).abs() < 1e-12);
-    assert!((cumulative_cost - 0.000_105).abs() < 1e-12);
+    assert!(turn_cost.abs() < f64::EPSILON);
+    assert!(cumulative_cost.abs() < f64::EPSILON);
 }
 
 fn empty_completion_request() -> CompletionRequest {

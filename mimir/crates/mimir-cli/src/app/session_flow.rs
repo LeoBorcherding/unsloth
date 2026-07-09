@@ -429,13 +429,6 @@ impl App {
     }
 
     pub(super) async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
-        let connection = match &self.state.view.overlay {
-            Overlay::Login(login) => login
-                .connection_for_model(model)
-                .map_err(|error| color_eyre::eyre::eyre!(error))?,
-            _ => return Ok(()),
-        };
-
         let custom_provider_id = match self.save_custom_provider_from_login(model) {
             Ok(provider_id) => provider_id,
             Err(error) => {
@@ -444,6 +437,23 @@ impl App {
                 }
                 self.state.set_status("Provider save error");
                 return Ok(());
+            }
+        };
+
+        let connection = if let Some(provider_id) = custom_provider_id.as_deref() {
+            crate::llm::connection::connection_for_saved_model(
+                provider_id,
+                model,
+                &self.session_config,
+                &self.provider_credentials,
+            )
+            .map_err(|error| color_eyre::eyre::eyre!(error))?
+        } else {
+            match &self.state.view.overlay {
+                Overlay::Login(login) => login
+                    .connection_for_model(model)
+                    .map_err(|error| color_eyre::eyre::eyre!(error))?,
+                _ => return Ok(()),
             }
         };
 

@@ -18,12 +18,14 @@ use self::json_io::read_optional_json_for_update;
 use self::json_io::{
     object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
 };
+use self::models_dev::apply_models_dev_catalog;
 use self::provider_models::apply_models_file;
 use self::settings::apply_settings_file;
 
 mod hooks;
 
 mod json_io;
+mod models_dev;
 mod provider_models;
 mod settings;
 
@@ -103,6 +105,10 @@ impl ConfigStore {
         self.agent_dir.join("models.json")
     }
 
+    pub fn models_dev_cache_path(&self) -> PathBuf {
+        self.agent_dir.join("cache").join("models.dev.json")
+    }
+
     pub fn load_settings_with_project(
         &self,
         cwd: &Path,
@@ -115,6 +121,7 @@ impl ConfigStore {
         if include_project {
             Self::apply_project_settings(cwd, &mut settings, &mut warnings);
         }
+        apply_models_dev_catalog(self, &mut settings, &mut warnings);
         apply_models_file(&self.models_path(), &mut settings, &mut warnings);
 
         (settings, warnings)
@@ -292,24 +299,19 @@ impl ConfigStore {
             Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
         );
         provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
-        provider.insert(
-            "models".to_string(),
-            Value::Array(
-                models
-                    .iter()
-                    .map(|model| {
-                        json!({
-                            "id": model,
-                            "modalities": {
-                                "input": ["text", "image"],
-                                "output": ["text"]
-                            },
-                            "tool_call": true
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        );
+        if let Some(default_model) = models.first().filter(|model| !model.trim().is_empty()) {
+            provider.insert(
+                "defaultModel".to_string(),
+                Value::String(default_model.clone()),
+            );
+        }
+        let mut model_specs = Map::new();
+        for model in models.iter().map(String::as_str).map(str::trim) {
+            if !model.is_empty() {
+                model_specs.insert(model.to_string(), Value::Object(Map::new()));
+            }
+        }
+        provider.insert("models".to_string(), Value::Object(model_specs));
         provider.remove("apiKey");
         write_json(&path, &Value::Object(root))
     }

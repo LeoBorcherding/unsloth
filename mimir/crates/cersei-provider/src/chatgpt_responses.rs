@@ -1,10 +1,11 @@
 //! ChatGPT Responses adapter.
 
+use crate::body_params::apply_body_params;
 use crate::openai_responses::{
     OpenAiResponsesParseOptions, OpenAiResponsesStreamState, parse_byte_stream_with_options,
     parse_json_stream_event,
 };
-use crate::registry::{HeaderSpec, ReasoningEffort};
+use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use futures::{SinkExt, StreamExt};
@@ -100,6 +101,8 @@ pub struct ChatGptResponses {
     default_model: String,
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
+    thinking_level_map: Option<ThinkingLevelMap>,
+    body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
     websocket_sessions: Arc<Mutex<HashMap<String, ChatGptWebSocketSession>>>,
     active_websocket_sessions: Arc<Mutex<HashSet<String>>>,
@@ -124,11 +127,8 @@ impl Provider for ChatGptResponses {
         "chatgpt"
     }
 
-    fn context_window(&self, model: &str) -> u64 {
-        match model {
-            "gpt-5.3-chatgpt-spark" => 128_000,
-            _ => 272_000,
-        }
+    fn context_window(&self, _model: &str) -> u64 {
+        0
     }
 
     fn capabilities(&self, _model: &str) -> ProviderCapabilities {
@@ -136,7 +136,7 @@ impl Provider for ChatGptResponses {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: true,
+            thinking: self.thinking_level_map.is_some(),
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -153,7 +153,12 @@ impl Provider for ChatGptResponses {
             request.model.clone()
         };
         apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
-        let body = build_body(&request, &model);
+        let body = build_body(
+            &request,
+            &model,
+            self.thinking_level_map.as_ref(),
+            &self.body_params,
+        );
         let url = resolve_chatgpt_url(&self.base_url);
         let auth_header = chatgpt_auth_header(&self.auth)?;
         let account_id = self.account_id.clone().ok_or_else(|| {
@@ -271,6 +276,8 @@ pub struct ChatGptResponsesBuilder {
     model: Option<String>,
     headers: Vec<HeaderSpec>,
     cache_hints: Option<ProviderCacheHintPolicy>,
+    thinking_level_map: Option<ThinkingLevelMap>,
+    body_params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ChatGptResponsesBuilder {
@@ -316,6 +323,20 @@ impl ChatGptResponsesBuilder {
         self
     }
 
+    /// Sets provider reasoning effort labels.
+    #[must_use]
+    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
+        self.thinking_level_map = map;
+        self
+    }
+
+    /// Sets static request body parameters.
+    #[must_use]
+    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.body_params = params;
+        self
+    }
+
     /// Builds the provider.
     ///
     /// # Errors
@@ -328,11 +349,13 @@ impl ChatGptResponsesBuilder {
             auth,
             account_id: self.account_id,
             base_url: self.base_url.unwrap_or_else(|| CHATGPT_API_BASE.to_string()),
-            default_model: self.model.unwrap_or_else(|| "gpt-5.5".to_string()),
+            default_model: self.model.unwrap_or_default(),
             headers: self.headers,
             cache_hints: self
                 .cache_hints
                 .unwrap_or_else(ProviderCacheHintPolicy::chatgpt_responses),
+            thinking_level_map: self.thinking_level_map,
+            body_params: self.body_params,
             client: reqwest::Client::new(),
             websocket_sessions: Arc::new(Mutex::new(HashMap::new())),
 
@@ -342,7 +365,12 @@ impl ChatGptResponsesBuilder {
     }
 }
 
-fn build_body(request: &CompletionRequest, model: &str) -> serde_json::Value {
+fn build_body(
+    request: &CompletionRequest,
+    model: &str,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    body_params: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
         "instructions": request.system.as_deref().unwrap_or("You are a helpful assistant."),
@@ -374,7 +402,7 @@ fn build_body(request: &CompletionRequest, model: &str) -> serde_json::Value {
     if let Some(service_tier) = request.options.openai.service_tier {
         body["service_tier"] = serde_json::json!(service_tier.as_str());
     }
-    if let Some(effort) = reasoning_effort(request) {
+    if let Some(effort) = reasoning_effort(request, thinking_level_map) {
         body["reasoning"] = serde_json::json!({
             "effort": effort,
             "summary": request
@@ -394,8 +422,12 @@ fn build_body(request: &CompletionRequest, model: &str) -> serde_json::Value {
                 .collect::<Vec<_>>(),
         );
     }
+    apply_body_params(&mut body, body_params, CHATGPT_RESPONSES_RESERVED_BODY_PARAMS);
     body
 }
+
+const CHATGPT_RESPONSES_RESERVED_BODY_PARAMS: &[&str] =
+    &["model", "instructions", "input", "store", "stream", "tools"];
 
 fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
     let mut input = Vec::new();
@@ -499,20 +531,17 @@ fn tool_definition(tool: &ToolDefinition) -> serde_json::Value {
     })
 }
 
-fn reasoning_effort(request: &CompletionRequest) -> Option<&'static str> {
+fn reasoning_effort(
+    request: &CompletionRequest,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+) -> Option<String> {
     let effort = request.options.reasoning_effort.or_else(|| {
         request
             .options
             .thinking_budget
             .map(ReasoningEffort::from_budget_tokens)
     })?;
-    match effort {
-        ReasoningEffort::Off => None,
-        ReasoningEffort::Low => Some("low"),
-        ReasoningEffort::Medium => Some("medium"),
-        ReasoningEffort::High => Some("high"),
-        ReasoningEffort::XHigh => Some("xhigh"),
-    }
+    thinking_level_map?.map(effort)
 }
 
 fn resolve_chatgpt_url(base_url: &str) -> String {
@@ -1191,8 +1220,9 @@ mod tests {
         });
 
         request.temperature = Some(0.0);
+        let map = ThinkingLevelMap::provider_default();
 
-        let body = build_body(&request, "gpt-5.5");
+        let body = build_body(&request, "gpt-5.5", Some(&map), &serde_json::Map::new());
 
         assert_eq!(body["model"], "gpt-5.5");
         assert_eq!(body["instructions"], "system prompt");
@@ -1202,7 +1232,7 @@ mod tests {
         assert_eq!(body["tool_choice"], "auto");
         assert_eq!(body["parallel_tool_calls"], true);
         assert_eq!(body["prompt_cache_key"], "cache-key");
-        assert_eq!(body["reasoning"]["effort"], "medium");
+        assert_eq!(body["reasoning"]["effort"], "low");
         assert_eq!(body["reasoning"]["summary"], "detailed");
         assert_eq!(body["service_tier"], "priority");
         assert_eq!(body["tools"][0]["strict"], serde_json::Value::Null);
@@ -1234,7 +1264,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "gpt-5.5");
+        let body = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
 
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][0]["text"], "look [Image #1]");
@@ -1246,11 +1276,29 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_body_params_are_sent_without_overriding_core_fields() {
+        let request = CompletionRequest::new("gpt-5.5");
+        let mut params = serde_json::Map::new();
+        params.insert("model".to_string(), serde_json::json!("wrong-model"));
+        params.insert("service_tier".to_string(), serde_json::json!("priority"));
+        params.insert(
+            "metadata".to_string(),
+            serde_json::json!({ "mode": "fast" }),
+        );
+
+        let body = build_body(&request, "gpt-5.5", None, &params);
+
+        assert_eq!(body["model"], "gpt-5.5");
+        assert_eq!(body["service_tier"], "priority");
+        assert_eq!(body["metadata"]["mode"], "fast");
+    }
+
+    #[test]
     fn clamps_chatgpt_prompt_cache_key_to_openai_limit() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.options.cache_hints.cache_family = Some("a".repeat(80));
 
-        let body = build_body(&request, "gpt-5.5");
+        let body = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
 
         assert_eq!(
             body["prompt_cache_key"].as_str().unwrap().chars().count(),

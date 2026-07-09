@@ -11,19 +11,6 @@ mod stream;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
-pub(crate) fn supports_reasoning_effort(model: &str) -> bool {
-    let model = model.trim().to_ascii_lowercase();
-    model.starts_with("gpt-5")
-        || model.starts_with("o1")
-        || model.starts_with("o3")
-        || model.starts_with("o4")
-        || supports_glm52_reasoning_effort(&model)
-}
-
-pub(crate) fn supports_glm52_reasoning_effort(model: &str) -> bool {
-    model.trim().to_ascii_lowercase().contains("glm-5.2")
-}
-
 pub struct OpenAiChatCompletions {
     auth: Auth,
     base_url: String,
@@ -47,7 +34,7 @@ impl OpenAiChatCompletions {
             auth,
             reasoning_content_replay: Self::default_reasoning_content_replay(&base_url),
             base_url,
-            default_model: "gpt-4o".to_string(),
+            default_model: String::new(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::disabled(),
             thinking_level_map: None,
@@ -145,26 +132,16 @@ impl Provider for OpenAiChatCompletions {
         "openai"
     }
 
-    fn context_window(&self, model: &str) -> u64 {
-        match model {
-            m if m.contains("gpt-5") => 1_000_000,
-            m if m.starts_with("o1") || m.starts_with("o3") => 200_000,
-            m if m.contains("gpt-4o") => 128_000,
-            m if m.contains("gpt-4-turbo") => 128_000,
-            m if m.contains("gpt-4") => 8_192,
-            m if m.contains("gpt-3.5") => 16_385,
-            _ => 128_000,
-        }
+    fn context_window(&self, _model: &str) -> u64 {
+        0
     }
 
-    fn capabilities(&self, model: &str) -> ProviderCapabilities {
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
         ProviderCapabilities {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: self.thinking_toggle
-                || self.thinking_level_map.is_some()
-                || supports_reasoning_effort(model),
+            thinking: self.thinking_toggle || self.thinking_level_map.is_some(),
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -312,7 +289,7 @@ impl OpenAiChatCompletionsBuilder {
         Ok(OpenAiChatCompletions {
             auth,
             base_url,
-            default_model: self.model.unwrap_or_else(|| "gpt-4o".to_string()),
+            default_model: self.model.unwrap_or_default(),
             headers: self.headers,
             cache_hints: self.cache_hints,
             reasoning_content_replay,
@@ -365,16 +342,14 @@ mod tests {
     }
 
     #[test]
-    fn openai_reasoning_models_report_thinking_capability() {
+    fn configured_reasoning_models_report_thinking_capability() {
         let provider = OpenAiChatCompletions::builder()
             .api_key("test")
+            .thinking_level_map(Some(crate::registry::ThinkingLevelMap::provider_default()))
             .build()
             .expect("provider should build");
 
-        assert!(provider.capabilities("gpt-5.5").thinking);
-        assert!(provider.capabilities("o3-pro").thinking);
-        assert!(provider.capabilities("glm-5.2-urg").thinking);
-        assert!(!provider.capabilities("gpt-4o").thinking);
+        assert!(provider.capabilities("catalog-model").thinking);
     }
 
     #[test]

@@ -15,9 +15,8 @@ mod spec;
 mod tests;
 
 pub use auth::{AuthStore, OAuthCredential, ProviderCredential, ResolvedAuth};
-pub use registry_impl::{ProviderRegistry, estimate_cost, pricing_for_model};
+pub use registry_impl::ProviderRegistry;
 pub use spec::{
-    ApiFormat, AuthRequirement, CostEstimate, CredentialKind, HeaderSpec, ModelModality,
-    ModelPricing, ModelRow, ModelSpec, ProviderSpec, ReasoningEffort, ResolvedModel,
-    ThinkingLevelMap, TokenPricing,
+    ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelModality, ModelRow, ModelSpec,
+    ProviderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap, ThinkingLevelValue,
 };

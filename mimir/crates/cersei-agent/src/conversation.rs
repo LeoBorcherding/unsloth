@@ -44,7 +44,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persisted_usage_sums_assistant_usage_entries_with_costs() {
+    fn persisted_usage_sums_provider_reported_costs() {
         let messages = vec![
             Message::user("start"),
             Message::assistant_with_metadata(
@@ -79,7 +79,7 @@ mod tests {
         assert_eq!(usage.input_tokens, 17);
         assert_eq!(usage.output_tokens, 8);
         assert_eq!(usage.reasoning_tokens, 2);
-        assert!((usage.cost_usd.unwrap_or_default() - 0.500_105).abs() < 1e-12);
+        assert!((usage.cost_usd.unwrap_or_default() - 0.5).abs() < 1e-12);
     }
 
     #[test]

@@ -9,12 +9,6 @@ use cersei_provider::{
 };
 use cersei_types::CerseiError;
 
-/// Headless `OpenRouter` default requested for Mimir script runs.
-///
-/// `OpenRouter`'s registry default is `openrouter/auto`, but headless runs need a
-/// stable model for repeatable script output and cost comparisons.
-const HEADLESS_OPENROUTER_MODEL: &str = "minimax/minimax-m3";
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionDraft {
     provider: ProviderSpec,
@@ -120,7 +114,8 @@ fn environment_default_connection_from_registry(
         .find(|entry| entry.requires_auth())
         .or_else(|| registry.available_providers(&auth).into_iter().next())
         .ok_or_else(|| no_environment_default_message(registry))?;
-    let model = environment_default_model(entry);
+    let model = environment_default_model(entry)
+        .ok_or_else(|| format!("No models registered for {}", entry.name))?;
     let resolved = registry
         .resolve_model(&entry.id, &model, &auth)
         .map_err(|error| error.to_string())?;
@@ -262,12 +257,12 @@ pub fn registry_model_ids(provider_id: &str) -> Result<Vec<String>, String> {
     }
 }
 
-fn environment_default_model(entry: &ProviderSpec) -> String {
-    if entry.id == "openrouter" {
-        HEADLESS_OPENROUTER_MODEL.to_string()
-    } else {
-        entry.default_model.clone()
+fn environment_default_model(entry: &ProviderSpec) -> Option<String> {
+    let default_model = entry.default_model.trim();
+    if !default_model.is_empty() && entry.model(default_model).is_some() {
+        return Some(default_model.to_string());
     }
+    entry.models.first().map(|model| model.id.clone())
 }
 
 fn no_environment_default_message(registry: &ProviderRegistry) -> String {
@@ -285,13 +280,11 @@ fn no_environment_default_message(registry: &ProviderRegistry) -> String {
 
 pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
     if draft.provider.api_format == ApiFormat::OpenAiChatCompletions {
-        let provider = draft
-            .with_model(draft.provider.default_model.clone())?
-            .build_provider()
+        let provider = ProviderRegistry::build_provider_for_listing(&draft.provider, &draft.auth)
             .map_err(|error| error.to_string())?;
         match provider.list_models().await {
             Ok(models) => {
-                let models = normalize_models(models);
+                let models = filter_registered_models(&draft.provider, models);
                 if !models.is_empty() {
                     return Ok(models);
                 }
@@ -315,14 +308,23 @@ pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String>
 }
 
 fn registry_model_rows(provider: &ProviderSpec) -> Vec<String> {
-    let mut models = provider
+    let models = provider
         .models
         .iter()
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
-    if !models.iter().any(|model| model == &provider.default_model) {
-        models.insert(0, provider.default_model.clone());
-    }
+    normalize_models(models)
+}
+
+fn filter_registered_models(
+    provider: &ProviderSpec,
+    models: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let models = models
+        .into_iter()
+        .map(|model| model.trim().to_string())
+        .filter(|model| provider.model(model).is_some())
+        .collect::<Vec<_>>();
     normalize_models(models)
 }
 
@@ -371,11 +373,29 @@ mod tests {
     }
 
     #[test]
+    fn discovered_models_are_filtered_to_catalog_rows() {
+        let provider = openai_proxy_provider();
+
+        let models = filter_registered_models(
+            &provider,
+            [
+                "custom-default".to_string(),
+                "custom-default".to_string(),
+                " custom-default ".to_string(),
+                "unknown-live-model".to_string(),
+            ],
+        );
+
+        assert_eq!(models, ["custom-default"]);
+    }
+
+    #[test]
     fn connection_preserves_raw_openrouter_model_id() {
-        let provider = ProviderRegistry::builtin()
-            .provider("openrouter")
-            .unwrap()
-            .clone();
+        let mut provider = openai_proxy_provider();
+        provider.id = "openrouter".to_string();
+        provider.name = "OpenRouter".to_string();
+        provider.default_model = "anthropic/claude-sonnet-4.5".to_string();
+        provider.models = vec![ModelSpec::new("anthropic/claude-sonnet-4.5")];
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         let draft = ConnectionDraft::new(provider, auth);
@@ -454,19 +474,32 @@ mod tests {
     }
 
     #[test]
-    fn registry_models_include_openrouter_auto_default() {
-        assert_eq!(
-            registry_model_ids("openrouter").unwrap(),
-            vec!["openrouter/auto".to_string()]
-        );
+    fn builtin_transport_profiles_do_not_invent_models() {
+        let error = registry_model_ids("openrouter").unwrap_err();
+
+        assert!(error.contains("No models registered"));
     }
 
     #[test]
-    fn environment_default_model_uses_minimax_for_openrouter() {
-        let registry = ProviderRegistry::builtin();
-        let entry = registry.provider("openrouter").unwrap();
+    fn listing_provider_builds_without_registered_models() {
+        let mut provider = openai_proxy_provider();
+        provider.default_model.clear();
+        provider.models.clear();
 
-        assert_eq!(environment_default_model(entry), "minimax/minimax-m3");
+        let listing_provider =
+            ProviderRegistry::build_provider_for_listing(&provider, &AuthStore::no_credentials());
+
+        assert!(listing_provider.is_ok());
+    }
+
+    #[test]
+    fn environment_default_model_comes_from_catalog_metadata() {
+        let entry = openai_proxy_provider();
+
+        assert_eq!(
+            environment_default_model(&entry).as_deref(),
+            Some("custom-default")
+        );
     }
 
     #[test]

@@ -137,6 +137,8 @@ impl Debug for HeaderSpec {
 pub enum ReasoningEffort {
     /// Disable explicit provider reasoning when the model supports it.
     Off,
+    /// Minimal effort reasoning.
+    Minimal,
     /// Low effort reasoning.
     Low,
     /// Medium effort reasoning.
@@ -148,15 +150,23 @@ pub enum ReasoningEffort {
 }
 
 impl ReasoningEffort {
-    const VALUES: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::XHigh];
+    const VALUES: [Self; 6] = [
+        Self::Off,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+    ];
 
     /// Converts a legacy token budget into a canonical effort.
     #[must_use]
     pub const fn from_budget_tokens(tokens: u32) -> Self {
         match tokens {
-            0..=1_024 => Self::Low,
-            1_025..=4_096 => Self::Medium,
-            4_097..=8_192 => Self::High,
+            0..=1_024 => Self::Minimal,
+            1_025..=4_096 => Self::Low,
+            4_097..=8_192 => Self::Medium,
+            8_193..=16_384 => Self::High,
             _ => Self::XHigh,
         }
     }
@@ -173,33 +183,54 @@ impl ReasoningEffort {
     }
 }
 
+/// Provider label override for a reasoning level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThinkingLevelValue {
+    /// Use this provider label.
+    Label(String),
+    /// This reasoning level is intentionally unavailable.
+    Disabled,
+}
+
+impl ThinkingLevelValue {
+    /// Creates a provider label override.
+    #[must_use]
+    pub fn label(value: impl Into<String>) -> Self {
+        Self::Label(value.into())
+    }
+}
+
 /// Per-effort reasoning labels for a provider API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingLevelMap {
     /// Provider label for disabled reasoning, when supported.
-    pub off: Option<String>,
+    pub off: Option<ThinkingLevelValue>,
+    /// Provider label for minimal effort, when supported.
+    pub minimal: Option<ThinkingLevelValue>,
     /// Provider label for low effort, when supported.
-    pub low: Option<String>,
+    pub low: Option<ThinkingLevelValue>,
     /// Provider label for medium effort, when supported.
-    pub medium: Option<String>,
+    pub medium: Option<ThinkingLevelValue>,
     /// Provider label for high effort, when supported.
-    pub high: Option<String>,
+    pub high: Option<ThinkingLevelValue>,
     /// Provider label for maximum effort, when supported.
-    pub xhigh: Option<String>,
+    pub xhigh: Option<ThinkingLevelValue>,
 }
 
 impl ThinkingLevelMap {
     /// Creates a map from optional provider labels.
     #[must_use]
     pub fn new(
-        off: Option<String>,
-        low: Option<String>,
-        medium: Option<String>,
-        high: Option<String>,
-        xhigh: Option<String>,
+        off: Option<ThinkingLevelValue>,
+        minimal: Option<ThinkingLevelValue>,
+        low: Option<ThinkingLevelValue>,
+        medium: Option<ThinkingLevelValue>,
+        high: Option<ThinkingLevelValue>,
+        xhigh: Option<ThinkingLevelValue>,
     ) -> Self {
         Self {
             off,
+            minimal,
             low,
             medium,
             high,
@@ -212,11 +243,18 @@ impl ThinkingLevelMap {
     pub fn canonical() -> Self {
         Self::new(
             None,
-            Some("low".to_string()),
-            Some("medium".to_string()),
-            Some("high".to_string()),
-            Some("xhigh".to_string()),
+            Some(ThinkingLevelValue::label("minimal")),
+            Some(ThinkingLevelValue::label("low")),
+            Some(ThinkingLevelValue::label("medium")),
+            Some(ThinkingLevelValue::label("high")),
+            Some(ThinkingLevelValue::label("xhigh")),
         )
+    }
+
+    /// Creates a map that follows the original default reasoning-level semantics.
+    #[must_use]
+    pub fn provider_default() -> Self {
+        Self::new(None, None, None, None, None, None)
     }
 
     /// Creates a map from provider effort labels.
@@ -228,11 +266,12 @@ impl ThinkingLevelMap {
             .filter(|value| !value.is_empty())
             .collect::<Vec<_>>();
         Self::new(
-            first_effort_label(&values, &["none", "off"]),
-            first_effort_label(&values, &["low", "minimal"]),
-            first_effort_label(&values, &["medium"]),
-            first_effort_label(&values, &["high"]),
-            first_effort_label(&values, &["xhigh", "max"]),
+            first_effort_label(&values, &["none", "off"]).map(ThinkingLevelValue::label),
+            Some(effort_value(&values, &["minimal"])),
+            Some(effort_value(&values, &["low"])),
+            Some(effort_value(&values, &["medium"])),
+            Some(effort_value(&values, &["high"])),
+            Some(effort_value(&values, &["xhigh", "max"])),
         )
     }
 
@@ -240,20 +279,30 @@ impl ThinkingLevelMap {
     #[must_use]
     pub fn map(&self, effort: ReasoningEffort) -> Option<String> {
         if effort == ReasoningEffort::Off {
-            return self.off.clone();
+            return self.provider_label(ReasoningEffort::Off);
         }
         effort
             .clamp_candidates()
             .filter(|candidate| *candidate != ReasoningEffort::Off)
-            .find_map(|candidate| self.label(candidate).cloned())
+            .find_map(|candidate| self.provider_label(candidate))
     }
-    fn label(&self, effort: ReasoningEffort) -> Option<&String> {
+
+    fn configured_value(&self, effort: ReasoningEffort) -> Option<&ThinkingLevelValue> {
         match effort {
             ReasoningEffort::Off => self.off.as_ref(),
+            ReasoningEffort::Minimal => self.minimal.as_ref(),
             ReasoningEffort::Low => self.low.as_ref(),
             ReasoningEffort::Medium => self.medium.as_ref(),
             ReasoningEffort::High => self.high.as_ref(),
             ReasoningEffort::XHigh => self.xhigh.as_ref(),
+        }
+    }
+
+    fn provider_label(&self, effort: ReasoningEffort) -> Option<String> {
+        match self.configured_value(effort) {
+            Some(ThinkingLevelValue::Label(label)) => Some(label.clone()),
+            Some(ThinkingLevelValue::Disabled) => None,
+            None => default_reasoning_label(effort).map(str::to_string),
         }
     }
 }
@@ -269,74 +318,19 @@ fn first_effort_label(values: &[&str], candidates: &[&str]) -> Option<String> {
         .map(|candidate| (*candidate).to_string())
 }
 
-/// Token pricing metadata for a known model.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TokenPricing {
-    /// Input-token price in USD per one million tokens.
-    pub input_per_million: f64,
-    /// Output-token price in USD per one million tokens.
-    pub output_per_million: f64,
-    /// Human-readable pricing provenance.
-    pub source: String,
+fn effort_value(values: &[&str], candidates: &[&str]) -> ThinkingLevelValue {
+    first_effort_label(values, candidates)
+        .map_or(ThinkingLevelValue::Disabled, ThinkingLevelValue::label)
 }
 
-impl TokenPricing {
-    pub(super) fn for_model(&self, provider: &str, model: &str) -> ModelPricing {
-        ModelPricing {
-            provider: provider.to_string(),
-            model: model.to_string(),
-            input_per_million: self.input_per_million,
-            output_per_million: self.output_per_million,
-            source: self.source.clone(),
-        }
+fn default_reasoning_label(effort: ReasoningEffort) -> Option<&'static str> {
+    match effort {
+        ReasoningEffort::Off | ReasoningEffort::XHigh => None,
+        ReasoningEffort::Minimal => Some("minimal"),
+        ReasoningEffort::Low => Some("low"),
+        ReasoningEffort::Medium => Some("medium"),
+        ReasoningEffort::High => Some("high"),
     }
-}
-
-/// Resolved pricing metadata for a model ID.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelPricing {
-    /// Provider that owns this model metadata.
-    pub provider: String,
-    /// Canonical model ID this pricing applies to.
-    pub model: String,
-    /// Input-token price in USD per one million tokens.
-    pub input_per_million: f64,
-    /// Output-token price in USD per one million tokens.
-    pub output_per_million: f64,
-    /// Human-readable pricing provenance.
-    pub source: String,
-}
-
-impl ModelPricing {
-    /// Estimates the USD cost for the given token counts.
-    #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "cost estimates are approximate telemetry derived from token counts"
-    )]
-    pub fn estimate(&self, input_tokens: u64, output_tokens: u64) -> CostEstimate {
-        let input_usd = (input_tokens as f64 / 1_000_000.0) * self.input_per_million;
-        let output_usd = (output_tokens as f64 / 1_000_000.0) * self.output_per_million;
-        CostEstimate {
-            pricing: self.clone(),
-            input_usd,
-            output_usd,
-            total_usd: input_usd + output_usd,
-        }
-    }
-}
-
-/// USD cost estimate with pricing provenance.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CostEstimate {
-    /// Pricing metadata used for the estimate.
-    pub pricing: ModelPricing,
-    /// Estimated input-token cost in USD.
-    pub input_usd: f64,
-    /// Estimated output-token cost in USD.
-    pub output_usd: f64,
-    /// Estimated total cost in USD.
-    pub total_usd: f64,
 }
 
 /// Input or output modality advertised for a model.
@@ -388,6 +382,8 @@ pub struct ModelSpec {
     pub id: String,
     /// Optional display name.
     pub name: Option<String>,
+    /// Optional provider API model ID when this row is a catalog alias.
+    pub api_model_id: Option<String>,
     /// Optional API-format override.
     pub api_format: Option<ApiFormat>,
     /// Context window in tokens.
@@ -405,11 +401,13 @@ pub struct ModelSpec {
     pub thinking_level_map: Option<ThinkingLevelMap>,
     /// Whether this model uses a boolean provider thinking toggle.
     pub thinking_toggle: bool,
+    /// Raw reasoning option kinds advertised by the catalog.
+    pub reasoning_options: Vec<String>,
 
+    /// Static headers sent only when this model is selected.
+    pub headers: Vec<HeaderSpec>,
     /// Static OpenAI-compatible request body parameters.
     pub body_params: serde_json::Map<String, serde_json::Value>,
-    /// Optional pricing metadata.
-    pub pricing: Option<TokenPricing>,
 }
 
 impl ModelSpec {
@@ -419,6 +417,7 @@ impl ModelSpec {
         Self {
             id: id.into(),
             name: None,
+            api_model_id: None,
             api_format: None,
             context_window: None,
             max_output_tokens: None,
@@ -435,9 +434,10 @@ impl ModelSpec {
             },
             thinking_level_map: None,
             thinking_toggle: false,
+            reasoning_options: Vec::new(),
 
+            headers: Vec::new(),
             body_params: serde_json::Map::new(),
-            pricing: None,
         }
     }
 
@@ -528,10 +528,8 @@ impl ProviderSpec {
 
     /// Gets the context window for a model.
     #[must_use]
-    pub fn context_window(&self, model: &str) -> u64 {
-        self.model(model)
-            .and_then(|model| model.context_window)
-            .unwrap_or(128_000)
+    pub fn context_window(&self, model: &str) -> Option<u64> {
+        self.model(model).and_then(|model| model.context_window)
     }
 
     fn canonical_model_id<'model>(&self, model: &'model str) -> &'model str {
@@ -564,6 +562,15 @@ impl ResolvedModel {
     #[must_use]
     pub fn model_id(&self) -> &str {
         &self.model.id
+    }
+
+    /// Returns the provider API model ID used on the wire.
+    #[must_use]
+    pub fn api_model_id(&self) -> &str {
+        self.model
+            .api_model_id
+            .as_deref()
+            .unwrap_or(self.model.id.as_str())
     }
 
     /// Returns the stable provider ID.

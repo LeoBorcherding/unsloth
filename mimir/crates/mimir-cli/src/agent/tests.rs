@@ -2,7 +2,10 @@ use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_memory::MimirMemory;
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::ToolUseScope;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderCredential,
@@ -15,7 +18,7 @@ use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
     build_agent,
-    provider::{MimirContextWindowProvider, provider_for_session},
+    provider::{MimirCatalogProvider, provider_for_session},
     thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
 };
@@ -44,6 +47,7 @@ fn custom_provider(
         models: vec![ModelSpec {
             id: model_id.to_string(),
             name: None,
+            api_model_id: None,
             api_format: None,
             context_window: Some(context_window),
             max_output_tokens: None,
@@ -60,8 +64,9 @@ fn custom_provider(
             thinking_level_map: None,
 
             thinking_toggle: false,
+            reasoning_options: Vec::new(),
+            headers: Vec::new(),
             body_params: serde_json::Map::new(),
-            pricing: None,
         }],
     }
 }
@@ -114,14 +119,82 @@ impl Provider for TestProvider {
 
 #[test]
 fn mimir_context_window_provider_returns_mimir_window() {
-    let provider = MimirContextWindowProvider {
+    let provider = MimirCatalogProvider {
         inner: Box::new(TestProvider),
-        context_window: 200_000,
+        catalog_model_id: "catalog-model".to_string(),
+        api_model_id: "api-model".to_string(),
+        context_window: Some(200_000),
+        capabilities: ProviderCapabilities {
+            streaming: true,
+            ..ProviderCapabilities::default()
+        },
     };
 
     assert_eq!(provider.name(), "test");
     assert_eq!(provider.context_window("any-model"), 200_000);
-    assert!(!provider.capabilities("any-model").streaming);
+    assert!(provider.capabilities("any-model").streaming);
+}
+
+#[tokio::test]
+async fn mimir_catalog_provider_rewrites_catalog_alias_to_api_model() {
+    struct CapturingProvider {
+        seen_model: Arc<Mutex<Option<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for CapturingProvider {
+        #[expect(
+            clippy::unnecessary_literal_bound,
+            reason = "the provider trait fixes this lifetime in its signature"
+        )]
+        fn name(&self) -> &str {
+            "test"
+        }
+
+        fn context_window(&self, _model: &str) -> u64 {
+            0
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+        ) -> cersei_types::Result<CompletionStream> {
+            *self
+                .seen_model
+                .lock()
+                .expect("capture lock should not poison") = Some(request.model);
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(CompletionStream::new(rx))
+        }
+    }
+
+    let seen_model = Arc::new(Mutex::new(None));
+    let provider = MimirCatalogProvider {
+        inner: Box::new(CapturingProvider {
+            seen_model: Arc::clone(&seen_model),
+        }),
+        catalog_model_id: "gpt-5.4-fast".to_string(),
+        api_model_id: "gpt-5.4".to_string(),
+        context_window: None,
+        capabilities: ProviderCapabilities::default(),
+    };
+
+    provider
+        .complete(CompletionRequest::new("gpt-5.4-fast"))
+        .await
+        .expect("capturing provider should complete");
+
+    assert_eq!(
+        seen_model
+            .lock()
+            .expect("capture lock should not poison")
+            .as_deref(),
+        Some("gpt-5.4")
+    );
 }
 
 #[test]
