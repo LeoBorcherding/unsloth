@@ -44,48 +44,6 @@ pub(super) fn apply_models_dev_value(
     warnings: &mut Vec<String>,
 ) {
     apply_catalog_value(value, CatalogSource::ModelsDev, label, settings, warnings);
-    apply_chatgpt_catalog_models(settings);
-}
-
-fn apply_chatgpt_catalog_models(settings: &mut MimirSettings) {
-    let builtin = ProviderRegistry::builtin();
-    let Some(mut chatgpt) = settings
-        .custom_providers
-        .get("chatgpt")
-        .cloned()
-        .or_else(|| builtin.provider("chatgpt").cloned())
-    else {
-        return;
-    };
-
-    // ChatGPT OAuth has no model-list endpoint. Enrich its fallback allowlist
-    // from the refreshed OpenAI catalog without copying API transport fields.
-    let Some(openai) = settings.custom_providers.get("openai") else {
-        return;
-    };
-    let catalog_models = chatgpt
-        .models
-        .iter()
-        .filter_map(|fallback| {
-            openai.model(&fallback.id).map(|source| {
-                let mut model = portable_model_metadata(source);
-                model.name.clone_from(&source.name);
-                model
-            })
-        })
-        .collect::<Vec<_>>();
-    for model in catalog_models {
-        upsert_model(&mut chatgpt.models, model);
-    }
-    if chatgpt.models.is_empty() {
-        return;
-    }
-    if chatgpt.default_model.is_empty() || chatgpt.model(&chatgpt.default_model).is_none() {
-        chatgpt.default_model.clone_from(&chatgpt.models[0].id);
-    }
-    settings
-        .custom_providers
-        .insert(chatgpt.id.clone(), chatgpt);
 }
 
 fn apply_catalog_value(

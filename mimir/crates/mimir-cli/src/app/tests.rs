@@ -41,21 +41,6 @@ fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
     .expect("openrouter catalog should be written");
 }
 
-fn seed_chatgpt_catalog(store: &crate::config::ConfigStore) {
-    let cache_path = store.models_dev_cache_path();
-    std::fs::create_dir_all(
-        cache_path
-            .parent()
-            .expect("models.dev cache should have parent"),
-    )
-    .expect("cache dir should be created");
-    std::fs::write(
-        cache_path,
-        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"npm":"@ai-sdk/openai","models":{"gpt-5.6-luna":{"name":"GPT-5.6 Luna","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}},"gpt-5.6-sol":{"name":"GPT-5.6 Sol","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}},"gpt-5.6-terra":{"name":"GPT-5.6 Terra","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}}}}}"#,
-    )
-    .expect("ChatGPT source catalog should be written");
-}
-
 fn test_image_source(data: &str) -> ImageSource {
     ImageSource::base64("image/png", data, None)
 }
@@ -1800,14 +1785,8 @@ fn stale_chatgpt_oauth_completion_is_ignored() {
 }
 
 #[tokio::test]
-async fn chatgpt_oauth_completion_lists_and_resolves_projected_models() {
+async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    seed_chatgpt_catalog(&app.config_store);
-    let (settings, warnings) = app
-        .config_store
-        .load_settings_with_project(&app.session_config.cwd, app.session_config.project_trusted);
-    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    app.session_config.apply_settings(settings);
     app.open_provider_connector();
 
     let oauth_request_id = app.next_background_request_id();

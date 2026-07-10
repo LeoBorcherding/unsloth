@@ -38,6 +38,11 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
             .and_then(|model| model.name.as_deref()),
         Some("GPT-5.6 Sol")
     );
+    let sol = chatgpt.model("gpt-5.6-sol").unwrap();
+    assert_eq!(sol.context_window, Some(372_000));
+    assert_eq!(sol.max_output_tokens, Some(128_000));
+    assert!(sol.supports_image_input());
+    assert!(sol.capabilities.thinking);
 }
 
 #[test]
