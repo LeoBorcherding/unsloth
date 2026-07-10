@@ -335,7 +335,7 @@ checksum = "4f4c707c6a209cbe82d10abd08e1ea8995e9ea937d2550646e02798948992be0"
 
 [[package]]
 name = "cersei"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-agent"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-embeddings"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "futures",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-hooks"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "cersei-types",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-jsonrpc"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-lsp"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "cersei-jsonrpc",
  "dashmap",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-mcp"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "cersei-jsonrpc",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-memory"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "cersei-types",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-provider"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "base64",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-tools"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-trait",
  "base64",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-tools-derive"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-types"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-cli"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "arboard",
  "async-trait",
