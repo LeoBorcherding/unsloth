@@ -110,6 +110,7 @@ pub enum ToolDisplayKind {
     Generic,
     Shell,
     FileRead,
+    ImageView,
     FileChange,
     FileContentSearch,
     FilePathSearch,
@@ -126,6 +127,7 @@ impl ToolDisplayKind {
     pub const fn active_label(self) -> &'static str {
         match self {
             Self::FileRead => "reading",
+            Self::ImageView => "viewing image",
             Self::FileChange => "editing files",
             Self::FileContentSearch | Self::FilePathSearch => "searching",
             Self::Shell => "running command",
@@ -146,6 +148,7 @@ impl ToolDisplayKind {
             Self::FileRead => input.get("paths").and_then(Value::as_array).map(Vec::len),
             Self::Generic
             | Self::Shell
+            | Self::ImageView
             | Self::FileContentSearch
             | Self::FilePathSearch
             | Self::Status

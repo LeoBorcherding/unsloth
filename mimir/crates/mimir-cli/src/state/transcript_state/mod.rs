@@ -741,6 +741,8 @@ fn preparing_tool_has_display(tool: &ToolCall) -> bool {
         ToolDisplayKind::Generic => !tool.name.is_empty(),
         ToolDisplayKind::Agent => has_text(Some(&tool.input.summary)),
         ToolDisplayKind::Shell => has_text(tool.input.command.as_deref()),
+        ToolDisplayKind::ImageView => has_text(tool.input.path.as_deref()),
+
         ToolDisplayKind::FileRead => {
             has_text(tool.input.path.as_deref()) || !tool.input.file_paths.is_empty()
         }

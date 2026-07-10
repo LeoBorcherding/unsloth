@@ -1,25 +1,28 @@
 //! Multimodal request conversion helpers.
+//!
+//! Provider-side image serialization enforces that images arrive pre-processed
+//! from the central agent. Raw local/session URL sources and missing media types
+//! result in omitted serialization rather than fallback behavior.
 
 use cersei_types::{ContentBlock, ImageSource, Message, MessageContent, ToolResultMessage};
 
-const DEFAULT_IMAGE_MEDIA_TYPE: &str = "image/png";
-
+/// Validates and constructs data URL for properly prepared image sources.
+/// Returns None for malformed or unprepared sources instead of using fallbacks.
 pub(crate) fn image_source_data_url(source: &ImageSource) -> Option<String> {
-    if let Some(url) = source.url.as_deref().filter(|url| !url.is_empty()) {
-        return Some(url.to_string());
-    }
+    // Central agent preparation guarantees provider-bound images are base64 with media type
     let data = source.data.as_deref().filter(|data| !data.is_empty())?;
-    Some(format!(
-        "data:{};base64,{data}",
-        image_source_media_type(source)
-    ))
+    let media_type = source.media_type.as_deref()?; // No fallback to image/png
+
+    Some(format!("data:{media_type};base64,{data}"))
 }
 
-pub(crate) fn image_source_media_type(source: &ImageSource) -> &str {
+/// Validates that image source has proper media type without defaulting.
+/// Returns None for malformed sources instead of defaulting to image/png.
+pub(crate) fn image_source_media_type(source: &ImageSource) -> Option<&str> {
     source
         .media_type
         .as_deref()
-        .unwrap_or(DEFAULT_IMAGE_MEDIA_TYPE)
+        .filter(|media_type| !media_type.is_empty())
 }
 pub(crate) fn responses_user_message_item(message: &Message) -> serde_json::Value {
     let image_sources = message_image_sources(message);
@@ -77,10 +80,13 @@ fn responses_content_blocks(blocks: &[ContentBlock]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Serializes image content for OpenAI-compatible responses.
+/// Returns None for malformed or unprepared image sources.
 fn responses_image_content(source: &ImageSource) -> Option<serde_json::Value> {
+    let data_url = image_source_data_url(source)?;
     let mut content = serde_json::json!({
         "type": "input_image",
-        "image_url": image_source_data_url(source)?,
+        "image_url": data_url,
     });
     if let Some(detail) = source.detail {
         content["detail"] = serde_json::json!(detail.as_str());

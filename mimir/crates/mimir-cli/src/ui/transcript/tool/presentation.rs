@@ -120,6 +120,7 @@ pub(super) fn tool_transcript_view(
         }
         ToolDisplayKind::Web => web_heading(tool),
         ToolDisplayKind::FileRead => ToolHeading::plain(read_title(tool)),
+        ToolDisplayKind::ImageView => ToolHeading::plain(lifecycle_title(tool, "View image")),
         ToolDisplayKind::FileChange => ToolHeading::plain(lifecycle_title(tool, "Edited files")),
         ToolDisplayKind::FileContentSearch => search_heading(tool, SearchPresentationKind::Content),
         ToolDisplayKind::FilePathSearch => search_heading(tool, SearchPresentationKind::Path),
@@ -196,6 +197,7 @@ fn detail_policy(
             ToolDetailPolicy::Hidden
         }
         ToolDisplayKind::FileRead => ToolDetailPolicy::DefaultOutput,
+        ToolDisplayKind::ImageView if tool.status != ToolStatus::Error => ToolDetailPolicy::Hidden,
         ToolDisplayKind::FileChange if file_change_profile(tool).is_some() => {
             ToolDetailPolicy::DefaultOutput
         }
@@ -233,6 +235,7 @@ fn detail_policy(
         ToolDisplayKind::Generic
         | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
+        | ToolDisplayKind::ImageView
         | ToolDisplayKind::FileChange
         | ToolDisplayKind::FileContentSearch
         | ToolDisplayKind::FilePathSearch
@@ -259,6 +262,12 @@ pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
 
 pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> StandaloneLead {
     match kind {
+        ToolDisplayKind::ImageView => tool
+            .input
+            .path
+            .clone()
+            .map_or(StandaloneLead::None, StandaloneLead::Text),
+
         ToolDisplayKind::FileRead => {
             read_lead(tool).map_or(StandaloneLead::None, StandaloneLead::Text)
         }

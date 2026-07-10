@@ -372,10 +372,12 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             "type": "redacted_thinking",
             "data": data,
         })),
-        ContentBlock::Image { source } => Some(serde_json::json!({
-            "type": "image",
-            "source": anthropic_image_source(source),
-        })),
+        ContentBlock::Image { source } => anthropic_image_source(source).map(|img_source| {
+            serde_json::json!({
+                "type": "image",
+                "source": img_source,
+            })
+        }),
         ContentBlock::DisplayText { .. } => None,
         ContentBlock::Document {
             source,
@@ -402,12 +404,17 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
     }
 }
 
-fn anthropic_image_source(source: &ImageSource) -> serde_json::Value {
-    serde_json::json!({
+/// Serializes image source for Anthropic API.
+/// Returns None for malformed or unprepared image sources.
+fn anthropic_image_source(source: &ImageSource) -> Option<serde_json::Value> {
+    let media_type = crate::multimodal::image_source_media_type(source)?;
+    let data = source.data.as_deref().filter(|d| !d.is_empty())?;
+
+    Some(serde_json::json!({
         "type": "base64",
-        "media_type": crate::multimodal::image_source_media_type(source),
-        "data": source.data.as_deref().unwrap_or_default(),
-    })
+        "media_type": media_type,
+        "data": data,
+    }))
 }
 
 // ─── SSE parser ──────────────────────────────────────────────────────────────

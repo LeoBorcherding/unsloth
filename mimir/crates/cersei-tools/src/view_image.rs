@@ -50,7 +50,17 @@ impl Tool for ViewImageTool {
     }
 
     fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::FileRead
+        ToolDisplayKind::ImageView
+    }
+
+    fn presentation(&self) -> crate::ToolPresentation {
+        crate::ToolPresentation::new(ToolDisplayKind::ImageView)
+            .with_labels(
+                crate::ToolDisplayLabels::new()
+                    .success("Viewed image")
+                    .error("View image failed"),
+            )
+            .with_preview(crate::ToolPreviewPolicy::Compact)
     }
 
     fn description(&self) -> &str {

@@ -88,6 +88,26 @@ fn tool_with_input_presentation(
     tool
 }
 
+#[test]
+fn image_view_uses_semantic_exploration_summary() {
+    let presentation = RuntimeToolPresentation::new(ToolDisplayKind::ImageView)
+        .with_labels(ToolDisplayLabels::new().success("Viewed image"));
+    let tool = tool_with_input_presentation(
+        "view_image",
+        presentation,
+        json!({ "path": "/repo/artifacts/screenshots/image.webp" }),
+        Some("Attached image for model viewing."),
+    );
+
+    let rendered = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["● Explored", "│ └ View image.webp"]);
+    assert!(!rendered.iter().any(|line| line.contains("Read image.webp")));
+}
+
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
     let defaults = tool.presentation.clone();
     tool.presentation = RuntimeToolPresentation::no_matches(display_kind).merge_defaults(defaults);

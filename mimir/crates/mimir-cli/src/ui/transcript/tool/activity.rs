@@ -10,6 +10,9 @@ pub(super) enum ToolActivity {
         files: Vec<ReadTarget>,
         compacted: bool,
     },
+    ViewImage {
+        path: String,
+    },
     Search {
         query: String,
         paths: Vec<String>,
@@ -60,6 +63,8 @@ impl ToolActivity {
                 }
                 vec![summary]
             }
+            Self::ViewImage { path } => vec![format!("View {}", display_path(path))],
+
             Self::Search { query, paths } => vec![search_summary(query, paths)],
             Self::List { paths } => vec![list_summary(paths)],
             Self::WebSearch { query } => vec![format!("Search web {query}")],
@@ -70,6 +75,7 @@ impl ToolActivity {
     pub(super) fn is_exploration(&self) -> bool {
         match self {
             Self::Read { files, .. } => !files.is_empty(),
+            Self::ViewImage { path } => !path.is_empty(),
             Self::Search { query, .. } => !query.is_empty(),
             Self::List { paths } => !paths.is_empty(),
             Self::Edit | Self::Run | Self::Status | Self::WebSearch { .. } => false,
@@ -80,6 +86,11 @@ impl ToolActivity {
 pub(super) fn activity_from_tool(tool: &ToolCall, kind: ToolDisplayKind) -> ToolActivity {
     match kind {
         ToolDisplayKind::FileRead => read_activity(tool),
+        ToolDisplayKind::ImageView => tool
+            .input
+            .path
+            .clone()
+            .map_or(ToolActivity::Run, |path| ToolActivity::ViewImage { path }),
         ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch => {
             search_activity(tool).unwrap_or(ToolActivity::Run)
         }

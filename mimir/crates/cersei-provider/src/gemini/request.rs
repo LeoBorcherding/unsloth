@@ -258,6 +258,7 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
                     if let Some(part) = image_part(source) {
                         parts.push(part);
                     }
+                    // Omit malformed images rather than failing the entire request
                 }
                 ContentBlock::DisplayText { .. }
                 | ContentBlock::ToolCall { .. }
@@ -279,27 +280,19 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
     }
 }
 
+/// Serializes image part for Gemini API.
+/// Returns None for malformed or unprepared image sources.
+/// No fileData URL fallback - only properly prepared base64 data is serialized.
 fn image_part(source: &ImageSource) -> Option<serde_json::Value> {
-    if let Some(data) = source.data.as_deref().filter(|data| !data.is_empty()) {
-        return Some(serde_json::json!({
-            "inlineData": {
-                "mimeType": crate::multimodal::image_source_media_type(source),
-                "data": data,
-            },
-        }));
-    }
-    source
-        .url
-        .as_deref()
-        .filter(|url| !url.is_empty())
-        .map(|url| {
-            serde_json::json!({
-                "fileData": {
-                    "mimeType": crate::multimodal::image_source_media_type(source),
-                    "fileUri": url,
-                },
-            })
-        })
+    let media_type = crate::multimodal::image_source_media_type(source)?;
+    let data = source.data.as_deref().filter(|data| !data.is_empty())?;
+
+    Some(serde_json::json!({
+        "inlineData": {
+            "mimeType": media_type,
+            "data": data,
+        },
+    }))
 }
 
 fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {

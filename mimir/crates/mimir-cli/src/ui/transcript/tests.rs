@@ -110,6 +110,18 @@ fn finished_presented_tool(
     tool
 }
 
+fn image_view_tool(id: &str, path: &str) -> ToolCall {
+    finished_presented_tool(
+        id,
+        "view_image",
+        &serde_json::json!({ "path": path }),
+        "Attached image for model viewing.",
+        ToolPresentation::new(ToolDisplayKind::ImageView)
+            .with_labels(ToolDisplayLabels::new().success("Viewed image")),
+        ToolOutputProfile::Generic,
+    )
+}
+
 fn file_read_tool(id: &str, path: &str, start_line: u64, end_line: u64, output: &str) -> ToolCall {
     finished_presented_tool(
         id,
@@ -646,6 +658,39 @@ fn adjacent_exploration_tools_group_into_one_cell() {
         1
     );
     assert!(!rendered.iter().any(|line| line.contains("fn render")));
+}
+
+#[test]
+fn image_view_groups_with_other_exploration_tools() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool(
+                "read-1",
+                "src/render.rs",
+                1,
+                2,
+                "fn render() {}",
+            )),
+            TurnPart::Tool(image_view_tool(
+                "image-1",
+                "artifacts/screenshots/image.webp",
+            )),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[1], "│ └ Read src/render.rs:1-2");
+    assert_eq!(rendered[2], "│   View artifacts/screenshots/image.webp");
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with('●')).count(),
+        1
+    );
 }
 
 #[test]
