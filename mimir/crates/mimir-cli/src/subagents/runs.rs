@@ -118,6 +118,7 @@ pub(crate) struct SubagentSnapshot {
     pub id: String,
     pub nickname: String,
     pub agent: String,
+    pub model: String,
     pub description: String,
     pub status: SubagentStatus,
     pub background: bool,
@@ -143,6 +144,7 @@ impl SubagentSnapshot {
             agent_id: self.id.clone(),
             nickname: self.nickname.clone(),
             agent: self.agent.clone(),
+            model: self.model.clone(),
             description: self.description.clone(),
             status: self.status.into(),
             background: self.background,
@@ -238,6 +240,7 @@ struct StoredSnapshot {
     id: String,
     nickname: String,
     agent: String,
+    model: String,
     description: String,
     status: SubagentStatus,
     background: bool,
@@ -448,6 +451,7 @@ impl SubagentRuns {
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
             let nickname = state.allocate_nickname(&launch.nickname_candidates);
+            let model = launch.connection.display_label();
             state.records.insert(
                 run_id.clone(),
                 RunRecord {
@@ -456,6 +460,7 @@ impl SubagentRuns {
                         id: run_id.clone(),
                         nickname,
                         agent: launch.agent.clone(),
+                        model,
                         description: launch.description.clone(),
                         status: SubagentStatus::Queued,
                         background: launch.run_in_background,
@@ -687,6 +692,7 @@ impl SubagentRuns {
                     id: snapshot.id,
                     nickname: snapshot.nickname,
                     agent: snapshot.agent,
+                    model: snapshot.model,
                     description: snapshot.description,
                     status: snapshot.status,
                     background: snapshot.background,
@@ -1162,6 +1168,7 @@ impl StoredSnapshot {
             id: self.id.clone(),
             nickname: self.nickname.clone(),
             agent: self.agent.clone(),
+            model: self.model.clone(),
             description: self.description.clone(),
             status: self.status,
             background: self.background,

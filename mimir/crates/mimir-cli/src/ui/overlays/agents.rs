@@ -388,6 +388,7 @@ mod tests {
             id: "agent-123".to_string(),
             nickname: "Atlas".to_string(),
             agent: "agent".to_string(),
+            model: String::new(),
             description: "Refactor auth module".to_string(),
             status: SubagentStatus::Running,
             background: true,

@@ -1928,6 +1928,7 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
         SubagentRunStatus::Running,
     );
     run.nickname = "Atlas".to_string();
+    run.model = "chatgpt/gpt-5.5".to_string();
     run.background = true;
     run.max_turns = 30;
     let tool = tool_with_input_presentation(
@@ -1950,6 +1951,7 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
         .collect::<Vec<_>>();
 
     assert!(rendered[0].starts_with("● Atlas started in background: Map runtime contracts"));
+    assert!(rendered.join("\n").contains("chatgpt/gpt-5.5"));
     assert!(!rendered.join("\n").contains("agent-2026-opaque"));
 }
 

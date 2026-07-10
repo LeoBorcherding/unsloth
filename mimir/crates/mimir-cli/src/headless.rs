@@ -916,6 +916,7 @@ mod tests {
                 id: id.to_string(),
                 nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
+                model: String::new(),
                 description: "Inspect code".to_string(),
                 status: crate::subagents::runs::SubagentStatus::Completed,
                 background: true,

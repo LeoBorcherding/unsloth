@@ -235,6 +235,11 @@ fn minimal_metrics(snapshot: &SubagentSnapshot) -> String {
 }
 
 pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [String; 3] {
+    let model = if run.model.is_empty() {
+        String::new()
+    } else {
+        format!("{} · ", run.model)
+    };
     let progress = turn_progress_label(run.turns, run.max_turns);
     let compactions = if run.compactions == 0 {
         String::new()
@@ -244,22 +249,26 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     let context = run.context_percent.unwrap_or_default();
     let elapsed = std::time::Duration::from_millis(run.elapsed_ms);
     let full = format!(
-        "{progress} · {} · {} token ({context}%{compactions}) · {}",
+        "{model}{progress} · {} · {} token ({context}%{compactions}) · {}",
         tool_use_label(run.tool_uses),
         compact_count(run.tokens),
         duration(elapsed)
     );
     let compact = format!(
-        "{progress} · {} tools · {} · {context}%{compactions} · {}",
+        "{model}{progress} · {} tools · {} · {context}%{compactions} · {}",
         run.tool_uses,
         compact_count(run.tokens),
         duration(elapsed)
     );
-    let minimal = format!(
-        "{progress} · {} · {}",
-        compact_count(run.tokens),
-        duration(elapsed)
-    );
+    let minimal = if run.model.is_empty() {
+        format!(
+            "{progress} · {} · {}",
+            compact_count(run.tokens),
+            duration(elapsed)
+        )
+    } else {
+        format!("{model}{progress} · {}", duration(elapsed))
+    };
     [full, compact, minimal]
 }
 
@@ -464,6 +473,7 @@ mod tests {
             id: id.to_string(),
             nickname: "Atlas".to_string(),
             agent: "explore".to_string(),
+            model: String::new(),
             description: description.to_string(),
             status,
             background,
@@ -528,6 +538,7 @@ mod tests {
             true,
             "Find auth files",
         );
+        run.model = "chatgpt/gpt-5.5".to_string();
         run.compactions = 2;
         insert(&app, run);
 
@@ -536,8 +547,9 @@ mod tests {
 
         assert_eq!(
             rendered,
-            "● Agents\n└─ ⠹ Atlas · Explore  Find auth files · ↻3≤30 · 5 tool uses · 12.4k token (8% · ⇊2) · 4.2s\n     ⎿  searching…"
+            "● Agents\n└─ ⠹ Atlas · Explore  Find auth files · chatgpt/gpt-5.5 · ↻3≤30 · 5 tool uses · 12.4k token (8% · ⇊2) · 4.2s\n     ⎿  searching…"
         );
+        assert!(rendered_text(&app, 80, 3).contains("chatgpt/gpt-5.5"));
     }
 
     #[test]

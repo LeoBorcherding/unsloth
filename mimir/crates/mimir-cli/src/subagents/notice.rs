@@ -25,7 +25,15 @@ pub(crate) fn completion_heading(completion: &PromptCommandSubagentCompletion) -
     } else {
         completion.run.nickname.trim()
     };
-    format!("{identity} {}: {description}", completion.status().as_str())
+    let model = if completion.run.model.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", completion.run.model)
+    };
+    format!(
+        "{identity} {}: {description}{model}",
+        completion.status().as_str()
+    )
 }
 
 pub(crate) fn completion_preview(completion: &PromptCommandSubagentCompletion) -> String {

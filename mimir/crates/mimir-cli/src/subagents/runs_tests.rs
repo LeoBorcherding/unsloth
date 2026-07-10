@@ -258,6 +258,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         id: id.to_string(),
         nickname: "Atlas".to_string(),
         agent: "agent".to_string(),
+        model: String::new(),
         description: "Lifecycle probe".to_string(),
         status: SubagentStatus::Running,
         background,
@@ -479,6 +480,10 @@ async fn nicknames_are_unique_and_custom_candidates_fall_back_to_suffixes() {
     assert_eq!(
         runs.snapshot(&first).expect("first snapshot").nickname,
         "Atlas"
+    );
+    assert_eq!(
+        runs.snapshot(&first).expect("first snapshot").model,
+        "subagent-lifecycle-test/test-model"
     );
     assert_eq!(
         runs.snapshot(&second).expect("second snapshot").nickname,

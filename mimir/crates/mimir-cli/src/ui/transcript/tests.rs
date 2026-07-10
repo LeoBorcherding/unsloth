@@ -253,6 +253,7 @@ fn successful_subagent_notice_is_status_only_until_transcript_expands() {
         "Detailed retained result",
     );
     completion.run.nickname = "Atlas".to_string();
+    completion.run.model = "chatgpt/gpt-5.5".to_string();
     let turn = Turn {
         role: TurnRole::System,
         parts: vec![TurnPart::SubagentCompletion(completion)],
@@ -262,7 +263,10 @@ fn successful_subagent_notice_is_status_only_until_transcript_expands() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(preview, ["● Atlas completed: Map runtime"]);
+    assert_eq!(
+        preview,
+        ["● Atlas completed: Map runtime · chatgpt/gpt-5.5"]
+    );
 
     let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
         .iter()

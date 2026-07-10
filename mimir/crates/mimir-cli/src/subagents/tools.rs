@@ -642,6 +642,7 @@ mod tests {
                 id: "agent-opaque".to_string(),
                 nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
+                model: String::new(),
                 description: "Map runtime contracts".to_string(),
                 status,
                 background: true,
