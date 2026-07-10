@@ -91,6 +91,22 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub(crate) fn push_subagent_completion(
+        &mut self,
+        completion: cersei_types::PromptCommandSubagentCompletion,
+    ) {
+        self.transcript.push_subagent_completion(completion);
+        self.view.dirty = true;
+    }
+
+    pub(crate) fn update_running_agent(&mut self, tool_call_id: &str, output: String) -> bool {
+        let changed = self.transcript.update_running_agent(tool_call_id, output);
+        if changed {
+            self.view.dirty = true;
+        }
+        changed
+    }
+
     pub fn push_shell_transcript(
         &mut self,
         command: impl Into<String>,

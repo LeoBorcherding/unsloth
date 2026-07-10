@@ -33,6 +33,7 @@ use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyM
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -176,6 +177,8 @@ pub struct App {
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     active_agent_turn_interruption: AgentTurnInterruption,
+    pub(crate) subagents: crate::subagents::runs::SubagentRuns,
+    pending_subagent_completions: Vec<String>,
 
     stream_control: StreamControl,
     pub events: EventHandler,
@@ -370,6 +373,19 @@ impl App {
         let mimir_memory = MimirMemory::for_agent_dir(config_store.agent_dir())
             .expect("Mimir memory database should open");
         let startup_splash = startup_splash_info(&session_config);
+        let event_sender = events.sender();
+        let subagents = crate::subagents::runs::SubagentRuns::new(
+            session_config.id.clone(),
+            session_config.subagents.max_concurrent,
+            move |completion| {
+                let _ = event_sender.send(crate::app::events::Event::App(
+                    AppEvent::SubagentCompleted {
+                        session_id: completion.session_id,
+                        run_id: completion.run_id,
+                    },
+                ));
+            },
+        );
         Self {
             state: AppState::for_session(&session_config.id),
             session: MimirSession::new(),
@@ -391,6 +407,8 @@ impl App {
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             active_agent_turn_interruption: AgentTurnInterruption::None,
+            subagents,
+            pending_subagent_completions: Vec::new(),
 
             stream_control: StreamControl::Idle,
             events,
@@ -479,6 +497,10 @@ impl App {
         self.git_branch.as_deref()
     }
 
+    pub(crate) const fn subagent_widget_mode(&self) -> crate::config::AgentWidgetMode {
+        self.session_config.subagents.widget_mode
+    }
+
     pub(super) async fn build_agent_for_connection(
         &mut self,
         connection: &Connection,
@@ -501,19 +523,30 @@ impl App {
         } else {
             cersei_agent::SessionMode::Build
         };
-        agent::build_agent(
+        let builder =
+            agent::MimirAgentBuilder::new(self.session_config.clone(), self.mimir_memory.clone());
+        let warnings = crate::subagents::runtime::configure(
+            &self.subagents,
             connection,
-            classifier_connection.as_ref(),
-            &self.session_config,
-            mode,
-            trace_recorder,
+            &builder,
+            &self.provider_credentials,
             true,
-            agent::AgentMemoryStores {
-                session: self.memory.clone(),
-                mimir: self.mimir_memory.clone(),
-            },
-        )
-        .await
+        );
+        if let Some(warning) = warnings.first() {
+            self.state
+                .set_status(format!("Subagent config warning: {warning}"));
+        }
+        builder
+            .build_parent(agent::ParentAgentBuild {
+                connection,
+                classifier_connection: classifier_connection.as_ref(),
+                mode,
+                trace_recorder,
+                interactive: true,
+                session_memory: Arc::new(self.memory.clone()),
+                subagents: Some(self.subagents.clone()),
+            })
+            .await
     }
 
     fn trace_recorder_for_current_session(
@@ -683,11 +716,17 @@ impl App {
     }
 
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
+        let result = self.run_loop(terminal).await;
+        self.subagents.reset(self.session_config.id.clone());
+        result
+    }
+
+    async fn run_loop(&mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut render_due = true;
         let mut last_render_at = None;
         while !self.state.view.should_quit {
             if render_due && self.render_allowed(last_render_at) {
-                terminal.draw(&mut self)?;
+                terminal.draw(self)?;
                 self.state.mark_clean();
                 last_render_at = Some(Instant::now());
             }
@@ -865,6 +904,10 @@ impl App {
             } => {
                 self.handle_session_agent_attached(request_id, &session_id, *result);
             }
+            AppEvent::SubagentCompleted { session_id, run_id } => {
+                self.handle_subagent_completed(&session_id, &run_id);
+            }
+            AppEvent::StartSubagentFollowUp => self.start_next_follow_up_if_idle(),
 
             AppEvent::TreeSnapshotLoaded {
                 request_id,
@@ -885,6 +928,7 @@ impl App {
                 self.handle_cancel_app_event().await?;
             }
             AppEvent::Quit => {
+                self.subagents.reset(self.session_config.id.clone());
                 self.spawn_exit_summary_for_quit();
                 self.state.quit();
             }
@@ -944,6 +988,8 @@ impl App {
 
     pub fn tick(&mut self) {
         self.refresh_git_branch_if_due();
+        self.refresh_inline_subagents();
+        self.refresh_agents_overlay();
         self.tick_streaming_status();
 
         self.tick_selection_autoscroll();
@@ -951,6 +997,43 @@ impl App {
             && let Some(snapshot) = search.drain_latest()
         {
             self.state.mentions.update_snapshot(snapshot);
+            self.state.request_redraw();
+        }
+    }
+
+    fn refresh_inline_subagents(&mut self) {
+        let widget_mode = self.subagent_widget_mode();
+        let snapshots = self.subagents.snapshots();
+        let active_widget = self.state.view.root_area.is_some_and(|area| {
+            crate::ui::subagents::widget_surface_available(self, area)
+                && snapshots.iter().any(|snapshot| {
+                    matches!(
+                        snapshot.status,
+                        crate::subagents::runs::SubagentStatus::Queued
+                            | crate::subagents::runs::SubagentStatus::Running
+                    ) && widget_mode.shows(snapshot.background)
+                })
+        });
+        for snapshot in snapshots.into_iter().filter(|snapshot| {
+            !snapshot.background
+                && matches!(
+                    snapshot.status,
+                    crate::subagents::runs::SubagentStatus::Queued
+                        | crate::subagents::runs::SubagentStatus::Running
+                )
+        }) {
+            let Some(tool_call_id) = snapshot.parent_tool_call_id.as_deref() else {
+                continue;
+            };
+            self.state.update_running_agent(
+                tool_call_id,
+                crate::ui::subagents::inline_progress(
+                    &snapshot,
+                    active_widget && widget_mode.shows(snapshot.background),
+                ),
+            );
+        }
+        if active_widget {
             self.state.request_redraw();
         }
     }

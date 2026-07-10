@@ -13,7 +13,7 @@ use cersei_agent::{
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::{io::AsyncReadExt, sync::mpsc};
 
 use crate::{
     agent,
@@ -117,15 +117,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session_config.trace.dir.clone_from(&args.trace_dir);
 
     let (credentials, _) = config_store.load_auth();
-    let connection = connection::saved_default_connection(&session_config, &credentials)
-        .ok()
-        .flatten()
-        .or_else(|| connection::first_available_connection(&session_config, &credentials))
-        .map_or_else(
-            || connection::environment_default_connection_for_session(&session_config),
-            Ok,
-        )
-        .map_err(|error| eyre!(error))?;
+    let connection = default_headless_connection(&session_config, &credentials)?;
     let classifier_connection =
         match connection::classifier_connection(&connection, &session_config, &credentials) {
             Ok(connection) => connection,
@@ -135,25 +127,37 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
             }
         };
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
+    let builder = agent::MimirAgentBuilder::new(session_config.clone(), mimir_memory);
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+    let subagents = crate::subagents::runs::SubagentRuns::new(
+        session_config.id.clone(),
+        session_config.subagents.max_concurrent,
+        move |completion| {
+            let _ = completion_tx.send(completion);
+        },
+    );
+    for warning in
+        crate::subagents::runtime::configure(&subagents, &connection, &builder, &credentials, false)
+    {
+        eprintln!("Subagent configuration warning: {warning}");
+    }
 
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
-    let agent = agent::build_agent(
-        &connection,
-        classifier_connection.as_ref(),
-        &session_config,
-        args.mode,
-        Some(trace_recorder.clone()),
-        false,
-        agent::AgentMemoryStores {
-            session: cersei_memory::JsonlSessionStore::with_cwd(
+    let agent = builder
+        .build_parent(agent::ParentAgentBuild {
+            connection: &connection,
+            classifier_connection: classifier_connection.as_ref(),
+            mode: args.mode,
+            trace_recorder: Some(trace_recorder.clone()),
+            interactive: false,
+            session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
                 session_config.dir.clone(),
                 &session_config.cwd,
-            ),
-            mimir: mimir_memory.clone(),
-        },
-    )
-    .await?;
+            )),
+            subagents: Some(subagents.clone()),
+        })
+        .await?;
 
     let mut session = MimirSession::new();
     session.attach_agent(Arc::new(agent));
@@ -165,9 +169,20 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     output.write_start()?;
 
     session.start(RunInput::new(prompt))?;
-    while let Some(event) = session.next_event().await {
-        state.record_event(&event, &session_config, &plan_store, args.mode)?;
-        output.write_event(&event, &state)?;
+    loop {
+        while let Some(event) = session.next_event().await {
+            state.record_event(&event, &session_config, &plan_store, args.mode)?;
+            output.write_event(&event, &state)?;
+        }
+        let Some(completions) =
+            next_subagent_follow_up(&subagents, &mut completion_rx, &session_config.id).await
+        else {
+            break;
+        };
+        if completions.is_empty() {
+            continue;
+        }
+        session.start(RunInput::subagent_completion_follow_up(completions))?;
     }
 
     let summary = summary_record(
@@ -195,6 +210,60 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
+fn default_headless_connection(
+    session: &SessionConfig,
+    credentials: &std::collections::HashMap<String, cersei_provider::registry::ProviderCredential>,
+) -> Result<Connection> {
+    connection::saved_default_connection(session, credentials)
+        .ok()
+        .flatten()
+        .or_else(|| connection::first_available_connection(session, credentials))
+        .map_or_else(
+            || connection::environment_default_connection_for_session(session),
+            Ok,
+        )
+        .map_err(|error| eyre!(error))
+}
+
+async fn next_subagent_follow_up(
+    subagents: &crate::subagents::runs::SubagentRuns,
+    completion_rx: &mut mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
+    session_id: &str,
+) -> Option<Vec<cersei_agent::RunSubagentCompletion>> {
+    let first = match completion_rx.try_recv() {
+        Ok(completion) => completion,
+        Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
+            completion_rx.recv().await?
+        }
+        Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+            return None;
+        }
+    };
+    let mut completed = vec![first];
+    while completed.len() < crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
+        && let Ok(completion) = completion_rx.try_recv()
+    {
+        completed.push(completion);
+    }
+    Some(
+        completed
+            .into_iter()
+            .filter_map(|completion| {
+                (completion.session_id == session_id
+                    && subagents.claim_completion(&completion.run_id))
+                .then_some(completion)
+            })
+            .filter_map(|completion| subagents.outcome(&completion.run_id).ok().flatten())
+            .filter_map(|outcome| {
+                crate::subagents::runs::completion_context(
+                    &outcome,
+                    crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+                )
+            })
+            .collect(),
+    )
+}
+
 pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Result<()> {
     if !args.project_trusted {
         return Ok(());
@@ -219,22 +288,21 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
         )
         .map_err(|error| eyre!(error))?;
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let agent = agent::build_agent(
-        &connection,
-        None,
-        &session_config,
-        SessionMode::Build,
-        None,
-        false,
-        agent::AgentMemoryStores {
-            session: cersei_memory::JsonlSessionStore::with_cwd(
+    let builder = agent::MimirAgentBuilder::new(session_config.clone(), mimir_memory);
+    let agent = builder
+        .build_parent(agent::ParentAgentBuild {
+            connection: &connection,
+            classifier_connection: None,
+            mode: SessionMode::Build,
+            trace_recorder: None,
+            interactive: false,
+            session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
                 session_config.dir.clone(),
                 &session_config.cwd,
-            ),
-            mimir: mimir_memory,
-        },
-    )
-    .await?;
+            )),
+            subagents: None,
+        })
+        .await?;
 
     let _ =
         cersei_agent::session_memory::generate_and_append_exit_summary(&agent, args.reason).await?;
@@ -605,7 +673,6 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
 
             subordinate_guidelines,
             available_skills: skills,
-            has_auto_compact: true,
             ..Default::default()
         },
         tool_contracts,
@@ -672,7 +739,20 @@ fn contract_dump_tools(
     interactive: bool,
 ) -> Result<Vec<Box<dyn cersei_tools::Tool>>> {
     let memory = cersei_memory::MimirMemory::for_agent_dir(&session.dir)?;
-    Ok(crate::agent::tools::mimir_toolset(session, interactive, memory, false).tools)
+    let subagents = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    Ok(crate::agent::tools::mimir_toolset(
+        session,
+        interactive,
+        memory,
+        false,
+        Some(subagents),
+        None,
+    )
+    .tools)
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -817,6 +897,69 @@ fn path_string(path: impl AsRef<Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn headless_batches_ready_subagent_notifications() {
+        let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+        let runs = crate::subagents::runs::SubagentRuns::new("headless-session", 2, |_| {});
+        let ids = [
+            "agent-one",
+            "agent-two",
+            "agent-three",
+            "agent-four",
+            "agent-five",
+            "agent-six",
+        ];
+        for id in ids {
+            runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+                id: id.to_string(),
+                agent: "explore".to_string(),
+                description: "Inspect code".to_string(),
+                status: crate::subagents::runs::SubagentStatus::Completed,
+                background: true,
+                parent_tool_call_id: None,
+                turns: 2,
+                max_turns: 30,
+                tool_uses: 1,
+                tokens: 512,
+                context_percent: 5.0,
+                compactions: 0,
+                elapsed: Duration::from_secs(1),
+                activity: "completed".to_string(),
+            });
+            completion_tx
+                .send(crate::subagents::runs::SubagentCompletion {
+                    session_id: "headless-session".to_string(),
+                    run_id: id.to_string(),
+                })
+                .expect("completion receiver should remain open");
+        }
+
+        let first_batch = next_subagent_follow_up(&runs, &mut completion_rx, "headless-session")
+            .await
+            .expect("ready completions should produce a follow-up");
+
+        assert_eq!(
+            first_batch.len(),
+            crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
+        );
+        assert_eq!(first_batch[0].agent_id(), "agent-one");
+        assert_eq!(first_batch[3].agent_id(), "agent-four");
+        let input = RunInput::subagent_completion_follow_up(first_batch);
+        assert!(input.visible_text().is_empty());
+        assert_eq!(
+            input.subagent_completions().len(),
+            crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
+        );
+
+        let second_batch = next_subagent_follow_up(&runs, &mut completion_rx, "headless-session")
+            .await
+            .expect("remaining completions should stay queued");
+        assert_eq!(second_batch.len(), 2);
+        assert_eq!(second_batch[0].agent_id(), "agent-five");
+        assert_eq!(second_batch[1].agent_id(), "agent-six");
+    }
 
     #[test]
     fn parse_tui_defaults_to_no_project_trust_override() {
@@ -1128,8 +1271,7 @@ mod tests {
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
                     available_skills: Vec::new(),
-                    status_update: None,
-                    nudges: Vec::new(),
+                    request_guidance: Vec::new(),
                     ..Default::default()
                 },
                 tool_contracts,

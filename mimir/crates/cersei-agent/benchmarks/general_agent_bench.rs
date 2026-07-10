@@ -21,13 +21,14 @@
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use async_trait::async_trait;
-use cersei_agent::Agent;
+use cersei_agent::{Agent, TurnLimit};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::permissions::AllowAll;
 use cersei_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
 use cersei_types::*;
 use serde::Serialize;
 use serde_json::json;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -365,7 +366,7 @@ fn build_agent() -> Agent {
         .provider(StubProvider)
         .tools(vec![Box::new(EchoTool) as Box<dyn Tool>])
         .permission_policy(AllowAll)
-        .max_turns(1)
+        .turn_limit(TurnLimit::new(NonZeroU32::MIN, 0))
         .build_sync()
         .expect("agent build")
 }

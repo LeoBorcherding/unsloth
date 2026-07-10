@@ -1,5 +1,8 @@
 use super::*;
-use cersei_types::{Message, ModeSelection, PlanArtifactRef, PromptIntent, Role, TaskIntent};
+use cersei_types::{
+    Message, ModeSelection, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role,
+    SubagentCompletionStatus, TaskIntent,
+};
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
     SessionEntry::new_message(
@@ -51,12 +54,137 @@ fn prompt_command_entry(
             text: format!("prompt {command_id}"),
             references: Vec::new(),
             skills: Vec::new(),
-
+            subagents: Vec::new(),
+            subagent_completions: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
         },
     )
+}
+
+#[test]
+fn prompt_command_without_subagent_context_defaults_fields() {
+    let command: SessionPromptCommand = serde_json::from_value(serde_json::json!({
+        "commandId": "prompt-1",
+        "status": "queued",
+        "text": "inspect this",
+        "references": [],
+        "skills": [],
+        "images": [],
+        "promptIntent": "fresh",
+        "taskIntent": { "type": "auto_route" }
+    }))
+    .expect("prompt command without subagents should deserialize");
+
+    assert!(command.subagents.is_empty());
+    assert!(command.subagent_completions.is_empty());
+}
+
+#[test]
+fn prompt_command_round_trips_subagent_completion_context() {
+    let value = serde_json::json!({
+        "commandId": "prompt-1",
+        "status": "completed",
+        "text": "",
+        "references": [],
+        "skills": [],
+        "subagents": [],
+        "subagentCompletions": [{
+            "agentId": "agent-42",
+            "agent": "explore",
+            "description": "Trace auth callers",
+            "status": "completed",
+            "changedFiles": ["src/auth.rs"],
+            "omittedChangedFiles": 2,
+            "resultPreview": "Found the call graph",
+            "resultTruncated": true
+        }],
+        "images": [],
+        "promptIntent": "continue",
+        "taskIntent": { "type": "auto_route" }
+    });
+
+    let command: SessionPromptCommand =
+        serde_json::from_value(value.clone()).expect("completion context should deserialize");
+
+    assert!(command.text.is_empty());
+    assert_eq!(command.subagent_completions.len(), 1);
+    assert_eq!(command.subagent_completions[0].agent_id, "agent-42");
+    validate_prompt_command("entry-1", &command)
+        .expect("typed completion should allow empty visible prompt text");
+    let mut empty_without_context = command.clone();
+    empty_without_context.subagent_completions.clear();
+    assert!(validate_prompt_command("entry-2", &empty_without_context).is_err());
+    assert_eq!(
+        serde_json::to_value(command).expect("completion context should serialize"),
+        value
+    );
+}
+
+#[test]
+fn started_subagent_completion_projects_one_typed_display_notice() {
+    let completion = PromptCommandSubagentCompletion {
+        agent_id: "agent-42".to_string(),
+        agent: "explore".to_string(),
+        description: "Trace auth callers".to_string(),
+        status: SubagentCompletionStatus::Completed,
+        changed_files: Vec::new(),
+        omitted_changed_files: 0,
+        result_preview: "Found the call graph".to_string(),
+        result_truncated: false,
+    };
+    let command = |status| SessionPromptCommand {
+        command_id: "prompt-completion".to_string(),
+        status,
+        text: String::new(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: vec![completion.clone()],
+        images: Vec::new(),
+        prompt_intent: PromptIntent::Continue,
+        task_intent: TaskIntent::AutoRoute,
+    };
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("Inspect auth")),
+        SessionEntry::new_prompt_command(
+            "02".to_string(),
+            Some("01".to_string()),
+            "2026-06-24T12:00:02.000Z".to_string(),
+            command(PromptCommandStatus::Started),
+        ),
+        message_entry("03", Some("02"), Message::assistant("Applied the result")),
+        SessionEntry::new_prompt_command(
+            "04".to_string(),
+            Some("03".to_string()),
+            "2026-06-24T12:00:04.000Z".to_string(),
+            command(PromptCommandStatus::Completed),
+        ),
+    ]);
+
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        1,
+        &transcript,
+        SessionLeafTarget::Default,
+    )
+    .expect("completion projection should succeed");
+    let notices = projection
+        .display_items
+        .iter()
+        .filter_map(|item| match item {
+            SessionDisplayItem::SubagentCompletions(completions) => Some(completions),
+            SessionDisplayItem::Message(_)
+            | SessionDisplayItem::PlanLifecycle(_)
+            | SessionDisplayItem::Compaction(_)
+            | SessionDisplayItem::BranchSummary(_) => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].as_slice(), &[completion]);
+    assert_eq!(projection.model_messages.len(), 2);
 }
 
 #[test]

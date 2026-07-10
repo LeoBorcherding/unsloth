@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill};
+use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
 
 use cersei_types::ImageSource;
 
@@ -72,24 +72,27 @@ pub struct SubmittedPrompt {
     text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
+    subagents: Vec<RunSubagentMention>,
     images: Vec<SubmittedImage>,
 }
 
 impl SubmittedPrompt {
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
-        Self::with_images(text, references, skills, Vec::new())
+        Self::with_attachments(text, references, skills, Vec::new(), Vec::new())
     }
 
-    fn with_images(
+    fn with_attachments(
         text: String,
         references: Vec<RunReference>,
         skills: Vec<RunSkill>,
+        subagents: Vec<RunSubagentMention>,
         images: Vec<SubmittedImage>,
     ) -> Self {
         Self {
             text,
             references,
             skills,
+            subagents,
             images,
         }
     }
@@ -110,6 +113,7 @@ impl SubmittedPrompt {
         cersei_agent::RunInput::new(self.text)
             .with_references(self.references)
             .with_skills(self.skills)
+            .with_subagent_mentions(self.subagents)
             .with_images(self.images.into_iter().map(SubmittedImage::into_run_image))
     }
 }
@@ -123,7 +127,7 @@ pub struct PromptComposer {
     payloads: Vec<PromptPayload>,
     references: Vec<PromptReference>,
     skills: Vec<PromptSkillMention>,
-
+    subagents: Vec<PromptSubagentMention>,
     revision: u64,
 }
 
@@ -141,7 +145,7 @@ impl PromptComposer {
             payloads: Vec::new(),
             references: Vec::new(),
             skills: Vec::new(),
-
+            subagents: Vec::new(),
             revision: 0,
         }
     }
@@ -178,6 +182,10 @@ impl PromptComposer {
         self.skills.iter().map(|mention| mention.range.clone())
     }
 
+    pub(crate) fn subagent_mention_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.subagents.iter().map(|mention| mention.range.clone())
+    }
+
     pub(crate) fn inline_payload_ranges(&self) -> Vec<Range<usize>> {
         let text = self.text();
         inline_payload_matches(&text, &self.payloads)
@@ -193,6 +201,7 @@ impl PromptComposer {
         self.payloads.clear();
         self.references.clear();
         self.skills.clear();
+        self.subagents.clear();
         self.bump_revision();
     }
 
@@ -206,7 +215,7 @@ impl PromptComposer {
         self.leave_history_browse();
         let old_text = self.text();
         self.editor.insert_str(text);
-        self.sync_references_after_text_change(&old_text);
+        self.sync_mentions_after_text_change(&old_text);
 
         self.bump_revision();
     }
@@ -224,7 +233,7 @@ impl PromptComposer {
                 placeholder,
                 text: text.into_owned(),
             });
-            self.sync_references_after_text_change(&old_text);
+            self.sync_mentions_after_text_change(&old_text);
 
             self.bump_revision();
             return;
@@ -242,7 +251,7 @@ impl PromptComposer {
             placeholder.clone(),
             source,
         )));
-        self.sync_references_after_text_change(&old_text);
+        self.sync_mentions_after_text_change(&old_text);
 
         self.bump_revision();
         placeholder
@@ -275,7 +284,7 @@ impl PromptComposer {
         self.leave_history_browse();
         let old_text = self.text();
         self.editor.insert_newline();
-        self.sync_references_after_text_change(&old_text);
+        self.sync_mentions_after_text_change(&old_text);
 
         self.bump_revision();
     }
@@ -290,7 +299,7 @@ impl PromptComposer {
         let handled = self.editor.apply_edit(edit);
         if handled {
             self.prune_missing_payloads();
-            self.sync_references_after_text_change(&old_text);
+            self.sync_mentions_after_text_change(&old_text);
             self.bump_revision();
         }
         handled
@@ -332,17 +341,8 @@ impl PromptComposer {
     ) {
         self.leave_history_browse();
         let visible_text = format!("@{}", skill.name);
-        let following_inline_space_len = self
-            .text()
-            .get(token.end..)
-            .and_then(|tail| tail.chars().next())
-            .filter(|character| matches!(character, ' ' | '\t'))
-            .map(char::len_utf8);
-        let replacement = if following_inline_space_len.is_some() {
-            visible_text.clone()
-        } else {
-            format!("{visible_text} ")
-        };
+        let (replacement, following_inline_space_len) =
+            self.mention_replacement(token, &visible_text);
         let mention_range = token.start..token.start + visible_text.len();
         if !self.replace_range(token.start, token.end, &replacement) {
             return;
@@ -354,6 +354,32 @@ impl PromptComposer {
             path: skill.path.as_ref().map(PathBuf::from),
         });
         self.skills
+            .sort_unstable_by_key(|mention| mention.range.start);
+        self.move_cursor_to_byte_offset(
+            token.start + replacement.len() + following_inline_space_len.unwrap_or_default(),
+        );
+    }
+
+    pub(crate) fn insert_subagent_mention(
+        &mut self,
+        token: &ReferenceToken,
+        subagent: &crate::file_reference::SubagentMention,
+    ) {
+        self.leave_history_browse();
+        let visible_text = format!("@{}", subagent.name);
+        let (replacement, following_inline_space_len) =
+            self.mention_replacement(token, &visible_text);
+        let mention_range = token.start..token.start + visible_text.len();
+        if !self.replace_range(token.start, token.end, &replacement) {
+            return;
+        }
+        self.subagents.push(PromptSubagentMention {
+            range: mention_range,
+            visible_text,
+            name: subagent.name.clone(),
+            description: subagent.description.clone(),
+        });
+        self.subagents
             .sort_unstable_by_key(|mention| mention.range.start);
         self.move_cursor_to_byte_offset(
             token.start + replacement.len() + following_inline_space_len.unwrap_or_default(),
@@ -373,9 +399,10 @@ impl PromptComposer {
 
         let references = references_for_submission(&text, &self.references);
         let skills = skills_for_submission(&text, &self.skills);
+        let subagents = subagents_for_submission(&text, &self.subagents);
         let images = images_for_submission(&text, &self.payloads);
-        Some(SubmittedPrompt::with_images(
-            submitted, references, skills, images,
+        Some(SubmittedPrompt::with_attachments(
+            submitted, references, skills, subagents, images,
         ))
     }
 
@@ -429,7 +456,7 @@ impl PromptComposer {
         self.payloads.clear();
         self.references.clear();
         self.skills.clear();
-
+        self.subagents.clear();
         self.bump_revision();
     }
 
@@ -456,7 +483,7 @@ impl PromptComposer {
             return false;
         }
         self.prune_missing_payloads();
-        self.sync_references_after_text_change(&old_text);
+        self.sync_mentions_after_text_change(&old_text);
 
         self.bump_revision();
         true
@@ -468,8 +495,8 @@ impl PromptComposer {
         self.bump_revision();
     }
 
-    fn sync_references_after_text_change(&mut self, old_text: &str) {
-        if self.references.is_empty() && self.skills.is_empty() {
+    fn sync_mentions_after_text_change(&mut self, old_text: &str) {
+        if self.references.is_empty() && self.skills.is_empty() && self.subagents.is_empty() {
             return;
         }
         let new_text = self.text();
@@ -486,6 +513,30 @@ impl PromptComposer {
             diff.apply_to_range(&mut skill.range, inserted_text);
         }
         self.skills.retain(|skill| skill.sync_from_text(&new_text));
+        for subagent in &mut self.subagents {
+            diff.apply_to_range(&mut subagent.range, inserted_text);
+        }
+        self.subagents
+            .retain(|subagent| subagent.sync_from_text(&new_text));
+    }
+
+    fn mention_replacement(
+        &self,
+        token: &ReferenceToken,
+        visible_text: &str,
+    ) -> (String, Option<usize>) {
+        let following_inline_space_len = self
+            .text()
+            .get(token.end..)
+            .and_then(|tail| tail.chars().next())
+            .filter(|character| matches!(character, ' ' | '\t'))
+            .map(char::len_utf8);
+        let replacement = if following_inline_space_len.is_some() {
+            visible_text.to_string()
+        } else {
+            format!("{visible_text} ")
+        };
+        (replacement, following_inline_space_len)
     }
 
     fn payload_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
@@ -606,6 +657,32 @@ impl PromptSkillMention {
                 visible_text.to_string(),
                 self.name.clone(),
                 self.path.clone(),
+            )
+        })
+    }
+
+    fn sync_from_text(&self, text: &str) -> bool {
+        text.get(self.range.clone())
+            .is_some_and(|visible_text| visible_text == self.visible_text)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PromptSubagentMention {
+    range: Range<usize>,
+    visible_text: String,
+    name: String,
+    description: String,
+}
+
+impl PromptSubagentMention {
+    fn to_run_subagent(&self, text: &str) -> Option<RunSubagentMention> {
+        let visible_text = text.get(self.range.clone())?;
+        (visible_text == self.visible_text).then(|| {
+            RunSubagentMention::new(
+                visible_text.to_string(),
+                self.name.clone(),
+                self.description.clone(),
             )
         })
     }
@@ -778,6 +855,18 @@ fn skills_for_submission(text: &str, skills: &[PromptSkillMention]) -> Vec<RunSk
     skills
         .into_iter()
         .filter_map(|skill| skill.to_run_skill(text))
+        .collect()
+}
+
+fn subagents_for_submission(
+    text: &str,
+    subagents: &[PromptSubagentMention],
+) -> Vec<RunSubagentMention> {
+    let mut subagents = subagents.iter().collect::<Vec<_>>();
+    subagents.sort_unstable_by_key(|subagent| subagent.range.start);
+    subagents
+        .into_iter()
+        .filter_map(|subagent| subagent.to_run_subagent(text))
         .collect()
 }
 

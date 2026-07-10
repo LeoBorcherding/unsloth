@@ -308,14 +308,7 @@ fn build_body(
         .filter(|family| !family.trim().is_empty());
 
     if let Some(cache_family) = cache_family {
-        let cache_key = request
-            .options
-            .cache_hints
-            .provider_session_id
-            .as_deref()
-            .filter(|session_id| !session_id.trim().is_empty())
-            .unwrap_or(cache_family);
-        body["prompt_cache_key"] = serde_json::json!(cache_key);
+        body["prompt_cache_key"] = serde_json::json!(cache_family);
     }
 
     if !request.tools.is_empty() {
@@ -1577,14 +1570,14 @@ mod tests {
     }
 
     #[test]
-    fn responses_request_uses_session_key_for_prompt_cache_key() {
+    fn responses_request_keeps_cache_identity_separate_from_session_affinity() {
         let mut request = CompletionRequest::new("gpt-5.4");
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
 
         let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
 
-        assert_eq!(body["prompt_cache_key"], "mimir-session");
+        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
     }
 
     #[test]

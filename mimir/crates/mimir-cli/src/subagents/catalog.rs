@@ -1,0 +1,461 @@
+//! Discovery and precedence for Mimir subagent definitions.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use crate::{config::ConfigStore, session::SessionConfig};
+
+use super::definition::{AgentDefinition, AgentOrigin, DefinitionValidation, parse_definition};
+
+/// Filesystem roots consulted during subagent discovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogRoots {
+    pub(crate) user_agents_dir: PathBuf,
+    pub(crate) project_agents_dir: Option<PathBuf>,
+}
+
+impl CatalogRoots {
+    pub(crate) fn for_session(session: &SessionConfig) -> Self {
+        let user_agents_dir = ConfigStore::from_env().agent_dir().join("agents");
+        let project_agents_dir = session
+            .project_trusted
+            .then(|| session.cwd.join(".mimir").join("agents"));
+        Self {
+            user_agents_dir,
+            project_agents_dir,
+        }
+    }
+}
+
+/// A non-fatal problem encountered while loading an agent catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogWarning {
+    pub(crate) path: PathBuf,
+    pub(crate) message: String,
+}
+
+impl std::fmt::Display for CatalogWarning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+/// The validated subagent types available to one Mimir session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentCatalog {
+    definitions: Vec<AgentDefinition>,
+    warnings: Vec<CatalogWarning>,
+}
+
+impl AgentCatalog {
+    pub(crate) fn discover(
+        session: &SessionConfig,
+        known_tools: &[String],
+        known_skills: &[String],
+    ) -> Self {
+        Self::from_roots(
+            CatalogRoots::for_session(session),
+            known_tools,
+            known_skills,
+        )
+    }
+
+    pub(crate) fn from_roots(
+        roots: CatalogRoots,
+        known_tools: &[String],
+        known_skills: &[String],
+    ) -> Self {
+        let known_tools = known_tools.iter().cloned().collect::<BTreeSet<_>>();
+        let known_skills = known_skills.iter().cloned().collect::<BTreeSet<_>>();
+        let validation = DefinitionValidation {
+            known_tools: &known_tools,
+            known_skills: &known_skills,
+        };
+        let mut warnings = Vec::new();
+        let mut custom = BTreeMap::<String, AgentDefinition>::new();
+
+        for definition in load_directory(
+            &roots.user_agents_dir,
+            DefinitionScope::User,
+            &validation,
+            &mut warnings,
+        ) {
+            custom.insert(definition.name.clone(), definition);
+        }
+        if let Some(project_dir) = roots.project_agents_dir {
+            for definition in load_directory(
+                &project_dir,
+                DefinitionScope::Project,
+                &validation,
+                &mut warnings,
+            ) {
+                custom.insert(definition.name.clone(), definition);
+            }
+        }
+
+        let mut definitions = AgentDefinition::builtins().into_iter().collect::<Vec<_>>();
+        definitions.extend(custom.into_values());
+        Self {
+            definitions,
+            warnings,
+        }
+    }
+
+    pub(crate) fn definitions(&self) -> &[AgentDefinition] {
+        &self.definitions
+    }
+
+    pub(crate) fn warnings(&self) -> &[CatalogWarning] {
+        &self.warnings
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<&AgentDefinition> {
+        self.definitions
+            .iter()
+            .find(|definition| definition.name == name)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DefinitionScope {
+    User,
+    Project,
+}
+
+fn load_directory(
+    directory: &Path,
+    scope: DefinitionScope,
+    validation: &DefinitionValidation<'_>,
+    warnings: &mut Vec<CatalogWarning>,
+) -> Vec<AgentDefinition> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            warnings.push(CatalogWarning {
+                path: directory.to_path_buf(),
+                message: format!("could not read agent directory: {error}"),
+            });
+            return Vec::new();
+        }
+    };
+
+    let mut paths = entries
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry.path()),
+            Err(error) => {
+                warnings.push(CatalogWarning {
+                    path: directory.to_path_buf(),
+                    message: format!("could not inspect directory entry: {error}"),
+                });
+                None
+            }
+        })
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        })
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+
+    let mut definitions = Vec::new();
+    let mut names = BTreeSet::new();
+    for path in paths {
+        let markdown = match fs::read_to_string(&path) {
+            Ok(markdown) => markdown,
+            Err(error) => {
+                warnings.push(CatalogWarning {
+                    path: path.clone(),
+                    message: format!("could not read agent definition: {error}"),
+                });
+                continue;
+            }
+        };
+        let origin = match scope {
+            DefinitionScope::User => AgentOrigin::User(path.clone()),
+            DefinitionScope::Project => AgentOrigin::Project(path.clone()),
+        };
+        match parse_definition(&path, origin, &markdown, validation) {
+            Ok(definition) if names.insert(definition.name.clone()) => {
+                definitions.push(definition);
+            }
+            Ok(definition) => warnings.push(CatalogWarning {
+                path,
+                message: format!(
+                    "duplicate agent name '{}' in the same catalog; the first definition wins",
+                    definition.name
+                ),
+            }),
+            Err(message) => warnings.push(CatalogWarning { path, message }),
+        }
+    }
+    definitions
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::session::ThinkingEffort;
+    use crate::subagents::definition::{
+        AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    };
+
+    fn roots(temp: &tempfile::TempDir, include_project: bool) -> CatalogRoots {
+        CatalogRoots {
+            user_agents_dir: temp.path().join("user"),
+            project_agents_dir: include_project.then(|| temp.path().join("project")),
+        }
+    }
+
+    fn known_tools() -> Vec<String> {
+        [
+            cersei_tools::tool_names::READ_FILE,
+            cersei_tools::tool_names::GREP,
+            cersei_tools::tool_names::SUBMIT,
+            cersei_tools::tool_names::SHELL,
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+    }
+
+    fn write_definition(directory: &Path, file: &str, markdown: &str) {
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join(file), markdown).unwrap();
+    }
+
+    #[test]
+    fn catalog_always_contains_agent_and_explore() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = AgentCatalog::from_roots(roots(&temp, false), &known_tools(), &[]);
+
+        assert_eq!(
+            catalog
+                .definitions()
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>(),
+            ["agent", "explore"]
+        );
+        assert!(
+            catalog
+                .find("explore")
+                .unwrap()
+                .tools
+                .allows(cersei_tools::tool_names::READ_FILE)
+        );
+        assert!(
+            !catalog
+                .find("explore")
+                .unwrap()
+                .tools
+                .allows(cersei_tools::tool_names::SHELL)
+        );
+    }
+
+    #[test]
+    fn project_definition_overrides_same_named_user_definition() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, true);
+        write_definition(
+            &roots.user_agents_dir,
+            "reviewer.md",
+            "---\ndescription: User reviewer\n---\nReview from the user catalog.\n",
+        );
+        write_definition(
+            roots.project_agents_dir.as_ref().unwrap(),
+            "reviewer.md",
+            "---\ndescription: Project reviewer\n---\nReview this project.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let reviewer = catalog.find("reviewer").unwrap();
+
+        assert_eq!(reviewer.description, "Project reviewer");
+        assert!(matches!(reviewer.origin, AgentOrigin::Project(_)));
+        assert!(catalog.warnings().is_empty());
+    }
+
+    #[test]
+    fn untrusted_catalog_roots_do_not_load_project_agents() {
+        let temp = tempfile::tempdir().unwrap();
+        let untrusted_roots = roots(&temp, false);
+        let project_dir = temp.path().join("project");
+        write_definition(
+            &project_dir,
+            "project-only.md",
+            "---\ndescription: Project only\n---\nExplore the project.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(untrusted_roots, &known_tools(), &[]);
+
+        assert!(catalog.find("project-only").is_none());
+    }
+
+    #[test]
+    fn focused_frontmatter_is_parsed_and_normalized() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "reviewer.md",
+            "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\ndisallowedTools:\n  - shell\nmodel: sonnet\nreasoningLevel: medium\nmaxTurns: 12\nskills:\n  - rust-review\n---\nReview the requested code and cite findings.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &["rust-review".to_string()]);
+        let reviewer = catalog.find("code-reviewer").unwrap();
+
+        assert_eq!(reviewer.model.as_deref(), Some("sonnet"));
+        assert_eq!(reviewer.reasoning_level, Some(ThinkingEffort::Medium));
+        assert_eq!(reviewer.max_turns.unwrap().get(), 12);
+        assert_eq!(reviewer.skills, ["rust-review"]);
+        assert!(reviewer.tools.allows(cersei_tools::tool_names::READ_FILE));
+        assert!(!reviewer.tools.allows(cersei_tools::tool_names::SHELL));
+    }
+
+    #[test]
+    fn unsupported_frontmatter_alias_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "reviewer.md",
+            "---\ndescription: Reviews focused changes\neffort: high\n---\nReview the requested code.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+
+        assert!(catalog.find("reviewer").is_none());
+        assert_eq!(catalog.warnings().len(), 1);
+        assert!(catalog.warnings()[0].message.contains("unknown field"));
+    }
+
+    #[test]
+    fn invalid_definitions_become_visible_warnings() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "agent.md",
+            "---\ndescription: Attempts to replace a builtin\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "bad-tools.md",
+            "---\ndescription: Uses a missing tool\ntools: [not_installed]\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "bad-turns.md",
+            "---\ndescription: Has no turns\nmaxTurns: 0\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "bad-field.md",
+            "---\ndescription: Typo\nmaxTurn: 2\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "bad-skill.md",
+            "---\ndescription: Missing skill\nskills: [not-installed]\n---\nDo work.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+
+        assert_eq!(catalog.definitions().len(), 2);
+        assert_eq!(catalog.warnings().len(), 5);
+        let warnings = catalog
+            .warnings()
+            .iter()
+            .map(|warning| warning.message.as_str())
+            .collect::<Vec<_>>();
+        assert!(warnings.iter().any(|warning| warning.contains("reserved")));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("unknown tools"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("greater than zero"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("unknown field"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("unknown skills"))
+        );
+    }
+
+    #[test]
+    fn custom_tool_policies_always_exclude_parent_controls() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "unrestricted.md",
+            "---\ndescription: Uses the child-safe toolset\n---\nComplete the requested task.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "recursive.md",
+            "---\ndescription: Attempts recursive delegation\ntools: [agent, ask_user, get_subagent_result, send_subagent_message]\n---\nDelegate the requested task.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let unrestricted = catalog.find("unrestricted").unwrap();
+        for parent_control in [
+            cersei_tools::tool_names::ASK_USER,
+            AGENT_TOOL_NAME,
+            GET_SUBAGENT_RESULT_TOOL_NAME,
+            SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        ] {
+            assert!(!unrestricted.tools.allows(parent_control));
+        }
+        assert!(catalog.find("recursive").is_none());
+        assert!(catalog.warnings().iter().any(|warning| {
+            warning
+                .message
+                .contains("subagents cannot enable these tools")
+        }));
+    }
+
+    #[test]
+    fn invalid_project_override_leaves_valid_user_definition_available() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, true);
+        write_definition(
+            &roots.user_agents_dir,
+            "reviewer.md",
+            "---\ndescription: User reviewer\n---\nReview from user config.\n",
+        );
+        write_definition(
+            roots.project_agents_dir.as_ref().unwrap(),
+            "reviewer.md",
+            "---\ndescription: Project reviewer\ntools: [missing]\n---\nReview from project config.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+
+        assert_eq!(
+            catalog.find("reviewer").unwrap().description,
+            "User reviewer"
+        );
+        assert_eq!(catalog.warnings().len(), 1);
+    }
+}
+
+// Rust guideline compliant 2026-02-21

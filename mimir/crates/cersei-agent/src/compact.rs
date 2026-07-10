@@ -235,7 +235,6 @@ pub const fn empty_compaction_reason() -> ContextCompactionReason {
 
 // ─── Compact prompt ──────────────────────────────────────────────────────────
 
-const HISTORY_PROCESSOR_INTRO: &str = "History processor: The current session included prior operations, but the history has been compressed to retain only essential continuation context.";
 const CHECKPOINT_HEADER: &str = "[CONVERSATION_CHECKPOINT]";
 const SUMMARY_HEADER: &str = "[SUMMARY]";
 const PREVIOUS_SUMMARY_HEADER: &str = "[PREVIOUS_SUMMARY]";
@@ -319,9 +318,7 @@ pub fn get_branch_summary_prompt(custom_instructions: Option<&str>) -> String {
 }
 
 fn push_structured_summary_contract(prompt: &mut String) {
-    prompt.push_str("Start the summary exactly with this sentence:\n");
-    prompt.push_str(HISTORY_PROCESSOR_INTRO);
-    prompt.push_str("\n\nThen include these Markdown headings exactly, in this order:\n");
+    prompt.push_str("Include these Markdown headings exactly, in this order:\n");
     for heading in REQUIRED_SUMMARY_HEADINGS {
         prompt.push_str(heading);
         prompt.push('\n');
@@ -366,14 +363,7 @@ fn format_compact_summary_with_file_operations(raw: &str, operations: &FileOpera
     if !ledger.is_empty() {
         insert_recorded_file_operations(&mut body, ledger);
     }
-    let summary = if body.starts_with(HISTORY_PROCESSOR_INTRO) {
-        body
-    } else if body.is_empty() {
-        HISTORY_PROCESSOR_INTRO.to_string()
-    } else {
-        format!("{HISTORY_PROCESSOR_INTRO}\n\n{body}")
-    };
-    wrap_checkpoint_summary(&summary)
+    wrap_checkpoint_summary(&body)
 }
 
 /// Returns whether text is a synthetic conversation checkpoint summary.
@@ -1350,7 +1340,7 @@ mod tests {
     async fn repeated_compaction_prompt_updates_previous_summary_without_resummarizing_it() {
         let provider = CapturingProvider::default();
         let messages = vec![
-            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nOLD SUMMARY UNIQUE")),
+            Message::user(format_compact_summary("OLD SUMMARY UNIQUE")),
             Message::user("new compacted history ".repeat(1_000)),
             Message::user("recent request"),
         ];
@@ -1520,7 +1510,7 @@ mod tests {
 
         assert!(prompt.contains("Compaction request context"));
         assert!(!prompt.contains("Additional context:"));
-        assert!(prompt.contains(HISTORY_PROCESSOR_INTRO));
+        assert!(prompt.contains("Include these Markdown headings exactly"));
         for heading in REQUIRED_SUMMARY_HEADINGS {
             assert!(prompt.contains(heading));
         }
@@ -1555,8 +1545,8 @@ mod tests {
     fn test_format_compact_summary() {
         let summary = format_compact_summary("- Did X\n- Did Y");
         assert!(is_checkpoint_summary(&summary));
-        assert!(summary.contains(HISTORY_PROCESSOR_INTRO));
         assert!(summary.contains("- Did X"));
+        assert_eq!(summary.matches("compressed historical context").count(), 1);
 
         assert!(summary.contains("Messages that follow this checkpoint are newer than"));
         assert!(summary.contains("override stale `Open work` or `Next action` notes"));
@@ -1566,8 +1556,7 @@ mod tests {
     fn compact_summary_renders_file_operations_into_file_section_once() {
         let summary = format_compact_summary_with_file_operations(
             &format!(
-                "{HISTORY_PROCESSOR_INTRO}\n\n\
-                ## Current objective\n- Continue.\n\n\
+                "## Current objective\n- Continue.\n\n\
                 {FILES_AND_CODE_HEADING}\n- Reviewed `crates/lib.rs`.\n\n\
                 {RECORDED_FILE_OPERATIONS_LABEL}\n- Read: stale.rs:1-2\n\n\
                 ## Commands and results\n- None observed."
@@ -1595,8 +1584,7 @@ mod tests {
     fn compact_summary_removes_stale_rendered_file_operation_sections() {
         let summary = format_compact_summary_with_file_operations(
             &format!(
-                "{HISTORY_PROCESSOR_INTRO}\n\n\
-                ## Current objective\n- Continue.\n\n\
+                "## Current objective\n- Continue.\n\n\
                 {FILES_AND_CODE_HEADING}\n- Reviewed `crates/lib.rs`.\n\n\
                 Recorded file operations from tool metadata:\n- Read: stale.rs:1-2\n\n\
                 ## Commands and results\n- None observed."

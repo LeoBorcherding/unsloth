@@ -1371,3 +1371,23 @@ fn auth_file_is_user_only_on_unix() {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+#[test]
+fn subagent_settings_round_trip_in_global_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    let expected = SubagentSettings {
+        widget_mode: AgentWidgetMode::All,
+        max_concurrent: 6,
+        default_max_turns: 42,
+    };
+
+    store
+        .save_global_subagent_settings(&expected)
+        .expect("subagent settings should save");
+    let (settings, warnings) = store.load_global_settings();
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(settings.subagents, expected);
+}

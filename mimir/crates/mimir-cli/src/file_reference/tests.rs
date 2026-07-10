@@ -111,9 +111,10 @@ fn picker_keeps_root_snapshot_separate_from_fuzzy_results() {
 #[test]
 fn picker_groups_skills_before_files_in_all_mode() {
     let mut picker = MentionPicker::default();
-    picker.open_or_update_with_skills(
+    picker.open_or_update_with_catalog(
         ReferenceToken::new(0, 1, String::new()),
         vec![skill("deploy", "Deploy application")],
+        Vec::new(),
     );
     picker.update_snapshot(FileReferenceSnapshot {
         query: String::new(),
@@ -155,12 +156,13 @@ fn picker_groups_skills_before_files_in_all_mode() {
 #[test]
 fn picker_fuzzy_matches_skill_names() {
     let mut picker = MentionPicker::default();
-    picker.open_or_update_with_skills(
+    picker.open_or_update_with_catalog(
         ReferenceToken::new(0, 4, "dpy".to_string()),
         vec![
             skill("deploy", "Deploy application"),
             skill("review", "Review code"),
         ],
+        Vec::new(),
     );
 
     let rows = picker.mention_rows();
@@ -172,18 +174,46 @@ fn picker_fuzzy_matches_skill_names() {
 #[test]
 fn picker_ranks_stronger_skill_name_matches_first() {
     let mut picker = MentionPicker::default();
-    picker.open_or_update_with_skills(
+    picker.open_or_update_with_catalog(
         ReferenceToken::new(0, 4, "dpy".to_string()),
         vec![
             skill("review", "Deploy production safely"),
             skill("deploy", "Deploy application"),
         ],
+        Vec::new(),
     );
 
     let rows = picker.mention_rows();
 
     assert_eq!(rows[0].display_name, "deploy");
     assert_eq!(rows[1].display_name, "review");
+}
+
+#[test]
+fn picker_includes_subagents_and_filters_to_subagent_mode() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 4, "xpl".to_string()),
+        vec![skill("explain", "Explain code")],
+        vec![
+            SubagentMention::new("agent", "Handle general implementation work"),
+            SubagentMention::new("explore", "Search and analyze the codebase"),
+        ],
+    );
+
+    let rows = picker.mention_rows();
+    assert!(rows.iter().any(|row| {
+        matches!(&row.selection, MentionSelection::Subagent(subagent) if subagent.name == "explore")
+    }));
+
+    picker.cycle_mode_previous();
+    assert_eq!(picker.mode(), MentionSearchMode::Subagents);
+    assert!(
+        picker
+            .mention_rows()
+            .iter()
+            .all(|row| matches!(row.selection, MentionSelection::Subagent(_)))
+    );
 }
 
 #[test]

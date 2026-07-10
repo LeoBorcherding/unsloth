@@ -2,8 +2,8 @@ use cersei_mcp::McpManager;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::permissions;
 use crate::runtime_state::ToolRuntimeState;
-use crate::{permissions, tasks};
 
 // ─── Tool context ────────────────────────────────────────────────────────────
 
@@ -14,7 +14,8 @@ pub struct ToolContext {
     pub permission_scope_id: String,
     pub cancel_token: tokio_util::sync::CancellationToken,
     pub permissions: Arc<dyn permissions::PermissionPolicy>,
-    pub task_store: tasks::TaskStore,
+    /// Parent model tool-call identifier for this specific invocation.
+    pub tool_call_id: Option<String>,
     pub tool_runtime: ToolRuntimeState,
     pub mcp_manager: Option<Arc<McpManager>>,
     pub extensions: Extensions,

@@ -390,6 +390,57 @@ fn selected_skill_submits_typed_metadata() {
 }
 
 #[test]
+fn selected_subagent_submits_typed_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("ask @xpl");
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_subagent_mention(
+        &token,
+        &crate::file_reference::SubagentMention::new("explore", "Search and analyze the codebase"),
+    );
+
+    assert_eq!(prompt.text(), "ask @explore ");
+    assert!(prompt.active_reference_token().is_none());
+
+    let input = prompt
+        .submit()
+        .expect("submitted prompt")
+        .into_agent_input();
+    assert_eq!(input.visible_text(), "ask @explore");
+    assert_eq!(input.subagent_mentions().len(), 1);
+    assert_eq!(input.subagent_mentions()[0].visible_text(), "@explore");
+    assert_eq!(input.subagent_mentions()[0].name(), "explore");
+    assert_eq!(
+        input.subagent_mentions()[0].description(),
+        "Search and analyze the codebase"
+    );
+}
+
+#[test]
+fn editing_selected_subagent_drops_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("ask @xpl");
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_subagent_mention(
+        &token,
+        &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
+    );
+    move_cursor_to_byte_offset(&mut prompt, "ask @explore".len());
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    let input = prompt
+        .submit()
+        .expect("submitted prompt")
+        .into_agent_input();
+    assert_eq!(input.visible_text(), "ask @explorex");
+    assert!(input.subagent_mentions().is_empty());
+}
+
+#[test]
 fn selected_skill_reuses_following_space() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("use @dep please");

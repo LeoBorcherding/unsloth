@@ -19,6 +19,7 @@ mod plan;
 mod session;
 mod skills;
 mod state;
+mod subagents;
 mod trust;
 mod ui;
 

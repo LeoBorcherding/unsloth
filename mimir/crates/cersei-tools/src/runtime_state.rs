@@ -8,9 +8,7 @@ use crate::tool_primitives::process_control;
 use crate::file_context::{FileContextRecord, FileContextSource};
 
 use crate::runtime_observation::{MAX_RUNTIME_OBSERVATIONS, RuntimeObservation};
-use crate::{
-    ask_user, cron, file_context, line_anchors, remote_trigger, send_message, status_update,
-};
+use crate::{ask_user, cron, file_context, line_anchors, remote_trigger, status_update};
 
 // ─── Runtime state ───────────────────────────────────────────────────────────
 
@@ -25,7 +23,6 @@ pub struct ShellState {
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
     planning: PlanningRuntimeState,
-    inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
     crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
@@ -374,32 +371,6 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn stale_file_context_paths(&self, session_id: &str) -> Vec<PathBuf> {
         self.file_context.stale_paths(session_id)
-    }
-
-    /// Adds an inbox message for a session.
-    pub fn push_inbox(&self, session_id: &str, message: send_message::InboxMessage) {
-        self.inboxes
-            .entry(session_id.to_string())
-            .or_default()
-            .push(message);
-    }
-
-    /// Drains all inbox messages for a session.
-    #[must_use]
-    pub fn drain_inbox(&self, session_id: &str) -> Vec<send_message::InboxMessage> {
-        self.inboxes
-            .remove(session_id)
-            .map(|(_, messages)| messages)
-            .unwrap_or_default()
-    }
-
-    /// Returns pending inbox messages without consuming them.
-    #[must_use]
-    pub fn peek_inbox(&self, session_id: &str) -> Vec<send_message::InboxMessage> {
-        self.inboxes
-            .get(session_id)
-            .map(|messages| messages.clone())
-            .unwrap_or_default()
     }
 
     /// Adds a trigger event for a session.

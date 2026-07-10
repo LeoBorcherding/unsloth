@@ -183,7 +183,7 @@ fn append_canonical_object(map: &serde_json::Map<String, serde_json::Value>, out
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::ContractNudge;
+    use crate::contract::RequestGuidance;
     use std::time::Duration;
 
     fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> ToolCallRecord {
@@ -220,12 +220,12 @@ mod tests {
             policy.handle_max_tokens(&mut guidance),
             StopDecision::Continue
         );
-        let nudges = guidance.drain_nudges();
+        let request_guidance = guidance.drain();
 
         assert!(
-            nudges
+            request_guidance
                 .iter()
-                .any(|nudge| matches!(nudge, ContractNudge::MaxTokenContinuation))
+                .any(|item| matches!(item, RequestGuidance::MaxTokenContinuation))
         );
     }
 

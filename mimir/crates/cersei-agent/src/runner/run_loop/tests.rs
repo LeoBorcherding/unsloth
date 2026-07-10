@@ -26,6 +26,13 @@ use super::*;
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
+fn turn_limit(soft_limit: u32, grace_turns: u32) -> crate::TurnLimit {
+    crate::TurnLimit::new(
+        std::num::NonZeroU32::new(soft_limit).expect("test turn limits are positive"),
+        grace_turns,
+    )
+}
+
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
     tokio::time::timeout(STREAM_EVENT_TIMEOUT, stream.next())
         .await
@@ -84,6 +91,17 @@ fn prompt_command_terminal_status_matches_run_result() {
         prompt_command_terminal_status(&Ok(cancelled)),
         PromptCommandStatus::Cancelled
     );
+    let max_turns = AgentOutput {
+        message: Message::assistant("incomplete"),
+        usage: Usage::default(),
+        stop_reason: StopReason::MaxTurns,
+        turns: 8,
+        tool_calls: Vec::new(),
+    };
+    assert_eq!(
+        prompt_command_terminal_status(&Ok(max_turns)),
+        PromptCommandStatus::Errored
+    );
     assert_eq!(
         prompt_command_terminal_status(&Err(CerseiError::Cancelled)),
         PromptCommandStatus::Cancelled
@@ -119,6 +137,12 @@ struct OpenPendingStreamProvider {
 
 #[derive(Clone, Default)]
 struct ControlledToolThenPendingProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct ControlledToolThenCaptureProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
 }
 
@@ -670,6 +694,44 @@ impl Provider for ControlledToolThenPendingProvider {
             ))
         } else {
             pending().await
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for ControlledToolThenCaptureProvider {
+    fn name(&self) -> &'static str {
+        "controlled-tool-then-capture"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                "ControlledTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            Ok(streaming_text_content_response(
+                "followed guidance",
+                StopReason::EndTurn,
+            ))
         }
     }
 }
@@ -1317,6 +1379,80 @@ async fn end_turn_run_does_not_checkpoint_live_history() {
     assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .auto_compact(false)
+        .build_sync()
+        .expect("agent should build");
+    let completion = crate::RunSubagentCompletion::new(
+        "agent-42",
+        "explore",
+        "Trace auth callers",
+        crate::SubagentCompletionStatus::Completed,
+        "Found the call graph",
+    );
+
+    let input = effective_input_for_run(
+        &agent,
+        RunInput::subagent_completion_follow_up([completion]),
+    );
+
+    assert!(input.visible_text().is_empty());
+    assert_eq!(input.subagent_completions().len(), 1);
+    assert_eq!(
+        effective_input_for_run(&agent, RunInput::continue_task("")).visible_text(),
+        CONTINUE_TASK_FALLBACK
+    );
+}
+
+#[tokio::test]
+async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("completion-persistence")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+    let completion = crate::RunSubagentCompletion::new(
+        "agent-42",
+        "explore",
+        "Trace auth callers",
+        crate::SubagentCompletionStatus::Completed,
+        "Found the call graph",
+    );
+
+    let events =
+        collect_stream_events_input(agent, RunInput::subagent_completion_follow_up([completion]))
+            .await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(SessionEvent::Run(RunEvent::Complete(_)))
+        ),
+        "{events:?}"
+    );
+
+    let messages = memory
+        .load("completion-persistence")
+        .await
+        .expect("persisted completion history should load");
+    let user = messages
+        .iter()
+        .find(|message| message.role() == Role::User)
+        .expect("completion context should persist as a user-role model message");
+
+    assert!(user.display_text().is_empty());
+    assert!(user.model_text().contains("<subagent_completion>"));
+    assert!(user.model_text().contains("agent-42"));
+    assert!(!user.model_text().contains("[SUBAGENT_COMPLETION]"));
+}
+
 #[tokio::test]
 async fn usage_events_do_not_invent_model_cost() {
     let agent = Arc::new(
@@ -1691,6 +1827,31 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
 }
 
 #[tokio::test]
+async fn fake_provider_leaked_minimax_control_protocol_is_terminal_error() {
+    let raw_protocol =
+        "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"shell\">\n]<]minimax[>[</tool_call>";
+    let agent = Agent::builder()
+        .provider(StaticTextProvider::new(raw_protocol))
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    let output = run_agent(&agent, RunInput::new("inspect the workspace"))
+        .await
+        .expect("malformed provider output should end the run cleanly");
+
+    assert_eq!(output.stop_reason, StopReason::Error);
+    assert!(
+        output
+            .message
+            .display_text()
+            .contains("malformed MiniMax tool-call protocol")
+    );
+    assert!(!output.message.display_text().contains(raw_protocol));
+}
+
+#[tokio::test]
 async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup() {
     let provider = FastToolThenEndProvider::default();
     let agent = Agent::builder()
@@ -1812,7 +1973,7 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .max_turns(3)
+        .turn_limit(turn_limit(3, 0))
         .auto_compact(false)
         .build()
         .await
@@ -1838,13 +1999,13 @@ async fn max_tokens_continuation_is_request_local_system_text() {
 }
 
 #[tokio::test]
-async fn appended_system_prompt_is_sent_with_base_prompt() {
+async fn role_prompt_is_separate_from_project_guidelines() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("base instructions")
-        .append_system_prompt("appended instructions")
+        .system_prompt("project instructions")
+        .role_prompt("specialist instructions")
         .auto_compact(false)
         .build()
         .await
@@ -1860,8 +2021,15 @@ async fn appended_system_prompt_is_sent_with_base_prompt() {
         .as_deref()
         .expect("system prompt should be present");
 
-    assert!(system.contains("base instructions"));
-    assert!(system.contains("appended instructions"));
+    let role = system
+        .find("### YOUR ROLE\nspecialist instructions")
+        .expect("role block should render");
+    let guidelines = system
+        .find("### USER GUIDELINES")
+        .expect("project guidelines should render");
+    assert!(role < guidelines);
+    assert!(system[guidelines..].contains("project instructions"));
+    assert!(!system[guidelines..].contains("specialist instructions"));
 }
 
 #[tokio::test]
@@ -2142,7 +2310,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         &mut guidance,
         &mut tool_state,
         &selection,
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.max_turns, Duration::ZERO),
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
         &graceful_cancel,
     )
     .await
@@ -2218,7 +2386,7 @@ async fn runtime_awareness_uses_repaired_request_frame() {
         &mut guidance,
         &mut tool_state,
         &selection,
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.max_turns, Duration::ZERO),
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
         &graceful_cancel,
     )
     .await
@@ -2369,7 +2537,7 @@ async fn threshold_pressure_triggers_preflight_compaction() {
 }
 
 #[tokio::test]
-async fn guidance_nudges_survive_preflight_compaction() {
+async fn request_guidance_survives_preflight_compaction() {
     let provider = CapturingProvider::with_context_window(
         [StopReason::MaxTokens, StopReason::EndTurn],
         128_000,
@@ -2377,7 +2545,7 @@ async fn guidance_nudges_survive_preflight_compaction() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .max_turns(3)
+        .turn_limit(turn_limit(3, 0))
         .auto_compact_threshold(0.000_01)
         .build()
         .await
@@ -2748,7 +2916,7 @@ async fn plan_mode_instructions_are_request_local_system_text() {
     let agent = Agent::builder()
         .provider(provider)
         .system_prompt("base instructions")
-        .max_turns(1)
+        .turn_limit(turn_limit(1, 0))
         .auto_compact(false)
         .build()
         .await
@@ -2801,7 +2969,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit::SubmitTool)
         .tool(cersei_tools::intermediate_answer::IntermediateAnswerTool)
-        .max_turns(2)
+        .turn_limit(turn_limit(2, 0))
         .auto_compact(false)
         .build()
         .await
@@ -2890,12 +3058,12 @@ async fn default_main_agent_can_exceed_ten_turns() {
 }
 
 #[tokio::test]
-async fn explicit_max_turns_caps_run() {
+async fn turn_limit_allows_grace_then_reports_hard_exhaustion() {
     let provider = CapturingProvider::new(std::iter::repeat_n(StopReason::ToolUse, 8));
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .max_turns(3)
+        .turn_limit(turn_limit(3, 5))
         .auto_compact(false)
         .build()
         .await
@@ -2903,10 +3071,11 @@ async fn explicit_max_turns_caps_run() {
 
     let output = run_agent(&agent, RunInput::new("keep using tools"))
         .await
-        .expect("run should complete at explicit cap");
+        .expect("run should return a bounded incomplete result");
 
-    assert_eq!(captured.requests().len(), 3);
-    assert_eq!(output.turns, 3);
+    assert_eq!(captured.requests().len(), 8);
+    assert_eq!(output.turns, 8);
+    assert_eq!(output.stop_reason, StopReason::MaxTurns);
 }
 
 #[tokio::test]
@@ -2918,7 +3087,7 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
         .provider(provider)
         .memory(memory.clone())
         .session_id("plan-retry-session")
-        .max_turns(2)
+        .turn_limit(turn_limit(2, 0))
         .auto_compact(false)
         .build()
         .await
@@ -3413,6 +3582,67 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
         stored.last().expect("cancel marker should be persisted"),
         "",
     );
+}
+
+#[tokio::test]
+async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let tool = ControlledTool::default();
+    let provider = ControlledToolThenCaptureProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(tool.clone())
+            .memory(memory.clone())
+            .session_id("stream-steering-boundary")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+
+    wait_for_stream_event(&mut stream, "tool start", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+    })
+    .await;
+    assert!(stream.steer("focus the final answer on boundary safety"));
+    tool.release.notify_one();
+
+    let output = wait_for_stream_completion(&mut stream, "steered completion").await;
+    assert_eq!(output.text(), "followed guidance");
+    assert_eq!(output.turns, 2);
+
+    let requests = provider
+        .requests
+        .lock()
+        .expect("request capture mutex should not be poisoned")
+        .clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().any(|message| {
+        message.role() == Role::User
+            && message
+                .display_text()
+                .contains("focus the final answer on boundary safety")
+    }));
+
+    let stored = cersei_memory::SessionStore::load(&memory, "stream-steering-boundary")
+        .await
+        .expect("history should load after steering");
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "ControlledTool"
+                && !result.is_error
+                && result.display_content_text() == "controlled tool complete"
+        })
+    }));
+    assert!(!stored.iter().any(|message| {
+        matches!(
+            message,
+            Message::Assistant(assistant)
+                if assistant.stop_reason == Some(StopReason::Cancelled)
+        )
+    }));
 }
 
 #[tokio::test]

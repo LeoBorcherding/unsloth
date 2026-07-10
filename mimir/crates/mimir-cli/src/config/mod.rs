@@ -31,6 +31,60 @@ mod settings;
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
+/// Controls which active subagents appear above the prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AgentWidgetMode {
+    #[default]
+    Background,
+    All,
+    Off,
+}
+
+impl AgentWidgetMode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::All => "all",
+            Self::Off => "off",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "background" => Some(Self::Background),
+            "all" => Some(Self::All),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn shows(self, background: bool) -> bool {
+        match self {
+            Self::Background => background,
+            Self::All => true,
+            Self::Off => false,
+        }
+    }
+}
+
+/// User-scoped subagent execution and display settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubagentSettings {
+    pub(crate) widget_mode: AgentWidgetMode,
+    pub(crate) max_concurrent: usize,
+    pub(crate) default_max_turns: u32,
+}
+
+impl Default for SubagentSettings {
+    fn default() -> Self {
+        Self {
+            widget_mode: AgentWidgetMode::Background,
+            max_concurrent: crate::subagents::runs::DEFAULT_MAX_CONCURRENT,
+            default_max_turns: crate::subagents::runs::DEFAULT_MAX_TURNS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MimirSettings {
     pub thinking_effort: ThinkingEffort,
@@ -42,6 +96,7 @@ pub struct MimirSettings {
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
+    pub(crate) subagents: SubagentSettings,
 
     pub theme_name: String,
 }
@@ -58,6 +113,7 @@ impl Default for MimirSettings {
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
+            subagents: SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         }
@@ -163,6 +219,24 @@ impl ConfigStore {
         self.update_global_settings(|root| {
             let ui_json = object_field(root, "ui");
             ui_json.insert("theme".to_string(), Value::String(theme_name.to_string()));
+        })
+    }
+
+    pub(crate) fn save_global_subagent_settings(
+        &self,
+        settings: &SubagentSettings,
+    ) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let subagents = object_field(root, "subagents");
+            subagents.insert(
+                "widget".to_string(),
+                Value::String(settings.widget_mode.as_str().to_string()),
+            );
+            subagents.insert("maxConcurrent".to_string(), json!(settings.max_concurrent));
+            subagents.insert(
+                "defaultMaxTurns".to_string(),
+                json!(settings.default_max_turns),
+            );
         })
     }
 

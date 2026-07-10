@@ -110,6 +110,55 @@ pub struct PromptCommandSkill {
     pub path: Option<PathBuf>,
 }
 
+/// A selected subagent mention persisted with a prompt command.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCommandSubagentMention {
+    pub visible_text: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// Terminal state attached to a background subagent completion.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentCompletionStatus {
+    /// The subagent returned a result.
+    Completed,
+    /// The subagent failed before returning a result.
+    Failed,
+    /// The user stopped the subagent.
+    Stopped,
+}
+
+impl SubagentCompletionStatus {
+    /// Returns the stable model-facing status label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// A background subagent completion persisted with a prompt command.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCommandSubagentCompletion {
+    pub agent_id: String,
+    pub agent: String,
+    pub description: String,
+    pub status: SubagentCompletionStatus,
+    pub changed_files: Vec<String>,
+    pub omitted_changed_files: usize,
+    pub result_preview: String,
+    pub result_truncated: bool,
+}
+
 /// Task intent attached to one run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cersei_types::{Message, ModeSelection, Result};
+use cersei_types::{Message, ModeSelection, PromptCommandSubagentCompletion, Result};
 
 use super::{
     ProjectedSessionEntry, SessionCompaction, SessionEntry, SessionFileContextRecord,
@@ -49,6 +49,7 @@ pub struct SessionProjectionSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionDisplayItem {
     Message(Message),
+    SubagentCompletions(Vec<PromptCommandSubagentCompletion>),
     PlanLifecycle(SessionPlanLifecycle),
     Compaction(Box<SessionCompaction>),
     BranchSummary(String),
@@ -240,6 +241,14 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
         }
         SessionEntry::PlanLifecycle { lifecycle, .. } => {
             Some(SessionDisplayItem::PlanLifecycle(lifecycle.clone()))
+        }
+        SessionEntry::PromptCommand { command, .. }
+            if command.status == super::PromptCommandStatus::Started
+                && !command.subagent_completions.is_empty() =>
+        {
+            Some(SessionDisplayItem::SubagentCompletions(
+                command.subagent_completions.clone(),
+            ))
         }
         SessionEntry::Compaction {
             summary,

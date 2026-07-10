@@ -549,6 +549,8 @@ mod tests {
                         text: "rewrite this".to_string(),
                         references: Vec::new(),
                         skills: Vec::new(),
+                        subagents: Vec::new(),
+                        subagent_completions: Vec::new(),
                         images: Vec::new(),
                         prompt_intent: cersei_types::PromptIntent::Fresh,
                         task_intent: cersei_types::TaskIntent::AutoRoute,

@@ -1,9 +1,10 @@
 use crate::commands::{CommandId, CommandPalette, slash_command_tail_for_id};
 use crate::session::SessionListItem;
 use crate::state::{
-    LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TextEdit,
-    TreeActionTarget, TreeOverlay,
+    AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
+    ModelOverlayAction, ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay,
+    SettingsChange, SettingsOverlay, TextEdit, TextEditKey, TextEditModifiers, TreeActionTarget,
+    TreeOverlay,
 };
 use cersei_tools::web_search::WebSearchProvider;
 
@@ -12,6 +13,7 @@ pub(crate) enum OverlayInputAction {
     Activate,
     Back,
     BackTab,
+    Tab,
     EditText(TextEdit),
     MoveLeft,
     MoveRight,
@@ -29,6 +31,7 @@ pub(crate) enum OverlayEffect {
     OpenTree,
     OpenModel,
     OpenProviderConnector,
+    OpenAgents,
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
     SubmitInitPrompt(String),
@@ -39,6 +42,16 @@ pub(crate) enum OverlayEffect {
     SetWebSearchProvider(WebSearchProvider),
 
     SetTheme(String),
+    SetSubagentSettings {
+        settings: crate::config::SubagentSettings,
+        changed: crate::state::SubagentSetting,
+    },
+    StopSubagent(String),
+    SteerSubagent {
+        run_id: String,
+        message: String,
+    },
+    RefreshSubagents,
     CompactContext(Option<String>),
     NewSession,
     Quit,
@@ -71,6 +84,7 @@ impl Overlay {
             Self::Settings(settings) => handle_settings_key(settings, action),
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
             Self::Tree(tree) => handle_tree_key(tree, action),
+            Self::Agents(agents) => handle_agents_key(agents, action),
         }
     }
 }
@@ -82,7 +96,7 @@ fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction)
             commands.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             commands.select_next();
             OverlayEffect::None
         }
@@ -111,7 +125,7 @@ fn handle_command_menu_key(
             commands.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             commands.select_next();
             OverlayEffect::None
         }
@@ -156,6 +170,7 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Settings) => OverlayEffect::OpenSettings,
+        Some(CommandId::Agents) => OverlayEffect::OpenAgents,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
         Some(CommandId::New) => OverlayEffect::NewSession,
         Some(CommandId::Tree) => OverlayEffect::OpenTree,
@@ -171,6 +186,79 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     }
 }
 
+fn handle_agents_key(agents: &mut AgentsOverlay, action: OverlayInputAction) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => {
+            if agents.back() {
+                OverlayEffect::None
+            } else {
+                OverlayEffect::OpenCommands
+            }
+        }
+        OverlayInputAction::Previous => {
+            agents.select_previous();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            agents.select_next();
+            OverlayEffect::None
+        }
+        OverlayInputAction::BackTab => {
+            agents.previous_section();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Tab => {
+            agents.next_section();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft => {
+            if agents.is_steering() {
+                agents.apply_message_edit(TextEdit::new(
+                    TextEditKey::Left,
+                    TextEditModifiers::new(false, false, false),
+                ));
+                OverlayEffect::None
+            } else if agents.section == crate::state::AgentsSection::Settings {
+                agents_effect(agents.decrease_selected_setting())
+            } else {
+                agents.previous_section();
+                OverlayEffect::None
+            }
+        }
+        OverlayInputAction::MoveRight => {
+            if agents.is_steering() {
+                agents.apply_message_edit(TextEdit::new(
+                    TextEditKey::Right,
+                    TextEditModifiers::new(false, false, false),
+                ));
+                OverlayEffect::None
+            } else if agents.section == crate::state::AgentsSection::Settings {
+                agents_effect(agents.increase_selected_setting())
+            } else {
+                agents.next_section();
+                OverlayEffect::None
+            }
+        }
+        OverlayInputAction::Activate => agents_effect(agents.activate()),
+        OverlayInputAction::EditText(edit) => {
+            agents.apply_message_edit(edit);
+            OverlayEffect::None
+        }
+    }
+}
+
+fn agents_effect(action: AgentsAction) -> OverlayEffect {
+    match action {
+        AgentsAction::None => OverlayEffect::None,
+        AgentsAction::Stop(run_id) => OverlayEffect::StopSubagent(run_id),
+        AgentsAction::Steer { run_id, message } => OverlayEffect::SteerSubagent { run_id, message },
+        AgentsAction::Refresh => OverlayEffect::RefreshSubagents,
+        AgentsAction::SetSettings { settings, changed } => {
+            OverlayEffect::SetSubagentSettings { settings, changed }
+        }
+    }
+}
+
 fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> OverlayEffect {
     match action {
         OverlayInputAction::Back => OverlayEffect::Close,
@@ -178,7 +266,7 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
             tree.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             tree.select_next();
             OverlayEffect::None
         }
@@ -207,7 +295,7 @@ fn handle_settings_key(
             settings.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             settings.select_next();
             OverlayEffect::None
         }
@@ -244,7 +332,7 @@ fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> Ove
             model.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             model.select_next();
             OverlayEffect::None
         }
@@ -276,7 +364,7 @@ fn handle_sessions_key(
             sessions.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             sessions.select_next();
             OverlayEffect::None
         }
@@ -315,7 +403,7 @@ fn handle_login_provider_list(
             login.select_previous_provider();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             login.select_next_provider();
             OverlayEffect::None
         }
@@ -355,7 +443,7 @@ fn handle_login_oauth_method(
             login.select_previous_oauth_method();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             login.select_next_oauth_method();
             OverlayEffect::None
         }
@@ -429,7 +517,7 @@ fn handle_login_custom_credentials(
             login.open_provider_list();
             OverlayEffect::None
         }
-        OverlayInputAction::Next | OverlayInputAction::BackTab => {
+        OverlayInputAction::Next | OverlayInputAction::BackTab | OverlayInputAction::Tab => {
             login.next_field();
             OverlayEffect::None
         }
@@ -462,7 +550,7 @@ fn handle_login_model_picker(
             login.select_previous_model();
             OverlayEffect::None
         }
-        OverlayInputAction::Next => {
+        OverlayInputAction::Next | OverlayInputAction::Tab => {
             login.select_next_model();
             OverlayEffect::None
         }

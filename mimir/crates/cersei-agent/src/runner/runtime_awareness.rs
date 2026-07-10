@@ -1,44 +1,50 @@
 //! Runtime-awareness snapshot assembly for request-local prompt context.
 
 use std::path::Path;
-use std::time::Duration;
 
 use cersei_tools::{RuntimeObservation, RuntimeObservationKind, ToolOutputProfile};
-use cersei_types::Message;
+use cersei_types::{Message, text::truncate_middle_with_marker};
 
 use crate::Agent;
+use crate::TurnLimit;
 use crate::contract::{
     RuntimeAwarenessObservation, RuntimeAwarenessSnapshot, RuntimeBackgroundProcess,
-    RuntimeShellAwareness,
+    RuntimeShellAwareness, RuntimeTurnBudget,
 };
 
 use super::context::DURATION_MS_DETAILS_KEY;
 
 const RECENT_OBSERVATION_LIMIT: usize = 8;
 const BACKGROUND_PROCESS_LIMIT: usize = 4;
+// Runtime facts repeat on every model request, so keep individual values small
+// enough to remain useful without displacing conversation history.
+const RUNTIME_TEXT_CHAR_LIMIT: usize = 320;
+const RUNTIME_PATH_CHAR_LIMIT: usize = 240;
+const RUNTIME_PATH_LIMIT: usize = 8;
+const RUNTIME_TRUNCATION_MARKER: &str = " ... [truncated] ... ";
 
 /// Request-local execution context used to build runtime awareness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RuntimePromptContext {
     pub(super) current_turn: u32,
-    pub(super) max_turns: Option<u32>,
-    pub(super) elapsed: Duration,
+    pub(super) turn_limit: Option<TurnLimit>,
 }
 
 impl RuntimePromptContext {
     /// Creates request-local execution context.
     #[must_use]
-    pub(super) const fn new(current_turn: u32, max_turns: Option<u32>, elapsed: Duration) -> Self {
+    pub(super) const fn new(current_turn: u32, turn_limit: Option<TurnLimit>) -> Self {
         Self {
             current_turn,
-            max_turns,
-            elapsed,
+            turn_limit,
         }
     }
 
-    fn turns_after_current(self) -> Option<u32> {
-        self.max_turns
-            .map(|max_turns| max_turns.saturating_sub(self.current_turn))
+    fn turn_budget(self) -> Option<RuntimeTurnBudget> {
+        self.turn_limit.map(|limit| RuntimeTurnBudget {
+            soft_limit: limit.soft_limit(),
+            grace_turns: limit.grace_turns(),
+        })
     }
 }
 
@@ -53,9 +59,7 @@ pub(super) fn snapshot(
 
     RuntimeAwarenessSnapshot {
         current_turn: context.current_turn,
-        max_turns: context.max_turns,
-        turns_after_current: context.turns_after_current(),
-        elapsed_seconds: context.elapsed.as_secs(),
+        turn_budget: context.turn_budget(),
         shell: shell_snapshot(agent, session_id),
         background_processes: tool_runtime
             .background_processes(session_id)
@@ -63,9 +67,9 @@ pub(super) fn snapshot(
             .take(BACKGROUND_PROCESS_LIMIT)
             .map(|process| RuntimeBackgroundProcess {
                 pid: process.pid,
-                cwd: display_path(Path::new(&process.cwd), &agent.runtime.working_dir),
-                command: process.command,
-                log_path: display_path(&process.log_path, &agent.runtime.working_dir),
+                cwd: bounded_runtime_path(Path::new(&process.cwd), &agent.runtime.working_dir),
+                command: bounded_runtime_text(&process.command),
+                log_path: bounded_runtime_path(&process.log_path, &agent.runtime.working_dir),
             })
             .collect(),
         observations: observations
@@ -74,14 +78,10 @@ pub(super) fn snapshot(
                 sequence: observation.sequence,
                 kind: observation.kind.label().to_string(),
                 tool_name: observation.tool_name,
-                summary: observation.summary,
+                summary: bounded_runtime_text(&observation.summary),
                 is_error: observation.is_error,
                 duration_millis: observation.duration_millis,
-                paths: observation
-                    .paths
-                    .into_iter()
-                    .map(|path| display_path(Path::new(&path), &agent.runtime.working_dir))
-                    .collect(),
+                paths: bounded_runtime_paths(observation.paths, &agent.runtime.working_dir),
             })
             .collect(),
     }
@@ -179,31 +179,72 @@ pub(super) fn display_path(path: &Path, working_dir: &Path) -> String {
         .replace('\\', "/")
 }
 
+fn bounded_runtime_text(text: &str) -> String {
+    truncate_middle_with_marker(text, RUNTIME_TEXT_CHAR_LIMIT, RUNTIME_TRUNCATION_MARKER)
+}
+
+fn bounded_runtime_path(path: &Path, working_dir: &Path) -> String {
+    truncate_middle_with_marker(
+        &display_path(path, working_dir),
+        RUNTIME_PATH_CHAR_LIMIT,
+        RUNTIME_TRUNCATION_MARKER,
+    )
+}
+
+fn bounded_runtime_paths(paths: Vec<String>, working_dir: &Path) -> Vec<String> {
+    let omitted = paths.len().saturating_sub(RUNTIME_PATH_LIMIT);
+    let mut paths = paths
+        .into_iter()
+        .take(RUNTIME_PATH_LIMIT)
+        .map(|path| bounded_runtime_path(Path::new(&path), working_dir))
+        .collect::<Vec<_>>();
+    if omitted > 0 {
+        paths.push(format!("[{omitted} additional path(s) omitted]"));
+    }
+    paths
+}
+
 fn observations_for_prompt(
     agent: &Agent,
     session_id: &str,
     request_messages: &[Message],
 ) -> Vec<RuntimeObservation> {
-    let mut observations = reconstructed_observations(request_messages);
-    for observation in agent
-        .runtime
-        .tool_runtime
-        .runtime_observations(session_id, RECENT_OBSERVATION_LIMIT)
+    observations_for_request(
+        agent
+            .runtime
+            .tool_runtime
+            .runtime_observations(session_id, RECENT_OBSERVATION_LIMIT),
+        request_messages,
+    )
+}
+
+fn observations_for_request(
+    observations: Vec<RuntimeObservation>,
+    request_messages: &[Message],
+) -> Vec<RuntimeObservation> {
+    if request_messages
+        .iter()
+        .any(|message| crate::compact::is_checkpoint_summary(&message.model_text()))
     {
-        if !observations
-            .iter()
-            .any(|existing| same_observation(existing, &observation))
-        {
-            observations.push(observation);
-        }
+        return Vec::new();
     }
 
-    let start = observations.len().saturating_sub(RECENT_OBSERVATION_LIMIT);
-    observations.drain(..start);
-    for (index, observation) in observations.iter_mut().enumerate() {
-        observation.sequence = u64::try_from(index + 1).unwrap_or(u64::MAX);
-    }
+    let represented = reconstructed_observations(request_messages);
+    unrepresented_observations(observations, &represented)
+}
+
+fn unrepresented_observations(
+    observations: Vec<RuntimeObservation>,
+    represented: &[RuntimeObservation],
+) -> Vec<RuntimeObservation> {
     observations
+        .into_iter()
+        .filter(|observation| {
+            !represented
+                .iter()
+                .any(|existing| same_observation(existing, observation))
+        })
+        .collect()
 }
 
 fn same_observation(left: &RuntimeObservation, right: &RuntimeObservation) -> bool {
@@ -294,6 +335,30 @@ mod tests {
     }
 
     #[test]
+    fn repeated_runtime_values_are_bounded_with_omission_markers() {
+        let long_text = "command-fragment ".repeat(40);
+        let bounded = bounded_runtime_text(&long_text);
+        assert_eq!(bounded.chars().count(), RUNTIME_TEXT_CHAR_LIMIT);
+        assert!(bounded.contains("[truncated]"));
+
+        let paths = (0..12)
+            .map(|index| format!("/repo/src/{index}-{}.rs", "segment".repeat(40)))
+            .collect();
+        let bounded_paths = bounded_runtime_paths(paths, Path::new("/repo"));
+
+        assert_eq!(bounded_paths.len(), RUNTIME_PATH_LIMIT + 1);
+        assert_eq!(
+            bounded_paths.last().unwrap(),
+            "[4 additional path(s) omitted]"
+        );
+        assert!(
+            bounded_paths[..RUNTIME_PATH_LIMIT]
+                .iter()
+                .all(|path| path.chars().count() <= RUNTIME_PATH_CHAR_LIMIT)
+        );
+    }
+
+    #[test]
     fn retrieval_observation_handles_empty_subject() {
         let observation = observation_from_tool_result(
             "search",
@@ -310,5 +375,65 @@ mod tests {
         );
 
         assert_eq!(observation.summary, "retrieval completed; completed");
+    }
+
+    #[test]
+    fn turn_budget_reports_the_soft_boundary_and_grace_policy() {
+        let limit = TurnLimit::new(std::num::NonZeroU32::new(10).expect("nonzero"), 5);
+        let context = RuntimePromptContext::new(3, Some(limit));
+        let budget = context.turn_budget().expect("budget");
+
+        assert_eq!(budget.soft_limit, 10);
+        assert_eq!(budget.grace_turns, 5);
+    }
+
+    #[test]
+    fn prompt_omits_runtime_facts_already_visible_in_tool_results() {
+        let visible = RuntimeObservation::new(
+            RuntimeObservationKind::FileChange,
+            "edit_file",
+            "changed 1 file(s), +2/-1",
+        )
+        .with_paths(["src/lib.rs".to_string()]);
+        let missing = RuntimeObservation::new(
+            RuntimeObservationKind::Shell,
+            "shell",
+            "shell completed: cargo test",
+        );
+
+        let observations =
+            unrepresented_observations(vec![visible.clone(), missing.clone()], &[visible]);
+
+        assert_eq!(observations, vec![missing]);
+    }
+
+    #[test]
+    fn checkpoint_represents_retained_runtime_observations() {
+        let compacted = RuntimeObservation::new(
+            RuntimeObservationKind::Shell,
+            "shell",
+            "shell completed: cargo test",
+        );
+        let recent = RuntimeObservation::new(
+            RuntimeObservationKind::FileChange,
+            "edit_file",
+            "changed 1 file(s), +2/-1",
+        );
+        let messages = vec![
+            Message::user(crate::compact::format_compact_summary(
+                "## Commands and results\n- `cargo test` passed.",
+            )),
+            Message::tool_result_with_details(
+                "edit-1",
+                "edit_file",
+                cersei_types::ToolResultContent::Text("changed 1 file(s), +2/-1".to_string()),
+                false,
+                cersei_tools::ToolResult::success("changed 1 file(s), +2/-1").details(),
+            ),
+        ];
+
+        let visible = observations_for_request(vec![compacted, recent], &messages);
+
+        assert!(visible.is_empty());
     }
 }

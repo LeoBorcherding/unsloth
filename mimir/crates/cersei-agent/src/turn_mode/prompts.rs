@@ -361,13 +361,12 @@ fn code_contract(context: BuildPromptContext) -> String {
           - Using skip flags (for example, -DskipTests, --testPathIgnorePatterns).
       6. Run the application when applicable.
         - If <issue_description> or the User's guidelines suggest running the code/application, launch it to verify correct behavior.
-      7. Submit the result in the final assistant response. Provide a concise summary of the solution, the changes made if any, and the final status of the issue.{status_line}
+      7. Submit the result in the final assistant response. Provide a concise summary of the solution, the changes made if any, and the final status of the issue.
     - Rules:
       - Preserve user changes and avoid unrelated refactors.
       - Use the narrowest file/tool operation that can complete the task.
       - All tests you added/updated MUST be green.
-      - Do NOT finish with failed build or tests without user approval.",
-        status_line = status_requirement_line(context)
+      - Do NOT finish with failed build or tests without user approval."
     )
 }
 
@@ -383,9 +382,8 @@ const RUN_VERIFY_CONTRACT: &str = r"  [RUN_VERIFY] - Run & Verify Mode (execute 
       4. Report via the final assistant response.
     - Constraints: no project modifications, no destructive operations; no plan, no status updates. Build/test artifacts are allowed side effects. If the command executed successfully and no further instructions exist, finish immediately.";
 
-fn setup_contract(context: BuildPromptContext) -> String {
-    format!(
-        r"  [SETUP] - Setup & Configuration Mode (build, install, fix env, configure):
+fn setup_contract(_context: BuildPromptContext) -> String {
+    r"  [SETUP] - Setup & Configuration Mode (build, install, fix env, configure):
     - Trigger: <issue_description> requires building, installing, configuring infrastructure, fixing broken environment, or checking system state - without writing significant application code.
     - Scope: compilation, installation, configuration, environment troubleshooting, system state verification, VM/service management.
     - Actions (Workflow):
@@ -398,14 +396,12 @@ fn setup_contract(context: BuildPromptContext) -> String {
       - No significant application code changes; focus on installation and configuration.
       - DO NOT GUESS: always verify the current state before taking action.
       - All commands must be non-interactive with no prompts.
-      - If application logic needs to be modified after setup, switch to `[CODE]`.{status_line}",
-        status_line = status_requirement_line(context)
-    )
+      - If application logic needs to be modified after setup, switch to `[CODE]`."
+        .to_string()
 }
 
-fn niche_contract(context: BuildPromptContext) -> String {
-    format!(
-        r"  [NICHE] - Niche Tasks Mode (specialized non-coding tasks: forensics, reverse engineering, data recovery):
+fn niche_contract(_context: BuildPromptContext) -> String {
+    r"  [NICHE] - Niche Tasks Mode (specialized non-coding tasks: forensics, reverse engineering, data recovery):
     - Trigger: <issue_description> is a specialized task that clearly does NOT fit any other mode: forensic analysis, binary/protocol reverse engineering, data recovery, cryptanalysis, or security vulnerability research.
     - IMPORTANT: Choose this mode ONLY as a last resort when the task genuinely does not match other modes. When in doubt, prefer `[CODE]` or `[ADVANCED_CHAT]`.
     - Scope: root cause analysis, behavior analysis, data flow tracing, race condition investigation, binary/protocol analysis, data recovery, cryptanalysis, vulnerability research.
@@ -415,17 +411,8 @@ fn niche_contract(context: BuildPromptContext) -> String {
     - Outcome: submit findings in the final assistant response with the required artifact such as PoC, reproduction script, recovered data, or documentation. Ensure all identified edge cases and corner cases are addressed and verified.
     - Constraints:
       - Read-only on original artifacts unless recovery/fix requires modification.
-      - If significant application code implementation is needed, switch to `[CODE]` immediately.{status_line}",
-        status_line = status_requirement_line(context)
-    )
-}
-
-fn status_requirement_line(context: BuildPromptContext) -> &'static str {
-    if context.update_status_available {
-        "\n    - Requirements: Provide status updates via `update_status` tool."
-    } else {
-        ""
-    }
+      - If significant application code implementation is needed, switch to `[CODE]` immediately."
+        .to_string()
 }
 
 #[cfg(test)]

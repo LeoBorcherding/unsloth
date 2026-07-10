@@ -2,8 +2,7 @@
 
 use std::fmt::Write as _;
 
-use cersei_tools::status_update::StatusSnapshot;
-use cersei_tools::{ToolContract, status_update};
+use cersei_tools::ToolContract;
 use cersei_types::{SessionMode, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -52,26 +51,22 @@ impl ContractBlock {
 /// Request-local runtime guidance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ContractNudge {
-    StaleStatus,
+pub enum RequestGuidance {
     RepeatedToolErrors,
     MaxTokenContinuation,
-    PreCompactionStatusRefresh,
     ToolOutcome(String),
     PlanIntent(String),
     FileContextChanged(Vec<String>),
     Custom(String),
 }
 
-impl ContractNudge {
+impl RequestGuidance {
     /// Stable name for traces and metrics; avoids recording full custom text.
     #[must_use]
     pub fn trace_name(&self) -> &'static str {
         match self {
-            Self::StaleStatus => "stale_status",
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
-            Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
             Self::ToolOutcome(_) => "tool_outcome",
 
             Self::PlanIntent(_) => "plan_intent",
@@ -80,39 +75,24 @@ impl ContractNudge {
         }
     }
 
-    /// Renders the nudge as a request-local system block.
+    /// Renders the guidance as a request-local system block.
     #[must_use]
     pub fn render(&self) -> String {
-        self.render_for_prompt(true)
-    }
-
-    fn render_for_prompt(&self, update_status_available: bool) -> String {
         match self {
-            Self::StaleStatus if update_status_available => {
-                "Refresh update_status if it is stale, sending the complete current snapshot with at most one in_progress item.".to_string()
-            }
-            Self::StaleStatus => String::new(),
             Self::RepeatedToolErrors => {
                 "Recent tool calls repeated a failing pattern. Use the error evidence to choose a different approach, different arguments, or a different tool."
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
-            Self::PreCompactionStatusRefresh if update_status_available => {
-                "Before context compaction, record any important current work status with update_status."
-                    .to_string()
-            }
-            Self::PreCompactionStatusRefresh => {
-                "Before context compaction, preserve important current state in concise text.".to_string()
-            }
-            Self::ToolOutcome(text) => tool_outcome_nudge(text),
+            Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
-            Self::FileContextChanged(paths) => file_context_changed_nudge(paths),
+            Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
         }
     }
 }
 
-fn file_context_changed_nudge(paths: &[String]) -> String {
+fn file_context_changed_guidance(paths: &[String]) -> String {
     let mut text = String::from(
         "[FILE_STATE_ALERT]\nCached file context for the following file(s) is stale because the files changed outside Mimir or became unreadable after Mimir last observed them. Before modifying any listed file, call read_file with include_anchors=true for the affected range, then use anchors from the current output.",
     );
@@ -122,7 +102,7 @@ fn file_context_changed_nudge(paths: &[String]) -> String {
     text
 }
 
-fn tool_outcome_nudge(text: &str) -> String {
+fn tool_outcome_guidance(text: &str) -> String {
     format!("Recent tool outcome guidance:\n{}", text.trim())
 }
 
@@ -130,12 +110,17 @@ fn tool_outcome_nudge(text: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeAwarenessSnapshot {
     pub current_turn: u32,
-    pub max_turns: Option<u32>,
-    pub turns_after_current: Option<u32>,
-    pub elapsed_seconds: u64,
+    pub turn_budget: Option<RuntimeTurnBudget>,
     pub shell: Option<RuntimeShellAwareness>,
     pub background_processes: Vec<RuntimeBackgroundProcess>,
     pub observations: Vec<RuntimeAwarenessObservation>,
+}
+
+/// Describes a soft wrap-up boundary and its grace allowance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeTurnBudget {
+    pub soft_limit: u32,
+    pub grace_turns: u32,
 }
 
 /// Shell state visible to runtime awareness.
@@ -174,20 +159,18 @@ pub struct AgentContractOptions {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub working_directory: Option<String>,
-    pub effective_request: Option<String>,
+    pub role_prompt: Option<String>,
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
 
     pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
-    pub status_update: Option<StatusSnapshot>,
 
     pub runtime_awareness: Option<RuntimeAwarenessSnapshot>,
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
-    pub nudges: Vec<ContractNudge>,
-    pub has_auto_compact: bool,
+    pub request_guidance: Vec<RequestGuidance>,
     pub available_skills: Vec<SkillSummary>,
 }
 
@@ -198,20 +181,18 @@ impl Default for AgentContractOptions {
             provider: None,
             model: None,
             working_directory: None,
-            effective_request: None,
+            role_prompt: None,
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
 
             memory_context: None,
             git_status: None,
             mcp_instructions: Vec::new(),
-            status_update: None,
 
             runtime_awareness: None,
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
-            nudges: Vec::new(),
-            has_auto_compact: false,
+            request_guidance: Vec::new(),
             available_skills: Vec::new(),
         }
     }
@@ -299,10 +280,16 @@ fn render_plan_system_prompt(
         "Environment",
         &environment_block(opts, &selection),
     );
+    push_prompt_block(&mut stable_blocks, &role_prompt_block(opts));
     push_markdown_section(
         &mut stable_blocks,
         "Guidelines",
         &static_guidelines_block(opts),
+    );
+    push_markdown_section(
+        &mut stable_blocks,
+        "Effective Request",
+        latest_first_block(),
     );
 
     push_prompt_block(&mut stable_blocks, &memory_context_block(opts));
@@ -324,14 +311,14 @@ fn render_plan_system_prompt(
     push_markdown_section(
         &mut stable_blocks,
         "Response Format",
-        &response_format_block(opts, &selection, BuildPromptContext::default()),
+        &response_format_block(&selection),
     );
     push_markdown_section(&mut dynamic_blocks, "Git Status", &git_status_block(opts));
-    if !opts.nudges.is_empty() {
+    if !opts.request_guidance.is_empty() {
         push_xml_block(
             &mut dynamic_blocks,
             "request_local_guidance",
-            &nudges_block(opts, false),
+            &request_guidance_block(opts),
         );
     }
 
@@ -340,12 +327,6 @@ fn render_plan_system_prompt(
         "dynamic_context",
         &dynamic_context_block(opts),
     );
-    push_xml_block(
-        &mut dynamic_blocks,
-        "effective_request",
-        &effective_request_block(opts.effective_request.as_deref()),
-    );
-
     let stable_prefix = stable_blocks.join("\n\n");
     let mut blocks = stable_blocks;
     blocks.extend(dynamic_blocks);
@@ -363,7 +344,7 @@ fn render_build_system_prompt(
     let selection = opts.mode_selection.clone();
     let build_context = build_prompt_context(tools);
     let stable_blocks = build_stable_prompt_blocks(opts, tools, &selection, build_context);
-    let dynamic_blocks = build_dynamic_prompt_blocks(opts, &selection, build_context);
+    let dynamic_blocks = build_dynamic_prompt_blocks(opts);
 
     let stable_prefix = stable_blocks.join("\n\n");
     let mut blocks = stable_blocks;
@@ -389,6 +370,7 @@ fn build_stable_prompt_blocks(
             build_environment_block(opts, selection)
         ),
     );
+    push_prompt_block(&mut stable_blocks, &role_prompt_block(opts));
     push_prompt_block(
         &mut stable_blocks,
         &format!("### PRIMARY OBJECTIVE\n{}", primary_objective_block()),
@@ -396,6 +378,10 @@ fn build_stable_prompt_blocks(
     push_prompt_block(
         &mut stable_blocks,
         &format!("### TASK INTERPRETATION\n{}", task_interpretation_block()),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!("### EFFECTIVE REQUEST\n{}", latest_first_block()),
     );
     push_prompt_block(
         &mut stable_blocks,
@@ -434,46 +420,25 @@ fn build_stable_prompt_blocks(
         &mut stable_blocks,
         &format!("### GIT CLEANUP\n{}", git_cleanup_block()),
     );
-    if build_status_updates_allowed(selection, build_context) {
-        push_prompt_block(
-            &mut stable_blocks,
-            &format!("## STATUS UPDATES\n{}", status_updates_block()),
-        );
-    }
     push_prompt_block(
         &mut stable_blocks,
-        &format!(
-            "## RESPONSE FORMAT\n{}",
-            response_format_block(opts, selection, build_context)
-        ),
+        &format!("## RESPONSE FORMAT\n{}", response_format_block(selection)),
     );
     stable_blocks
 }
 
-fn build_dynamic_prompt_blocks(
-    opts: &AgentContractOptions,
-    selection: &ModeSelection,
-    build_context: BuildPromptContext,
-) -> Vec<String> {
+fn build_dynamic_prompt_blocks(opts: &AgentContractOptions) -> Vec<String> {
     let mut dynamic_blocks = Vec::new();
 
-    let status_updates_allowed = build_status_updates_allowed(selection, build_context);
-    if status_updates_allowed {
-        push_xml_block(
-            &mut dynamic_blocks,
-            "current_status",
-            &current_status_block(opts),
-        );
-    }
     push_prompt_block(
         &mut dynamic_blocks,
         &git_status_section_block(&git_status_block(opts)),
     );
-    if !opts.nudges.is_empty() {
+    if !opts.request_guidance.is_empty() {
         push_xml_block(
             &mut dynamic_blocks,
             "request_local_guidance",
-            &nudges_block(opts, status_updates_allowed),
+            &request_guidance_block(opts),
         );
     }
 
@@ -481,11 +446,6 @@ fn build_dynamic_prompt_blocks(
         &mut dynamic_blocks,
         "dynamic_context",
         &dynamic_context_block(opts),
-    );
-    push_xml_block(
-        &mut dynamic_blocks,
-        "effective_request",
-        &effective_request_block(opts.effective_request.as_deref()),
     );
     dynamic_blocks
 }
@@ -496,10 +456,6 @@ fn build_prompt_context(tools: &[ToolContract]) -> BuildPromptContext {
             .iter()
             .any(|tool| tool.name == cersei_tools::tool_names::UPDATE_STATUS),
     }
-}
-
-fn build_status_updates_allowed(selection: &ModeSelection, context: BuildPromptContext) -> bool {
-    context.update_status_available && selection.allows_status_updates()
 }
 
 fn push_prompt_block(blocks: &mut Vec<String>, content: &str) {
@@ -538,25 +494,27 @@ fn role_block(selection: &ModeSelection) -> String {
     }
 }
 
-fn effective_request_block(request: Option<&str>) -> String {
-    let mut text = String::from(
-        "Latest-first rules:\n\
-         1. Ordering: process user updates from newest to oldest.\n\
-         2. Priority: on any conflict, the newest explicit user instruction wins within harness limits.\n\
-         3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
-         Your obligations:\n\
-         - Base analysis, plans, tool calls, and outputs on the effective request.\n\
-         - Ensure final answers address the effective request, not only the initial message.\n\n\
-         Real-time follow-ups:\n\
-         - A user update may appear inside <real_time_follow_up>...</real_time_follow_up>.\n\
-         - Treat it as the latest user instruction and decide whether it changes, clarifies, or adds to the active task.\n\
-         - If it introduces a new task, reconcile it with the interrupted work and address both where possible.\n\
-         - Apply the follow-up while preserving valid completed work and the current plan/task context.",
-    );
-    if let Some(request) = request.filter(|request| !request.trim().is_empty()) {
-        let _ = write!(text, "\n\nCurrent request:\n{request}");
-    }
-    text
+fn role_prompt_block(opts: &AgentContractOptions) -> String {
+    opts.role_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+        .map_or_else(String::new, |prompt| format!("### YOUR ROLE\n{prompt}"))
+}
+
+fn latest_first_block() -> &'static str {
+    "Latest-first rules:\n\
+     1. Ordering: process user updates from newest to oldest.\n\
+     2. Priority: on any conflict, the newest explicit user instruction wins within harness limits.\n\
+     3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
+     Your obligations:\n\
+     - Base analysis, plans, tool calls, and outputs on the effective request.\n\
+     - Ensure final answers address the effective request, not only the initial message.\n\n\
+     Real-time follow-ups:\n\
+     - A user update may appear inside <real_time_follow_up>...</real_time_follow_up>.\n\
+     - Treat it as the latest user instruction and decide whether it changes, clarifies, or adds to the active task.\n\
+     - If it introduces a new task, reconcile it with the interrupted work and address both where possible.\n\
+     - Apply the follow-up while preserving valid completed work and the current plan/task context."
 }
 
 fn build_environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
@@ -579,9 +537,6 @@ fn build_environment_block(opts: &AgentContractOptions, selection: &ModeSelectio
         "\n- Selected-mode set: {}",
         mode_set_for_environment(selection)
     );
-    if opts.has_auto_compact {
-        text.push_str("\n- Context compaction may summarize old tool output; preserve important facts in concise text.");
-    }
     text
 }
 
@@ -645,9 +600,6 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
             "- Selected-mode set: {}",
             selection.mode_labels().join(", ")
         );
-    }
-    if opts.has_auto_compact {
-        text.push_str("- Context compaction may summarize old tool output; preserve important facts in concise text.\n");
     }
     text
 }
@@ -827,28 +779,10 @@ fn git_status_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn status_updates_block() -> String {
-    status_update::prompt_policy_text().to_string()
-}
-
-fn current_status_block(opts: &AgentContractOptions) -> String {
-    opts.status_update
-        .as_ref()
-        .map_or_else(String::new, status_update::render_prompt_snapshot)
-}
-
-fn response_format_block(
-    _opts: &AgentContractOptions,
-    selection: &ModeSelection,
-    context: BuildPromptContext,
-) -> String {
+fn response_format_block(selection: &ModeSelection) -> String {
     match selection.session_mode() {
         SessionMode::Build => {
-            let tool_call_rule = if context.update_status_available {
-                "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call. Use `update_status` for progress only when the selected mode allows it."
-            } else {
-                "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call."
-            };
+            let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
             let formats = selection
                 .modes()
                 .iter()
@@ -890,20 +824,55 @@ fn runtime_awareness_block(opts: &AgentContractOptions) -> String {
     };
 
     let mut text = String::new();
-    let _ = write!(
-        text,
-        "- Run: turn {}{}; elapsed {}s",
-        snapshot.current_turn,
-        snapshot
-            .max_turns
-            .map(|max_turns| format!("/{max_turns}"))
-            .unwrap_or_default(),
-        snapshot.elapsed_seconds
-    );
-    if let Some(turns_after_current) = snapshot.turns_after_current {
-        let _ = write!(text, "; turns_after_current {turns_after_current}");
+    let _ = write!(text, "- Run: turn {}", snapshot.current_turn);
+    if let Some(budget) = &snapshot.turn_budget {
+        let _ = write!(text, "; soft wrap-up boundary {}", budget.soft_limit);
+        match snapshot.current_turn.cmp(&budget.soft_limit) {
+            std::cmp::Ordering::Less => {
+                let remaining = budget.soft_limit - snapshot.current_turn;
+                let _ = write!(text, "; {remaining} turn(s) until wrap-up guidance");
+            }
+            std::cmp::Ordering::Equal => {
+                let _ = write!(text, "; {} grace turn(s) available", budget.grace_turns);
+            }
+            std::cmp::Ordering::Greater => {
+                let grace_turn = snapshot.current_turn - budget.soft_limit;
+                let remaining = budget.grace_turns.saturating_sub(grace_turn);
+                let _ = write!(
+                    text,
+                    "; grace turn {grace_turn}/{}; {remaining} grace turn(s) remain after this one",
+                    budget.grace_turns
+                );
+            }
+        }
     }
     text.push('\n');
+    if let Some(budget) = &snapshot.turn_budget {
+        if snapshot.current_turn == budget.soft_limit {
+            if budget.grace_turns == 0 {
+                text.push_str(
+                    "- Wrap up now: this is the last bounded turn. Return the best complete answer; use tools only for an essential finishing action.\n",
+                );
+            } else {
+                text.push_str(
+                    "- Soft turn boundary reached: wrap up now and return a final answer. Start no new work; use grace only for essential completion.\n",
+                );
+            }
+        } else if snapshot.current_turn > budget.soft_limit {
+            let grace_turn = snapshot.current_turn - budget.soft_limit;
+            if grace_turn >= budget.grace_turns {
+                text.push_str(
+                    "- Final grace turn: return the best complete answer now. Tools remain available only for an essential finishing action; do not continue beyond this response.\n",
+                );
+            } else {
+                let _ = writeln!(
+                    text,
+                    "- Grace turn {grace_turn}/{}: finish only essential in-flight work and return the best complete answer now. Do not start new work.",
+                    budget.grace_turns
+                );
+            }
+        }
+    }
 
     if let Some(shell) = &snapshot.shell {
         let cwd = shell.cwd.as_deref().unwrap_or("<workspace>");
@@ -953,6 +922,7 @@ fn runtime_awareness_block(opts: &AgentContractOptions) -> String {
 
     text.trim_end().to_string()
 }
+
 fn request_context_block(opts: &AgentContractOptions) -> Option<String> {
     let mut blocks = Vec::new();
     push_xml_block(
@@ -988,10 +958,10 @@ fn push_source_block(target: &mut String, name: &str, content: &str) {
     let _ = write!(target, "[source: {name}]\n{}", content.trim());
 }
 
-fn nudges_block(opts: &AgentContractOptions, update_status_available: bool) -> String {
-    opts.nudges
+fn request_guidance_block(opts: &AgentContractOptions) -> String {
+    opts.request_guidance
         .iter()
-        .map(|nudge| nudge.render_for_prompt(update_status_available))
+        .map(RequestGuidance::render)
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -1095,6 +1065,32 @@ mod tests {
     }
 
     #[test]
+    fn role_prompt_is_a_stable_block_separate_from_guidelines() {
+        let opts = AgentContractOptions {
+            role_prompt: Some("Investigate the requested subsystem.".to_string()),
+            subordinate_guidelines: vec![ContractBlock::new(
+                "project",
+                "Follow the project's local conventions.",
+            )],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+        let role = contract
+            .system_prompt
+            .find("### YOUR ROLE\nInvestigate the requested subsystem.")
+            .expect("role block should render");
+        let guidelines = contract
+            .system_prompt
+            .find("### USER GUIDELINES")
+            .expect("guideline block should render");
+
+        assert!(role < guidelines);
+        assert!(contract.stable_system_prompt.contains("### YOUR ROLE"));
+        assert_eq!(contract.system_prompt.matches("### YOUR ROLE").count(), 1);
+    }
+
+    #[test]
     fn read_edit_contract_keeps_anchor_examples_compact() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
@@ -1179,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_mode_contract_uses_selected_mode_set_for_status_and_response_format() {
+    fn multi_mode_contract_uses_selected_mode_set_and_tool_owned_status_contract() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::new(vec![
                 TurnMode::Build(BuildSubmode::Chat),
@@ -1189,15 +1185,19 @@ mod tests {
             ..Default::default()
         };
 
-        let contract =
-            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
-
-        assert!(contract.system_prompt.contains("## STATUS UPDATES"));
-        assert!(
-            contract
-                .system_prompt
-                .contains("single transient work-status surface")
+        let contract = render_agent_contract(
+            &opts,
+            vec![cersei_tools::Tool::contract(
+                &cersei_tools::status_update::StatusUpdateTool,
+            )],
         );
+
+        assert!(!contract.system_prompt.contains("## STATUS UPDATES"));
+        assert!(!contract.system_prompt.contains("<current_status>"));
+        assert!(contract.tools.first().is_some_and(|tool| {
+            tool.description
+                .contains("complete current work-status snapshot")
+        }));
         assert!(
             contract.system_prompt.contains(
                 "Use the final response format for the selected mode contract you choose"
@@ -1212,66 +1212,10 @@ mod tests {
     }
 
     #[test]
-    fn status_nudges_do_not_mention_unavailable_update_status() {
+    fn tool_outcomes_render_as_request_local_guidance() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::code_task(),
-            nudges: vec![
-                ContractNudge::StaleStatus,
-                ContractNudge::PreCompactionStatusRefresh,
-            ],
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, Vec::new());
-
-        assert!(
-            contract
-                .system_prompt
-                .contains("preserve important current state in concise text")
-        );
-        assert!(
-            !contract
-                .system_prompt
-                .contains("Refresh update_status if it is stale")
-        );
-        assert!(
-            !contract
-                .system_prompt
-                .contains("record any important current state with update_status")
-        );
-    }
-
-    #[test]
-    fn status_nudges_render_update_status_when_tool_available() {
-        let opts = AgentContractOptions {
-            mode_selection: ModeSelection::code_task(),
-            nudges: vec![
-                ContractNudge::StaleStatus,
-                ContractNudge::PreCompactionStatusRefresh,
-            ],
-            ..Default::default()
-        };
-
-        let contract =
-            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
-
-        assert!(
-            contract
-                .system_prompt
-                .contains("Refresh update_status if it is stale")
-        );
-        assert!(
-            contract
-                .system_prompt
-                .contains("record any important current work status with update_status")
-        );
-    }
-
-    #[test]
-    fn tool_outcome_nudges_render_as_request_local_guidance() {
-        let opts = AgentContractOptions {
-            mode_selection: ModeSelection::code_task(),
-            nudges: vec![ContractNudge::ToolOutcome(
+            request_guidance: vec![RequestGuidance::ToolOutcome(
                 "search_contents_by_grep: broaden the pattern".to_string(),
             )],
             ..Default::default()
@@ -1284,7 +1228,7 @@ mod tests {
                 .system_prompt
                 .contains("Recent tool outcome guidance:\nsearch_contents_by_grep")
         );
-        assert_eq!(opts.nudges[0].trace_name(), "tool_outcome");
+        assert_eq!(opts.request_guidance[0].trace_name(), "tool_outcome");
     }
 
     #[test]
@@ -1356,19 +1300,15 @@ mod tests {
     fn dynamic_blocks_render_after_stable_prefix() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
-            effective_request: Some("Implement cache support".to_string()),
             dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
-            status_update: Some(StatusSnapshot {
-                analysis: Some("working".to_string()),
-                ..Default::default()
-            }),
-            nudges: vec![ContractNudge::Custom("local nudge".to_string())],
+            request_guidance: vec![RequestGuidance::Custom("local guidance".to_string())],
 
             runtime_awareness: Some(RuntimeAwarenessSnapshot {
                 current_turn: 2,
-                max_turns: Some(5),
-                turns_after_current: Some(3),
-                elapsed_seconds: 12,
+                turn_budget: Some(RuntimeTurnBudget {
+                    soft_limit: 5,
+                    grace_turns: 5,
+                }),
                 observations: vec![RuntimeAwarenessObservation {
                     sequence: 7,
                     kind: "shell".to_string(),
@@ -1393,7 +1333,17 @@ mod tests {
         let prompt = &contract.system_prompt;
         assert!(prompt.starts_with(&contract.stable_system_prompt));
         assert!(contract.stable_system_prompt.contains("## RESPONSE FORMAT"));
-        assert!(!contract.stable_system_prompt.contains("<current_status>"));
+        assert!(
+            contract
+                .stable_system_prompt
+                .contains("### EFFECTIVE REQUEST")
+        );
+        assert!(
+            contract
+                .stable_system_prompt
+                .contains("process user updates from newest to oldest")
+        );
+        assert!(!prompt.contains("<current_status>"));
         assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
 
         assert!(
@@ -1405,12 +1355,9 @@ mod tests {
         let response = prompt
             .find("## RESPONSE FORMAT")
             .expect("stable response format should render");
-        let status = prompt
-            .find("<current_status>")
-            .expect("status should render dynamically");
-        let nudge = prompt
+        let guidance = prompt
             .find("<request_local_guidance>")
-            .expect("nudge should render dynamically");
+            .expect("guidance should render dynamically");
 
         assert!(!prompt.contains("<runtime_awareness>"));
         let request_context = contract
@@ -1420,58 +1367,52 @@ mod tests {
         let dynamic = prompt
             .find("<dynamic_context>")
             .expect("dynamic context should render dynamically");
-        let effective = prompt
-            .find("<effective_request>")
-            .expect("effective request should render dynamically");
 
-        assert!(response < status);
-        assert!(status < nudge);
-        assert!(nudge < dynamic);
+        assert!(response < guidance);
+        assert!(guidance < dynamic);
         assert!(request_context.contains("<runtime_awareness>"));
-        assert!(request_context.contains("turn 2/5"));
-        assert!(request_context.contains("turns_after_current 3"));
+        assert!(request_context.contains("turn 2; soft wrap-up boundary 5"));
+        assert!(request_context.contains("3 turn(s) until wrap-up guidance"));
         assert!(request_context.contains("#7 shell:shell 1200ms"));
-        assert!(dynamic < effective);
+        assert!(!prompt.contains("<effective_request>"));
     }
 
     #[test]
-    fn current_status_block_renders_canonical_status_snapshot() {
-        let opts = AgentContractOptions {
-            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
-            status_update: Some(StatusSnapshot {
-                analysis: Some("all states".to_string()),
-                items: vec![
-                    cersei_tools::status_update::StatusItem {
-                        step: "Queued".to_string(),
-                        status: cersei_tools::status_update::StatusItemStatus::Pending,
-                    },
-                    cersei_tools::status_update::StatusItem {
-                        step: "Working".to_string(),
-                        status: cersei_tools::status_update::StatusItemStatus::InProgress,
-                    },
-                    cersei_tools::status_update::StatusItem {
-                        step: "Done".to_string(),
-                        status: cersei_tools::status_update::StatusItemStatus::Completed,
-                    },
-                    cersei_tools::status_update::StatusItem {
-                        step: "Stopped".to_string(),
-                        status: cersei_tools::status_update::StatusItemStatus::Cancelled,
-                    },
-                    cersei_tools::status_update::StatusItem {
-                        step: "Broken".to_string(),
-                        status: cersei_tools::status_update::StatusItemStatus::Failed,
-                    },
-                ],
-                next_step: Some("Continue".to_string()),
-            }),
-            ..Default::default()
+    fn runtime_awareness_escalates_wrap_up_guidance_through_grace() {
+        let render = |current_turn| {
+            render_agent_contract(
+                &AgentContractOptions {
+                    runtime_awareness: Some(RuntimeAwarenessSnapshot {
+                        current_turn,
+                        turn_budget: Some(RuntimeTurnBudget {
+                            soft_limit: 3,
+                            grace_turns: 5,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .request_context
+            .expect("runtime awareness should be request-local")
         };
 
-        let contract =
-            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
+        let before_soft_limit = render(2);
+        assert!(before_soft_limit.contains("1 turn(s) until wrap-up guidance"));
+        assert!(!before_soft_limit.contains("Soft turn boundary reached:"));
 
-        assert!(contract.system_prompt.contains(
-            "<current_status>\nCurrent analysis: all states\nCurrent items:\n- [Pending] Queued\n- [InProgress] Working\n- [Completed] Done\n- [Cancelled] Stopped\n- [Failed] Broken\nNext step: Continue\n</current_status>"
-        ));
+        let soft_limit = render(3);
+        assert!(soft_limit.contains("Soft turn boundary reached:"));
+        assert!(soft_limit.contains("use grace only for essential completion"));
+
+        let grace = render(5);
+        assert!(grace.contains("grace turn 2/5"));
+        assert!(grace.contains("Do not start new work"));
+
+        let final_grace = render(8);
+        assert!(final_grace.contains("Final grace turn:"));
+        assert!(final_grace.contains("Tools remain available"));
+        assert!(!final_grace.contains("tool-free"));
     }
 }

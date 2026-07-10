@@ -37,7 +37,8 @@ pub use mode::{BuildSubmode, ModeSelection, ModeSelectionOrigin, SessionMode, Tu
 pub use plan::{
     AcceptedPlanContext, PlanArtifactRef, PlanDeliveryStage, PlanProposal, PlanTab,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptIntent, TaskIntent,
+    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
+    SubagentCompletionStatus, TaskIntent,
 };
 #[doc(inline)]
 pub use session::{MemoryEntry, SessionInfo};

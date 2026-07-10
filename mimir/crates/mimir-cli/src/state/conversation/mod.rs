@@ -7,7 +7,7 @@ use cersei_memory::{
     PlanLifecycleStatus, SessionCompaction, SessionDisplayItem, SessionPlanLifecycle,
 };
 #[cfg(test)]
-use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
@@ -31,6 +31,7 @@ pub struct Turn {
 )]
 pub enum TurnPart {
     Text(String),
+    SubagentCompletion(cersei_types::PromptCommandSubagentCompletion),
     Thinking(ThinkingPart),
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
@@ -143,8 +144,16 @@ pub struct ToolInput {
     pub patch_paths: Vec<String>,
     pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
+    pub subagent: Option<SubagentToolInput>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentToolInput {
+    Launch { description: Option<String> },
+    Result { wait: bool },
+    Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,20 +187,23 @@ pub enum ToolStatus {
 
 impl Turn {
     pub fn text_content(&self) -> String {
-        self.parts
-            .iter()
-            .filter_map(|part| match part {
-                TurnPart::Text(text) => Some(text.as_str()),
+        let mut content = String::new();
+        for part in &self.parts {
+            match part {
+                TurnPart::Text(text) => content.push_str(text),
+                TurnPart::SubagentCompletion(completion) => {
+                    content.push_str(&crate::subagents::notice::completion_text(completion));
+                }
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Compaction(_)
-                | TurnPart::BranchSummary(_) => None,
-            })
-            .collect::<Vec<_>>()
-            .join("")
+                | TurnPart::BranchSummary(_) => {}
+            }
+        }
+        content
     }
 
     pub fn tool_count(&self) -> usize {
@@ -330,6 +342,14 @@ impl ToolCall {
         }
     }
 
+    pub(crate) fn set_live_output(&mut self, output: String) -> bool {
+        if self.output_full.as_ref() == Some(&output) {
+            return false;
+        }
+        self.output_full = Some(output);
+        true
+    }
+
     pub fn output_full(&self) -> Option<&str> {
         self.output_full.as_deref()
     }
@@ -426,7 +446,6 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) fn turns_from_transcript(
     transcript: &SessionTranscript,
 ) -> cersei_types::Result<Vec<Turn>> {
@@ -438,8 +457,16 @@ pub(crate) fn turns_from_transcript_target(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
 ) -> cersei_types::Result<Vec<Turn>> {
-    let items = display_transcript_items(transcript, target)?;
-    Ok(turns_from_transcript_items(&items))
+    let session_id = transcript
+        .header
+        .as_ref()
+        .map_or_else(String::new, |header| header.id.clone());
+    let projection =
+        SessionProjectionSnapshot::from_transcript(session_id, 0, transcript, target.clone())?;
+    Ok(turns_from_display_items(
+        &projection.session_id,
+        &projection.display_items,
+    ))
 }
 
 pub(crate) fn turns_from_display_items(
@@ -456,90 +483,10 @@ pub(crate) fn turns_from_display_items(
 #[derive(Debug, Clone)]
 enum TranscriptItem {
     Message(Message),
+    SubagentCompletions(Vec<cersei_types::PromptCommandSubagentCompletion>),
     PlanReady(PlanReadyPreview),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
-}
-
-#[cfg(test)]
-fn display_transcript_items(
-    transcript: &SessionTranscript,
-    target: &SessionLeafTarget,
-) -> cersei_types::Result<Vec<TranscriptItem>> {
-    let path = transcript.active_path_entries(target)?;
-    if path
-        .iter()
-        .any(|entry| matches!(entry, SessionEntry::Compaction { .. }))
-    {
-        // Validate the model projection while keeping display order chronological.
-        transcript.active_projected_entries(target)?;
-    }
-    let start_index = latest_compaction_display_start(&path);
-    let session_id = transcript.header.as_ref().map(|header| header.id.as_str());
-    Ok(path[start_index..]
-        .iter()
-        .filter_map(|entry| transcript_item_from_entry(entry, session_id))
-        .collect())
-}
-
-#[cfg(test)]
-fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
-    let Some((
-        compaction_index,
-        SessionEntry::Compaction {
-            first_kept_entry_id,
-            ..
-        },
-    )) = path
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
-    else {
-        return 0;
-    };
-    let Some(first_kept_entry_id) = first_kept_entry_id else {
-        return compaction_index;
-    };
-
-    path.iter()
-        .position(|entry| entry.id() == first_kept_entry_id.as_str())
-        .unwrap_or(0)
-}
-
-#[cfg(test)]
-fn transcript_item_from_entry(
-    entry: &SessionEntry,
-    session_id: Option<&str>,
-) -> Option<TranscriptItem> {
-    match entry {
-        SessionEntry::Message { message, .. } => Some(TranscriptItem::Message(message.clone())),
-        SessionEntry::BranchSummary { summary, .. } => {
-            Some(TranscriptItem::BranchSummary(summary.clone()))
-        }
-        SessionEntry::PlanLifecycle { lifecycle, .. } => {
-            plan_ready_preview_from_lifecycle(session_id?, lifecycle).map(TranscriptItem::PlanReady)
-        }
-        SessionEntry::Compaction {
-            summary,
-            first_kept_entry_id,
-            tokens_before,
-            details,
-            ..
-        } => Some(TranscriptItem::Compaction(compaction_outcome(
-            &SessionCompaction {
-                summary: summary.clone(),
-                first_kept_entry_id: first_kept_entry_id.clone(),
-                tokens_before: *tokens_before,
-                details: details.as_deref().cloned(),
-            },
-        ))),
-        SessionEntry::FileContext { .. }
-        | SessionEntry::ModeSelection { .. }
-        | SessionEntry::PromptCommand { .. }
-        | SessionEntry::RunLifecycle { .. }
-        | SessionEntry::ActiveLeaf { .. } => None,
-    }
 }
 
 fn transcript_item_from_display_item(
@@ -548,6 +495,9 @@ fn transcript_item_from_display_item(
 ) -> Option<TranscriptItem> {
     match item {
         SessionDisplayItem::Message(message) => Some(TranscriptItem::Message(message.clone())),
+        SessionDisplayItem::SubagentCompletions(completions) => {
+            Some(TranscriptItem::SubagentCompletions(completions.clone()))
+        }
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
             plan_ready_preview_from_lifecycle(session_id, lifecycle).map(TranscriptItem::PlanReady)
         }
@@ -587,6 +537,14 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
     for item in items {
         match item {
             TranscriptItem::Message(message) => messages.push(message.clone()),
+            TranscriptItem::SubagentCompletions(completions) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.extend(completions.iter().map(|completion| Turn {
+                    role: TurnRole::System,
+                    parts: vec![TurnPart::SubagentCompletion(completion.clone())],
+                }));
+            }
             TranscriptItem::PlanReady(preview) => {
                 turns.extend(turns_from_messages(&messages));
                 messages.clear();
@@ -676,7 +634,8 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
     match parts.last_mut() {
         Some(TurnPart::Text(existing)) => existing.push_str(text),
         Some(
-            TurnPart::Thinking(_)
+            TurnPart::SubagentCompletion(_)
+            | TurnPart::Thinking(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
@@ -700,7 +659,8 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str, kind: Th
             existing.content.push_str(text);
         }
         Some(
-            TurnPart::Thinking(_)
+            TurnPart::SubagentCompletion(_)
+            | TurnPart::Thinking(_)
             | TurnPart::Text(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
@@ -766,6 +726,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
     parts.iter().position(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
+        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -782,6 +743,7 @@ fn find_tool_index_rev(
     parts.iter().rposition(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
+        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -796,6 +758,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
         Some(TurnPart::Tool(tool)) => Some(tool),
         Some(
             TurnPart::Text(_)
+            | TurnPart::SubagentCompletion(_)
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)

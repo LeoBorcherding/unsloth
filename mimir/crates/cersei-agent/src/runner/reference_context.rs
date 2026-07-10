@@ -8,7 +8,10 @@ use std::{
 
 use cersei_types::{CerseiError, ContentBlock, Message, Result};
 
-use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
+use crate::{
+    LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentCompletion,
+    RunSubagentMention,
+};
 
 // Keep prompt references smaller than an unconstrained `read_file`.
 const MAX_REFERENCE_LINES: usize = 100;
@@ -27,7 +30,11 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
     if !input.images().is_empty() {
         crate::images::require_image_input(agent)?;
     }
-    let model_context = if input.references().is_empty() && input.skills().is_empty() {
+    let model_context = if input.references().is_empty()
+        && input.skills().is_empty()
+        && input.subagent_mentions().is_empty()
+        && input.subagent_completions().is_empty()
+    {
         String::new()
     } else {
         resolve_model_context(agent, input)?
@@ -42,7 +49,9 @@ fn user_message_with_model_context(
 ) -> Result<Message> {
     let mut text = input.model_text();
     if !model_context.is_empty() {
-        text.push('\n');
+        if !text.is_empty() {
+            text.push('\n');
+        }
         text.push_str(model_context);
     }
     let mut blocks = vec![
@@ -71,7 +80,119 @@ fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<Strin
             blocks.push(skills);
         }
     }
+    if !input.subagent_mentions().is_empty() {
+        let subagents = resolve_subagent_mentions(input.subagent_mentions());
+        if !subagents.is_empty() {
+            blocks.push(subagents);
+        }
+    }
+    if !input.subagent_completions().is_empty() {
+        let completions = resolve_subagent_completions(input.subagent_completions());
+        if !completions.is_empty() {
+            blocks.push(completions);
+        }
+    }
     Ok(blocks.join("\n"))
+}
+
+fn resolve_subagent_completions(completions: &[RunSubagentCompletion]) -> String {
+    let mut rendered = String::new();
+    let mut seen = HashSet::new();
+
+    for completion in completions {
+        if !seen.insert(completion.agent_id()) {
+            continue;
+        }
+        if rendered.is_empty() {
+            rendered.push_str("<subagent_completions>\n");
+        }
+        rendered.push_str("<subagent_completion>\n<agent_id>");
+        push_xml_text(&mut rendered, completion.agent_id());
+        rendered.push_str("</agent_id>\n<agent>");
+        push_xml_text(&mut rendered, completion.agent());
+        rendered.push_str("</agent>\n<description>");
+        push_xml_text(&mut rendered, completion.description());
+        rendered.push_str("</description>\n<status>");
+        rendered.push_str(completion.status().as_str());
+        rendered.push_str("</status>\n<changed_files>");
+        for path in completion.changed_files() {
+            rendered.push_str("\n<file>");
+            push_xml_text(&mut rendered, path);
+            rendered.push_str("</file>");
+        }
+        if completion.omitted_changed_files() > 0 {
+            let _ = write!(
+                rendered,
+                "\n<omitted>{}</omitted>",
+                completion.omitted_changed_files()
+            );
+        }
+        rendered.push_str("\n</changed_files>\n<result_preview>");
+        push_xml_text(&mut rendered, completion.result_preview());
+        rendered.push_str("</result_preview>\n<preview_truncated>");
+        rendered.push_str(if completion.result_truncated() {
+            "true"
+        } else {
+            "false"
+        });
+        rendered.push_str("</preview_truncated>\n<usage>");
+        if completion.result_truncated() {
+            rendered.push_str(
+                "Interpret this completion and continue the current task. If the bounded preview is insufficient, use the `get_subagent_result` tool once with `agent_id` set to `",
+            );
+            push_xml_text(&mut rendered, completion.agent_id());
+            rendered.push_str("` to retrieve the full retained output.");
+        } else {
+            rendered.push_str(
+                "Interpret this completion and continue the current task. The complete retained output is already included above; do not call `get_subagent_result` for this completion.",
+            );
+        }
+        rendered.push_str("</usage>\n</subagent_completion>\n");
+    }
+
+    if !rendered.is_empty() {
+        rendered.push_str("</subagent_completions>");
+    }
+    rendered
+}
+
+fn resolve_subagent_mentions(mentions: &[RunSubagentMention]) -> String {
+    let mut rendered = String::new();
+    let mut seen = HashSet::new();
+
+    for mention in mentions {
+        if !seen.insert(mention.name()) {
+            continue;
+        }
+        if rendered.is_empty() {
+            rendered.push_str("<subagent_mentions>\n");
+        }
+        rendered.push_str("<subagent>\n<name>");
+        push_xml_text(&mut rendered, mention.name());
+        rendered.push_str("</name>\n<description>");
+        push_xml_text(&mut rendered, mention.description());
+        rendered.push_str(
+            "</description>\n<usage>Use the `agent` tool with its `agent` argument set to `",
+        );
+        push_xml_text(&mut rendered, mention.name());
+        rendered.push_str("` when delegating suitable work. This mention supplies context only; it does not start the subagent.</usage>\n</subagent>\n");
+    }
+
+    if !rendered.is_empty() {
+        rendered.push_str("</subagent_mentions>");
+    }
+    rendered
+}
+
+fn push_xml_text(output: &mut String, value: &str) {
+    for character in value.chars() {
+        match character {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            _ => output.push(character),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -579,6 +700,78 @@ mod tests {
     }
 
     #[test]
+    fn subagent_mention_guidance_is_hidden_from_display_text() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let input = RunInput::new("ask @explore to find the parser").with_subagent_mention(
+            RunSubagentMention::new("@explore", "explore", "Search and analyze the codebase"),
+        );
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+
+        assert_eq!(message.display_text(), "ask @explore to find the parser");
+        assert!(message.model_text().contains("<name>explore</name>"));
+        assert!(message.model_text().contains("Use the `agent` tool"));
+        assert!(!message.display_text().contains("Use the `agent` tool"));
+    }
+
+    #[test]
+    fn subagent_completions_are_model_only_structured_context() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let completion = RunSubagentCompletion::new(
+            "agent-42",
+            "explore",
+            "Trace <auth> callers",
+            crate::SubagentCompletionStatus::Completed,
+            "Found auth & session callers",
+        )
+        .with_changed_files(["src/auth.rs".to_string()], 1)
+        .with_result_truncated(true);
+        let input = RunInput::subagent_completion_follow_up([completion]);
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+
+        assert!(message.display_text().is_empty());
+        assert!(message.model_text().starts_with("<subagent_completions>"));
+        assert!(!message.model_text().contains("<issue_update>"));
+        assert!(
+            message
+                .model_text()
+                .contains("<agent_id>agent-42</agent_id>")
+        );
+        assert!(message.model_text().contains("Trace &lt;auth&gt; callers"));
+        assert!(
+            message
+                .model_text()
+                .contains("Found auth &amp; session callers")
+        );
+        assert!(message.model_text().contains("get_subagent_result"));
+        assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
+    }
+
+    #[test]
+    fn complete_subagent_preview_does_not_recommend_result_retrieval() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let completion = RunSubagentCompletion::new(
+            "agent-42",
+            "explore",
+            "Trace auth callers",
+            crate::SubagentCompletionStatus::Completed,
+            "Found all callers",
+        );
+        let input = RunInput::subagent_completion_follow_up([completion]);
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+        let model_text = message.model_text();
+
+        assert!(model_text.contains("complete retained output is already included above"));
+        assert!(model_text.contains("do not call `get_subagent_result`"));
+        assert!(!model_text.contains("to retrieve the full retained output"));
+    }
+
+    #[test]
     fn user_message_preserves_image_blocks_for_model_requests() {
         let temp = tempdir().expect("temp dir");
         let path = temp.path().join("image.png");
@@ -788,5 +981,33 @@ mod tests {
 
         assert!(context.contains("not available in the active catalog"));
         assert!(!context.contains("# Test Skill"));
+    }
+
+    #[test]
+    fn selected_subagent_renders_tool_guidance_as_model_context() {
+        let mention = RunSubagentMention::new(
+            "@explore",
+            "explore",
+            "Search the codebase without making changes",
+        );
+
+        let context = resolve_subagent_mentions(&[mention]);
+
+        assert!(context.contains("<subagent_mentions>"));
+        assert!(context.contains("<name>explore</name>"));
+        assert!(context.contains("Search the codebase without making changes"));
+        assert!(context.contains("Use the `agent` tool"));
+        assert!(context.contains("does not start the subagent"));
+    }
+
+    #[test]
+    fn selected_subagents_are_deduped_and_xml_escaped() {
+        let mention = RunSubagentMention::new("@review", "review&check", "Review <carefully>");
+
+        let context = resolve_subagent_mentions(&[mention.clone(), mention]);
+
+        assert_eq!(context.matches("<subagent>").count(), 1);
+        assert!(context.contains("review&amp;check"));
+        assert!(context.contains("Review &lt;carefully&gt;"));
     }
 }

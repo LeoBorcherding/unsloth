@@ -299,6 +299,10 @@ impl App {
                 self.state.prompt.insert_skill_mention(&token, &skill);
                 self.state.mentions.close();
             }
+            MentionSelection::Subagent(subagent) => {
+                self.state.prompt.insert_subagent_mention(&token, &subagent);
+                self.state.mentions.close();
+            }
             MentionSelection::File(selected) => {
                 let suffix = token.line_range_suffix().to_string();
                 let selected_kind = selected.kind;
@@ -357,10 +361,20 @@ impl App {
             return;
         };
         let skills = crate::skills::skill_catalog_for_session(&self.session_config).metas();
-        let query_changed = self
-            .state
-            .mentions
-            .open_or_update_with_skills(token.clone(), skills);
+        let plan_mode = self.state.is_plan_mode();
+        let subagents = self
+            .subagents
+            .types()
+            .into_iter()
+            .filter(|definition| !plan_mode || definition.plan_safe)
+            .map(|definition| {
+                crate::file_reference::SubagentMention::new(definition.name, definition.description)
+            })
+            .collect();
+        let query_changed =
+            self.state
+                .mentions
+                .open_or_update_with_catalog(token.clone(), skills, subagents);
         if query_changed
             && self.state.mentions.mode().accepts_filesystem()
             && let Some(search) = self.mention_file_search_session()

@@ -480,6 +480,7 @@ pub enum WarningState {
 pub struct AgentStream {
     rx: mpsc::Receiver<SessionEvent>,
     control_tx: mpsc::Sender<AgentControl>,
+    steering_tx: Option<mpsc::UnboundedSender<String>>,
     graceful_cancel: CancellationToken,
 }
 
@@ -487,11 +488,13 @@ impl AgentStream {
     pub(crate) fn new(
         rx: mpsc::Receiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
+        steering_tx: Option<mpsc::UnboundedSender<String>>,
         graceful_cancel: CancellationToken,
     ) -> Self {
         Self {
             rx,
             control_tx,
+            steering_tx,
             graceful_cancel,
         }
     }
@@ -500,6 +503,22 @@ impl AgentStream {
     pub fn cancel(&self) {
         self.graceful_cancel.cancel();
         let _ = self.control_tx.try_send(AgentControl::Cancel);
+    }
+
+    /// Queue guidance for the next model boundary without cancelling active
+    /// model streaming or tool execution.
+    ///
+    /// Returns `false` when this stream does not support steering, has already
+    /// finished, or `message` is empty.
+    #[must_use]
+    pub fn steer(&self, message: impl Into<String>) -> bool {
+        let message = message.into();
+        if message.trim().is_empty() {
+            return false;
+        }
+        self.steering_tx
+            .as_ref()
+            .is_some_and(|sender| sender.send(message).is_ok())
     }
 
     /// Receive the next event.

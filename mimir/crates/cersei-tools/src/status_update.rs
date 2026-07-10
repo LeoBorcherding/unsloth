@@ -48,48 +48,6 @@ pub struct StatusSnapshot {
     pub next_step: Option<String>,
 }
 
-/// Returns the model-facing status policy used in the agent contract.
-#[must_use]
-pub fn prompt_policy_text() -> &'static str {
-    "- Use the `update_status` tool as the single transient work-status surface for non-trivial multi-step Build/implementation work when the selected mode allows status updates.\n\
-         - Send a complete current snapshot on each call: concise analysis, all relevant items with step/status, and an optional next_step. Do not maintain a second todo list in plan/spec files unless that file is itself the requested deliverable.\n\
-         - Use `update_status` after enough context has been gathered to expose the current work outline/status; update it when the active step, blocker, failure, or verification result changes.\n\
-         - Do not perform an extra status update when the task is completed; answer directly in the final assistant response.\n\
-         - Do not use `update_status` for few-step tasks. If a quick mode evolves into multi-step work, use `update_status` to inform the User.\n\
-         - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
-         - At most one item may be in_progress."
-}
-
-/// Renders the current status snapshot for prompt context.
-#[must_use]
-pub fn render_prompt_snapshot(snapshot: &StatusSnapshot) -> String {
-    let mut text = String::new();
-    if let Some(analysis) = &snapshot.analysis {
-        text.push_str("Current analysis: ");
-        text.push_str(analysis);
-    }
-    if !snapshot.items.is_empty() {
-        text.push_str("\nCurrent items:");
-        for item in &snapshot.items {
-            text.push_str("\n- [");
-            text.push_str(match item.status {
-                StatusItemStatus::Pending => "Pending",
-                StatusItemStatus::InProgress => "InProgress",
-                StatusItemStatus::Completed => "Completed",
-                StatusItemStatus::Cancelled => "Cancelled",
-                StatusItemStatus::Failed => "Failed",
-            });
-            text.push_str("] ");
-            text.push_str(&item.step);
-        }
-    }
-    if let Some(next_step) = &snapshot.next_step {
-        text.push_str("\nNext step: ");
-        text.push_str(next_step);
-    }
-    text
-}
-
 /// Get the current status snapshot for a session.
 #[must_use]
 pub fn get_status(state: &ToolRuntimeState, session_id: &str) -> Option<StatusSnapshot> {

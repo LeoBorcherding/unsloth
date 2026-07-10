@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
-    RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
+    RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler, TurnLimit,
     contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
@@ -41,7 +41,6 @@ struct BuilderRuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Option<Arc<dyn PermissionPolicy>>,
     permission_scope_id: Option<String>,
-    task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     auto_compact: bool,
@@ -79,7 +78,7 @@ impl Default for AgentBuilder {
             tools: Vec::new(),
             model: ModelSettings {
                 model: None,
-                max_turns: None,
+                turn_limit: None,
                 max_tokens: 16384,
                 temperature: None,
                 thinking_budget: None,
@@ -92,7 +91,6 @@ impl Default for AgentBuilder {
                 tool_output_artifact_dir: None,
                 permission_policy: None,
                 permission_scope_id: None,
-                task_store: cersei_tools::tasks::TaskStore::new(),
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 auto_compact: true,
@@ -126,9 +124,10 @@ impl AgentBuilder {
         self
     }
 
-    /// Accept a pre-boxed provider. Useful when the caller already has a
-    /// `Box<dyn Provider>` (e.g., the delegation primitive, which builds
-    /// child providers via a factory closure).
+    /// Accepts a pre-boxed provider.
+    ///
+    /// Mimir uses this when its session-aware agent builder creates parent and
+    /// child agents from configured provider connections.
     #[must_use]
     pub fn provider_boxed(mut self, p: Box<dyn Provider>) -> Self {
         self.provider = Some(p);
@@ -160,9 +159,10 @@ impl AgentBuilder {
         self
     }
 
+    /// Sets role instructions rendered separately from project guidelines.
     #[must_use]
-    pub fn append_system_prompt(mut self, s: impl Into<String>) -> Self {
-        self.prompts.append_system_prompt = Some(s.into());
+    pub fn role_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompts.role_prompt = Some(prompt.into());
         self
     }
 
@@ -172,9 +172,10 @@ impl AgentBuilder {
         self
     }
 
+    /// Applies a soft wrap-up boundary with a bounded grace allowance.
     #[must_use]
-    pub fn max_turns(mut self, n: u32) -> Self {
-        self.model.max_turns = Some(n);
+    pub fn turn_limit(mut self, limit: TurnLimit) -> Self {
+        self.model.turn_limit = Some(limit);
         self
     }
 
@@ -267,12 +268,6 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn inherited_task_store(mut self, store: cersei_tools::tasks::TaskStore) -> Self {
-        self.runtime.task_store = store;
-        self
-    }
-
-    #[must_use]
     pub fn inherited_tool_runtime(mut self, state: cersei_tools::ToolRuntimeState) -> Self {
         self.runtime.tool_runtime = state;
         self
@@ -287,6 +282,13 @@ impl AgentBuilder {
     #[must_use]
     pub fn memory(mut self, m: impl SessionStore + 'static) -> Self {
         self.integrations.memory = Some(Arc::new(m));
+        self
+    }
+
+    /// Uses an existing shared session store.
+    #[must_use]
+    pub fn shared_memory(mut self, memory: Arc<dyn SessionStore>) -> Self {
+        self.integrations.memory = Some(memory);
         self
     }
 
@@ -489,7 +491,6 @@ impl AgentBuilder {
                     .permission_policy
                     .unwrap_or_else(|| Arc::new(AllowAll)),
                 permission_scope_id,
-                task_store: self.runtime.task_store,
                 tool_runtime: self.runtime.tool_runtime,
 
                 image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),

@@ -28,8 +28,11 @@ pub use conversation::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
     ToolStatus, Turn, TurnPart, TurnRole,
 };
-pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
+pub(crate) use conversation::{SubagentToolInput, ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
+pub(crate) use overlay::{
+    AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, SubagentSetting,
+};
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
     ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay,

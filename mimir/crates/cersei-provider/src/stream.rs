@@ -6,12 +6,38 @@ use cersei_types::{
     ThinkingKind, Usage,
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 static NEXT_GENERATED_TOOL_CALL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// MiniMax's internal channel delimiter must never appear in assistant text.
+const MINIMAX_CONTROL_DELIMITER: &str = "]<]minimax[>[";
+
+/// User-facing explanation for a leaked MiniMax control frame.
+const MINIMAX_PROTOCOL_ERROR_TEXT: &str = "Provider returned malformed MiniMax tool-call protocol instead of a structured tool call or final response.";
+
+/// Maximum raw MiniMax protocol characters retained in persisted diagnostics.
+///
+/// This keeps a malformed response from being duplicated without bound while retaining enough
+/// provider output to diagnose framing failures. Unicode scalar values cap the encoded payload at
+/// roughly 16 KiB.
+const MINIMAX_PROTOCOL_DIAGNOSTIC_CHAR_LIMIT: usize = 4_096;
+
+/// Characters retained before the first leaked MiniMax delimiter.
+///
+/// Keeping a small leading window provides framing context while reserving most of the diagnostic
+/// budget for the malformed payload that follows the delimiter.
+const MINIMAX_PROTOCOL_DIAGNOSTIC_LEADING_CHARS: usize = 512;
+
+#[derive(Debug, PartialEq, Eq)]
+struct MiniMaxProtocolDiagnostic {
+    raw_text: String,
+    original_char_count: usize,
+    truncated: bool,
+}
 
 /// Accumulates streaming events into content blocks.
 pub struct StreamAccumulator {
@@ -200,16 +226,42 @@ impl StreamAccumulator {
     /// # Errors
     ///
     /// Returns an error if message construction rejects the accumulated content.
-    pub fn into_response(self) -> Result<super::CompletionResponse> {
+    pub fn into_response(mut self) -> Result<super::CompletionResponse> {
+        let protocol_diagnostic = minimax_protocol_diagnostic(&self.content_blocks);
+        if protocol_diagnostic.is_some() {
+            self.content_blocks = vec![ContentBlock::Text {
+                text: MINIMAX_PROTOCOL_ERROR_TEXT.to_string(),
+            }];
+            if self.stop_reason != Some(StopReason::Cancelled) {
+                self.stop_reason = Some(StopReason::Error);
+            }
+        }
         let content = if self.content_blocks.is_empty() {
             MessageContent::Text(String::new())
         } else {
             MessageContent::Blocks(self.content_blocks)
         };
-        let provider_data = self.message_id.filter(|id| !id.is_empty()).map_or(
-            serde_json::Value::Null,
-            |id| serde_json::json!({ "providerMessageId": id }),
-        );
+        let mut provider_data = serde_json::Map::new();
+        if let Some(id) = self.message_id.filter(|id| !id.is_empty()) {
+            provider_data.insert("providerMessageId".to_string(), id.into());
+        }
+        if let Some(diagnostic) = protocol_diagnostic {
+            provider_data.insert(
+                "providerProtocolError".to_string(),
+                serde_json::json!({
+                    "kind": "minimaxControlDelimiter",
+                    "rawText": diagnostic.raw_text,
+                    "originalCharCount": diagnostic.original_char_count,
+                    "truncated": diagnostic.truncated,
+                }),
+            );
+        }
+        let provider_data = if provider_data.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::Value::Object(provider_data)
+        };
+        let response_stop_reason = self.stop_reason.clone().unwrap_or(StopReason::EndTurn);
         let message = Message::assistant_with_metadata(
             content,
             MessageMetadata {
@@ -223,7 +275,7 @@ impl StreamAccumulator {
         Ok(super::CompletionResponse {
             message,
             usage: self.usage,
-            stop_reason: self.stop_reason.unwrap_or(StopReason::EndTurn),
+            stop_reason: response_stop_reason,
         })
     }
 
@@ -312,6 +364,58 @@ impl StreamAccumulator {
 
         data
     }
+}
+
+fn minimax_protocol_diagnostic(
+    content_blocks: &[ContentBlock],
+) -> Option<MiniMaxProtocolDiagnostic> {
+    let delimiter_chars = MINIMAX_CONTROL_DELIMITER.chars().count();
+    let mut leading_context = VecDeque::with_capacity(MINIMAX_PROTOCOL_DIAGNOSTIC_LEADING_CHARS);
+    let mut raw_text: Option<String> = None;
+    let mut raw_char_count = 0;
+    let mut original_char_count = 0;
+
+    for character in content_blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .flat_map(str::chars)
+    {
+        original_char_count += 1;
+
+        if let Some(text) = raw_text.as_mut() {
+            if raw_char_count < MINIMAX_PROTOCOL_DIAGNOSTIC_CHAR_LIMIT {
+                text.push(character);
+                raw_char_count += 1;
+            }
+            continue;
+        }
+
+        leading_context.push_back(character);
+        if leading_context.len() > MINIMAX_PROTOCOL_DIAGNOSTIC_LEADING_CHARS {
+            leading_context.pop_front();
+        }
+
+        let delimiter_found = leading_context.len() >= delimiter_chars
+            && leading_context
+                .iter()
+                .rev()
+                .take(delimiter_chars)
+                .copied()
+                .eq(MINIMAX_CONTROL_DELIMITER.chars().rev());
+        if delimiter_found {
+            raw_char_count = leading_context.len();
+            raw_text = Some(leading_context.iter().collect::<String>());
+        }
+    }
+
+    raw_text.map(|raw_text| MiniMaxProtocolDiagnostic {
+        raw_text,
+        original_char_count,
+        truncated: raw_char_count < original_char_count,
+    })
 }
 
 fn generated_tool_call_id(index: usize) -> String {
@@ -425,6 +529,95 @@ mod tests {
         assert_eq!(response.stop_reason, StopReason::Cancelled);
         assert_eq!(response.message.display_text(), "before tool");
         assert!(!response.message.has_tool_call());
+    }
+
+    #[test]
+    fn leaked_minimax_control_protocol_is_not_a_completed_turn() {
+        let text = "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"shell\">\n]<]minimax[>[</tool_call>";
+
+        let response = text_response(text);
+
+        assert_eq!(response.stop_reason, StopReason::Error);
+        assert_eq!(response.message.display_text(), MINIMAX_PROTOCOL_ERROR_TEXT);
+        assert!(!response.message.display_text().contains(text));
+        assert_eq!(
+            response.message.metadata().and_then(|metadata| {
+                metadata.provider_data["providerProtocolError"]["rawText"]
+                    .as_str()
+                    .map(ToString::to_string)
+            }),
+            Some(text.to_string())
+        );
+        assert_eq!(
+            response.message.metadata().map(|metadata| {
+                metadata.provider_data["providerProtocolError"]["truncated"].clone()
+            }),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(
+            response
+                .message
+                .metadata()
+                .expect("assistant response should have metadata")
+                .stop_reason,
+            Some(StopReason::Error)
+        );
+    }
+
+    #[test]
+    fn minimax_protocol_diagnostic_is_bounded_around_the_delimiter() {
+        let text = format!(
+            "{}{}{}",
+            "before".repeat(2_000),
+            MINIMAX_CONTROL_DELIMITER,
+            "after".repeat(2_000)
+        );
+
+        let response = text_response(&text);
+        let diagnostic = &response
+            .message
+            .metadata()
+            .expect("assistant response should have metadata")
+            .provider_data["providerProtocolError"];
+        let raw_text = diagnostic["rawText"]
+            .as_str()
+            .expect("protocol diagnostic should retain a raw-text preview");
+
+        assert!(raw_text.contains(MINIMAX_CONTROL_DELIMITER));
+        assert!(raw_text.chars().count() <= MINIMAX_PROTOCOL_DIAGNOSTIC_CHAR_LIMIT);
+        assert_eq!(diagnostic["truncated"], true);
+        assert_eq!(diagnostic["originalCharCount"], text.chars().count());
+    }
+
+    #[test]
+    fn ordinary_xml_tool_call_text_remains_a_valid_completed_turn() {
+        let text = "The provider documentation uses `<tool_call>...</tool_call>` as an example.";
+
+        let response = text_response(text);
+
+        assert_eq!(response.stop_reason, StopReason::EndTurn);
+        assert_eq!(response.message.display_text(), text);
+    }
+
+    fn text_response(text: &str) -> crate::CompletionResponse {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::TextDelta {
+            index: 0,
+            text: text.to_string(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+        accumulator.process_event(StreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        });
+        accumulator.into_response().unwrap()
     }
 
     fn tool_call_arguments_from(partial_json: &str) -> serde_json::Value {

@@ -1,10 +1,10 @@
-use crate::{RunInput, contract::ContractNudge};
+use crate::{RunInput, contract::RequestGuidance};
 
-const MAX_TOOL_OUTCOME_NUDGES: usize = 3;
+const MAX_TOOL_OUTCOME_GUIDANCE_ITEMS: usize = 3;
 const MAX_TOOL_OUTCOME_CHARS: usize = 600;
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
-    pending: Vec<ContractNudge>,
+    pending: Vec<RequestGuidance>,
 }
 
 impl GuidanceQueue {
@@ -13,17 +13,17 @@ impl GuidanceQueue {
     }
 
     pub(super) fn push_doom_loop(&mut self) {
-        self.push(ContractNudge::RepeatedToolErrors);
+        self.push(RequestGuidance::RepeatedToolErrors);
     }
 
     pub(super) fn push_max_tokens_continuation(&mut self) {
-        self.push(ContractNudge::MaxTokenContinuation);
+        self.push(RequestGuidance::MaxTokenContinuation);
     }
 
     pub(super) fn push_tool_outcome(&mut self, guidance: impl Into<String>) {
         let guidance = trim_tool_outcome_guidance(guidance.into());
         let already_pending = self.pending.iter().any(
-            |nudge| matches!(nudge, ContractNudge::ToolOutcome(existing) if existing == &guidance),
+            |item| matches!(item, RequestGuidance::ToolOutcome(existing) if existing == &guidance),
         );
         if guidance.is_empty() || already_pending {
             return;
@@ -31,26 +31,26 @@ impl GuidanceQueue {
         let existing_outcomes = self
             .pending
             .iter()
-            .filter(|nudge| matches!(nudge, ContractNudge::ToolOutcome(_)))
+            .filter(|item| matches!(item, RequestGuidance::ToolOutcome(_)))
             .count();
-        if existing_outcomes >= MAX_TOOL_OUTCOME_NUDGES {
+        if existing_outcomes >= MAX_TOOL_OUTCOME_GUIDANCE_ITEMS {
             return;
         }
-        self.push(ContractNudge::ToolOutcome(guidance));
+        self.push(RequestGuidance::ToolOutcome(guidance));
     }
 
     pub(super) fn push_plan_intent(&mut self, input: &RunInput) {
         if let Some(guidance) = input.plan_guidance() {
-            self.push(ContractNudge::PlanIntent(guidance));
+            self.push(RequestGuidance::PlanIntent(guidance));
         }
     }
 
-    pub(super) fn drain_nudges(&mut self) -> Vec<ContractNudge> {
+    pub(super) fn drain(&mut self) -> Vec<RequestGuidance> {
         std::mem::take(&mut self.pending)
     }
 
-    fn push(&mut self, nudge: ContractNudge) {
-        self.pending.push(nudge);
+    fn push(&mut self, guidance: RequestGuidance) {
+        self.pending.push(guidance);
     }
 }
 
@@ -76,10 +76,10 @@ mod tests {
         let mut queue = GuidanceQueue::new();
         queue.push_max_tokens_continuation();
 
-        let nudges = queue.drain_nudges();
+        let guidance = queue.drain();
 
-        assert_eq!(nudges.len(), 1);
-        assert_eq!(queue.drain_nudges(), Vec::new());
+        assert_eq!(guidance.len(), 1);
+        assert_eq!(queue.drain(), Vec::new());
     }
 
     #[test]
@@ -91,13 +91,13 @@ mod tests {
         queue.push_tool_outcome("third guidance");
         queue.push_tool_outcome("fourth guidance");
 
-        let nudges = queue.drain_nudges();
+        let guidance = queue.drain();
 
-        assert_eq!(nudges.len(), 3);
+        assert_eq!(guidance.len(), 3);
         assert_eq!(
-            nudges
+            guidance
                 .iter()
-                .filter(|nudge| matches!(nudge, ContractNudge::ToolOutcome(_)))
+                .filter(|item| matches!(item, RequestGuidance::ToolOutcome(_)))
                 .count(),
             3
         );

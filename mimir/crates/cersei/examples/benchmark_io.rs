@@ -16,7 +16,6 @@
 
 use cersei::tools::Extensions;
 use cersei::tools::permissions::AllowAll;
-use cersei::tools::tasks::TaskStore;
 use cersei::tools::{Tool, ToolContext};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -104,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
         session_id: "bench".to_string(),
         permission_scope_id: "example-scope".into(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
-        task_store: TaskStore::new(),
+        tool_call_id: None,
         tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
         mcp_manager: None,

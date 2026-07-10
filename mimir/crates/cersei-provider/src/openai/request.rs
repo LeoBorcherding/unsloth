@@ -192,14 +192,7 @@ fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) 
         .filter(|family| !family.trim().is_empty());
 
     if let Some(cache_family) = cache_family {
-        let cache_key = request
-            .options
-            .cache_hints
-            .provider_session_id
-            .as_deref()
-            .filter(|session_id| !session_id.trim().is_empty())
-            .unwrap_or(cache_family);
-        body["prompt_cache_key"] = serde_json::json!(cache_key);
+        body["prompt_cache_key"] = serde_json::json!(cache_family);
     }
 
     if let Some(session_id) = request
@@ -509,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_hints_emit_session_id_and_local_cache_prompt() {
+    fn cache_hints_keep_cache_identity_separate_from_session_affinity() {
         let mut request = CompletionRequest::new("local");
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
@@ -517,7 +510,7 @@ mod tests {
 
         let body = build_body(&request, "local", true, None, false);
 
-        assert_eq!(body["prompt_cache_key"], "mimir-session");
+        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
         assert_eq!(body["session_id"], "mimir-session");
         assert_eq!(body["cache_prompt"], true);
     }

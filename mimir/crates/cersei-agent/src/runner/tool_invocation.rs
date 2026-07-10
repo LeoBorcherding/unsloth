@@ -33,12 +33,14 @@ pub(super) async fn run_tools_parallel(
     let futures = tool_use_blocks
         .iter()
         .map(|(tool_id, tool_name, tool_input)| {
+            let mut tool_ctx = tool_ctx.clone();
+            tool_ctx.tool_call_id = Some(tool_id.clone());
             let request = ToolRunRequest {
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
                 presentation: tool_presentation(agent, tool_name),
-                tool_ctx: tool_ctx.clone(),
+                tool_ctx,
                 turn: metadata.turn,
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,

@@ -92,7 +92,9 @@ pub(super) fn activity_from_tool(tool: &ToolCall, kind: ToolDisplayKind) -> Tool
             .query
             .clone()
             .map_or(ToolActivity::Run, |query| ToolActivity::WebSearch { query }),
-        ToolDisplayKind::Shell | ToolDisplayKind::Generic => ToolActivity::Run,
+        ToolDisplayKind::Shell | ToolDisplayKind::Generic | ToolDisplayKind::Agent => {
+            ToolActivity::Run
+        }
     }
 }
 

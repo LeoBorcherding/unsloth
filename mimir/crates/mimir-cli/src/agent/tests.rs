@@ -1,7 +1,7 @@
 use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_memory::MimirMemory;
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::ToolUseScope;
+use cersei_tools::{PermissionLevel, ToolUseScope};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -17,7 +17,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    build_agent,
+    MimirAgentBuilder, ParentAgentBuild,
     provider::{MimirCatalogProvider, provider_for_session},
     thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
@@ -80,7 +80,7 @@ fn mimir_toolset_for_test(
     session: &SessionConfig,
     interactive: bool,
 ) -> super::tools::MimirToolset {
-    mimir_toolset(session, interactive, test_mimir_memory(), false)
+    mimir_toolset(session, interactive, test_mimir_memory(), false, None, None)
 }
 
 fn test_mimir_memory() -> MimirMemory {
@@ -274,20 +274,22 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
         .expect("trace should start")
         .expect("trace should be enabled");
 
-    let agent = build_agent(
-        &connection,
-        None,
-        &session,
-        cersei_agent::SessionMode::Build,
-        Some(trace_recorder),
-        false,
-        super::AgentMemoryStores {
-            session: cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd),
-            mimir: test_mimir_memory(),
-        },
-    )
-    .await
-    .expect("agent should build");
+    let builder = MimirAgentBuilder::new(session.clone(), test_mimir_memory());
+    let agent = builder
+        .build_parent(ParentAgentBuild {
+            connection: &connection,
+            classifier_connection: None,
+            mode: cersei_agent::SessionMode::Build,
+            trace_recorder: Some(trace_recorder),
+            interactive: false,
+            session_memory: std::sync::Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+                session.dir.clone(),
+                &session.cwd,
+            )),
+            subagents: None,
+        })
+        .await
+        .expect("agent should build");
 
     assert_eq!(
         agent.tool_output_artifact_dir(),
@@ -305,7 +307,7 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
 }
 
 #[test]
-fn tools_include_skill_status_and_submit_but_exclude_legacy_plan_tool() {
+fn tools_include_skill_status_and_submission_contracts() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
@@ -328,12 +330,6 @@ fn tools_include_skill_status_and_submit_but_exclude_legacy_plan_tool() {
         tools
             .iter()
             .any(|tool| tool.name() == cersei_tools::tool_names::INTERMEDIATE_ANSWER)
-    );
-    assert!(!tools.iter().any(|tool| tool.name() == "submit_plan"));
-    assert!(
-        !tools
-            .iter()
-            .any(|tool| { tool.name() == cersei_tools::tool_names::NOTEBOOK_EDIT })
     );
 }
 
@@ -391,19 +387,91 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 }
 
 #[test]
-fn plan_delegate_is_not_in_mimir_toolset() {
+fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let tools = mimir_tools(&session);
-    let visible = tools
-        .iter()
-        .filter(|tool| {
-            tool.is_available() && tool.use_scope() == cersei_tools::ToolUseScope::AllModes
-        })
-        .map(|tool| tool.name())
-        .collect::<Vec<_>>();
+    let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
+    let toolset = mimir_toolset(&session, true, test_mimir_memory(), false, Some(runs), None);
 
-    assert!(!visible.contains(&"PlanDelegate"));
-    assert!(!tools.iter().any(|tool| tool.name() == "PlanDelegate"));
+    for name in [
+        crate::subagents::definition::AGENT_TOOL_NAME,
+        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
+        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    ] {
+        assert!(toolset.installed_tool_names.iter().any(|tool| tool == name));
+    }
+}
+
+#[test]
+fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let [general, explore] = crate::subagents::definition::AgentDefinition::builtins();
+    let general_tools = mimir_toolset(
+        &session,
+        false,
+        test_mimir_memory(),
+        true,
+        None,
+        Some(&general.tools),
+    );
+    assert!(
+        general_tools
+            .installed_tool_names
+            .contains(&cersei_tools::tool_names::EDIT_FILE.to_string())
+    );
+    for forbidden in [
+        cersei_tools::tool_names::ASK_USER,
+        crate::subagents::definition::AGENT_TOOL_NAME,
+        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
+        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    ] {
+        assert!(
+            !general_tools
+                .installed_tool_names
+                .iter()
+                .any(|name| name == forbidden)
+        );
+    }
+
+    let explore_tools = mimir_toolset(
+        &session,
+        false,
+        test_mimir_memory(),
+        true,
+        None,
+        Some(&explore.tools),
+    );
+    assert!(explore_tools.tools.iter().all(|tool| matches!(
+        tool.permission_level(),
+        PermissionLevel::None | PermissionLevel::ReadOnly
+    )));
+    assert!(!explore_tools.installed_tool_names.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            cersei_tools::tool_names::CREATE
+                | cersei_tools::tool_names::EDIT_FILE
+                | cersei_tools::tool_names::SHELL
+                | cersei_tools::tool_names::MEMORY_WRITE
+        )
+    }));
+}
+
+#[test]
+fn child_role_outcomes_match_read_only_and_write_capable_modes() {
+    let read_only = super::subagent_role_prompt(
+        "Investigate authentication.",
+        &ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
+    );
+    assert!(read_only.contains("findings with concrete evidence"));
+    assert!(read_only.contains("remaining concerns"));
+    assert!(read_only.contains("Do not modify files"));
+    assert!(!read_only.contains("changed files"));
+
+    let write_capable =
+        super::subagent_role_prompt("Refactor authentication.", &ModeSelection::code_task());
+    assert!(write_capable.contains("changed files"));
+    assert!(write_capable.contains("verification performed"));
+    assert!(write_capable.contains("remaining concerns"));
+    assert!(!write_capable.contains("Do not modify files"));
 }
 
 #[test]
@@ -469,6 +537,18 @@ fn mimir_tool_catalog_names_match_product_contract() {
 
     assert_eq!(interactive_names, expected_interactive);
     assert_eq!(headless_names, expected_headless);
+}
+
+#[test]
+fn subagent_build_catalog_excludes_plan_only_tools() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let toolset = mimir_toolset_for_test(&session, false);
+    let visible = model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
+
+    assert!(visible.contains(&cersei_tools::tool_names::READ_FILE.to_string()));
+    assert!(visible.contains(&cersei_tools::tool_names::CREATE.to_string()));
+    assert!(!visible.contains(&cersei_tools::tool_names::SUBMIT.to_string()));
+    assert!(!visible.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
 }
 
 #[test]

@@ -259,7 +259,7 @@ mod tests {
             permission_scope_id: "scope-1".into(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
-            task_store: crate::tasks::TaskStore::new(),
+            tool_call_id: None,
             tool_runtime: crate::ToolRuntimeState::new(),
             mcp_manager: None,
             extensions: Extensions::default(),
@@ -280,16 +280,6 @@ mod tests {
         assert!(matches!(
             shell_targets.as_slice(),
             [PermissionTarget::Command { command }] if command == "cargo test"
-        ));
-
-        let worktree_targets = crate::worktree::EnterWorktreeTool
-            .permission_targets(&serde_json::json!({ "branch": "topic" }), &ctx);
-        assert!(matches!(
-            worktree_targets.as_slice(),
-            [PermissionTarget::Path {
-                access: PathAccess::Write,
-                ..
-            }]
         ));
     }
 }

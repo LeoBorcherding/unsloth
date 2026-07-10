@@ -1,7 +1,7 @@
 use cersei_types::{Message, Result};
 
 use crate::{
-    Agent, context_analyzer::ContextAnalysis, contract::ContractNudge, turn_mode::ModeSelection,
+    Agent, context_analyzer::ContextAnalysis, contract::RequestGuidance, turn_mode::ModeSelection,
 };
 
 use super::super::{
@@ -32,25 +32,25 @@ impl<'a> ContextManager<'a> {
 
     pub(in crate::runner) fn build_request(
         &self,
-        nudges: &[ContractNudge],
+        request_guidance: &[RequestGuidance],
         selection: &ModeSelection,
 
         runtime_context: Option<RuntimePromptContext>,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
-        let preliminary = request::build_completion_request_with_nudges(
+        let preliminary = request::build_completion_request_with_guidance(
             self.agent,
             transcript_messages,
-            nudges.to_vec(),
+            request_guidance.to_vec(),
             selection,
             runtime_context,
         );
         let (mut messages, outcome) = Self::frame_messages(preliminary.request.messages);
         crate::images::prepare_message_images(self.agent, &mut messages)?;
-        let request_bundle = request::build_completion_request_with_nudges(
+        let request_bundle = request::build_completion_request_with_guidance(
             self.agent,
             messages,
-            nudges.to_vec(),
+            request_guidance.to_vec(),
             selection,
             runtime_context,
         );

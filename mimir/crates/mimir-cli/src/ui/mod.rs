@@ -12,6 +12,7 @@ mod prompt;
 mod splash;
 mod status;
 mod status_band;
+pub(crate) mod subagents;
 pub(crate) mod terminal;
 mod text;
 pub(crate) mod theme;
@@ -82,12 +83,14 @@ struct AppAreas {
     messages: Rect,
     work_status: Option<Rect>,
     working_status: Option<Rect>,
+    agents: Option<Rect>,
     input: Rect,
     status: Rect,
 }
 
 pub(crate) struct PreparedAppFrame {
     areas: AppAreas,
+    agents: Option<subagents::PreparedAgentsWidget>,
     content: PreparedContent,
 }
 
@@ -119,23 +122,7 @@ pub(crate) fn prepare_app_view(
 
     prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
-    let prompt_full_width = prompt_area_uses_full_width(app);
-    let prompt_width = prompt_area_width(area.width, prompt_full_width);
-    let work_status_height = work_status_height(app);
-    let prompt_gap_height = idle_prompt_gap_height(
-        work_status_height,
-        prompt_full_width,
-        app.state.view.is_streaming,
-    );
-    let areas = app_areas(
-        area,
-        work_status_height,
-        prompt_gap_height,
-        prompt_area_height_cached(app, prompt_width, prompt_cache),
-        prompt_full_width,
-        app.state.view.is_streaming,
-        prompt_full_width,
-    );
+    let (areas, agents) = prepare_app_layout(app, area, prompt_cache);
     app.state.view.messages_area = Some(areas.messages);
     app.state.view.root_area = Some(areas.root);
 
@@ -155,7 +142,11 @@ pub(crate) fn prepare_app_view(
         ))
     };
 
-    PreparedAppFrame { areas, content }
+    PreparedAppFrame {
+        areas,
+        agents,
+        content,
+    }
 }
 
 pub(crate) fn update_selection_snapshot(
@@ -226,6 +217,7 @@ fn render_app(
     match &prepared.content {
         PreparedContent::Plan(plan) => {
             render_plan_view(app, plan, buf);
+            render_prepared_agents(prepared, buf);
             render_optional_working_status(app, prepared.areas.working_status, buf);
             render_prompt_area_cached(app, prepared.areas.input, prompt_cache, buf);
             render_status_area(app, prepared.areas.status, buf);
@@ -244,7 +236,7 @@ fn render_app(
             );
         }
         PreparedContent::Transcript(messages) => {
-            render_app_parts(app, messages, prepared.areas, prompt_cache, buf);
+            render_app_parts(app, messages, prepared, prompt_cache, buf);
         }
     }
 }
@@ -256,23 +248,7 @@ fn prepare_app_view_readonly(
 
     prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
-    let prompt_full_width = prompt_area_uses_full_width(app);
-    let prompt_width = prompt_area_width(area.width, prompt_full_width);
-    let work_status_height = work_status_height(app);
-    let prompt_gap_height = idle_prompt_gap_height(
-        work_status_height,
-        prompt_full_width,
-        app.state.view.is_streaming,
-    );
-    let areas = app_areas(
-        area,
-        work_status_height,
-        prompt_gap_height,
-        prompt_area_height_cached(app, prompt_width, prompt_cache),
-        prompt_full_width,
-        app.state.view.is_streaming,
-        prompt_full_width,
-    );
+    let (areas, agents) = prepare_app_layout(app, area, prompt_cache);
 
     let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
@@ -291,27 +267,74 @@ fn prepare_app_view_readonly(
         ))
     };
 
-    PreparedAppFrame { areas, content }
+    PreparedAppFrame {
+        areas,
+        agents,
+        content,
+    }
+}
+
+fn prepare_app_layout(
+    app: &App,
+    area: Rect,
+    prompt_cache: &mut PromptRenderCache,
+) -> (AppAreas, Option<subagents::PreparedAgentsWidget>) {
+    let prompt_full_width = prompt_area_uses_full_width(app);
+    let prompt_width = prompt_area_width(area.width, prompt_full_width);
+    let agents = subagents::prepare(app, area);
+    let work_status_height = if agents.is_some() {
+        0
+    } else {
+        work_status_height(app)
+    };
+    let prompt_gap_height = idle_prompt_gap_height(
+        work_status_height,
+        prompt_full_width,
+        app.state.view.is_streaming,
+    );
+    let areas = app_areas(
+        area,
+        AppAreaSpec {
+            work_status_height,
+            agents_height: agents
+                .as_ref()
+                .map_or(0, subagents::PreparedAgentsWidget::height),
+            prompt_gap_height,
+            prompt_height: prompt_area_height_cached(app, prompt_width, prompt_cache),
+            prompt_full_width,
+            working_status_visible: app.state.view.is_streaming,
+            inline_prompt_visible: prompt_full_width,
+        },
+    );
+    (areas, agents)
 }
 
 fn render_app_parts(
     app: &App,
     messages: &PreparedTranscriptViewport,
-    areas: AppAreas,
+    prepared: &PreparedAppFrame,
     prompt_cache: &mut PromptRenderCache,
     buf: &mut Buffer,
 ) {
+    let areas = prepared.areas;
     Paragraph::new(messages.visible_lines.clone())
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
     render_optional_work_status(app, areas.work_status, buf);
+    render_prepared_agents(prepared, buf);
     render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area_cached(app, areas.input, prompt_cache, buf);
     render_status_area(app, areas.status, buf);
     render_mention_picker(&app.state.mentions, areas.root, areas.input, buf);
     render_overlay(&app.state.view.overlay, areas.root, areas.input, true, buf);
+}
+
+fn render_prepared_agents(prepared: &PreparedAppFrame, buf: &mut Buffer) {
+    if let Some(agents) = &prepared.agents {
+        agents.render(prepared.areas.agents, buf);
+    }
 }
 
 fn render_optional_work_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {
@@ -346,18 +369,33 @@ const fn idle_prompt_gap_height(
     }
 }
 
-fn app_areas(
-    area: Rect,
+#[derive(Debug, Clone, Copy)]
+struct AppAreaSpec {
     work_status_height: u16,
+    agents_height: u16,
     prompt_gap_height: u16,
     prompt_height: u16,
     prompt_full_width: bool,
     working_status_visible: bool,
     inline_prompt_visible: bool,
-) -> AppAreas {
+}
+
+fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
+    let AppAreaSpec {
+        work_status_height,
+        agents_height,
+        prompt_gap_height,
+        prompt_height,
+        prompt_full_width,
+        working_status_visible,
+        inline_prompt_visible,
+    } = spec;
     let mut constraints = vec![Constraint::Min(1)];
     if work_status_height > 0 {
         constraints.push(Constraint::Length(work_status_height));
+    }
+    if agents_height > 0 {
+        constraints.push(Constraint::Length(agents_height));
     }
     if working_status_visible {
         constraints.extend([
@@ -381,6 +419,13 @@ fn app_areas(
     let messages = chunks[0];
     let mut index = 1;
     let work_status = if work_status_height > 0 {
+        let area = chunks[index];
+        index += 1;
+        Some(inset_x(area, 1))
+    } else {
+        None
+    };
+    let agents = if agents_height > 0 {
         let area = chunks[index];
         index += 1;
         Some(inset_x(area, 1))
@@ -418,6 +463,7 @@ fn app_areas(
         messages: inset_x(messages, 1),
         work_status,
         working_status,
+        agents,
         input,
         status: inset_x(status, 1),
     }
@@ -483,6 +529,26 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>()
+    }
+
+    fn insert_running_subagent(app: &App, description: &str) {
+        app.subagents
+            .insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+                id: "agent-ui-test".to_string(),
+                agent: "explore".to_string(),
+                description: description.to_string(),
+                status: crate::subagents::runs::SubagentStatus::Running,
+                background: true,
+                parent_tool_call_id: None,
+                turns: 3,
+                max_turns: 30,
+                tool_uses: 2,
+                tokens: 12_400,
+                context_percent: 8.0,
+                compactions: 0,
+                elapsed: std::time::Duration::from_secs(4),
+                activity: "searching".to_string(),
+            });
     }
 
     #[test]
@@ -775,6 +841,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn visible_agents_widget_replaces_work_status_band() {
+        let mut app = App::new();
+        app.state
+            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+                step: "Map repository".to_string(),
+                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+            }]);
+        insert_running_subagent(&app, "Find auth files");
+        let area = Rect::new(0, 0, 80, 16);
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        assert!(prepared.agents.is_some());
+        assert!(prepared.areas.agents.is_some());
+        assert!(prepared.areas.work_status.is_none());
+        let text = buffer_text(&buffer);
+        assert!(text.contains("● Agents"));
+        assert!(text.contains("Find auth files"));
+        assert!(!text.contains("● Work Status"));
+        assert!(!text.contains("Map repository"));
+    }
+
+    #[test]
+    fn hidden_agents_widget_keeps_work_status_layout() {
+        let mut app = App::new();
+        app.state
+            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+                step: "Map repository".to_string(),
+                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+            }]);
+        insert_running_subagent(&app, "Hidden while commands are open");
+        app.state.view.overlay =
+            crate::state::Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+
+        let prepared = prepare_app_view(
+            &mut app,
+            Rect::new(0, 0, 80, 16),
+            &mut transcript_cache,
+            &mut prompt_cache,
+        );
+
+        assert!(prepared.agents.is_none());
+        assert!(prepared.areas.agents.is_none());
+        assert!(prepared.areas.work_status.is_some());
+    }
+
+    #[tokio::test]
+    async fn narrow_agents_layout_does_not_overlap_composer() {
+        let mut app = App::new();
+        app.state
+            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+                step: "A status row that the widget replaces".to_string(),
+                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+            }]);
+        insert_running_subagent(
+            &app,
+            "A long background description that must fit a narrow terminal",
+        );
+        let area = Rect::new(0, 0, 36, 12);
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        let agents = prepared.areas.agents.expect("agent widget area");
+        assert!(prepared.areas.work_status.is_none());
+        assert_eq!(prepared.areas.messages.bottom(), agents.top());
+        assert!(agents.bottom() <= prepared.areas.input.top());
+        assert!(prepared.areas.input.bottom() <= prepared.areas.status.top());
+        assert!(prepared.areas.status.bottom() <= area.bottom());
+        let agents_row = (area.top()..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Agents"))
+            .expect("agent widget title");
+        let prompt_row = (area.top()..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Type a prompt"))
+            .expect("prompt placeholder");
+        assert!(agents_row < prompt_row);
+        assert!(!buffer_text(&buffer).contains("Work Status"));
+    }
+
+    #[tokio::test]
     async fn render_app_places_working_status_above_prompt() {
         let mut app = App::new();
         app.state.begin_stream();
@@ -861,12 +1016,15 @@ mod tests {
     fn app_areas_place_status_below_prompt_without_gap() {
         let areas = app_areas(
             Rect::new(0, 0, 80, 12),
-            0,
-            0,
-            PROMPT_HEIGHT,
-            false,
-            false,
-            false,
+            AppAreaSpec {
+                work_status_height: 0,
+                agents_height: 0,
+                prompt_gap_height: 0,
+                prompt_height: PROMPT_HEIGHT,
+                prompt_full_width: false,
+                working_status_visible: false,
+                inline_prompt_visible: false,
+            },
         );
 
         assert!(areas.working_status.is_none());
@@ -879,12 +1037,15 @@ mod tests {
     fn app_areas_leave_blank_row_between_work_status_and_prompt() {
         let areas = app_areas(
             Rect::new(0, 0, 80, 12),
-            3,
-            0,
-            PROMPT_HEIGHT,
-            false,
-            false,
-            false,
+            AppAreaSpec {
+                work_status_height: 3,
+                agents_height: 0,
+                prompt_gap_height: 0,
+                prompt_height: PROMPT_HEIGHT,
+                prompt_full_width: false,
+                working_status_visible: false,
+                inline_prompt_visible: false,
+            },
         );
         let status = areas.work_status.expect("status should be visible");
 
@@ -897,12 +1058,15 @@ mod tests {
         let chooser_height = 7;
         let areas = app_areas(
             Rect::new(0, 0, 80, 14),
-            0,
-            0,
-            chooser_height,
-            true,
-            false,
-            true,
+            AppAreaSpec {
+                work_status_height: 0,
+                agents_height: 0,
+                prompt_gap_height: 0,
+                prompt_height: chooser_height,
+                prompt_full_width: true,
+                working_status_visible: false,
+                inline_prompt_visible: true,
+            },
         );
 
         assert_eq!(areas.input.x, 0);

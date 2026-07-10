@@ -69,6 +69,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
                 lines.extend(TranscriptCell::Shell { transcript }.display_lines(width));
             }
             TurnPart::Thinking(_)
+            | TurnPart::SubagentCompletion(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
@@ -88,6 +89,10 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
         match part {
             TurnPart::Text(content) => {
                 lines.extend(TranscriptCell::System { content }.display_lines(width));
+            }
+            TurnPart::SubagentCompletion(completion) => {
+                lines
+                    .extend(TranscriptCell::SubagentCompletion { completion }.display_lines(width));
             }
             TurnPart::Compaction(result) => {
                 lines.extend(compaction_lines(result, width, output_mode));
@@ -174,6 +179,7 @@ fn render_parts_without_live_cache(
             }
             TurnPart::WorkDuration(duration) => work_duration_lines(*duration, width),
             TurnPart::Thinking(_)
+            | TurnPart::SubagentCompletion(_)
             | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_) => Vec::new(),
@@ -264,6 +270,7 @@ pub(super) fn render_live_parts_segments_with_cache(
                 vec![shared_lines(work_duration_lines(*duration, width))]
             }
             TurnPart::Thinking(_)
+            | TurnPart::SubagentCompletion(_)
             | TurnPart::Shell(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_) => Vec::new(),

@@ -7,7 +7,6 @@ pub mod compact;
 pub mod context_analyzer;
 pub mod contract;
 mod conversation;
-pub mod coordinator;
 mod cost;
 pub mod effort;
 pub mod events;
@@ -18,15 +17,21 @@ pub mod plan_worker;
 mod run_input;
 mod runner;
 pub mod session_memory;
+mod turn_limit;
 pub mod turn_mode;
 
 // Re-export runner utilities
-pub use cersei_types::{AcceptedPlanContext, PlanArtifactRef, PromptIntent, TaskIntent};
+pub use cersei_types::{
+    AcceptedPlanContext, PlanArtifactRef, PromptIntent, SubagentCompletionStatus, TaskIntent,
+};
 pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
     LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
+    RunSubagentCompletion, RunSubagentMention,
 };
+#[doc(inline)]
+pub use turn_limit::TurnLimit;
 
 use cersei_hooks::Hook;
 use cersei_memory::{
@@ -105,7 +110,7 @@ impl Drop for Agent {
 
 struct ModelSettings {
     model: Option<String>,
-    max_turns: Option<u32>,
+    turn_limit: Option<TurnLimit>,
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,
@@ -116,7 +121,7 @@ struct ModelSettings {
 #[derive(Default)]
 struct PromptSettings {
     system_prompt: Option<String>,
-    append_system_prompt: Option<String>,
+    role_prompt: Option<String>,
 }
 
 struct RuntimeSettings {
@@ -124,7 +129,6 @@ struct RuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Arc<dyn PermissionPolicy>,
     permission_scope_id: String,
-    task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,
     image_cache:
         parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
@@ -288,6 +292,7 @@ impl Agent {
     pub fn run_stream(self: &Arc<Self>, input: RunInput) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
+        let (steering_tx, steering_rx) = mpsc::unbounded_channel();
         let graceful_cancel = CancellationToken::new();
 
         let agent = Arc::clone(self);
@@ -299,6 +304,7 @@ impl Agent {
                 input,
                 event_tx.clone(),
                 control_rx,
+                steering_rx,
                 runner_cancel,
             )
             .await;
@@ -309,7 +315,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx, graceful_cancel)
+        AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
     }
 
     /// Compact the current context without starting a model turn.
@@ -347,7 +353,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx, graceful_cancel)
+        AgentStream::new(event_rx, control_tx, None, graceful_cancel)
     }
 
     /// Navigate the active session tree.
@@ -378,7 +384,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx, graceful_cancel)
+        AgentStream::new(event_rx, control_tx, None, graceful_cancel)
     }
 
     /// Access the conversation history.

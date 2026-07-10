@@ -60,7 +60,26 @@ impl ToolContract {
     }
 }
 
-pub(crate) fn explicit_contract<T: Tool + ?Sized>(
+/// Builds a complete model-facing contract for `tool`.
+///
+/// This constructor keeps provider descriptions consistent across built-in and
+/// product-owned tools while closing every object in the supplied JSON Schema.
+///
+/// # Examples
+/// ```
+/// use cersei_tools::{explicit_contract, file_read::ReadFileTool};
+///
+/// let contract = explicit_contract(
+///     &ReadFileTool,
+///     "Read text files.",
+///     "Use bounded line ranges for large files.",
+///     &[r#"{"paths":["src/lib.rs"]}"#],
+///     "Retry with an exact path when a file is missing.",
+/// );
+/// assert_eq!(contract.name, "read_file");
+/// ```
+#[must_use]
+pub fn explicit_contract<T: Tool + ?Sized>(
     tool: &T,
     summary: impl Into<String>,
     usage: impl Into<String>,

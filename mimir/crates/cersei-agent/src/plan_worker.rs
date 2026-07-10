@@ -511,7 +511,7 @@ mod tests {
             permission_scope_id: "plan-scope".into(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
-            task_store: cersei_tools::tasks::TaskStore::new(),
+            tool_call_id: None,
             tool_runtime,
             mcp_manager: None,
             extensions: Extensions::default(),

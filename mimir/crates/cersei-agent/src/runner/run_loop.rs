@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use cersei_memory::{
     PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
@@ -12,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Agent, AgentOutput, RunInput, SessionMode, ToolCallRecord,
     context_analyzer::ContextAnalysis,
-    contract::ContractNudge,
+    contract::RequestGuidance,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
         BuildSubmode, ModeSelection, ModeSelectionOrigin, TurnMode,
@@ -44,9 +42,18 @@ use super::{
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let (event_tx, _event_rx) = mpsc::channel(512);
     let (_control_tx, control_rx) = mpsc::channel(64);
+    let (_steering_tx, steering_rx) = mpsc::unbounded_channel();
     let graceful_cancel = CancellationToken::new();
 
-    let result = run_agent_streaming(agent, input, event_tx, control_rx, graceful_cancel).await;
+    let result = run_agent_streaming(
+        agent,
+        input,
+        event_tx,
+        control_rx,
+        steering_rx,
+        graceful_cancel,
+    )
+    .await;
 
     match result {
         Ok(output) => {
@@ -68,6 +75,7 @@ pub async fn run_agent_streaming(
     input: RunInput,
     event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
+    mut steering_rx: mpsc::UnboundedReceiver<String>,
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
     let run_cancel = cancel::install_active_run_cancel(agent)?;
@@ -100,6 +108,7 @@ pub async fn run_agent_streaming(
         let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
         loop {
+            apply_pending_steering(agent, &event_tx, &mut steering_rx).await?;
             let Some(turn) = prepare_next_turn(
                 agent,
                 &event_tx,
@@ -113,7 +122,7 @@ pub async fn run_agent_streaming(
                 break;
             };
 
-            let runtime_context = state.runtime_context(agent, turn);
+            let runtime_context = runtime_context(agent, turn);
 
             let response = stream_model_turn(
                 agent,
@@ -133,7 +142,12 @@ pub async fn run_agent_streaming(
                 .await?
             {
                 TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
-                TurnAction::Break => break,
+                TurnAction::Break => {
+                    if apply_pending_steering(agent, &event_tx, &mut steering_rx).await? {
+                        continue;
+                    }
+                    break;
+                }
             }
         }
 
@@ -148,6 +162,31 @@ pub async fn run_agent_streaming(
     .await;
     lifecycle.finish(agent, &result).await?;
     result
+}
+
+async fn apply_pending_steering(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+) -> Result<bool> {
+    let mut messages = Vec::new();
+    while let Ok(message) = steering_rx.try_recv() {
+        let message = message.trim();
+        if !message.is_empty() {
+            messages.push(message.to_string());
+        }
+    }
+    if messages.is_empty() {
+        return Ok(false);
+    }
+
+    emit_status(agent, event_tx, "applying guidance").await;
+    history::append_messages_and_pending_file_contexts(
+        agent,
+        vec![cersei_types::Message::user(messages.join("\n\n"))],
+    )
+    .await?;
+    Ok(true)
 }
 
 struct RunLifecycleScope {
@@ -242,6 +281,7 @@ fn run_lifecycle_record(
 fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
     match result {
         Ok(output) if output.stop_reason == StopReason::Cancelled => RunLifecycleStatus::Cancelled,
+        Ok(output) if output.stop_reason == StopReason::MaxTurns => RunLifecycleStatus::Errored,
         Ok(_) => RunLifecycleStatus::Completed,
         Err(CerseiError::Cancelled) => RunLifecycleStatus::Cancelled,
         Err(_) => RunLifecycleStatus::Errored,
@@ -251,6 +291,7 @@ fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
 fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> PromptCommandStatus {
     match result {
         Ok(output) if output.stop_reason == StopReason::Cancelled => PromptCommandStatus::Cancelled,
+        Ok(output) if output.stop_reason == StopReason::MaxTurns => PromptCommandStatus::Errored,
         Ok(_) => PromptCommandStatus::Completed,
         Err(CerseiError::Cancelled) => PromptCommandStatus::Cancelled,
         Err(_) => PromptCommandStatus::Errored,
@@ -284,8 +325,6 @@ struct StreamingRunState {
     last_stop_reason: StopReason,
     turn: u32,
     selection: ModeSelection,
-
-    started_at: Instant,
 }
 
 impl StreamingRunState {
@@ -307,8 +346,6 @@ impl StreamingRunState {
             last_stop_reason: StopReason::EndTurn,
             turn: 0,
             selection,
-
-            started_at: Instant::now(),
         }
     }
 
@@ -317,20 +354,16 @@ impl StreamingRunState {
         self.turn
     }
 
-    fn runtime_context(&self, agent: &Agent, turn: u32) -> runtime_awareness::RuntimePromptContext {
-        runtime_awareness::RuntimePromptContext::new(
-            turn,
-            agent.model.max_turns,
-            self.started_at.elapsed(),
-        )
-    }
-
-    fn reached_max_turns(&self, agent: &Agent) -> bool {
+    fn reached_hard_turn_limit(&self, agent: &Agent) -> bool {
         agent
             .model
-            .max_turns
-            .is_some_and(|max_turns| self.turn >= max_turns)
+            .turn_limit
+            .is_some_and(|limit| self.turn >= limit.hard_limit())
     }
+}
+
+fn runtime_context(agent: &Agent, turn: u32) -> runtime_awareness::RuntimePromptContext {
+    runtime_awareness::RuntimePromptContext::new(turn, agent.model.turn_limit)
 }
 
 fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
@@ -482,7 +515,10 @@ const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";
 
 fn effective_input_for_run(agent: &Agent, input: RunInput) -> RunInput {
     match input.prompt_intent() {
-        PromptIntent::Continue if input.visible_text().trim().is_empty() => {
+        PromptIntent::Continue
+            if input.visible_text().trim().is_empty()
+                && input.subagent_completions().is_empty() =>
+        {
             input.with_effective_visible_text(continuation_visible_text(agent))
         }
         _ => input,
@@ -573,7 +609,8 @@ async fn prepare_next_turn(
     graceful_cancel: &CancellationToken,
     state: &mut StreamingRunState,
 ) -> Result<Option<u32>> {
-    if state.reached_max_turns(agent) {
+    if state.reached_hard_turn_limit(agent) {
+        state.last_stop_reason = StopReason::MaxTurns;
         return Ok(None);
     }
 
@@ -696,12 +733,17 @@ async fn stream_model_turn(
 
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
-    let nudges = request::request_local_nudges(agent, turn, selection, guidance.drain_nudges());
-    let nudge_names = nudge_trace_names(&nudges);
+    let request_guidance = request::merge_request_guidance(agent, guidance.drain());
+    let guidance_names = guidance_trace_names(&request_guidance);
 
-    let request_plan_guidance = plan_guidance_nudge(&nudges);
+    let request_plan_guidance = plan_guidance(&request_guidance);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, &nudges, selection, Some(runtime_context))?;
+        context_frame::build_analyzed_request(
+            agent,
+            &request_guidance,
+            selection,
+            Some(runtime_context),
+        )?;
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
@@ -740,7 +782,7 @@ async fn stream_model_turn(
         }
         (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
             agent,
-            &nudges,
+            &request_guidance,
             selection,
             Some(runtime_context),
         )?;
@@ -765,7 +807,7 @@ async fn stream_model_turn(
         if !completed {
             (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
                 agent,
-                &nudges,
+                &request_guidance,
                 selection,
                 Some(runtime_context),
             )?;
@@ -787,7 +829,7 @@ async fn stream_model_turn(
         turn,
         request_bundle.message_count,
         &analysis,
-        nudge_names.clone(),
+        guidance_names.clone(),
     )
     .await;
     tool_hooks::run_before_model_request_hooks(
@@ -797,7 +839,7 @@ async fn stream_model_turn(
         request_bundle.message_count,
         current_cumulative_cost_usd(agent),
         &analysis,
-        nudge_names,
+        guidance_names,
     )
     .await;
 
@@ -833,7 +875,7 @@ async fn stream_model_turn(
                     run_cancel,
                     graceful_cancel,
                     turn,
-                    &nudges,
+                    &request_guidance,
                     selection,
                     runtime_context,
                     request_plan_guidance,
@@ -904,7 +946,7 @@ async fn stream_model_turn(
             run_cancel,
             graceful_cancel,
             turn,
-            &nudges,
+            &request_guidance,
             selection,
             runtime_context,
             request_plan_guidance,
@@ -952,7 +994,7 @@ async fn handle_failed_provider_attempt(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
-    nudges: &[ContractNudge],
+    request_guidance: &[RequestGuidance],
     selection: &ModeSelection,
     runtime_context: runtime_awareness::RuntimePromptContext,
     request_plan_guidance: Option<&str>,
@@ -986,7 +1028,7 @@ async fn handle_failed_provider_attempt(
                 run_cancel,
                 graceful_cancel,
                 turn,
-                nudges,
+                request_guidance,
                 selection,
                 runtime_context,
                 request_plan_guidance,
@@ -1029,7 +1071,7 @@ async fn recover_after_provider_context_overflow(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
-    nudges: &[ContractNudge],
+    request_guidance: &[RequestGuidance],
     selection: &ModeSelection,
     runtime_context: runtime_awareness::RuntimePromptContext,
     request_plan_guidance: Option<&str>,
@@ -1077,7 +1119,12 @@ async fn recover_after_provider_context_overflow(
     }
 
     let (next_request_bundle, next_analysis, next_context_outcome) =
-        context_frame::build_analyzed_request(agent, nudges, selection, Some(runtime_context))?;
+        context_frame::build_analyzed_request(
+            agent,
+            request_guidance,
+            selection,
+            Some(runtime_context),
+        )?;
     let completed = compaction::complete_preflight_compaction(
         agent,
         event_tx,
@@ -1191,23 +1238,21 @@ async fn record_final_failed_attempt(
     Ok(())
 }
 
-fn plan_guidance_nudge(nudges: &[ContractNudge]) -> Option<&str> {
-    nudges.iter().find_map(|nudge| match nudge {
-        ContractNudge::PlanIntent(guidance) => Some(guidance.as_str()),
-        ContractNudge::StaleStatus
-        | ContractNudge::RepeatedToolErrors
-        | ContractNudge::MaxTokenContinuation
-        | ContractNudge::PreCompactionStatusRefresh
-        | ContractNudge::FileContextChanged(_)
-        | ContractNudge::ToolOutcome(_)
-        | ContractNudge::Custom(_) => None,
+fn plan_guidance(request_guidance: &[RequestGuidance]) -> Option<&str> {
+    request_guidance.iter().find_map(|guidance| match guidance {
+        RequestGuidance::PlanIntent(guidance) => Some(guidance.as_str()),
+        RequestGuidance::RepeatedToolErrors
+        | RequestGuidance::MaxTokenContinuation
+        | RequestGuidance::FileContextChanged(_)
+        | RequestGuidance::ToolOutcome(_)
+        | RequestGuidance::Custom(_) => None,
     })
 }
 
-fn nudge_trace_names(nudges: &[ContractNudge]) -> Vec<String> {
-    nudges
+fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<String> {
+    request_guidance
         .iter()
-        .map(ContractNudge::trace_name)
+        .map(RequestGuidance::trace_name)
         .map(ToString::to_string)
         .collect()
 }
@@ -1314,9 +1359,10 @@ async fn handle_stop_reason(
             }
             Ok(TurnAction::ContinueAfterCompact)
         }
-        StopReason::StopSequence | StopReason::ContentFilter | StopReason::Error => {
-            Ok(handle_terminal_stop())
-        }
+        StopReason::MaxTurns
+        | StopReason::StopSequence
+        | StopReason::ContentFilter
+        | StopReason::Error => Ok(handle_terminal_stop()),
         StopReason::Cancelled => Ok(TurnAction::Break),
     }
 }

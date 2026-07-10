@@ -2,7 +2,7 @@ use cersei_tools::ToolResultState;
 use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
-use crate::state::{ToolCall, ToolStatus};
+use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
 
 use super::ToolOutputMode;
 use super::activity::{ToolActivity, activity_from_tool};
@@ -139,6 +139,7 @@ pub(super) fn tool_transcript_view(
                     .clone()
                     .or_else(|| non_empty_summary(tool)),
             ),
+        ToolDisplayKind::Agent => agent_heading(tool),
     };
 
     ToolTranscriptView {
@@ -146,6 +147,35 @@ pub(super) fn tool_transcript_view(
         activities,
         detail_policy,
         grouping,
+    }
+}
+
+fn agent_heading(tool: &ToolCall) -> ToolHeading {
+    match tool.input.subagent.as_ref() {
+        Some(SubagentToolInput::Launch { description }) => {
+            ToolHeading::plain(lifecycle_title(tool, "Agent"))
+                .with_colon_summary(description.clone())
+        }
+        Some(SubagentToolInput::Result { wait }) => {
+            let title = match tool.status {
+                ToolStatus::Preparing | ToolStatus::Running if *wait => "Waiting for agent result",
+                ToolStatus::Preparing | ToolStatus::Running => "Checking agent result",
+                ToolStatus::Done | ToolStatus::Error => {
+                    lifecycle_label(tool).unwrap_or("Agent result")
+                }
+            };
+            ToolHeading::plain(title).with_colon_summary(
+                tool.presentation
+                    .summary
+                    .as_deref()
+                    .filter(|summary| !summary.is_empty())
+                    .map(ToOwned::to_owned),
+            )
+        }
+        Some(SubagentToolInput::Message) => {
+            ToolHeading::plain(lifecycle_title(tool, "Steering agent"))
+        }
+        None => ToolHeading::plain(lifecycle_title(tool, "Agent")),
     }
 }
 
@@ -201,6 +231,7 @@ fn detail_policy(
             ToolDetailPolicy::Hidden
         }
         ToolDisplayKind::Generic
+        | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
         | ToolDisplayKind::FileChange
         | ToolDisplayKind::FileContentSearch
@@ -243,6 +274,7 @@ pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> Standal
             .clone()
             .map_or(StandaloneLead::None, StandaloneLead::Text),
         ToolDisplayKind::Generic
+        | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
         | ToolDisplayKind::FileContentSearch
         | ToolDisplayKind::FilePathSearch

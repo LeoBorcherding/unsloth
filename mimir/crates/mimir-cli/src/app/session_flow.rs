@@ -9,8 +9,8 @@ use crate::session::{QueuedFollowUp, SessionListItem, ThinkingEffort, load_sessi
 use crate::ui::theme;
 
 use crate::state::{
-    Overlay, SessionsOverlay, SettingsOverlay, TreeForkSelection, TreeNavigationSelection,
-    TreeOverlay,
+    Overlay, SessionsOverlay, SettingsOverlay, SubagentSetting, TreeForkSelection,
+    TreeNavigationSelection, TreeOverlay,
 };
 
 use super::{
@@ -82,6 +82,112 @@ impl App {
             theme::available_theme_names(),
         )));
         self.state.set_status("Settings");
+    }
+
+    pub(super) fn open_agents(&mut self) {
+        self.state.view.overlay = Overlay::Agents(Box::new(crate::state::AgentsOverlay::new(
+            self.subagents.snapshots(),
+            self.subagents.types(),
+            self.subagents.catalog_warnings(),
+            self.session_config.subagents.clone(),
+        )));
+        self.state.set_status("Agents");
+    }
+
+    pub(super) fn set_subagent_settings(
+        &mut self,
+        settings: crate::config::SubagentSettings,
+        changed: SubagentSetting,
+    ) {
+        self.session_config.subagents = settings;
+        let save_result = self
+            .config_store
+            .save_global_subagent_settings(&self.session_config.subagents);
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Agents · save error: {error}"));
+            return;
+        }
+
+        match changed {
+            SubagentSetting::Widget => self.state.set_status(format!(
+                "Agents · widget {}",
+                self.session_config.subagents.widget_mode.as_str()
+            )),
+            SubagentSetting::MaxConcurrent => {
+                let limit = self.session_config.subagents.max_concurrent;
+                match self.subagents.set_max_concurrent(limit) {
+                    Ok(()) => self
+                        .state
+                        .set_status(format!("Agents · concurrency {limit}")),
+                    Err(error) => self.state.set_status(format!("Agents · {error}")),
+                }
+            }
+            SubagentSetting::DefaultMaxTurns => {
+                let _ = self.reconfigure_subagents();
+                self.state.set_status(format!(
+                    "Agents · default wrap-up turn {} for new runs",
+                    self.session_config.subagents.default_max_turns
+                ));
+            }
+        }
+    }
+
+    pub(super) fn stop_subagent(&mut self, run_id: &str) {
+        match self.subagents.stop(run_id) {
+            Ok(()) => self.state.set_status(format!("Agents · stopped {run_id}")),
+            Err(error) => self.state.set_status(format!("Agents · {error}")),
+        }
+        self.refresh_agents_overlay();
+    }
+
+    pub(super) fn steer_subagent(&mut self, run_id: &str, message: String) {
+        match self.subagents.steer(run_id, message) {
+            Ok(()) => self
+                .state
+                .set_status(format!("Agents · message sent to {run_id}")),
+            Err(error) => self.state.set_status(format!("Agents · {error}")),
+        }
+        self.refresh_agents_overlay();
+    }
+
+    pub(super) fn refresh_subagents(&mut self) {
+        let Some(warnings) = self.reconfigure_subagents() else {
+            self.state.set_status("Agents · connect a model to refresh");
+            return;
+        };
+        if let Some(warning) = warnings.first() {
+            self.state
+                .set_status(format!("Agents · config warning: {warning}"));
+        } else {
+            self.state.set_status("Agents · refreshed");
+        }
+    }
+
+    pub(super) fn refresh_agents_overlay(&mut self) {
+        if !matches!(&self.state.view.overlay, Overlay::Agents(_)) {
+            return;
+        }
+        let runs = self.subagents.snapshots();
+        let definitions = self.subagents.types();
+        let warnings = self.subagents.catalog_warnings();
+        if let Overlay::Agents(overlay) = &mut self.state.view.overlay {
+            overlay.refresh(runs, definitions, warnings);
+        }
+    }
+
+    fn reconfigure_subagents(&mut self) -> Option<Vec<String>> {
+        let connection = self.connected_provider.as_ref()?;
+        let warnings = crate::subagents::runtime::refresh_catalog(
+            &self.subagents,
+            connection,
+            &self.session_config,
+            &self.provider_credentials,
+            self.mimir_memory.clone(),
+            true,
+        );
+        self.refresh_agents_overlay();
+        Some(warnings)
     }
 
     pub(super) fn set_theme(&mut self, theme_name: &str) {
@@ -203,28 +309,37 @@ impl App {
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
         let mimir_memory = self.mimir_memory.clone();
+        let subagents = self.subagents.clone();
+        let provider_credentials = self.provider_credentials.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let supports_thinking = connection.model_supports_thinking();
-            let result = crate::agent::build_agent(
+            let builder = crate::agent::MimirAgentBuilder::new(session_config, mimir_memory);
+            let subagent_warnings = crate::subagents::runtime::configure(
+                &subagents,
                 &connection,
-                classifier_connection.as_ref(),
-                &session_config,
-                mode,
-                trace_recorder,
+                &builder,
+                &provider_credentials,
                 true,
-                crate::agent::AgentMemoryStores {
-                    session: memory,
-                    mimir: mimir_memory,
-                },
-            )
-            .await
-            .map(|agent| RebuiltAgent {
-                agent: Arc::new(agent),
-                connection,
-                supports_thinking,
-            })
-            .map_err(|error| error.to_string());
+            );
+            let result = builder
+                .build_parent(crate::agent::ParentAgentBuild {
+                    connection: &connection,
+                    classifier_connection: classifier_connection.as_ref(),
+                    mode,
+                    trace_recorder,
+                    interactive: true,
+                    session_memory: Arc::new(memory),
+                    subagents: Some(subagents),
+                })
+                .await
+                .map(|agent| RebuiltAgent {
+                    agent: Arc::new(agent),
+                    connection,
+                    supports_thinking,
+                    subagent_warnings,
+                })
+                .map_err(|error| error.to_string());
             let app_event = match destination {
                 AgentBuildDestination::SettingsRebuild => AppEvent::AgentRebuilt {
                     request_id,
@@ -282,6 +397,10 @@ impl App {
     }
 
     fn attach_rebuilt_agent(&mut self, rebuilt: RebuiltAgent) {
+        if let Some(warning) = rebuilt.subagent_warnings.first() {
+            self.state
+                .push_system(format!("Subagent configuration warning: {warning}"));
+        }
         self.session.attach_agent(rebuilt.agent);
         self.sync_agent_mode();
         self.sync_runtime_plan_artifact();
@@ -382,6 +501,8 @@ impl App {
         self.pending_session_resume = None;
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
+        self.subagents.reset(self.session_config.id.clone());
+        self.pending_subagent_completions.clear();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
         self.session_active_leaf = SessionLeafTarget::Default;
         self.trace_recorder = None;
@@ -574,12 +695,15 @@ impl App {
                 self.state
                     .push_system(format!("Error resuming session: {error}"));
                 self.state.set_status("Session resume failed");
+                self.start_next_follow_up_if_idle();
                 return Ok(());
             }
         };
 
         self.pending_session_resume = None;
         self.session_config.id.clone_from(&session.id);
+        self.subagents.reset(self.session_config.id.clone());
+        self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
         self.apply_session_projection(&projection)?;
 
@@ -689,6 +813,8 @@ impl App {
             .await?;
 
         self.session_config.id = target_session_id;
+        self.subagents.reset(self.session_config.id.clone());
+        self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
         let projection = self
             .memory

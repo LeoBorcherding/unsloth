@@ -1,4 +1,4 @@
-//! `synthetic_output` tool: return structured JSON data for headless coordinator sessions.
+//! Returns structured JSON data from headless Mimir runs.
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -18,7 +18,7 @@ impl Tool for SyntheticOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Return structured JSON output for programmatic consumption. Used by coordinator and headless Mimir runs."
+        "Return structured JSON output from headless Mimir runs for programmatic consumption."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None

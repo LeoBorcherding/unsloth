@@ -1,8 +1,7 @@
 use crate::{
     Tool, anchor_edit, ask_user, code_search, config_tool, cron, file_create, file_read, glob_tool,
-    grep_tool, intermediate_answer, notebook_edit, remote_trigger, send_message,
-    shell as shell_tool, sleep, status_update, submit, synthetic_output, tasks, view_image,
-    web_fetch, web_search, worktree,
+    grep_tool, intermediate_answer, notebook_edit, remote_trigger, shell as shell_tool, sleep,
+    status_update, submit, synthetic_output, view_image, web_fetch, web_search,
 };
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
@@ -16,7 +15,6 @@ pub fn all() -> Vec<Box<dyn Tool>> {
     tools.extend(web());
     tools.extend(planning());
     tools.extend(scheduling());
-    tools.extend(orchestration());
     tools.push(Box::new(ask_user::AskUserQuestionTool));
     tools.push(Box::new(synthetic_output::SyntheticOutputTool));
     tools.push(Box::new(config_tool::ConfigTool));
@@ -87,22 +85,6 @@ pub fn scheduling() -> Vec<Box<dyn Tool>> {
         Box::new(cron::CronDeleteTool),
         Box::new(sleep::SleepTool),
         Box::new(remote_trigger::RemoteTriggerTool),
-    ]
-}
-
-/// Orchestration tools: `send_message`, task tools, worktree tools.
-#[must_use]
-pub fn orchestration() -> Vec<Box<dyn Tool>> {
-    vec![
-        Box::new(send_message::SendMessageTool),
-        Box::new(tasks::TaskCreateTool),
-        Box::new(tasks::TaskGetTool),
-        Box::new(tasks::TaskUpdateTool),
-        Box::new(tasks::TaskListTool),
-        Box::new(tasks::TaskStopTool),
-        Box::new(tasks::TaskOutputTool),
-        Box::new(worktree::EnterWorktreeTool),
-        Box::new(worktree::ExitWorktreeTool),
     ]
 }
 

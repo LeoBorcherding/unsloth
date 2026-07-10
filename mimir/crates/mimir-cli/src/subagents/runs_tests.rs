@@ -1,0 +1,1079 @@
+//! Native subagent lifecycle tests.
+// Rust guideline compliant 2026-02-21
+
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use cersei_agent::{Agent, RunSkill, contract::SkillSummary};
+use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_tools::{
+    FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext, ToolDisplayKind,
+    ToolOutputProfile, ToolPresentation, ToolResult,
+};
+use cersei_types::{BuildSubmode, ModeSelection, Role, StopReason, StreamEvent, TurnMode, Usage};
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use super::*;
+use crate::{
+    llm::connection::{Connection, connection_for_saved_model},
+    session::SessionConfig,
+};
+use cersei_provider::registry::{
+    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
+};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
+const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
+type BuildStart = (String, bool, oneshot::Sender<()>);
+
+#[derive(Clone)]
+struct RepeatingTextProvider {
+    text: Arc<str>,
+    stop_reason: StopReason,
+    calls: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+}
+
+impl RepeatingTextProvider {
+    fn new(text: impl Into<Arc<str>>, stop_reason: StopReason) -> Self {
+        Self {
+            text: text.into(),
+            stop_reason,
+            calls: Arc::new(AtomicUsize::new(0)),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("provider request lock poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Provider for RepeatingTextProvider {
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "the provider trait fixes this lifetime in its signature"
+    )]
+    fn name(&self) -> &str {
+        "subagent-test"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("provider request lock poisoned")
+            .push(request);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(text_stream(&self.text, self.stop_reason.clone()))
+    }
+}
+
+#[derive(Clone, Default)]
+struct SteeringProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for SteeringProvider {
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "the provider trait fixes this lifetime in its signature"
+    )]
+    fn name(&self) -> &str {
+        "subagent-steering-test"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("steering request lock poisoned")
+            .push(request);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            Ok(tool_call_stream("BoundaryTool"))
+        } else {
+            Ok(text_stream("steered result", StopReason::EndTurn))
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct BoundaryTool {
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for BoundaryTool {
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "the tool trait fixes this lifetime in its signature"
+    )]
+    fn name(&self) -> &str {
+        "BoundaryTool"
+    }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "the tool trait fixes this lifetime in its signature"
+    )]
+    fn description(&self) -> &str {
+        "Wait for an explicit test release."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        self.release.notified().await;
+        ToolResult::success("boundary tool completed")
+    }
+}
+
+fn controlled_runs(max_concurrent: usize) -> (SubagentRuns, mpsc::UnboundedReceiver<BuildStart>) {
+    controlled_runs_with_sink(max_concurrent, |_| {})
+}
+
+fn controlled_runs_with_sink(
+    max_concurrent: usize,
+    completion_sink: impl Fn(SubagentCompletion) + Send + Sync + 'static,
+) -> (SubagentRuns, mpsc::UnboundedReceiver<BuildStart>) {
+    let runs = SubagentRuns::new("session-a", max_concurrent, completion_sink);
+    let (started_tx, started_rx) = mpsc::unbounded_channel();
+    runs.set_builder(move |launch| {
+        let started_tx = started_tx.clone();
+        async move {
+            let (release_tx, release_rx) = oneshot::channel();
+            started_tx
+                .send((
+                    launch.description.clone(),
+                    launch.run_in_background,
+                    release_tx,
+                ))
+                .map_err(|_| "build-start receiver closed".to_string())?;
+            let _ = release_rx.await;
+            Err("controlled builder failure".to_string())
+        }
+    });
+    (runs, started_rx)
+}
+
+fn test_connection() -> Connection {
+    let provider_id = "subagent-lifecycle-test";
+    let model_id = "test-model";
+    let provider = ProviderSpec {
+        id: provider_id.to_string(),
+        name: "Subagent lifecycle test".to_string(),
+        base_url: "http://127.0.0.1".to_string(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        credential_kind: CredentialKind::ApiKey,
+        auth: AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
+        default_model: model_id.to_string(),
+        models: vec![ModelSpec::new(model_id)],
+    };
+    let mut session = SessionConfig::with_id(".", "subagent-lifecycle-test");
+    session
+        .custom_providers
+        .insert(provider_id.to_string(), provider);
+    connection_for_saved_model(
+        provider_id,
+        model_id,
+        &session,
+        &HashMap::<String, ProviderCredential>::new(),
+    )
+    .expect("test connection should resolve")
+}
+
+fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch {
+    SubagentLaunch {
+        agent: "agent".to_string(),
+        task: format!("Complete {description}"),
+        description: description.to_string(),
+        role_prompt: "Return the requested test result.".to_string(),
+        mode_selection: ModeSelection::code_task(),
+        connection: test_connection(),
+        effective_tools: Vec::new(),
+        preloaded_skills: Vec::new(),
+        reasoning_level: None,
+        max_turns: NonZeroU32::new(max_turns).expect("test turn limits are positive"),
+        run_in_background: background,
+        parent_tool_call_id: None,
+    }
+}
+
+fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
+    SubagentSnapshot {
+        id: id.to_string(),
+        agent: "agent".to_string(),
+        description: "Lifecycle probe".to_string(),
+        status: SubagentStatus::Running,
+        background,
+        parent_tool_call_id: None,
+        turns: 1,
+        max_turns: 5,
+        tool_uses: 0,
+        tokens: 0,
+        context_percent: 0.0,
+        compactions: 0,
+        elapsed: Duration::ZERO,
+        activity: "thinking".to_string(),
+    }
+}
+
+fn build_test_agent(
+    provider: impl Provider + 'static,
+    max_turns: NonZeroU32,
+) -> Result<Arc<Agent>, String> {
+    Agent::builder()
+        .provider(provider)
+        .model("test-model")
+        .turn_limit(subagent_turn_limit(max_turns))
+        .auto_compact(false)
+        .build_sync()
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
+}
+
+async fn next_build_start(receiver: &mut mpsc::UnboundedReceiver<BuildStart>) -> BuildStart {
+    tokio::time::timeout(TEST_TIMEOUT, receiver.recv())
+        .await
+        .expect("timed out waiting for subagent build")
+        .expect("subagent build channel closed")
+}
+
+async fn wait_outcome(runs: &SubagentRuns, run_id: &str) -> SubagentOutcome {
+    tokio::time::timeout(TEST_TIMEOUT, runs.wait(run_id))
+        .await
+        .expect("timed out waiting for subagent outcome")
+        .expect("subagent outcome should exist")
+}
+
+async fn wait_for_snapshot(
+    runs: &SubagentRuns,
+    run_id: &str,
+    predicate: impl Fn(&SubagentSnapshot) -> bool,
+) -> SubagentSnapshot {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            if let Some(snapshot) = runs
+                .snapshots()
+                .into_iter()
+                .find(|snapshot| snapshot.id == run_id && predicate(snapshot))
+            {
+                return snapshot;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("timed out waiting for subagent snapshot")
+}
+
+fn text_stream(text: &str, stop_reason: StopReason) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(8);
+    let events = [
+        StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "test-model".to_string(),
+        },
+        StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: text.to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::MessageDelta {
+            stop_reason: Some(stop_reason),
+            usage: Some(Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Usage::default()
+            }),
+        },
+        StreamEvent::MessageStop,
+    ];
+    tokio::spawn(async move {
+        for event in events {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    CompletionStream::new(rx)
+}
+
+fn tool_call_stream(tool_name: &str) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(8);
+    let events = [
+        StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "test-model".to_string(),
+        },
+        StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("tool-call-1".to_string()),
+            name: Some(tool_name.to_string()),
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{}".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: Some(Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Usage::default()
+            }),
+        },
+        StreamEvent::MessageStop,
+    ];
+    tokio::spawn(async move {
+        for event in events {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    CompletionStream::new(rx)
+}
+
+#[tokio::test]
+async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
+    let (runs, mut starts) = controlled_runs(1);
+    let first_id = runs
+        .launch(launch("first background", true, 5))
+        .expect("first run should launch");
+    let (first_description, first_background, first_release) = next_build_start(&mut starts).await;
+    assert_eq!(first_description, "first background");
+    assert!(first_background);
+
+    let second_id = runs
+        .launch(launch("second foreground", false, 5))
+        .expect("second run should queue");
+    let third_id = runs
+        .launch(launch("third background", true, 5))
+        .expect("third run should queue");
+    let queued = runs
+        .snapshots()
+        .into_iter()
+        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .map(|snapshot| snapshot.description)
+        .collect::<Vec<_>>();
+    assert!(queued.contains(&"second foreground".to_string()));
+    assert!(queued.contains(&"third background".to_string()));
+
+    first_release
+        .send(())
+        .expect("first build should be active");
+    assert_eq!(
+        wait_outcome(&runs, &first_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+    let (second_description, second_background, second_release) =
+        next_build_start(&mut starts).await;
+    assert_eq!(second_description, "second foreground");
+    assert!(!second_background);
+
+    second_release
+        .send(())
+        .expect("second build should be active");
+    assert_eq!(
+        wait_outcome(&runs, &second_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+    let (third_description, third_background, third_release) = next_build_start(&mut starts).await;
+    assert_eq!(third_description, "third background");
+    assert!(third_background);
+
+    third_release
+        .send(())
+        .expect("third build should be active");
+    assert_eq!(
+        wait_outcome(&runs, &third_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn concurrency_changes_apply_without_interrupting_active_runs() {
+    let (runs, mut starts) = controlled_runs(1);
+    assert!(runs.set_max_concurrent(0).is_err());
+    let first_id = runs
+        .launch(launch("first", false, 5))
+        .expect("first run should launch");
+    let (_, _, first_release) = next_build_start(&mut starts).await;
+    let second_id = runs
+        .launch(launch("second", false, 5))
+        .expect("second run should queue");
+
+    runs.set_max_concurrent(2)
+        .expect("increasing concurrency should apply immediately");
+    let (second_description, _, second_release) = next_build_start(&mut starts).await;
+    assert_eq!(second_description, "second");
+
+    runs.set_max_concurrent(1)
+        .expect("decreasing concurrency should preserve active runs");
+    let third_id = runs
+        .launch(launch("third", false, 5))
+        .expect("third run should queue");
+    assert_eq!(
+        runs.snapshot(&third_id)
+            .expect("third snapshot should exist")
+            .status,
+        SubagentStatus::Queued
+    );
+
+    first_release.send(()).expect("first run should be active");
+    assert_eq!(
+        wait_outcome(&runs, &first_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
+            .await
+            .is_err(),
+        "lowered limit admitted queued work before active runs drained"
+    );
+
+    second_release
+        .send(())
+        .expect("second run should remain active");
+    assert_eq!(
+        wait_outcome(&runs, &second_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+    let (third_description, _, third_release) = next_build_start(&mut starts).await;
+    assert_eq!(third_description, "third");
+    third_release.send(()).expect("third run should be active");
+    assert_eq!(
+        wait_outcome(&runs, &third_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_queued_run_never_builds_it() {
+    let (runs, mut starts) = controlled_runs(1);
+    let active_id = runs
+        .launch(launch("active", false, 5))
+        .expect("active run should launch");
+    let (_, _, active_release) = next_build_start(&mut starts).await;
+    let queued_id = runs
+        .launch(launch("cancelled while queued", true, 5))
+        .expect("second run should queue");
+    assert!(runs.steer(&queued_id, "too early").is_err());
+
+    runs.stop(&queued_id).expect("queued run should stop");
+    let stopped = wait_outcome(&runs, &queued_id).await;
+    assert_eq!(stopped.snapshot.status, SubagentStatus::Stopped);
+
+    active_release
+        .send(())
+        .expect("active build should remain live");
+    let _ = wait_outcome(&runs, &active_id).await;
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
+            .await
+            .is_err(),
+        "stopped queued run unexpectedly reached the builder"
+    );
+}
+
+#[tokio::test]
+async fn background_stops_notify_once_but_foreground_stop_does_not() {
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+    let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
+        let _ = completion_tx.send(completion);
+    });
+
+    let running_background = runs
+        .launch(launch("running background", true, 5))
+        .expect("background run should launch");
+    let (_, _, running_release) = next_build_start(&mut starts).await;
+    runs.stop(&running_background)
+        .expect("running background should stop");
+    assert_eq!(
+        wait_outcome(&runs, &running_background)
+            .await
+            .snapshot
+            .status,
+        SubagentStatus::Stopped
+    );
+    let running_completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
+        .await
+        .expect("running stop should notify")
+        .expect("completion channel should remain open");
+    assert_eq!(running_completion.run_id, running_background);
+    assert!(runs.claim_completion(&running_completion.run_id));
+    drop(running_release);
+
+    let foreground = runs
+        .launch(launch("active foreground", false, 5))
+        .expect("foreground run should launch");
+    let (_, _, foreground_release) = next_build_start(&mut starts).await;
+    let queued_background = runs
+        .launch(launch("queued background", true, 5))
+        .expect("background run should queue");
+    assert_eq!(
+        runs.snapshot(&queued_background)
+            .expect("queued snapshot should exist")
+            .status,
+        SubagentStatus::Queued
+    );
+    runs.stop(&queued_background)
+        .expect("queued background should stop");
+    assert_eq!(
+        wait_outcome(&runs, &queued_background)
+            .await
+            .snapshot
+            .status,
+        SubagentStatus::Stopped
+    );
+    let queued_completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
+        .await
+        .expect("queued stop should notify")
+        .expect("completion channel should remain open");
+    assert_eq!(queued_completion.run_id, queued_background);
+    assert!(runs.claim_completion(&queued_completion.run_id));
+
+    runs.stop(&foreground)
+        .expect("foreground run should stop without notifying");
+    assert_eq!(
+        wait_outcome(&runs, &foreground).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+    assert!(completion_rx.try_recv().is_err());
+    drop(foreground_release);
+}
+
+#[tokio::test]
+async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
+    let (runs, mut starts) = controlled_runs(1);
+    runs.set_types(vec![SubagentType {
+        name: "agent".to_string(),
+        description: "Test agent".to_string(),
+        plan_safe: false,
+        built_in: true,
+        source: None,
+        effective_model: "test-model".to_string(),
+        effective_tools: Vec::new(),
+        warning: None,
+    }]);
+    runs.set_catalog_warnings(vec!["catalog warning".to_string()]);
+    let active_id = runs
+        .launch(launch("active before reset", true, 5))
+        .expect("active run should launch");
+    let (_, _, active_release) = next_build_start(&mut starts).await;
+    let queued_id = runs
+        .launch(launch("queued before reset", true, 5))
+        .expect("queued run should launch");
+
+    runs.reset("session-b");
+
+    assert!(runs.snapshots().is_empty());
+    assert!(runs.types().is_empty());
+    assert!(runs.catalog_warnings().is_empty());
+    assert!(!runs.has_background_work());
+    assert!(runs.wait(&active_id).await.is_err());
+    assert!(runs.wait(&queued_id).await.is_err());
+    assert!(
+        runs.launch(launch("after reset", false, 5))
+            .expect_err("reset should detach the child builder")
+            .contains("No subagent runtime")
+    );
+    let _ = active_release.send(());
+}
+
+#[tokio::test]
+async fn wait_registration_cannot_miss_completion_before_await() {
+    let runs = SubagentRuns::new("wait-session", 1, |_| {});
+    runs.insert_snapshot_for_test(running_snapshot("wait-race", false));
+    let registration = runs
+        .register_wait("wait-race")
+        .expect("running subagent should register a waiter");
+    assert!(registration.outcome.is_none());
+
+    runs.finish_completed(
+        0,
+        "wait-race",
+        "finished".to_string(),
+        false,
+        "wait-session",
+    );
+
+    assert!(matches!(registration.changes.has_changed(), Ok(true)));
+    let outcome = runs
+        .wait("wait-race")
+        .await
+        .expect("terminal outcome should remain available");
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.result.as_deref(), Some("finished"));
+}
+
+#[test]
+fn reset_releases_a_registered_waiter() {
+    let runs = SubagentRuns::new("wait-session", 1, |_| {});
+    runs.insert_snapshot_for_test(running_snapshot("wait-reset", false));
+    let registration = runs
+        .register_wait("wait-reset")
+        .expect("running subagent should register a waiter");
+    assert!(registration.outcome.is_none());
+
+    runs.reset("next-session");
+
+    assert!(!matches!(registration.changes.has_changed(), Ok(false)));
+}
+
+#[tokio::test]
+async fn background_completion_signals_once_and_retains_the_full_result() {
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+    let runs = SubagentRuns::new("completion-session", 2, move |completion| {
+        let _ = completion_tx.send(completion);
+    });
+    let full_result = "0123456789".repeat(1_000);
+    let result_for_builder = full_result.clone();
+    runs.set_builder(move |launch| {
+        let provider = RepeatingTextProvider::new(
+            Arc::<str>::from(result_for_builder.clone()),
+            StopReason::EndTurn,
+        );
+        async move { build_test_agent(provider, launch.max_turns) }
+    });
+
+    let background_id = runs
+        .launch(launch("retain complete output", true, 4))
+        .expect("background run should launch");
+    let completed = wait_outcome(&runs, &background_id).await;
+    assert_eq!(completed.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(completed.result.as_deref(), Some(full_result.as_str()));
+    let retained = runs
+        .outcome(&background_id)
+        .expect("completed run should remain addressable")
+        .expect("completed run should have an outcome");
+    assert_eq!(retained.result, completed.result);
+    assert!(runs.steer(&background_id, "too late").is_err());
+
+    let completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
+        .await
+        .expect("timed out waiting for background completion")
+        .expect("completion channel closed");
+    assert_eq!(completion.session_id, "completion-session");
+    assert_eq!(completion.run_id, background_id);
+    assert!(runs.has_background_work());
+    assert!(runs.claim_completion(&completion.run_id));
+    assert!(!runs.has_background_work());
+
+    let foreground_id = runs
+        .launch(launch("foreground result", false, 4))
+        .expect("foreground run should launch");
+    assert_eq!(
+        wait_outcome(&runs, &foreground_id).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, completion_rx.recv())
+            .await
+            .is_err(),
+        "foreground completion unexpectedly notified the parent"
+    );
+}
+
+#[tokio::test]
+async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
+    let runs = SubagentRuns::new("read-only-session", 1, |_| {});
+    let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    runs.set_builder(move |launch| {
+        let provider = provider.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .system_prompt("project guideline marker")
+                .role_prompt("explore role marker")
+                .turn_limit(subagent_turn_limit(launch.max_turns))
+                .auto_compact(false)
+                .build_sync()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let mut child = launch("inspect read-only flow", false, 3);
+    child.mode_selection = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+
+    let run_id = runs.launch(child).expect("read-only run should launch");
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 1);
+    let system = requests[0]
+        .system
+        .as_deref()
+        .expect("child request should have a system prompt");
+    assert!(system.contains("You are operating in [ADVANCED_CHAT] mode."));
+    assert!(!system.contains("[CODE] - Code Mode"));
+    let role = system
+        .find("### YOUR ROLE\nexplore role marker")
+        .expect("role block should render");
+    let guidelines = system
+        .find("### USER GUIDELINES")
+        .expect("project guideline block should render");
+    assert!(role < guidelines);
+    assert!(system[guidelines..].contains("project guideline marker"));
+    assert!(!system[guidelines..].contains("explore role marker"));
+}
+
+#[tokio::test]
+async fn configured_skills_are_preloaded_into_the_child_request() {
+    let temp = tempfile::tempdir().expect("temporary project");
+    let skill_dir = temp.path().join(".mimir/skills/probe-skill");
+    std::fs::create_dir_all(&skill_dir).expect("skill directory");
+    let skill_path = skill_dir.join("SKILL.md");
+    std::fs::write(
+        &skill_path,
+        "---\nname: probe-skill\ndescription: Test preload\n---\nUse the exact probe procedure.\n",
+    )
+    .expect("skill fixture");
+
+    let runs = SubagentRuns::new("skill-session", 1, |_| {});
+    let provider = RepeatingTextProvider::new("skill applied", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    let working_dir = temp.path().to_path_buf();
+    let allowed_skill_path = skill_path.clone();
+    runs.set_builder(move |launch| {
+        let provider = provider.clone();
+        let working_dir = working_dir.clone();
+        let skill_path = allowed_skill_path.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .working_dir(working_dir)
+                .available_skills(vec![SkillSummary {
+                    name: "probe-skill".to_string(),
+                    description: "Test preload".to_string(),
+                    path: Some(skill_path.display().to_string()),
+                }])
+                .turn_limit(subagent_turn_limit(launch.max_turns))
+                .auto_compact(false)
+                .build_sync()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let mut launch = launch("preload configured skill", false, 3);
+    launch.preloaded_skills = vec![RunSkill::new(
+        "@probe-skill",
+        "probe-skill",
+        Some(skill_path),
+    )];
+
+    let run_id = runs.launch(launch).expect("skill run should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 1);
+    let model_text = requests[0]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(model_text.contains("<name>probe-skill</name>"));
+    assert!(model_text.contains("Use the exact probe procedure."));
+}
+
+#[test]
+fn file_change_events_become_typed_completion_facts() {
+    let runs = SubagentRuns::new("workspace-facts", 1, |_| {});
+    let mut snapshot = running_snapshot("agent-change", true);
+    snapshot.description = "Edit auth".to_string();
+    snapshot.activity = "editing".to_string();
+    runs.insert_snapshot_for_test(snapshot);
+    let file = FileChangeFile::from_text_diff(
+        "src/auth.rs",
+        FileChangeStatus::Updated,
+        "old\n",
+        "new\n",
+        Some(1),
+        1,
+    );
+    runs.observe_event(
+        0,
+        "agent-change",
+        &SessionEvent::Tool(cersei_agent::ToolEvent::Started {
+            name: "edit_file".to_string(),
+            id: "edit-1".to_string(),
+            input: serde_json::json!({
+                "files": [{"path": "src/auth.rs"}, {"path": "src/session.rs"}]
+            }),
+            presentation: ToolPresentation::new(ToolDisplayKind::FileChange),
+        }),
+    );
+    assert_eq!(
+        runs.snapshot("agent-change")
+            .expect("active snapshot")
+            .activity,
+        "editing 2 files"
+    );
+    runs.observe_event(
+        0,
+        "agent-change",
+        &SessionEvent::Tool(cersei_agent::ToolEvent::Finished {
+            name: "edit_file".to_string(),
+            id: "edit-1".to_string(),
+            result: "updated".to_string(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
+            presentation: ToolPresentation::new(ToolDisplayKind::FileChange),
+            duration: Duration::from_millis(5),
+        }),
+    );
+    runs.finish_completed(
+        0,
+        "agent-change",
+        "Auth updated".to_string(),
+        false,
+        "workspace-facts",
+    );
+
+    let outcome = runs
+        .outcome("agent-change")
+        .expect("run exists")
+        .expect("run completed");
+    assert_eq!(outcome.changed_files, vec!["src/auth.rs"]);
+    let completion = completion_context(&outcome, 4).expect("terminal completion context");
+    assert_eq!(completion.changed_files(), &["src/auth.rs".to_string()]);
+    assert_eq!(completion.result_preview(), "Auth");
+    assert!(completion.result_truncated());
+    assert_eq!(
+        completion.status(),
+        cersei_agent::SubagentCompletionStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn resolved_soft_limit_preserves_tools_through_five_grace_turns() {
+    let runs = SubagentRuns::new("turn-limit-session", 1, |_| {});
+    let provider = RepeatingTextProvider::new("continue", StopReason::ToolUse);
+    let observed_provider = provider.clone();
+    runs.set_builder(move |launch| {
+        let provider = provider.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .tool(BoundaryTool::default())
+                .model("test-model")
+                .turn_limit(subagent_turn_limit(launch.max_turns))
+                .auto_compact(false)
+                .build_sync()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+
+    let run_id = runs
+        .launch(launch("bounded run", false, 3))
+        .expect("bounded run should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.max_turns, 3);
+    assert_eq!(outcome.snapshot.turns, 8);
+    assert_eq!(observed_provider.call_count(), 8);
+    assert!(outcome.error.as_deref().is_some_and(|error| {
+        error.contains("soft wrap-up boundary of 3 turns")
+            && error.contains("5-turn grace allowance")
+            && error.contains("may be incomplete")
+    }));
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 8);
+    assert!(requests.iter().all(|request| !request.tools.is_empty()));
+    let stable_system = &requests[0].system;
+    let stable_tools = &requests[0].tools;
+    let stable_cache = &requests[0].options.cache_hints;
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.system == *stable_system)
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.tools == *stable_tools)
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.options.cache_hints == *stable_cache)
+    );
+    assert!(
+        requests[2]
+            .request_context
+            .as_deref()
+            .is_some_and(|context| context.contains("Soft turn boundary reached:"))
+    );
+    assert!(
+        requests[7]
+            .request_context
+            .as_deref()
+            .is_some_and(|context| context.contains("Final grace turn:"))
+    );
+}
+
+#[tokio::test]
+async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
+    let runs = SubagentRuns::new("malformed-result-session", 1, |_| {});
+    let raw_markup = "<TOOL_CALL><function=read_file><parameter=path>secret.rs</parameter></function></TOOL_CALL>";
+    let provider = RepeatingTextProvider::new(raw_markup, StopReason::EndTurn);
+    runs.set_builder(move |launch| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider, launch.max_turns) }
+    });
+
+    let run_id = runs
+        .launch(launch("reject textual tool markup", false, 3))
+        .expect("run should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert!(outcome.result.is_none());
+    let error = outcome.error.expect("failure should be readable");
+    assert_eq!(
+        error,
+        "Subagent returned textual tool-call markup instead of a final answer"
+    );
+    assert!(!error.contains("<TOOL_CALL>"));
+    assert!(!error.contains("secret.rs"));
+}
+
+#[test]
+fn textual_tool_call_detection_covers_provider_markup_variants() {
+    for markup in [
+        "<tool_call><function=read_file></function></tool_call>",
+        "<TOOL_CALL><Invoke name=\"read_file\"></Invoke></TOOL_CALL>",
+        "<tool_call><function name=\"read_file\"></function></tool_call>",
+        "<tool_use name=\"read_file\">{}</tool_use>",
+        "<antml:function_calls><antml:invoke name=\"read_file\" />",
+        "]<]minimax[>[<invoke type=\"glob\">",
+    ] {
+        assert!(contains_textual_tool_call(markup), "missed {markup}");
+    }
+    assert!(!contains_textual_tool_call(
+        "The report discusses structured tool APIs without pseudo-call tags."
+    ));
+}
+
+#[tokio::test]
+async fn steering_remains_available_at_the_soft_boundary() {
+    let runs = SubagentRuns::new("steering-session", 1, |_| {});
+    let provider = SteeringProvider::default();
+    let observed_provider = provider.clone();
+    let tool = BoundaryTool::default();
+    let release = Arc::clone(&tool.release);
+    runs.set_builder(move |launch| {
+        let provider = provider.clone();
+        let tool = tool.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .tool(tool)
+                .model("test-model")
+                .turn_limit(subagent_turn_limit(launch.max_turns))
+                .auto_compact(false)
+                .build_sync()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let run_id = runs
+        .launch(launch("steer at boundary", false, 1))
+        .expect("steering run should launch");
+    wait_for_snapshot(&runs, &run_id, |snapshot| snapshot.tool_uses == 1).await;
+
+    runs.steer(&run_id, "focus on boundary safety")
+        .expect("running subagent should accept guidance");
+    wait_for_snapshot(&runs, &run_id, |snapshot| {
+        snapshot.activity == "guidance queued"
+    })
+    .await;
+    release.notify_one();
+
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.result.as_deref(), Some("steered result"));
+    let requests = observed_provider
+        .requests
+        .lock()
+        .expect("steering request lock poisoned")
+        .clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().any(|message| {
+        message.role() == Role::User && message.display_text().contains("focus on boundary safety")
+    }));
+}

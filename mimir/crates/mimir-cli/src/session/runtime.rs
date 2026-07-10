@@ -184,6 +184,10 @@ impl MimirSession {
         self.pending_follow_ups.len()
     }
 
+    pub(crate) fn has_pending_follow_ups(&self) -> bool {
+        !self.pending_follow_ups.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_follow_up(&self) -> Option<&QueuedFollowUp> {
         self.pending_follow_ups.front()

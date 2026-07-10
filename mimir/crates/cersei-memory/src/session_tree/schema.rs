@@ -3,7 +3,8 @@
 use cersei_types::{
     ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, Message, ModeSelection, PlanArtifactRef, PromptCommandReference,
-    PromptCommandSkill, PromptIntent, Role, TaskIntent, text::truncate_end_with_marker,
+    PromptCommandSkill, PromptCommandSubagentCompletion, PromptCommandSubagentMention,
+    PromptIntent, Role, TaskIntent, text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -610,7 +611,10 @@ pub struct SessionPromptCommand {
     pub references: Vec<PromptCommandReference>,
     #[serde(default)]
     pub skills: Vec<PromptCommandSkill>,
-
+    #[serde(default)]
+    pub subagents: Vec<PromptCommandSubagentMention>,
+    #[serde(default)]
+    pub subagent_completions: Vec<PromptCommandSubagentCompletion>,
     #[serde(default)]
     pub images: Vec<PromptCommandImage>,
     pub prompt_intent: PromptIntent,

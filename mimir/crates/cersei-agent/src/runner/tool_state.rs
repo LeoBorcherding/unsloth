@@ -51,7 +51,7 @@ impl ToolExecutionState {
                     permission_scope_id: agent.runtime.permission_scope_id.clone(),
                     cancel_token,
                     permissions: agent.runtime.permission_policy.clone(),
-                    task_store: agent.runtime.task_store.clone(),
+                    tool_call_id: None,
                     tool_runtime: agent.runtime.tool_runtime.clone(),
                     mcp_manager: agent.integrations.mcp_manager.clone(),
                     extensions,

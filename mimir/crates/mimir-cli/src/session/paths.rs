@@ -162,6 +162,7 @@ pub struct SessionConfig {
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
+    pub(crate) subagents: crate::config::SubagentSettings,
 
     pub theme_name: String,
     pub project_trusted: bool,
@@ -248,6 +249,7 @@ impl SessionConfig {
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
+            subagents: crate::config::SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
             project_trusted: true,
@@ -280,6 +282,7 @@ impl SessionConfig {
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
+        self.subagents = settings.subagents;
 
         self.theme_name = settings.theme_name;
     }

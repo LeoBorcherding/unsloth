@@ -320,7 +320,7 @@ pub enum OpenAiOauthTransport {
 pub struct PromptCacheHints {
     /// Stable cache family for the selected model, mode, prompt prefix, tools, and environment.
     pub cache_family: Option<String>,
-    /// Stable provider session ID used by routers that support sticky prompt-cache routing.
+    /// Provider session ID for sticky routing, independent of prompt cache identity.
     pub provider_session_id: Option<String>,
     /// Stable system prompt prefix that providers may mark as a cache breakpoint.
     pub system_cache_prefix: Option<String>,

@@ -1,3 +1,4 @@
+mod agents;
 mod login;
 mod model;
 mod sessions;
@@ -9,6 +10,9 @@ mod tests;
 
 use crate::commands::CommandPalette;
 
+pub(crate) use self::agents::{
+    AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, SubagentSetting,
+};
 pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
@@ -26,6 +30,7 @@ pub enum Overlay {
     Settings(Box<SettingsOverlay>),
     Sessions(Box<SessionsOverlay>),
     Tree(Box<TreeOverlay>),
+    Agents(Box<AgentsOverlay>),
 }
 
 impl Overlay {
@@ -47,6 +52,7 @@ impl Overlay {
                 sessions.clamp_selection();
                 true
             }
+            Self::Agents(agents) => agents.insert_paste_text(text),
             Self::Settings(_) | Self::Tree(_) | Self::None => false,
         }
     }

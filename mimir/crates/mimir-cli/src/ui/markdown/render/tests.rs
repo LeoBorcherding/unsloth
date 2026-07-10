@@ -449,12 +449,12 @@ fn wide_mermaid_fallback_skips_native_for_far_too_wide_diagram() {
     subgraph Parent["Parent Agent"]
         P1[User Prompt]
         P2[Mimir Model]
-        P3[Tool: agent / delegate]
+        P3[Tool: agent]
     end
 
     subgraph Factories["Factories"]
-        F1["ProviderFactory<br/>(cloned Connection)"]
-        F2["ToolsetFactory<br/>(coding tools)"]
+        F1["Mimir child builder<br/>(resolved Connection)"]
+        F2["Tool policy<br/>(filtered Mimir tools)"]
     end
 
     subgraph ChildA["Child Agent A"]
@@ -471,8 +471,8 @@ fn wide_mermaid_fallback_skips_native_for_far_too_wide_diagram() {
 
     subgraph Inherited["Inherited Runtime"]
         IR1[PermissionPolicy]
-        IR2[CancelToken]
-        IR3[TaskStore]
+        IR2[Session boundary]
+        IR3[SubagentRuns]
     end
 
     P1 --> P2
@@ -498,7 +498,7 @@ fn wide_mermaid_fallback_skips_native_for_far_too_wide_diagram() {
 
     assert!(text.contains("Mermaid diagram unavailable"));
     assert!(text.contains("rendered diagram exceeds available width (85 columns)"));
-    assert!(text.contains("ProviderFactory"));
+    assert!(text.contains("Mimir child builder"));
     assert!(!text.contains("╭─\"Parent Agent\""));
 }
 

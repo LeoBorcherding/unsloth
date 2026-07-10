@@ -126,6 +126,7 @@ struct RecordedCompletionRequest {
     system: String,
     tool_names: Vec<String>,
     submit_schema: Option<serde_json::Value>,
+    messages: Vec<Message>,
 }
 
 struct RecordingProvider {
@@ -182,6 +183,7 @@ impl cersei_provider::Provider for RecordingProvider {
                 .iter()
                 .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
                 .map(|tool| tool.input_schema.clone()),
+            messages: request.messages,
         };
         *self
             .request
@@ -436,6 +438,28 @@ fn attach_pending_agent_with_memory(
         .expect("pending agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
+}
+
+fn completed_subagent_snapshot(
+    id: &str,
+    description: &str,
+) -> crate::subagents::runs::SubagentSnapshot {
+    crate::subagents::runs::SubagentSnapshot {
+        id: id.to_string(),
+        agent: "explore".to_string(),
+        description: description.to_string(),
+        status: crate::subagents::runs::SubagentStatus::Completed,
+        background: true,
+        parent_tool_call_id: None,
+        turns: 3,
+        max_turns: 30,
+        tool_uses: 2,
+        tokens: 1_024,
+        context_percent: 12.0,
+        compactions: 0,
+        elapsed: Duration::from_secs(2),
+        activity: "completed".to_string(),
+    }
 }
 
 struct LifecycleStatusFailMemory {
@@ -1103,8 +1127,11 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
 }
 
 #[tokio::test]
-async fn inline_quit_command_exits_immediately() {
+async fn inline_quit_command_uses_the_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
+    running.status = crate::subagents::runs::SubagentStatus::Running;
+    app.subagents.insert_snapshot_for_test(running);
     let mut commands = crate::commands::CommandPalette::inline();
     commands.filter.insert_str("quit");
     app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
@@ -1114,7 +1141,15 @@ async fn inline_quit_command_exits_immediately() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(!app.state.view.should_quit);
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::Quit).await.unwrap();
+
     assert!(app.state.view.should_quit);
+    assert!(app.subagents.snapshots().is_empty());
 }
 
 #[tokio::test]
@@ -2228,6 +2263,7 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         .find_map(|part| match part {
             crate::state::TurnPart::PlanReady(preview) => Some(preview),
             crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::SubagentCompletion(_)
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::WorkDuration(_)
@@ -2325,6 +2361,7 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -2381,6 +2418,7 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         .find_map(|part| match part {
             crate::state::TurnPart::PlanReady(preview) => Some(preview),
             crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::SubagentCompletion(_)
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::WorkDuration(_)
@@ -3372,6 +3410,250 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
     );
     assert!(app.session.is_streaming());
     assert!(app.state.view.is_streaming);
+}
+
+#[tokio::test]
+async fn explicit_follow_up_runs_before_pending_subagent_completions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let command_id = "prompt-user-first".to_string();
+    let input = cersei_agent::RunInput::continue_task("use the corrected scope")
+        .with_prompt_command_id(command_id.clone());
+    app.session.push_follow_up(QueuedFollowUp::new(
+        app.session_config.id.clone(),
+        command_id.clone(),
+        input,
+    ));
+    assert!(app.session.mark_follow_up_persisted(&command_id).is_some());
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot(
+            "agent-later",
+            "Background findings",
+        ));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-later");
+
+    app.start_next_follow_up_if_idle();
+
+    assert_eq!(app.session.last_prompt(), Some("use the corrected scope"));
+    assert_eq!(app.pending_subagent_completions.len(), 1);
+    assert!(app.session.is_streaming());
+}
+
+#[tokio::test]
+async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&captured));
+    for (id, description) in [
+        ("agent-one", "Find auth files"),
+        ("agent-two", "Trace auth callers"),
+        ("agent-three", "Inspect auth tests"),
+        ("agent-four", "Map auth state"),
+        ("agent-five", "Check auth config"),
+        ("agent-six", "Review auth docs"),
+    ] {
+        app.subagents
+            .insert_snapshot_for_test(completed_subagent_snapshot(id, description));
+        app.handle_subagent_completed(&app.session_config.id.clone(), id);
+    }
+
+    assert_eq!(app.pending_subagent_completions.len(), 6);
+    app.start_next_follow_up_if_idle();
+    assert_eq!(app.pending_subagent_completions.len(), 2);
+    while app.session.next_event().await.is_some() {}
+
+    let request = captured
+        .lock()
+        .expect("recorded request mutex should not be poisoned")
+        .take()
+        .expect("completion follow-up should reach the provider");
+    let display_text = request
+        .messages
+        .iter()
+        .map(Message::display_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let model_text = request
+        .messages
+        .iter()
+        .map(Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(display_text.is_empty(), "{display_text:?}");
+    assert_eq!(
+        model_text.matches("<subagent_completion>").count(),
+        crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
+    );
+    assert!(model_text.contains("agent-one"));
+    assert!(model_text.contains("agent-four"));
+    assert!(!model_text.contains("agent-five"));
+    assert!(model_text.contains("continue the current task"));
+    assert!(!model_text.contains("[SUBAGENT_COMPLETION]"));
+    let completion_notices = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .filter(|turn| {
+            turn.role == crate::state::TurnRole::System
+                && turn.text_content().starts_with("● Agent completed:")
+        })
+        .count();
+    assert_eq!(completion_notices, 6);
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .all(|turn| turn.role != crate::state::TurnRole::User)
+    );
+
+    let mut restored = App::new_with_events(EventHandler::new_for_test());
+    restored.state.replace_history(&request.messages);
+    assert!(
+        restored
+            .state
+            .transcript
+            .turns
+            .iter()
+            .all(|turn| turn.role != crate::state::TurnRole::User)
+    );
+}
+
+#[test]
+fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
+    for (widget_mode, terminal_height, overlay_open, detailed) in [
+        (crate::config::AgentWidgetMode::All, 24, false, false),
+        (crate::config::AgentWidgetMode::Background, 24, false, true),
+        (crate::config::AgentWidgetMode::Off, 24, false, true),
+        (crate::config::AgentWidgetMode::All, 11, false, true),
+        (crate::config::AgentWidgetMode::All, 24, true, true),
+    ] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.session_config.subagents.widget_mode = widget_mode;
+        app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, terminal_height));
+        if overlay_open {
+            app.open_command_menu();
+        }
+        app.state
+            .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+                "parent-agent-call",
+                "agent",
+                &serde_json::json!({
+                    "agent": "explore",
+                    "task": "Inspect auth",
+                    "description": "Find auth files"
+                }),
+                ToolPresentation::new(ToolDisplayKind::Agent),
+            ));
+        let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
+        snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+        snapshot.background = false;
+        snapshot.turns = 4;
+        snapshot.tool_uses = 3;
+        snapshot.activity = "searching".to_string();
+        snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+        app.subagents.insert_snapshot_for_test(snapshot);
+
+        app.tick();
+
+        let tool = app
+            .state
+            .transcript
+            .progressing_parts()
+            .iter()
+            .find_map(|part| match part {
+                crate::state::TurnPart::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .expect("foreground Agent tool should remain inline");
+        let output = tool
+            .output_full()
+            .expect("live Agent progress should render");
+        assert!(output.contains("searching…"));
+        assert_eq!(output.contains("↻4≤30"), detailed);
+        assert_eq!(output.contains("3 tool uses"), detailed);
+    }
+}
+
+#[tokio::test]
+async fn background_completion_never_interrupts_the_active_parent_turn() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, cersei_memory::InMemorySessionStore::new());
+    app.start_agent_input(cersei_agent::RunInput::new("keep working"));
+    assert!(app.session.is_streaming());
+
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot("agent-later", "Read module"));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-later");
+    app.start_next_follow_up_if_idle();
+
+    assert!(app.session.is_streaming());
+    assert_eq!(app.pending_subagent_completions.len(), 1);
+    app.session.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while app.session.next_event().await.is_some() {}
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn terminal_result_claim_suppresses_the_redundant_automatic_turn() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot(
+            "agent-consumed",
+            "Consumed result",
+        ));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-consumed");
+
+    assert_eq!(app.pending_subagent_completions.len(), 1);
+    assert!(app.subagents.claim_completion("agent-consumed"));
+    app.start_next_follow_up_if_idle();
+
+    assert!(app.pending_subagent_completions.is_empty());
+    assert!(!app.session.is_streaming());
+}
+
+#[tokio::test]
+async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let request_id = 41;
+    let target_session_id = "unavailable-session".to_string();
+    app.pending_session_resume = Some(PendingSessionResume {
+        request_id,
+        target_session_id: target_session_id.clone(),
+    });
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot(
+            "agent-during-resume",
+            "Inspect resume",
+        ));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-during-resume");
+    app.start_next_follow_up_if_idle();
+    assert!(!app.session.is_streaming());
+
+    app.handle_session_resumed(
+        request_id,
+        cersei_types::SessionInfo {
+            id: target_session_id,
+            path: None,
+            cwd: Some(app.session_config.cwd.clone()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            title: "Unavailable".to_string(),
+            message_count: 0,
+            model: None,
+        },
+        Err("session unavailable".to_string()),
+    )
+    .await
+    .unwrap();
+
+    assert!(app.pending_subagent_completions.is_empty());
+    assert!(app.session.is_streaming());
 }
 
 #[tokio::test]
@@ -4458,6 +4740,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -4676,6 +4959,20 @@ fn mouse_wheel_does_not_scroll_behind_overlay() {
 fn streaming_tick_requests_redraw_for_working_status() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
+    app.state.mark_clean();
+
+    app.tick();
+
+    assert!(app.state.view.dirty);
+}
+
+#[test]
+fn active_agents_widget_ticks_while_parent_is_idle() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
+    let mut snapshot = completed_subagent_snapshot("background-agent", "Animate widget");
+    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    app.subagents.insert_snapshot_for_test(snapshot);
     app.state.mark_clean();
 
     app.tick();
@@ -4959,6 +5256,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -5047,6 +5345,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -5138,6 +5437,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -5270,6 +5570,7 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),

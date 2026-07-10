@@ -1151,7 +1151,14 @@ async fn preflight_compaction_emits_llm_summary_events() {
         completed.strategy,
         Some(ContextCompactionStrategy::LlmSummary)
     );
-    assert!(completed.summary.contains("History processor:"));
+    assert!(compact::is_checkpoint_summary(&completed.summary));
+    assert_eq!(
+        completed
+            .summary
+            .matches("compressed historical context")
+            .count(),
+        1
+    );
     assert!(
         completed
             .summary

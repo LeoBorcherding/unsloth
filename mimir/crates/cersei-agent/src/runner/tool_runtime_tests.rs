@@ -38,6 +38,8 @@ mod tests {
 
     struct TestReadTool;
 
+    struct ToolCallIdTool;
+
     struct DenyAllPermissions;
 
     #[derive(Clone)]
@@ -160,12 +162,66 @@ mod tests {
     }
 
     #[async_trait]
+    impl Tool for ToolCallIdTool {
+        fn name(&self) -> &'static str {
+            "ToolCallId"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn description(&self) -> &'static str {
+            "Return this invocation's tool-call identifier"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::None
+        }
+
+        async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            ToolResult::success(ctx.tool_call_id.as_deref().unwrap_or("missing"))
+        }
+    }
+
+    #[async_trait]
     impl PermissionPolicy for DenyAllPermissions {
         async fn check(&self, _: &PermissionRequest) -> PermissionDecision {
             PermissionDecision::Deny {
                 reason: "denied by test policy".to_string(),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_receive_their_own_call_id() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ToolCallIdTool)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+
+        let calls = vec![
+            ("call-a".to_string(), "ToolCallId".to_string(), json!({})),
+            ("call-b".to_string(), "ToolCallId".to_string(), json!({})),
+        ];
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &calls,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results[0].3.content, "call-a");
+        assert_eq!(results[1].3.content, "call-b");
+        assert_eq!(state.tool_ctx.tool_call_id, None);
     }
 
     #[async_trait]

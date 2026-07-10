@@ -5,6 +5,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
+        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -385,4 +386,32 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
     };
     assert_eq!(summary, "[BRANCH_SUMMARY]\nbranch facts");
     assert!(turns[1].text_content().is_empty());
+}
+
+#[test]
+fn typed_subagent_completion_renders_as_a_human_notice() {
+    let completion = cersei_types::PromptCommandSubagentCompletion {
+        agent_id: "agent-private-id".to_string(),
+        agent: "explore".to_string(),
+        description: "Trace auth callers".to_string(),
+        status: cersei_types::SubagentCompletionStatus::Completed,
+        changed_files: vec!["src/auth.rs".to_string()],
+        omitted_changed_files: 0,
+        result_preview: "Found the call graph".to_string(),
+        result_truncated: false,
+    };
+
+    let turns = turns_from_display_items(
+        "session-a",
+        &[SessionDisplayItem::SubagentCompletions(vec![completion])],
+    );
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].role, TurnRole::System);
+    assert_eq!(
+        turns[0].text_content(),
+        "● Agent completed: Trace auth callers\n  ⎿ Found the call graph"
+    );
+    assert!(!turns[0].text_content().contains("agent-private-id"));
+    assert!(!turns[0].text_content().contains("<subagent_completion>"));
 }

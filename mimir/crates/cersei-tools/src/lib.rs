@@ -43,7 +43,6 @@ mod result;
 mod runtime_state;
 
 mod runtime_observation;
-pub mod send_message;
 pub mod shell;
 pub mod skill_tool;
 pub mod skills;
@@ -52,7 +51,6 @@ pub mod status_update;
 pub mod submit;
 pub mod synthetic_output;
 
-pub mod tasks;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tool_names;
@@ -61,13 +59,13 @@ pub mod tool_primitives;
 pub mod view_image;
 pub mod web_fetch;
 pub mod web_search;
-pub mod worktree;
 
 #[doc(inline)]
 pub use context::{Extensions, ToolContext};
-pub(crate) use contract::explicit_contract;
 #[doc(inline)]
-pub use contract::{PermissionLevel, Tool, ToolCategory, ToolContract, ToolExecute, ToolUseScope};
+pub use contract::{
+    PermissionLevel, Tool, ToolCategory, ToolContract, ToolExecute, ToolUseScope, explicit_contract,
+};
 #[doc(inline)]
 pub use file_context::{FileContextRecord, FileContextSource};
 #[doc(inline)]
@@ -77,9 +75,7 @@ pub use output::{
     ToolOutputProfile,
 };
 #[doc(inline)]
-pub use registry::{
-    all, coding, filesystem, none, orchestration, planning, scheduling, shell, web,
-};
+pub use registry::{all, coding, filesystem, none, planning, scheduling, shell, web};
 #[doc(inline)]
 pub use result::{ToolResult, ToolRetryPolicy};
 

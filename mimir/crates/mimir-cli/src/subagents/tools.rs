@@ -1,0 +1,634 @@
+//! Model-facing tools for launching and controlling Mimir subagents.
+
+use cersei_tools::{
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
+    explicit_contract,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::definition::{
+    AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+};
+use super::runs::{SubagentRequest, SubagentRuns, SubagentStatus};
+
+#[derive(Clone)]
+pub(crate) struct AgentTool {
+    runs: SubagentRuns,
+}
+
+#[derive(Clone)]
+pub(crate) struct GetSubagentResultTool {
+    runs: SubagentRuns,
+}
+
+#[derive(Clone)]
+pub(crate) struct SendSubagentMessageTool {
+    runs: SubagentRuns,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentInput {
+    agent: String,
+    task: String,
+    description: String,
+    #[serde(default)]
+    run_in_background: bool,
+    model: Option<String>,
+    reasoning_level: Option<String>,
+    max_turns: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResultInput {
+    agent_id: String,
+    #[serde(default)]
+    wait: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MessageInput {
+    agent_id: String,
+    message: String,
+}
+
+impl AgentTool {
+    pub(crate) fn new(runs: SubagentRuns) -> Self {
+        Self { runs }
+    }
+
+    fn execution_presentation(background: bool) -> ToolPresentation {
+        let labels = if background {
+            ToolDisplayLabels::new()
+                .success("Agent started")
+                .error("Agent failed to start")
+        } else {
+            ToolDisplayLabels::new()
+                .success("Agent completed")
+                .error("Agent failed")
+        };
+        let presentation = ToolPresentation::new(ToolDisplayKind::Agent).with_labels(labels);
+        if background {
+            presentation.with_preview(ToolPreviewPolicy::Compact)
+        } else {
+            presentation
+        }
+    }
+}
+
+impl GetSubagentResultTool {
+    pub(crate) fn new(runs: SubagentRuns) -> Self {
+        Self { runs }
+    }
+
+    fn result_presentation() -> ToolPresentation {
+        ToolPresentation::new(ToolDisplayKind::Agent).with_labels(
+            ToolDisplayLabels::new()
+                .success("Agent result")
+                .error("Agent result failed"),
+        )
+    }
+
+    fn status_presentation(description: &str) -> ToolPresentation {
+        ToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Checking agent result")
+                    .error("Agent result failed"),
+            )
+            .with_summary(description)
+            .with_preview(ToolPreviewPolicy::Compact)
+    }
+}
+
+impl SendSubagentMessageTool {
+    pub(crate) fn new(runs: SubagentRuns) -> Self {
+        Self { runs }
+    }
+
+    fn message_presentation() -> ToolPresentation {
+        ToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Sent agent guidance")
+                    .error("Agent guidance failed"),
+            )
+            .with_preview(ToolPreviewPolicy::Compact)
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for AgentTool {
+    fn name(&self) -> &str {
+        AGENT_TOOL_NAME
+    }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Agent
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        Self::execution_presentation(false)
+    }
+
+    fn description(&self) -> &'static str {
+        "Launch a fresh-context Mimir subagent for a complex, self-contained task. Use a short UI description. Choose background execution when the parent can make useful independent progress before needing the result; otherwise keep the foreground default. Parallel agents must work on independent, non-overlapping areas. Available built-ins are agent and explore; configured custom subagents may also be used."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string",
+                    "description": "Subagent type, such as agent, explore, or a configured custom name."
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Self-contained task and all context the fresh subagent needs."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Short 3-5 word activity label shown in the TUI."
+                },
+                "run_in_background": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Return an ID immediately and notify this conversation on completion."
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional configured model name or fuzzy model selector."
+                },
+                "reasoning_level": {
+                    "type": "string",
+                    "description": "Optional reasoning level when the agent definition does not pin one."
+                },
+                "max_turns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional positive soft turn boundary after which the agent must wrap up, when the definition does not pin one."
+                }
+            },
+            "required": ["agent", "task", "description"],
+            "additionalProperties": false
+        })
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::Execute
+    }
+
+    fn contract(&self) -> ToolContract {
+        explicit_contract(
+            self,
+            "Launch a fresh-context Mimir subagent.",
+            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Foreground is the default and waits for the complete result; use run_in_background=true only when the parent can continue useful independent work before needing it. Background completion arrives automatically, so never poll or sleep. If independent work is exhausted first and the next step depends on the child, one get_subagent_result call with wait=true is valid. Use explore for read-only investigation and agent for implementation. Parallel runs must own independent, non-overlapping work. Optional model, reasoning_level, and max_turns values apply only when the selected definition does not pin them; max_turns is a soft wrap-up boundary rather than an abrupt termination promise.",
+            &[
+                r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow"}"#,
+                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true,"model":"sonnet","max_turns":20}"#,
+            ],
+            "If the agent name is unknown, choose one from the returned available list. If an explicit model cannot be resolved, use a configured suggestion or omit model to inherit the parent model. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and wait for the completion notification instead of launching it again.",
+        )
+    }
+
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::AllModes
+    }
+
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let input: AgentInput = match serde_json::from_value(input) {
+            Ok(input) => input,
+            Err(error) => return contract_error(format!("Invalid agent input: {error}")),
+        };
+        let presentation = Self::execution_presentation(input.run_in_background);
+        if input.agent.trim().is_empty()
+            || input.task.trim().is_empty()
+            || input.description.trim().is_empty()
+        {
+            return contract_error("agent, task, and description must not be empty")
+                .with_presentation(presentation);
+        }
+        if input.max_turns == Some(0) {
+            return contract_error("max_turns must be greater than zero")
+                .with_presentation(presentation);
+        }
+
+        let request = SubagentRequest {
+            agent: input.agent,
+            task: input.task,
+            description: input.description,
+            run_in_background: input.run_in_background,
+            model: input.model,
+            reasoning_level: input.reasoning_level,
+            max_turns: input.max_turns,
+            parent_tool_call_id: ctx.tool_call_id.clone(),
+            plan_mode: ctx.tool_runtime.is_plan_mode(&ctx.session_id),
+        };
+        let run_id = match self.runs.launch_request(request) {
+            Ok(run_id) => run_id,
+            Err(error) => return contract_error(error).with_presentation(presentation),
+        };
+        if input.run_in_background {
+            let status = self
+                .runs
+                .snapshot(&run_id)
+                .map_or("queued", |snapshot| snapshot.status.label());
+            return ToolResult::success(format!(
+                "Background subagent is {status} with ID {run_id}. You will be notified when it finishes; do not poll or sleep."
+            ))
+            .with_metadata(json!({"agent_id": run_id, "status": status}))
+            .with_presentation(presentation);
+        }
+
+        let mut cancellation_guard =
+            ForegroundCancellationGuard::new(self.runs.clone(), run_id.clone());
+        let outcome = tokio::select! {
+            result = self.runs.wait(&run_id) => result,
+            () = ctx.cancel_token.cancelled() => {
+                return ToolResult::error(format!("Subagent {run_id} was cancelled"))
+                    .with_presentation(presentation.clone());
+            }
+        };
+        cancellation_guard.disarm();
+        outcome_result(outcome, &run_id, presentation)
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for GetSubagentResultTool {
+    fn name(&self) -> &str {
+        GET_SUBAGENT_RESULT_TOOL_NAME
+    }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Agent
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        Self::result_presentation()
+    }
+
+    fn description(&self) -> &'static str {
+        "Check a background subagent and retrieve its complete result. Waiting once is appropriate after independent work is exhausted and the next step depends on the child; do not wait immediately after launch or poll repeatedly."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "ID returned by the agent tool."},
+                "wait": {"type": "boolean", "default": false, "description": "Wait until the agent reaches a terminal state."}
+            },
+            "required": ["agent_id"],
+            "additionalProperties": false
+        })
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::ReadOnly
+    }
+
+    fn contract(&self) -> ToolContract {
+        explicit_contract(
+            self,
+            "Retrieve a subagent's retained result.",
+            "Capability: returns the full retained output for a background subagent ID. Use it after an automatic completion only when the typed preview says it was truncated and the missing detail is needed. With wait=false (the default), a non-terminal run returns one status snapshot without blocking. With wait=true, one call may synchronize at a dependency boundary after the parent has exhausted useful independent work and its next step depends on the child; cancelling that wait leaves the background subagent running. A terminal response explicitly states completed, failed, or stopped before the retained result or error. Foreground agent calls already return their result directly. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not wait immediately after launch while independent work remains, poll repeatedly, or pair this tool with sleeps.",
+            &[
+                r#"{"agent_id":"agent-3f8b2c"}"#,
+                r#"{"agent_id":"agent-3f8b2c","wait":true}"#,
+            ],
+            "For an unknown ID, use the exact agent_id from the launch result or completion notification. If the run is still queued or running with wait=false, continue independent work and rely on its notification rather than polling. Once no independent work remains, a single wait=true call is valid when progress depends on that result. After a successful terminal retrieval, do not call again unless the prior output was compacted or unavailable. Failed and stopped runs are terminal and cannot be resumed.",
+        )
+    }
+
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let input: ResultInput = match serde_json::from_value(input) {
+            Ok(input) => input,
+            Err(error) => return contract_error(format!("Invalid result input: {error}")),
+        };
+        if !input.wait {
+            return match self.runs.outcome(&input.agent_id) {
+                Ok(Some(outcome)) => {
+                    self.runs.claim_completion(&input.agent_id);
+                    outcome_result(Ok(outcome), &input.agent_id, Self::result_presentation())
+                }
+                Ok(None) => {
+                    let snapshot = self.runs.snapshot(&input.agent_id);
+                    match snapshot {
+                        Some(snapshot) => ToolResult::success(format!(
+                            "Subagent {} is {}: {} (turn {}, {} tool uses).",
+                            input.agent_id,
+                            snapshot.status.label(),
+                            snapshot.activity,
+                            snapshot.turns,
+                            snapshot.tool_uses
+                        ))
+                        .with_presentation(Self::status_presentation(&snapshot.description)),
+                        None => contract_error(format!("Unknown subagent '{}'", input.agent_id))
+                            .with_presentation(Self::result_presentation()),
+                    }
+                }
+                Err(error) => contract_error(error).with_presentation(Self::result_presentation()),
+            };
+        }
+        tokio::select! {
+            result = self.runs.wait(&input.agent_id) => {
+                if result.is_ok() {
+                    self.runs.claim_completion(&input.agent_id);
+                }
+                outcome_result(result, &input.agent_id, Self::result_presentation())
+            }
+            () = ctx.cancel_token.cancelled() => {
+                ToolResult::error("Stopped waiting; the background subagent is still running")
+                    .with_presentation(Self::result_presentation())
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for SendSubagentMessageTool {
+    fn name(&self) -> &str {
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME
+    }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Agent
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        Self::message_presentation()
+    }
+
+    fn description(&self) -> &'static str {
+        "Send additional guidance to a running subagent. Guidance enters the same fresh conversation at the next model/tool boundary without cancelling active work."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "Running subagent ID."},
+                "message": {"type": "string", "description": "New facts, constraints, or corrected direction."}
+            },
+            "required": ["agent_id", "message"],
+            "additionalProperties": false
+        })
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::ReadOnly
+    }
+
+    fn contract(&self) -> ToolContract {
+        explicit_contract(
+            self,
+            "Steer a running subagent at its next safe boundary.",
+            "Capability: adds material facts, constraints, or corrected direction to one running child. The guidance enters its fresh conversation after the current model or tool phase and does not cancel active work. Send a concise, self-contained message only when new information changes the task. This tool does not launch, stop, or resume a subagent, and queued or terminal runs cannot be steered.",
+            &[
+                r#"{"agent_id":"agent-3f8b2c","message":"Keep the public API unchanged and run the auth integration test before returning."}"#,
+            ],
+            "Use the exact agent_id from the launch result. Wait until a queued run becomes running before steering it. Empty messages, terminal runs, and runs already preparing their final response reject guidance; incorporate the information in the parent task instead of retrying indefinitely.",
+        )
+    }
+
+    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+        let input: MessageInput = match serde_json::from_value(input) {
+            Ok(input) => input,
+            Err(error) => return contract_error(format!("Invalid message input: {error}")),
+        };
+        if input.message.trim().is_empty() {
+            return contract_error("message must not be empty");
+        }
+        match self.runs.steer(&input.agent_id, input.message) {
+            Ok(()) => {
+                ToolResult::success(format!("Guidance queued for subagent {}.", input.agent_id))
+                    .with_presentation(Self::message_presentation())
+            }
+            Err(error) => contract_error(error).with_presentation(Self::message_presentation()),
+        }
+    }
+}
+
+fn outcome_result(
+    outcome: Result<super::runs::SubagentOutcome, String>,
+    run_id: &str,
+    presentation: ToolPresentation,
+) -> ToolResult {
+    match outcome {
+        Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
+            let metadata = outcome_metadata(&outcome, run_id);
+            let presentation = presentation.with_summary(&outcome.snapshot.description);
+            let result = outcome.result.unwrap_or_default();
+            ToolResult::success(format!("Subagent {run_id} completed.\n\nResult:\n{result}"))
+                .with_metadata(metadata)
+                .with_presentation(presentation)
+        }
+        Ok(outcome) => {
+            let metadata = outcome_metadata(&outcome, run_id);
+            let presentation = presentation.with_summary(&outcome.snapshot.description);
+            let status = outcome.snapshot.status.label();
+            let error = outcome
+                .error
+                .unwrap_or_else(|| "No additional error detail was returned.".to_string());
+            ToolResult::error(format!("Subagent {run_id} {status}.\n\nError:\n{error}"))
+                .with_metadata(metadata)
+                .with_presentation(presentation)
+        }
+        Err(error) => contract_error(error).with_presentation(presentation),
+    }
+}
+
+fn outcome_metadata(outcome: &super::runs::SubagentOutcome, run_id: &str) -> Value {
+    json!({
+        "agent_id": run_id,
+        "agent": outcome.snapshot.agent,
+        "description": outcome.snapshot.description,
+        "status": outcome.snapshot.status.label(),
+        "turns": outcome.snapshot.turns,
+        "max_turns": outcome.snapshot.max_turns,
+        "tool_uses": outcome.snapshot.tool_uses,
+        "tokens": outcome.snapshot.tokens,
+        "context_percent": outcome.snapshot.context_percent,
+        "compactions": outcome.snapshot.compactions,
+        "changed_files": &outcome.changed_files,
+        "elapsed_ms": u64::try_from(outcome.snapshot.elapsed.as_millis()).unwrap_or(u64::MAX),
+    })
+}
+
+fn contract_error(message: impl Into<String>) -> ToolResult {
+    ToolResult::error(message).with_retry_policy(ToolRetryPolicy::ContractRejected)
+}
+
+struct ForegroundCancellationGuard {
+    runs: SubagentRuns,
+    run_id: String,
+    armed: bool,
+}
+
+impl ForegroundCancellationGuard {
+    fn new(runs: SubagentRuns, run_id: String) -> Self {
+        Self {
+            runs,
+            run_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ForegroundCancellationGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.runs.stop(&self.run_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_subagent_tools_define_complete_harness_contracts() {
+        let runs = SubagentRuns::new("contract-test", 1, |_| {});
+        let tools = [
+            Box::new(AgentTool::new(runs.clone())) as Box<dyn Tool>,
+            Box::new(GetSubagentResultTool::new(runs.clone())),
+            Box::new(SendSubagentMessageTool::new(runs)),
+        ];
+        let contracts = tools
+            .iter()
+            .map(|tool| (tool.name(), tool.contract()))
+            .collect::<std::collections::HashMap<_, _>>();
+
+        for contract in contracts.values() {
+            assert!(contract.usage.starts_with("Capability:"));
+            assert!(!contract.examples.is_empty());
+            assert!(!contract.recovery.trim().is_empty());
+            for example in &contract.examples {
+                assert!(
+                    serde_json::from_str::<Value>(example).is_ok_and(|value| value.is_object()),
+                    "{} has an invalid contract example: {example}",
+                    contract.name
+                );
+            }
+            let provider_description = contract.to_definition().description;
+            assert!(provider_description.contains("Examples:"));
+            assert!(provider_description.contains("Recovery:"));
+        }
+
+        let launch = &contracts[AGENT_TOOL_NAME];
+        assert!(launch.usage.contains("fresh conversation"));
+        assert!(launch.usage.contains("same working tree"));
+        assert!(launch.usage.contains("never poll or sleep"));
+        assert!(launch.usage.contains("one get_subagent_result call"));
+        assert!(launch.usage.contains("soft wrap-up boundary"));
+
+        let result = &contracts[GET_SUBAGENT_RESULT_TOOL_NAME];
+        assert!(result.usage.contains("full retained output"));
+        assert!(
+            result
+                .usage
+                .contains("cancelling that wait leaves the background subagent running")
+        );
+        assert!(result.usage.contains("one call may synchronize"));
+        assert!(
+            result
+                .recovery
+                .contains("do not call again unless the prior output was compacted")
+        );
+
+        let steering = &contracts[SEND_SUBAGENT_MESSAGE_TOOL_NAME];
+        assert!(steering.usage.contains("does not cancel active work"));
+        assert!(
+            steering
+                .usage
+                .contains("queued or terminal runs cannot be steered")
+        );
+    }
+
+    #[test]
+    fn background_launch_has_distinct_lifecycle_labels() {
+        let foreground = AgentTool::execution_presentation(false);
+        let background = AgentTool::execution_presentation(true);
+
+        assert_eq!(
+            foreground.labels.success.as_deref(),
+            Some("Agent completed")
+        );
+        assert_eq!(foreground.labels.error.as_deref(), Some("Agent failed"));
+        assert_eq!(background.labels.success.as_deref(), Some("Agent started"));
+        assert_eq!(
+            background.labels.error.as_deref(),
+            Some("Agent failed to start")
+        );
+        assert_eq!(background.preview, ToolPreviewPolicy::Compact);
+    }
+
+    #[test]
+    fn terminal_outcomes_state_status_before_preserving_full_result() {
+        let completed = outcome_result(
+            Ok(test_outcome(
+                SubagentStatus::Completed,
+                Some("Complete child report\nwith evidence"),
+                None,
+            )),
+            "agent-opaque",
+            GetSubagentResultTool::result_presentation(),
+        );
+        let failed = outcome_result(
+            Ok(test_outcome(
+                SubagentStatus::Failed,
+                None,
+                Some("Provider protocol failed"),
+            )),
+            "agent-opaque",
+            GetSubagentResultTool::result_presentation(),
+        );
+
+        assert_eq!(
+            completed.content,
+            "Subagent agent-opaque completed.\n\nResult:\nComplete child report\nwith evidence"
+        );
+        assert!(!completed.is_error);
+        assert_eq!(
+            failed.content,
+            "Subagent agent-opaque failed.\n\nError:\nProvider protocol failed"
+        );
+        assert!(failed.is_error);
+    }
+
+    fn test_outcome(
+        status: SubagentStatus,
+        result: Option<&str>,
+        error: Option<&str>,
+    ) -> super::super::runs::SubagentOutcome {
+        super::super::runs::SubagentOutcome {
+            snapshot: super::super::runs::SubagentSnapshot {
+                id: "agent-opaque".to_string(),
+                agent: "explore".to_string(),
+                description: "Map runtime contracts".to_string(),
+                status,
+                background: true,
+                parent_tool_call_id: None,
+                turns: 3,
+                max_turns: 30,
+                tool_uses: 4,
+                tokens: 1_024,
+                context_percent: 8.0,
+                compactions: 0,
+                elapsed: std::time::Duration::from_secs(2),
+                activity: "reading".to_string(),
+            },
+            result: result.map(ToOwned::to_owned),
+            error: error.map(ToOwned::to_owned),
+            changed_files: Vec::new(),
+        }
+    }
+}

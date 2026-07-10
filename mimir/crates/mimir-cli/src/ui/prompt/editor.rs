@@ -419,6 +419,7 @@ fn prompt_style_ranges_for_line(
     let line_end = line_start.saturating_add(line_len);
     let mut ranges = composer
         .skill_mention_ranges()
+        .chain(composer.subagent_mention_ranges())
         .filter_map(|range| {
             let start = range.start.max(line_start);
             let end = range.end.min(line_end);

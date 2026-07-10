@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent,
-    contract::{AgentContractOptions, ContractBlock, ContractNudge, render_agent_contract},
+    contract::{AgentContractOptions, ContractBlock, RequestGuidance, render_agent_contract},
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
     turn_mode::{ModeSelection, tool_policy as turn_tool_policy},
@@ -59,24 +59,20 @@ pub(super) fn build_completion_request(
     guidance: &mut GuidanceQueue,
     selection: &ModeSelection,
 ) -> CompletionRequestBundle {
-    let nudges = request_local_nudges(agent, turn, selection, guidance.drain_nudges());
-    build_completion_request_with_nudges(
+    let request_guidance = merge_request_guidance(agent, guidance.drain());
+    build_completion_request_with_guidance(
         agent,
         messages,
-        nudges,
+        request_guidance,
         selection,
-        Some(RuntimePromptContext::new(
-            turn,
-            agent.model.max_turns,
-            Duration::ZERO,
-        )),
+        Some(RuntimePromptContext::new(turn, agent.model.turn_limit)),
     )
 }
 
-pub(super) fn build_completion_request_with_nudges(
+pub(super) fn build_completion_request_with_guidance(
     agent: &Agent,
     messages: Vec<Message>,
-    nudges: Vec<ContractNudge>,
+    request_guidance: Vec<RequestGuidance>,
     selection: &ModeSelection,
 
     runtime_context: Option<RuntimePromptContext>,
@@ -103,7 +99,13 @@ pub(super) fn build_completion_request_with_nudges(
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, &messages, nudges, selection, runtime_context),
+        &contract_options_for_turn(
+            agent,
+            &messages,
+            request_guidance,
+            selection,
+            runtime_context,
+        ),
         tool_contracts,
     );
     let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
@@ -460,7 +462,7 @@ async fn emit_session_stream_event(
 fn contract_options_for_turn(
     agent: &Agent,
     messages: &[Message],
-    nudges: Vec<ContractNudge>,
+    request_guidance: Vec<RequestGuidance>,
     selection: &ModeSelection,
 
     runtime_context: Option<RuntimePromptContext>,
@@ -476,18 +478,16 @@ fn contract_options_for_turn(
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
+        role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
         subordinate_guidelines: subordinate_guidelines(agent),
 
         memory_context: memory_context_snapshot(agent),
-
-        status_update: status_update(agent, session_id),
 
         runtime_awareness: runtime_context
             .map(|context| runtime_awareness::snapshot(agent, context, messages)),
         plan_context: plan_prompt_context(agent, session_id),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
-        nudges,
-        has_auto_compact: agent.runtime.auto_compact,
+        request_guidance,
         available_skills: agent.runtime.available_skills.clone(),
         ..Default::default()
     }
@@ -560,22 +560,17 @@ fn plan_prompt_context(agent: &Agent, session_id: &str) -> PlanPromptContext {
     }
 }
 
-pub(super) fn request_local_nudges(
+pub(super) fn merge_request_guidance(
     agent: &Agent,
-    turn: u32,
-    selection: &ModeSelection,
-    mut nudges: Vec<ContractNudge>,
-) -> Vec<ContractNudge> {
-    if let Some(nudge) = file_context_changed_nudge(agent) {
-        nudges.push(nudge);
+    mut guidance: Vec<RequestGuidance>,
+) -> Vec<RequestGuidance> {
+    if let Some(file_guidance) = file_context_changed_guidance(agent) {
+        guidance.push(file_guidance);
     }
-    if let Some(nudge) = stale_status_nudge(agent, turn, selection) {
-        nudges.push(nudge);
-    }
-    nudges
+    guidance
 }
 
-fn file_context_changed_nudge(agent: &Agent) -> Option<ContractNudge> {
+fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
     let session_id = agent
         .conversation
         .session_id
@@ -588,7 +583,7 @@ fn file_context_changed_nudge(agent: &Agent) -> Option<ContractNudge> {
     if paths.is_empty() {
         return None;
     }
-    Some(ContractNudge::FileContextChanged(
+    Some(RequestGuidance::FileContextChanged(
         paths
             .into_iter()
             .map(|path| runtime_awareness::display_path(&path, &agent.runtime.working_dir))
@@ -601,48 +596,7 @@ fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
     if let Some(system) = non_empty_prompt(agent.prompts.system_prompt.as_deref()) {
         blocks.push(ContractBlock::new("guidelines", system));
     }
-    if let Some(append) = non_empty_prompt(agent.prompts.append_system_prompt.as_deref()) {
-        blocks.push(ContractBlock::new("additional_guidelines", append));
-    }
     blocks
-}
-
-fn stale_status_nudge(
-    agent: &Agent,
-    turn: u32,
-    selection: &ModeSelection,
-) -> Option<ContractNudge> {
-    if turn <= 2 || !selection.allows_status_updates() {
-        return None;
-    }
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-    let has_existing_plan = agent.runtime.tool_runtime.plan_file(session_id).is_some();
-    let update_status_visible = agent.tools.iter().any(|tool| {
-        tool.name() == cersei_tools::tool_names::UPDATE_STATUS
-            && model_visible_tool(selection, tool.as_ref(), has_existing_plan)
-    });
-    if !update_status_visible {
-        return None;
-    }
-    agent
-        .runtime
-        .tool_runtime
-        .get_status_update(session_id)?
-        .items
-        .iter()
-        .any(|item| !item.status.is_terminal())
-        .then_some(ContractNudge::StaleStatus)
-}
-
-fn status_update(
-    agent: &Agent,
-    session_id: &str,
-) -> Option<cersei_tools::status_update::StatusSnapshot> {
-    agent.runtime.tool_runtime.get_status_update(session_id)
 }
 
 fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
@@ -849,7 +803,7 @@ mod tests {
     }
 
     fn runtime_context() -> RuntimePromptContext {
-        RuntimePromptContext::new(1, None, Duration::ZERO)
+        RuntimePromptContext::new(1, None)
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -886,16 +840,13 @@ mod tests {
             cersei_tools::coding(),
         );
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
-        let bundle = build_completion_request_with_nudges(
+        let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(10).expect("nonzero"), 5);
+        let bundle = build_completion_request_with_guidance(
             &agent,
             vec![Message::user("implement the fix")],
             Vec::new(),
             &selection,
-            Some(RuntimePromptContext::new(
-                3,
-                Some(10),
-                Duration::from_secs(42),
-            )),
+            Some(RuntimePromptContext::new(3, Some(limit))),
         );
         let system = bundle.request.system.as_deref().expect("system prompt");
         let runtime_context = bundle
@@ -907,9 +858,58 @@ mod tests {
         assert!(!system.contains("<runtime_awareness>"));
         assert_eq!(bundle.request.messages.len(), 1);
         assert!(runtime_context.contains("<runtime_awareness>"));
-        assert!(runtime_context.contains("turn 3/10"));
-        assert!(runtime_context.contains("elapsed 42s"));
-        assert!(runtime_context.contains("turns_after_current 7"));
+        assert!(runtime_context.contains("turn 3; soft wrap-up boundary 10"));
+        assert!(!runtime_context.contains("elapsed"));
+        assert!(runtime_context.contains("7 turn(s) until wrap-up guidance"));
+    }
+
+    #[test]
+    fn soft_and_grace_turns_preserve_tools_and_stable_cache_identity() {
+        let agent = cache_agent(
+            "final-turn",
+            "model-a",
+            Some("project rules"),
+            cersei_tools::coding(),
+        );
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(3).expect("nonzero"), 5);
+        let request = |turn| {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("finish the delegated task")],
+                Vec::new(),
+                &selection,
+                Some(RuntimePromptContext::new(turn, Some(limit))),
+            )
+            .request
+        };
+
+        let before_soft = request(2);
+        let soft = request(3);
+        let grace = request(5);
+        let final_grace = request(8);
+
+        assert!(!before_soft.tools.is_empty());
+        assert_eq!(before_soft.tools, soft.tools);
+        assert_eq!(soft.tools, grace.tools);
+        assert_eq!(grace.tools, final_grace.tools);
+        assert_eq!(before_soft.system, soft.system);
+        assert_eq!(soft.system, grace.system);
+        assert_eq!(grace.system, final_grace.system);
+        assert_eq!(before_soft.options.cache_hints, soft.options.cache_hints);
+        assert_eq!(soft.options.cache_hints, grace.options.cache_hints);
+        assert_eq!(grace.options.cache_hints, final_grace.options.cache_hints);
+        assert!(
+            soft.request_context
+                .as_deref()
+                .is_some_and(|context| context.contains("Soft turn boundary reached:"))
+        );
+        assert!(
+            final_grace
+                .request_context
+                .as_deref()
+                .is_some_and(|context| context.contains("Final grace turn:"))
+        );
     }
 
     #[test]
@@ -944,7 +944,7 @@ mod tests {
             .expect("agent builds");
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
 
-        let editor = build_completion_request_with_nudges(
+        let editor = build_completion_request_with_guidance(
             &agent,
             vec![Message::user(
                 "which editor preference matters here: helix?",
@@ -953,7 +953,7 @@ mod tests {
             &selection,
             Some(runtime_context()),
         );
-        let formatter = build_completion_request_with_nudges(
+        let formatter = build_completion_request_with_guidance(
             &agent,
             vec![Message::user(
                 "which formatter preference matters here: prettier?",
@@ -981,7 +981,7 @@ mod tests {
                 true,
             )
             .expect("daily write succeeds");
-        let after_daily = build_completion_request_with_nudges(
+        let after_daily = build_completion_request_with_guidance(
             &agent,
             vec![Message::user("daily")],
             Vec::new(),

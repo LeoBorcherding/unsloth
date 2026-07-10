@@ -3,7 +3,7 @@ use cersei_tools::status_update::StatusItem;
 use cersei_types::text::take_chars;
 use serde_json::Value;
 
-use super::ToolInput;
+use super::{SubagentToolInput, ToolInput};
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
 
@@ -28,6 +28,7 @@ impl ToolInput {
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
         let status_items = status_items_argument(arguments);
+        let subagent = subagent_argument(arguments);
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
@@ -45,6 +46,8 @@ impl ToolInput {
                     "url",
                     "glob",
                     "name",
+                    "description",
+                    "agent",
                     "question",
                 ]
                 .iter()
@@ -70,10 +73,37 @@ impl ToolInput {
             patch_paths,
             status_items,
             plan_name,
+            subagent,
             offset: usize_argument(arguments, "offset"),
             limit: usize_argument(arguments, "limit"),
         }
     }
+}
+
+fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
+    let object = arguments.as_object()?;
+    if object.contains_key("message") {
+        return Some(SubagentToolInput::Message);
+    }
+    if object.contains_key("agent_id") || object.contains_key("wait") {
+        return Some(SubagentToolInput::Result {
+            wait: arguments
+                .get("wait")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+    if object.contains_key("agent")
+        || object.contains_key("task")
+        || object.contains_key("description")
+        || object.contains_key("run_in_background")
+    {
+        return Some(SubagentToolInput::Launch {
+            description: string_argument(arguments, "description")
+                .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
+        });
+    }
+    None
 }
 
 fn summarize_patch_input(patch: &str) -> Option<String> {

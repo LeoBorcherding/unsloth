@@ -1,7 +1,7 @@
 use crate::{
     Agent,
     context_analyzer::ContextAnalysis,
-    contract::ContractNudge,
+    contract::RequestGuidance,
     turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
@@ -26,7 +26,7 @@ pub(super) fn selection_for_current_session(agent: &Agent) -> ModeSelection {
 
 pub(super) fn build_analyzed_request(
     agent: &Agent,
-    nudges: &[ContractNudge],
+    request_guidance: &[RequestGuidance],
     selection: &ModeSelection,
     runtime_context: Option<RuntimePromptContext>,
 ) -> Result<(
@@ -34,6 +34,7 @@ pub(super) fn build_analyzed_request(
     ContextAnalysis,
     ContextFrameOutcome,
 )> {
-    let frame = ContextManager::new(agent).build_request(nudges, selection, runtime_context)?;
+    let frame =
+        ContextManager::new(agent).build_request(request_guidance, selection, runtime_context)?;
     Ok((frame.request_bundle, frame.analysis, frame.outcome))
 }

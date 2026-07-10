@@ -1,3 +1,4 @@
+mod agents;
 mod commands;
 mod login;
 mod model;
@@ -32,5 +33,8 @@ pub(super) fn render_overlay(
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }
         Overlay::Tree(tree) => tree::render_tree_overlay(tree, area, buf),
+        Overlay::Agents(agent_overlay) => {
+            agents::render(agent_overlay, area, cursor_visible, buf);
+        }
     }
 }

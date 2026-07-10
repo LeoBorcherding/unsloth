@@ -227,6 +227,12 @@ impl App {
                     self.state
                         .push_system(format!("Error saving follow-up prompt: {error}"));
                     self.state.set_status("Follow-up not saved");
+                    if !self.state.view.is_streaming
+                        && !self.session.is_streaming()
+                        && self.pending_agent_rebuild.is_none()
+                    {
+                        self.start_next_follow_up_if_idle();
+                    }
                 }
             }
         }
@@ -335,16 +341,75 @@ impl App {
         {
             return;
         }
-        let Some(follow_up) = self.session.pop_next_ready_follow_up() else {
+        if let Some(follow_up) = self.session.pop_next_ready_follow_up() {
+            let echo_user = if follow_up.displayed() {
+                !self.state.promote_optimistic_user(follow_up.command_id())
+            } else {
+                true
+            };
+            let input = self.refresh_follow_up_plan_markdown(follow_up.into_input());
+            self.start_agent_input_with_user_echo(input, echo_user);
+            return;
+        }
+        if self.session.has_pending_follow_ups() {
+            return;
+        }
+        while !self.pending_subagent_completions.is_empty() {
+            let batch_len = self
+                .pending_subagent_completions
+                .len()
+                .min(crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS);
+            let run_ids = self
+                .pending_subagent_completions
+                .drain(..batch_len)
+                .collect::<Vec<_>>();
+            let completions = run_ids
+                .into_iter()
+                .filter(|run_id| self.subagents.claim_completion(run_id))
+                .filter_map(|run_id| self.subagents.outcome(&run_id).ok().flatten())
+                .filter_map(|outcome| {
+                    crate::subagents::runs::completion_context(
+                        &outcome,
+                        crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if completions.is_empty() {
+                continue;
+            }
+            self.start_agent_input_with_user_echo(
+                cersei_agent::RunInput::subagent_completion_follow_up(completions),
+                false,
+            );
+            return;
+        }
+    }
+
+    pub(super) fn handle_subagent_completed(&mut self, session_id: &str, run_id: &str) {
+        if session_id != self.session_config.id {
+            return;
+        }
+        if !self.subagents.completion_is_pending(run_id)
+            || self
+                .pending_subagent_completions
+                .iter()
+                .any(|pending| pending == run_id)
+        {
+            return;
+        }
+        let Ok(Some(outcome)) = self.subagents.outcome(run_id) else {
             return;
         };
-        let echo_user = if follow_up.displayed() {
-            !self.state.promote_optimistic_user(follow_up.command_id())
-        } else {
-            true
+        let Some(completion) = crate::subagents::runs::completion_context(
+            &outcome,
+            crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+        ) else {
+            return;
         };
-        let input = self.refresh_follow_up_plan_markdown(follow_up.into_input());
-        self.start_agent_input_with_user_echo(input, echo_user);
+        let persisted_completion = cersei_types::PromptCommandSubagentCompletion::from(&completion);
+        self.state.push_subagent_completion(persisted_completion);
+        self.pending_subagent_completions.push(run_id.to_string());
+        self.events.send(AppEvent::StartSubagentFollowUp);
     }
 
     fn should_reload_plan_before_prompt(&self) -> bool {
@@ -531,6 +596,7 @@ impl App {
         match command {
             CommandId::New => self.events.send(AppEvent::NewSession),
             CommandId::Sessions => self.open_sessions(),
+            CommandId::Agents => self.open_agents(),
             CommandId::Tree => self.events.send(AppEvent::OpenTree),
             CommandId::Compact => {
                 let instructions =

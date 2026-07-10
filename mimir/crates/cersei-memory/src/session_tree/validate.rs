@@ -181,7 +181,7 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
             "Prompt command entry '{id}' has an empty commandId"
         )));
     }
-    if command.text.trim().is_empty() {
+    if command.text.trim().is_empty() && command.subagent_completions.is_empty() {
         return Err(CerseiError::Config(format!(
             "Prompt command entry '{id}' has empty text"
         )));
@@ -214,6 +214,32 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
         if skill.name.trim().is_empty() {
             return Err(CerseiError::Config(format!(
                 "Prompt command entry '{id}' has an empty skill name"
+            )));
+        }
+    }
+    for completion in &command.subagent_completions {
+        if completion.agent_id.trim().is_empty() {
+            return Err(CerseiError::Config(format!(
+                "Prompt command entry '{id}' has a subagent completion with an empty agentId"
+            )));
+        }
+        if completion.agent.trim().is_empty() {
+            return Err(CerseiError::Config(format!(
+                "Prompt command entry '{id}' has a subagent completion with an empty agent"
+            )));
+        }
+        if completion.description.trim().is_empty() {
+            return Err(CerseiError::Config(format!(
+                "Prompt command entry '{id}' has a subagent completion with an empty description"
+            )));
+        }
+        if completion
+            .changed_files
+            .iter()
+            .any(|path| path.trim().is_empty())
+        {
+            return Err(CerseiError::Config(format!(
+                "Prompt command entry '{id}' has a subagent completion with an empty changed file"
             )));
         }
     }

@@ -2605,6 +2605,10 @@ mod tests {
     fn display_item_text_len(item: &SessionDisplayItem) -> usize {
         match item {
             SessionDisplayItem::Message(message) => message.display_text().len(),
+            SessionDisplayItem::SubagentCompletions(completions) => completions
+                .iter()
+                .map(|completion| completion.description.len() + completion.result_preview.len())
+                .sum(),
             SessionDisplayItem::PlanLifecycle(_) => 0,
             SessionDisplayItem::Compaction(compaction) => compaction.summary.len(),
             SessionDisplayItem::BranchSummary(summary) => summary.len(),

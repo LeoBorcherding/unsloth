@@ -239,7 +239,8 @@ fn overlay_action(key_event: KeyEvent) -> UiAction {
     let action = match key_event.code {
         KeyCode::Escape => OverlayInputAction::Back,
         KeyCode::Up => OverlayInputAction::Previous,
-        KeyCode::Down | KeyCode::Tab => OverlayInputAction::Next,
+        KeyCode::Down => OverlayInputAction::Next,
+        KeyCode::Tab => OverlayInputAction::Tab,
         KeyCode::BackTab => OverlayInputAction::BackTab,
         KeyCode::Left => OverlayInputAction::MoveLeft,
         KeyCode::Right => OverlayInputAction::MoveRight,
@@ -830,6 +831,18 @@ mod tests {
         assert_eq!(
             UiAction::from_key(InputSurface::Overlay, key(KeyCode::Char(' '))),
             UiAction::Overlay(OverlayInputAction::EditText(TextEdit::plain_char(' ')))
+        );
+    }
+
+    #[test]
+    fn overlay_tab_keeps_distinct_section_navigation_semantics() {
+        assert_eq!(
+            UiAction::from_key(InputSurface::Overlay, key(KeyCode::Tab)),
+            UiAction::Overlay(OverlayInputAction::Tab)
+        );
+        assert_eq!(
+            UiAction::from_key(InputSurface::Overlay, key(KeyCode::Down)),
+            UiAction::Overlay(OverlayInputAction::Next)
         );
     }
 }

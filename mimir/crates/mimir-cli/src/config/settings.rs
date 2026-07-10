@@ -8,7 +8,7 @@ use crate::{
     trust::DefaultProjectTrust,
 };
 
-use super::{MimirSettings, json_io::read_optional_json};
+use super::{AgentWidgetMode, MimirSettings, json_io::read_optional_json};
 
 pub(super) fn apply_settings_file(
     path: &Path,
@@ -53,6 +53,39 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     }
     if let Some(theme_name) = value.pointer("/ui/theme").and_then(non_empty_string) {
         settings.theme_name = theme_name;
+    }
+    if let Some(widget) = value.pointer("/subagents/widget").and_then(Value::as_str) {
+        if let Some(mode) = AgentWidgetMode::parse(widget) {
+            settings.subagents.widget_mode = mode;
+        } else {
+            warnings.push(format!(
+                "Ignoring subagents.widget: expected background, all, or off; got {widget:?}"
+            ));
+        }
+    }
+    if let Some(max_concurrent) = value
+        .pointer("/subagents/maxConcurrent")
+        .and_then(Value::as_u64)
+    {
+        match usize::try_from(max_concurrent)
+            .ok()
+            .filter(|value| *value > 0)
+        {
+            Some(value) => settings.subagents.max_concurrent = value,
+            None => warnings
+                .push("Ignoring subagents.maxConcurrent: expected a positive integer".to_string()),
+        }
+    }
+    if let Some(max_turns) = value
+        .pointer("/subagents/defaultMaxTurns")
+        .and_then(Value::as_u64)
+    {
+        match u32::try_from(max_turns).ok().filter(|value| *value > 0) {
+            Some(value) => settings.subagents.default_max_turns = value,
+            None => warnings.push(
+                "Ignoring subagents.defaultMaxTurns: expected a positive integer".to_string(),
+            ),
+        }
     }
 
     if let Some(provider) = value

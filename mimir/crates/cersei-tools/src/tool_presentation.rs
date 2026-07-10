@@ -1,5 +1,7 @@
 //! Tool presentation metadata shared by the runtime and Mimir.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -115,6 +117,53 @@ pub enum ToolDisplayKind {
     Plan,
     UserRequest,
     Web,
+    Agent,
+}
+
+impl ToolDisplayKind {
+    /// Short present-progress label shared by lifecycle UIs.
+    #[must_use]
+    pub const fn active_label(self) -> &'static str {
+        match self {
+            Self::FileRead => "reading",
+            Self::FileChange => "editing files",
+            Self::FileContentSearch | Self::FilePathSearch => "searching",
+            Self::Shell => "running command",
+            Self::Web => "browsing",
+            Self::Status => "updating status",
+            Self::Plan => "planning",
+            Self::UserRequest => "waiting for input",
+            Self::Agent => "delegating",
+            Self::Generic => "using tool",
+        }
+    }
+
+    /// Builds a compact activity summary from the tool's structured input.
+    #[must_use]
+    pub fn active_summary(self, input: &Value) -> Cow<'static, str> {
+        let count = match self {
+            Self::FileChange => input.get("files").and_then(Value::as_array).map(Vec::len),
+            Self::FileRead => input.get("paths").and_then(Value::as_array).map(Vec::len),
+            Self::Generic
+            | Self::Shell
+            | Self::FileContentSearch
+            | Self::FilePathSearch
+            | Self::Status
+            | Self::Plan
+            | Self::UserRequest
+            | Self::Web
+            | Self::Agent => None,
+        };
+        match (self, count) {
+            (Self::FileChange, Some(count)) if count > 1 => {
+                Cow::Owned(format!("editing {count} files"))
+            }
+            (Self::FileRead, Some(count)) if count > 1 => {
+                Cow::Owned(format!("reading {count} files"))
+            }
+            _ => Cow::Borrowed(self.active_label()),
+        }
+    }
 }
 
 /// State-specific transcript labels for a tool.
@@ -256,5 +305,26 @@ mod tests {
         assert_eq!(merged.summary.as_deref(), Some("agent events"));
         assert_eq!(merged.labels.success.as_deref(), Some("Searched"));
         assert_eq!(merged.labels.no_matches.as_deref(), Some("No matches for"));
+    }
+
+    #[test]
+    fn active_summary_reports_structured_multi_file_work() {
+        let input = serde_json::json!({
+            "files": [{"path": "a.rs"}, {"path": "b.rs"}],
+            "paths": ["a.rs", "b.rs", "c.rs"]
+        });
+
+        assert_eq!(
+            ToolDisplayKind::FileChange.active_summary(&input),
+            "editing 2 files"
+        );
+        assert_eq!(
+            ToolDisplayKind::FileRead.active_summary(&input),
+            "reading 3 files"
+        );
+        assert_eq!(
+            ToolDisplayKind::FileContentSearch.active_summary(&input),
+            "searching"
+        );
     }
 }

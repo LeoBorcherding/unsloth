@@ -11,6 +11,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
+        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -146,6 +147,33 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.output_full(), Some("ok"));
+}
+
+#[test]
+fn running_agent_tool_accepts_live_progress_by_tool_call_id() {
+    let mut transcript = TranscriptState::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::Agent);
+    transcript.start_tool(started(
+        "agent-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "task": "Inspect auth",
+            "description": "Find auth files"
+        }),
+        presentation,
+    ));
+
+    assert!(transcript.update_running_agent(
+        "agent-call",
+        "↻3≤30 · 2 tool uses\n⎿ searching…".to_string()
+    ));
+    assert!(!transcript.update_running_agent("missing-call", "ignored".to_string()));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(
+        tool.output_full(),
+        Some("↻3≤30 · 2 tool uses\n⎿ searching…")
+    );
 }
 
 #[test]

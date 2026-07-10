@@ -43,6 +43,9 @@ pub(super) enum TranscriptCell<'a> {
     System {
         content: &'a str,
     },
+    SubagentCompletion {
+        completion: &'a cersei_types::PromptCommandSubagentCompletion,
+    },
     BranchSummary {
         content: &'a str,
     },
@@ -90,6 +93,7 @@ impl TranscriptCell<'_> {
                 show_marker,
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
+            Self::SubagentCompletion { completion } => subagent_completion_lines(completion, width),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
@@ -394,6 +398,48 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         .into_iter()
         .map(|line| prefixed_line(Span::styled("● ", theme::system_marker_style()), line))
         .collect()
+}
+
+fn subagent_completion_lines(
+    completion: &cersei_types::PromptCommandSubagentCompletion,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let Some(heading_width) = usable_content_width(width, 2) else {
+        return vec![Line::from(Span::styled("●", theme::system_marker_style()))];
+    };
+    let heading = crate::subagents::notice::completion_heading(completion);
+    let mut lines = wrap::adaptive_wrap_line(
+        &Line::from(Span::styled(heading, theme::body_style())),
+        &WrapOptions::new(heading_width),
+    )
+    .into_iter()
+    .enumerate()
+    .map(|(index, line)| {
+        let prefix = if index == 0 { "● " } else { "│ " };
+        prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
+    })
+    .collect::<Vec<_>>();
+
+    let preview = crate::subagents::notice::completion_preview(completion);
+    let Some(preview_width) = usable_content_width(width, 4) else {
+        return lines;
+    };
+    if preview.is_empty() {
+        return lines;
+    }
+    lines.extend(
+        wrap::adaptive_wrap_line(
+            &Line::from(Span::styled(preview, theme::muted_style())),
+            &WrapOptions::new(preview_width),
+        )
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "  ⎿ " } else { "    " };
+            prefixed_line(Span::styled(prefix, theme::muted_style()), line)
+        }),
+    );
+    lines
 }
 
 fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<'static>> {

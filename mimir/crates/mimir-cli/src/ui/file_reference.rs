@@ -125,8 +125,7 @@ fn mention_lines(
 ) -> Vec<Line<'static>> {
     let matches = picker.mention_rows();
     if matches.is_empty() {
-        let label = if picker.snapshot().walk_complete || picker.mode() == MentionSearchMode::Skills
-        {
+        let label = if picker.snapshot().walk_complete || !picker.mode().accepts_filesystem() {
             "no matches"
         } else {
             "loading..."
@@ -318,6 +317,7 @@ fn truncate_mention_content(text: &str, max_width: usize) -> String {
 fn mention_kind_label(kind: MentionKind) -> &'static str {
     match kind {
         MentionKind::Skill => "Skill",
+        MentionKind::Subagent => "Agent",
         MentionKind::File => "File",
         MentionKind::Directory => "Dir",
     }
@@ -331,6 +331,7 @@ fn kind_style(kind: MentionKind, selected: bool) -> Style {
     } else {
         match kind {
             MentionKind::Skill => Style::default().fg(subtle_color()),
+            MentionKind::Subagent => Style::default().fg(accent_color()),
             MentionKind::File => Style::default().fg(link_color()),
             MentionKind::Directory => Style::default().fg(text_color()),
         }
@@ -338,22 +339,36 @@ fn kind_style(kind: MentionKind, selected: bool) -> Style {
 }
 
 fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
+    let row_width = usize::from(row_width);
+    let modes = [
+        MentionSearchMode::All,
+        MentionSearchMode::Filesystem,
+        MentionSearchMode::Skills,
+        MentionSearchMode::Subagents,
+    ];
+    let full_modes_fit = footer_modes_width(active, &modes, false) <= row_width;
+    let compact = !full_modes_fit;
+    let show_all_modes = full_modes_fit || footer_modes_width(active, &modes, true) <= row_width;
     let mut mode_spans = Vec::new();
-    for (index, (mode, label)) in [
-        (MentionSearchMode::All, "All Results"),
-        (MentionSearchMode::Filesystem, "Filesystem Only"),
-        (MentionSearchMode::Skills, "Skills"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let visible_modes = if show_all_modes {
+        modes.as_slice()
+    } else {
+        std::slice::from_ref(&active)
+    };
+    for (index, mode) in visible_modes.iter().copied().enumerate() {
         if index > 0 {
             mode_spans.push(Span::raw("  "));
         }
+        let label = footer_mode_label(mode, compact);
         let label = if mode == active {
             format!("[{label}]")
         } else {
             label.to_string()
+        };
+        let label = if show_all_modes {
+            label
+        } else {
+            truncate_mention_content(&label, row_width)
         };
         let style = if mode == active {
             Style::default()
@@ -365,7 +380,6 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
         mode_spans.push(Span::styled(label, style));
     }
 
-    let row_width = usize::from(row_width);
     let mode_width = spans_width(&mode_spans);
     let available_hint_width = row_width.saturating_sub(mode_width.saturating_add(1));
     let hint = footer_hint_for_width(available_hint_width);
@@ -379,6 +393,34 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
     spans.push(Span::raw(" ".repeat(padding)));
     spans.extend(mode_spans);
     Line::from(spans)
+}
+
+fn footer_modes_width(
+    active: MentionSearchMode,
+    modes: &[MentionSearchMode],
+    compact: bool,
+) -> usize {
+    modes
+        .iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let gap = usize::from(index > 0) * usize::from("  ".cell_width());
+            let brackets = usize::from(*mode == active) * 2;
+            gap + usize::from(footer_mode_label(*mode, compact).cell_width()) + brackets
+        })
+        .sum()
+}
+
+const fn footer_mode_label(mode: MentionSearchMode, compact: bool) -> &'static str {
+    match (mode, compact) {
+        (MentionSearchMode::All, false) => "All Results",
+        (MentionSearchMode::Filesystem, false) => "Filesystem Only",
+        (MentionSearchMode::Skills, false | true) => "Skills",
+        (MentionSearchMode::Subagents, false) => "Subagents",
+        (MentionSearchMode::All, true) => "All",
+        (MentionSearchMode::Filesystem, true) => "Files",
+        (MentionSearchMode::Subagents, true) => "Agents",
+    }
 }
 
 fn footer_hint_for_width(width: usize) -> String {
@@ -439,7 +481,9 @@ mod tests {
     use cersei_agent::RunReferenceKind;
     use cersei_tools::skills::SkillMeta;
 
-    use crate::file_reference::{FileReferenceMatch, FileReferenceSnapshot, MentionSelection};
+    use crate::file_reference::{
+        FileReferenceMatch, FileReferenceSnapshot, MentionSelection, SubagentMention,
+    };
 
     use super::*;
 
@@ -549,6 +593,24 @@ mod tests {
         assert!(selected_skill_line.spans.iter().any(|span| {
             span.content.as_ref() == "Skill" && span.style.fg == Some(accent_color())
         }));
+
+        let subagent = MentionMatch {
+            display_name: "explore".to_string(),
+            description: Some("Search and analyze the codebase".to_string()),
+            kind: MentionKind::Subagent,
+            selection: MentionSelection::Subagent(SubagentMention::new(
+                "explore",
+                "Search and analyze the codebase",
+            )),
+        };
+        let subagent_line = mention_line(&subagent, false, 48, MentionSearchMode::Subagents);
+        let subagent_text = subagent_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(subagent_text.starts_with("  explore - Search and analyze"));
+        assert!(subagent_text.ends_with("Agent"));
 
         let file_match = FileReferenceMatch {
             score: 10,
@@ -688,16 +750,15 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<String>();
 
-        assert!(text.starts_with(MENTION_FOOTER_HINT_COMPACT));
         assert!(text.contains("All Results"));
         assert!(text.contains("Filesystem Only"));
-        assert!(text.ends_with("All Results  Filesystem Only  [Skills]"));
+        assert!(text.ends_with("All Results  Filesystem Only  [Skills]  Subagents"));
         assert_eq!(usize::from(text.as_str().cell_width()), 80);
     }
 
     #[test]
     fn footer_shows_full_hint_when_space_allows() {
-        let line = footer_line(MentionSearchMode::All, 120);
+        let line = footer_line(MentionSearchMode::All, 140);
         let text = line
             .spans
             .iter()
@@ -705,6 +766,28 @@ mod tests {
             .collect::<String>();
 
         assert!(text.starts_with(MENTION_FOOTER_HINT));
-        assert!(text.ends_with("[All Results]  Filesystem Only  Skills"));
+        assert!(text.ends_with("[All Results]  Filesystem Only  Skills  Subagents"));
+    }
+
+    #[test]
+    fn footer_compacts_modes_to_fit_narrow_prompts() {
+        let line = footer_line(MentionSearchMode::Subagents, 34);
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(text.ends_with("All  Files  Skills  [Agents]"));
+        assert_eq!(usize::from(text.as_str().cell_width()), 34);
+
+        let very_narrow = footer_line(MentionSearchMode::Subagents, 8);
+        let very_narrow_text = very_narrow
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(very_narrow_text, "[Agents]");
+        assert_eq!(usize::from(very_narrow_text.as_str().cell_width()), 8);
     }
 }

@@ -43,11 +43,13 @@ pub(crate) enum MentionSearchMode {
     All,
     Filesystem,
     Skills,
+    Subagents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MentionKind {
     Skill,
+    Subagent,
     File,
     Directory,
 }
@@ -55,7 +57,25 @@ pub(crate) enum MentionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MentionSelection {
     Skill(SkillMeta),
+    Subagent(SubagentMention),
     File(FileReferenceMatch),
+}
+
+/// A subagent row available to the prompt mention picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubagentMention {
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
+impl SubagentMention {
+    #[must_use]
+    pub(crate) fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +107,7 @@ pub(crate) struct MentionPicker {
     active_token: Option<ReferenceToken>,
     snapshot: FileReferenceSnapshot,
     skill_matches: Vec<SkillMeta>,
+    subagent_matches: Vec<SubagentMention>,
     mode: MentionSearchMode,
     selected: usize,
 }
@@ -98,13 +119,14 @@ impl MentionPicker {
 
     #[cfg(test)]
     pub(crate) fn open_or_update(&mut self, token: ReferenceToken) -> bool {
-        self.open_or_update_with_skills(token, Vec::new())
+        self.open_or_update_with_catalog(token, Vec::new(), Vec::new())
     }
 
-    pub(crate) fn open_or_update_with_skills(
+    pub(crate) fn open_or_update_with_catalog(
         &mut self,
         token: ReferenceToken,
         skills: Vec<SkillMeta>,
+        subagents: Vec<SubagentMention>,
     ) -> bool {
         let query = token.search_query.clone();
         let was_inactive = self.active_token.is_none();
@@ -113,6 +135,7 @@ impl MentionPicker {
             .as_ref()
             .is_none_or(|previous| previous.search_query != query);
         self.skill_matches = filtered_skill_matches(skills, &query);
+        self.subagent_matches = filtered_subagent_matches(subagents, &query);
         self.active_token = Some(token);
         if query_changed {
             self.selected = 0;
@@ -131,6 +154,7 @@ impl MentionPicker {
         self.active_token = None;
         self.snapshot = FileReferenceSnapshot::default();
         self.skill_matches.clear();
+        self.subagent_matches.clear();
         self.mode = MentionSearchMode::All;
         self.selected = 0;
     }
@@ -225,6 +249,14 @@ impl MentionPicker {
         if self.mode.accepts_skills() {
             rows.extend(self.skill_matches.iter().cloned().map(skill_mention_match));
         }
+        if self.mode.accepts_subagents() {
+            rows.extend(
+                self.subagent_matches
+                    .iter()
+                    .cloned()
+                    .map(subagent_mention_match),
+            );
+        }
         if self.mode.accepts_filesystem() {
             rows.extend(
                 self.snapshot
@@ -253,19 +285,25 @@ impl MentionSearchMode {
         matches!(self, Self::All | Self::Skills)
     }
 
+    pub(crate) const fn accepts_subagents(self) -> bool {
+        matches!(self, Self::All | Self::Subagents)
+    }
+
     const fn next(self) -> Self {
         match self {
             Self::All => Self::Filesystem,
             Self::Filesystem => Self::Skills,
-            Self::Skills => Self::All,
+            Self::Skills => Self::Subagents,
+            Self::Subagents => Self::All,
         }
     }
 
     const fn previous(self) -> Self {
         match self {
-            Self::All => Self::Skills,
+            Self::All => Self::Subagents,
             Self::Filesystem => Self::All,
             Self::Skills => Self::Filesystem,
+            Self::Subagents => Self::Skills,
         }
     }
 }
@@ -376,11 +414,34 @@ fn path_kind(path: &Path) -> RunReferenceKind {
 }
 
 fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta> {
+    filtered_named_matches(
+        skills,
+        query,
+        |skill| &skill.name,
+        |skill| &skill.description,
+    )
+}
+
+fn filtered_subagent_matches(subagents: Vec<SubagentMention>, query: &str) -> Vec<SubagentMention> {
+    filtered_named_matches(
+        subagents,
+        query,
+        |subagent| &subagent.name,
+        |subagent| &subagent.description,
+    )
+}
+
+fn filtered_named_matches<T>(
+    candidates: Vec<T>,
+    query: &str,
+    name: impl Fn(&T) -> &str,
+    description: impl Fn(&T) -> &str,
+) -> Vec<T> {
     let query = query.trim();
     if query.is_empty() {
-        let mut skills = skills;
-        skills.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-        return skills;
+        let mut candidates = candidates;
+        candidates.sort_unstable_by(|left, right| name(left).cmp(name(right)));
+        return candidates;
     }
 
     let pattern = Pattern::new(
@@ -391,29 +452,39 @@ fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta>
     );
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut utf32_buf = Vec::new();
-    let mut scored_skills = skills
+    let mut scored_candidates = candidates
         .into_iter()
-        .filter_map(|skill| {
-            skill_match_score(&skill, &pattern, &mut matcher, &mut utf32_buf)
-                .map(|score| (skill, score))
+        .filter_map(|candidate| {
+            named_match_score(
+                name(&candidate),
+                description(&candidate),
+                &pattern,
+                &mut matcher,
+                &mut utf32_buf,
+            )
+            .map(|score| (candidate, score))
         })
         .collect::<Vec<_>>();
-    scored_skills.sort_unstable_by(|(left, left_score), (right, right_score)| {
+    scored_candidates.sort_unstable_by(|(left, left_score), (right, right_score)| {
         right_score
             .cmp(left_score)
-            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| name(left).cmp(name(right)))
     });
-    scored_skills.into_iter().map(|(skill, _)| skill).collect()
+    scored_candidates
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect()
 }
 
-fn skill_match_score(
-    skill: &SkillMeta,
+fn named_match_score(
+    name: &str,
+    description: &str,
     pattern: &Pattern,
     matcher: &mut Matcher,
     utf32_buf: &mut Vec<char>,
 ) -> Option<u32> {
-    let name_score = pattern.score(Utf32Str::new(&skill.name, utf32_buf), matcher);
-    let description_score = pattern.score(Utf32Str::new(&skill.description, utf32_buf), matcher);
+    let name_score = pattern.score(Utf32Str::new(name, utf32_buf), matcher);
+    let description_score = pattern.score(Utf32Str::new(description, utf32_buf), matcher);
     match (name_score, description_score) {
         (Some(name), Some(description)) => Some(name.max(description)),
         (Some(name), None) => Some(name),
@@ -429,6 +500,15 @@ fn skill_mention_match(skill: SkillMeta) -> MentionMatch {
         description: Some(skill.description.clone()),
         kind: MentionKind::Skill,
         selection: MentionSelection::Skill(skill),
+    }
+}
+
+fn subagent_mention_match(subagent: SubagentMention) -> MentionMatch {
+    MentionMatch {
+        display_name: subagent.name.clone(),
+        description: Some(subagent.description.clone()),
+        kind: MentionKind::Subagent,
+        selection: MentionSelection::Subagent(subagent),
     }
 }
 

@@ -28,6 +28,7 @@ impl App {
             OverlayEffect::OpenTree => self.open_tree(),
             OverlayEffect::OpenModel => self.open_model_settings(),
             OverlayEffect::OpenSettings => self.open_settings(),
+            OverlayEffect::OpenAgents => self.open_agents(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
@@ -39,6 +40,14 @@ impl App {
             OverlayEffect::SetTheme(theme_name) => {
                 self.set_theme(&theme_name);
             }
+            OverlayEffect::SetSubagentSettings { settings, changed } => {
+                self.set_subagent_settings(settings, changed);
+            }
+            OverlayEffect::StopSubagent(run_id) => self.stop_subagent(&run_id),
+            OverlayEffect::SteerSubagent { run_id, message } => {
+                self.steer_subagent(&run_id, message);
+            }
+            OverlayEffect::RefreshSubagents => self.refresh_subagents(),
             OverlayEffect::SubmitInitPrompt(focus) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_init_prompt(&focus);
@@ -67,7 +76,7 @@ impl App {
             OverlayEffect::NewSession => self.start_new_session()?,
             OverlayEffect::Quit => {
                 self.state.view.overlay = Overlay::None;
-                self.state.quit();
+                self.events.send(crate::app::events::AppEvent::Quit);
             }
             OverlayEffect::BeginTreeAction(target) => {
                 self.state.view.overlay = Overlay::None;

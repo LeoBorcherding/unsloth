@@ -96,6 +96,11 @@ pub enum AppEvent {
         session_id: String,
         result: Box<Result<RebuiltAgent, String>>,
     },
+    SubagentCompleted {
+        session_id: String,
+        run_id: String,
+    },
+    StartSubagentFollowUp,
 
     TreeSnapshotLoaded {
         request_id: u64,
@@ -123,6 +128,7 @@ pub struct RebuiltAgent {
     pub agent: Arc<cersei_agent::Agent>,
     pub connection: Connection,
     pub supports_thinking: bool,
+    pub subagent_warnings: Vec<String>,
 }
 
 impl fmt::Debug for RebuiltAgent {
@@ -131,6 +137,7 @@ impl fmt::Debug for RebuiltAgent {
             .debug_struct("RebuiltAgent")
             .field("connection", &self.connection)
             .field("supports_thinking", &self.supports_thinking)
+            .field("subagent_warnings", &self.subagent_warnings)
             .finish_non_exhaustive()
     }
 }

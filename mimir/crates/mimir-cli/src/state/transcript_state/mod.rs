@@ -351,6 +351,16 @@ impl TranscriptState {
         self.push_turn(TurnRole::System, vec![TurnPart::Text(content.into())]);
     }
 
+    pub(crate) fn push_subagent_completion(
+        &mut self,
+        completion: cersei_types::PromptCommandSubagentCompletion,
+    ) {
+        self.push_turn(
+            TurnRole::System,
+            vec![TurnPart::SubagentCompletion(completion)],
+        );
+    }
+
     pub(crate) fn push_shell(
         &mut self,
         command: impl Into<String>,
@@ -412,6 +422,20 @@ impl TranscriptState {
             self.mark_progressing_changed();
         }
         changed
+    }
+
+    pub(crate) fn update_running_agent(&mut self, tool_call_id: &str, output: String) -> bool {
+        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id) else {
+            return false;
+        };
+        if tool.status != ToolStatus::Running
+            || tool.presentation.display_kind != ToolDisplayKind::Agent
+            || !tool.set_live_output(output)
+        {
+            return false;
+        }
+        self.mark_progressing_changed();
+        true
     }
 
     pub(crate) fn show_plan_ready(&mut self, _event_id: &str, preview: PlanReadyPreview) {
@@ -684,6 +708,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         TurnPart::Text(text) => !text.trim().is_empty(),
         TurnPart::Tool(_) | TurnPart::PlanReady(_) => true,
         TurnPart::Thinking(_)
+        | TurnPart::SubagentCompletion(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Compaction(_)
@@ -714,6 +739,7 @@ fn preparing_tool_has_display(tool: &ToolCall) -> bool {
     }
     match tool.presentation.display_kind {
         ToolDisplayKind::Generic => !tool.name.is_empty(),
+        ToolDisplayKind::Agent => has_text(Some(&tool.input.summary)),
         ToolDisplayKind::Shell => has_text(tool.input.command.as_deref()),
         ToolDisplayKind::FileRead => {
             has_text(tool.input.path.as_deref()) || !tool.input.file_paths.is_empty()
@@ -1092,6 +1118,7 @@ impl ProgressingTranscript {
                 TurnPart::Thinking(thinking) => !thinking.content.is_empty(),
                 TurnPart::Tool(tool) => tool.status != ToolStatus::Preparing,
                 TurnPart::PlanReady(_)
+                | TurnPart::SubagentCompletion(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Compaction(_)

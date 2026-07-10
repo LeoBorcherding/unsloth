@@ -7,32 +7,10 @@ use cersei_memory::{
 };
 use cersei_tools::{
     PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy,
+    ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy, explicit_contract,
 };
 use serde::Deserialize;
 use serde_json::Value;
-
-fn explicit_memory_contract<T: Tool + ?Sized>(
-    tool: &T,
-    summary: impl Into<String>,
-    usage: impl Into<String>,
-    examples: &[&str],
-    recovery: impl Into<String>,
-) -> ToolContract {
-    ToolContract {
-        name: tool.name().to_string(),
-        summary: summary.into(),
-        usage: usage.into(),
-        schema: tool.input_schema(),
-        permission_level: tool.permission_level(),
-        mode_scope: tool.use_scope(),
-        examples: examples
-            .iter()
-            .map(|example| (*example).to_string())
-            .collect(),
-        recovery: recovery.into(),
-    }
-}
 
 const DEFAULT_READ_MAX_CHARS: usize = 12_000;
 const MAX_READ_CHARS: usize = 32_000;
@@ -184,7 +162,7 @@ impl Tool for MemoryWriteTool {
     }
 
     fn contract(&self) -> ToolContract {
-        explicit_memory_contract(
+        explicit_contract(
             self,
             "Write Mimir memory.",
             "Use memory_write when the user explicitly asks you to remember something or when you need to record a curated daily note. target=long_term writes MEMORY.md and requires key; target=daily appends today's daily/YYYY-MM-DD.md. Keep entries concise, factual, and privacy-safe; never store raw transcripts, secrets, or large tool output.",
@@ -365,7 +343,7 @@ impl Tool for MemoryReadTool {
     }
 
     fn contract(&self) -> ToolContract {
-        explicit_memory_contract(
+        explicit_contract(
             self,
             "Read Mimir memory.",
             "Use memory_read to inspect the authoritative latest memory files when the stable prompt snapshot may be stale, to list daily logs, or to search remembered facts. Reads are project-trust aware and include only global plus matching-project entries.",
@@ -513,9 +491,7 @@ fn render_hits(hits: &[MemoryRetrievalHit]) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use cersei_tools::{
-        Extensions, ToolContext, ToolRuntimeState, permissions::AllowAll, tasks::TaskStore,
-    };
+    use cersei_tools::{Extensions, ToolContext, ToolRuntimeState, permissions::AllowAll};
     use serde_json::json;
 
     use super::*;
@@ -527,7 +503,7 @@ mod tests {
             permission_scope_id: "scope-a".to_string(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
-            task_store: TaskStore::new(),
+            tool_call_id: None,
             tool_runtime: ToolRuntimeState::new(),
             mcp_manager: None,
             extensions: Extensions::default(),

@@ -5,6 +5,7 @@ pub enum CommandId {
     Model,
     Settings,
     Sessions,
+    Agents,
     New,
     Tree,
     Init,
@@ -35,6 +36,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Sessions,
         name: "/sessions",
         description: "Switch session",
+    },
+    CommandItem {
+        id: CommandId::Agents,
+        name: "/agents",
+        description: "Manage subagents",
     },
     CommandItem {
         id: CommandId::Settings,
@@ -245,6 +251,7 @@ fn command_is_inline(command: CommandId) -> bool {
         command,
         CommandId::New
             | CommandId::Sessions
+            | CommandId::Agents
             | CommandId::Tree
             | CommandId::Init
             | CommandId::Plan

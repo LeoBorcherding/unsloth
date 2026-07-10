@@ -4,7 +4,8 @@ use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptComman
 use cersei_types::{
     AcceptedPlanContext, ImageDetail, ImageSource, ModeSelection, PlanArtifactRef,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptIntent, TaskIntent,
+    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
+    SubagentCompletionStatus, TaskIntent,
 };
 
 /// Input for one agent run.
@@ -13,7 +14,8 @@ pub struct RunInput {
     visible_text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
-
+    subagent_mentions: Vec<RunSubagentMention>,
+    subagent_completions: Vec<RunSubagentCompletion>,
     images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
@@ -37,6 +39,28 @@ pub struct RunSkill {
     name: String,
     path: Option<PathBuf>,
 }
+
+/// A selected subagent resolved as model-only context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSubagentMention {
+    visible_text: String,
+    name: String,
+    description: String,
+}
+
+/// A completed background subagent supplied as model-only context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSubagentCompletion {
+    agent_id: String,
+    agent: String,
+    description: String,
+    status: SubagentCompletionStatus,
+    changed_files: Vec<String>,
+    omitted_changed_files: usize,
+    result_preview: String,
+    result_truncated: bool,
+}
+
 /// An image attachment selected in the prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunImage {
@@ -76,7 +100,8 @@ impl RunInput {
             visible_text: visible_text.into(),
             references: Vec::new(),
             skills: Vec::new(),
-
+            subagent_mentions: Vec::new(),
+            subagent_completions: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
@@ -111,6 +136,33 @@ impl RunInput {
     pub fn with_skills(mut self, skills: impl IntoIterator<Item = RunSkill>) -> Self {
         self.skills.extend(skills);
         self
+    }
+
+    /// Adds one selected subagent mention to this run.
+    #[must_use]
+    pub fn with_subagent_mention(mut self, mention: RunSubagentMention) -> Self {
+        self.subagent_mentions.push(mention);
+        self
+    }
+
+    /// Adds selected subagent mentions to this run.
+    #[must_use]
+    pub fn with_subagent_mentions(
+        mut self,
+        mentions: impl IntoIterator<Item = RunSubagentMention>,
+    ) -> Self {
+        self.subagent_mentions.extend(mentions);
+        self
+    }
+
+    /// Creates a hidden follow-up containing completed background subagents.
+    #[must_use]
+    pub fn subagent_completion_follow_up(
+        completions: impl IntoIterator<Item = RunSubagentCompletion>,
+    ) -> Self {
+        let mut input = Self::continue_task("");
+        input.subagent_completions.extend(completions);
+        input
     }
 
     /// Adds one image attachment to this run.
@@ -258,6 +310,18 @@ impl RunInput {
         &self.skills
     }
 
+    /// Returns selected subagent mentions for this run.
+    #[must_use]
+    pub fn subagent_mentions(&self) -> &[RunSubagentMention] {
+        &self.subagent_mentions
+    }
+
+    /// Returns background subagent completions supplied to the model.
+    #[must_use]
+    pub fn subagent_completions(&self) -> &[RunSubagentCompletion] {
+        &self.subagent_completions
+    }
+
     /// Returns image attachments for this run.
     #[must_use]
     pub fn images(&self) -> &[RunImage] {
@@ -284,6 +348,9 @@ impl RunInput {
 
     #[must_use]
     pub(crate) fn model_text(&self) -> String {
+        if self.visible_text.is_empty() && !self.subagent_completions.is_empty() {
+            return String::new();
+        }
         match self.prompt_intent {
             PromptIntent::RealtimeFollowUp => realtime_follow_up_text(&self.visible_text),
             PromptIntent::Continue => issue_update_text(&self.visible_text),
@@ -314,7 +381,16 @@ impl RunInput {
                 .map(PromptCommandReference::from)
                 .collect(),
             skills: self.skills().iter().map(PromptCommandSkill::from).collect(),
-
+            subagents: self
+                .subagent_mentions()
+                .iter()
+                .map(PromptCommandSubagentMention::from)
+                .collect(),
+            subagent_completions: self
+                .subagent_completions()
+                .iter()
+                .map(PromptCommandSubagentCompletion::from)
+                .collect(),
             images: self.images().iter().map(PromptCommandImage::from).collect(),
             prompt_intent: self.prompt_intent(),
             task_intent: self.task_intent().clone(),
@@ -329,7 +405,8 @@ impl RunInput {
             text,
             references,
             skills,
-
+            subagents,
+            subagent_completions,
             images,
             prompt_intent,
             task_intent,
@@ -339,6 +416,14 @@ impl RunInput {
             visible_text: text,
             references: references.into_iter().map(RunReference::from).collect(),
             skills: skills.into_iter().map(RunSkill::from).collect(),
+            subagent_mentions: subagents
+                .into_iter()
+                .map(RunSubagentMention::from)
+                .collect(),
+            subagent_completions: subagent_completions
+                .into_iter()
+                .map(RunSubagentCompletion::from)
+                .collect(),
             images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
@@ -479,6 +564,130 @@ impl RunSkill {
     }
 }
 
+impl RunSubagentMention {
+    /// Creates a selected subagent mention.
+    #[must_use]
+    pub fn new(
+        visible_text: impl Into<String>,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            visible_text: visible_text.into(),
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+
+    /// Returns the user-visible token that selected this subagent.
+    #[must_use]
+    pub fn visible_text(&self) -> &str {
+        &self.visible_text
+    }
+
+    /// Returns the selected subagent name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the selected subagent description.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+}
+
+impl RunSubagentCompletion {
+    /// Creates model-only context for one terminal background subagent.
+    #[must_use]
+    pub fn new(
+        agent_id: impl Into<String>,
+        agent: impl Into<String>,
+        description: impl Into<String>,
+        status: SubagentCompletionStatus,
+        result_preview: impl Into<String>,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            agent: agent.into(),
+            description: description.into(),
+            status,
+            changed_files: Vec::new(),
+            omitted_changed_files: 0,
+            result_preview: result_preview.into(),
+            result_truncated: false,
+        }
+    }
+
+    /// Adds the bounded changed-file list and omitted-file count.
+    #[must_use]
+    pub fn with_changed_files(
+        mut self,
+        changed_files: impl IntoIterator<Item = String>,
+        omitted_changed_files: usize,
+    ) -> Self {
+        self.changed_files.extend(changed_files);
+        self.omitted_changed_files = omitted_changed_files;
+        self
+    }
+
+    /// Records whether the retained result is longer than its preview.
+    #[must_use]
+    pub const fn with_result_truncated(mut self, result_truncated: bool) -> Self {
+        self.result_truncated = result_truncated;
+        self
+    }
+
+    /// Returns the opaque subagent run identifier.
+    #[must_use]
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
+    /// Returns the selected subagent type.
+    #[must_use]
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    /// Returns the short delegated task description.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Returns the terminal status.
+    #[must_use]
+    pub const fn status(&self) -> SubagentCompletionStatus {
+        self.status
+    }
+
+    /// Returns the bounded list of changed files.
+    #[must_use]
+    pub fn changed_files(&self) -> &[String] {
+        &self.changed_files
+    }
+
+    /// Returns the number of changed files omitted from model context.
+    #[must_use]
+    pub const fn omitted_changed_files(&self) -> usize {
+        self.omitted_changed_files
+    }
+
+    /// Returns the bounded terminal result preview.
+    #[must_use]
+    pub fn result_preview(&self) -> &str {
+        &self.result_preview
+    }
+
+    /// Returns whether the preview omits part of the retained result.
+    #[must_use]
+    pub const fn result_truncated(&self) -> bool {
+        self.result_truncated
+    }
+}
+
 impl LineRange {
     /// Creates a one-based inclusive line range.
     #[must_use]
@@ -572,6 +781,52 @@ impl From<&RunSkill> for PromptCommandSkill {
 impl From<PromptCommandSkill> for RunSkill {
     fn from(skill: PromptCommandSkill) -> Self {
         Self::new(skill.visible_text, skill.name, skill.path)
+    }
+}
+
+impl From<&RunSubagentMention> for PromptCommandSubagentMention {
+    fn from(mention: &RunSubagentMention) -> Self {
+        Self {
+            visible_text: mention.visible_text().to_string(),
+            name: mention.name().to_string(),
+            description: mention.description().to_string(),
+        }
+    }
+}
+
+impl From<PromptCommandSubagentMention> for RunSubagentMention {
+    fn from(mention: PromptCommandSubagentMention) -> Self {
+        Self::new(mention.visible_text, mention.name, mention.description)
+    }
+}
+
+impl From<&RunSubagentCompletion> for PromptCommandSubagentCompletion {
+    fn from(completion: &RunSubagentCompletion) -> Self {
+        Self {
+            agent_id: completion.agent_id().to_string(),
+            agent: completion.agent().to_string(),
+            description: completion.description().to_string(),
+            status: completion.status(),
+            changed_files: completion.changed_files().to_vec(),
+            omitted_changed_files: completion.omitted_changed_files(),
+            result_preview: completion.result_preview().to_string(),
+            result_truncated: completion.result_truncated(),
+        }
+    }
+}
+
+impl From<PromptCommandSubagentCompletion> for RunSubagentCompletion {
+    fn from(completion: PromptCommandSubagentCompletion) -> Self {
+        Self {
+            agent_id: completion.agent_id,
+            agent: completion.agent,
+            description: completion.description,
+            status: completion.status,
+            changed_files: completion.changed_files,
+            omitted_changed_files: completion.omitted_changed_files,
+            result_preview: completion.result_preview,
+            result_truncated: completion.result_truncated,
+        }
     }
 }
 
@@ -761,6 +1016,7 @@ mod tests {
         assert_eq!(input.visible_text(), "explain the diff");
         assert!(input.references().is_empty());
         assert!(input.skills().is_empty());
+        assert!(input.subagent_mentions().is_empty());
         assert_eq!(input.prompt_intent(), PromptIntent::Fresh);
         assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
         assert_eq!(
@@ -824,9 +1080,11 @@ mod tests {
             "deploy",
             Some(PathBuf::from("/skills/deploy/SKILL.md")),
         );
+        let subagent = RunSubagentMention::new("@explore", "explore", "Find relevant code");
         let input = RunInput::new("ship it")
             .with_reference(reference.clone())
             .with_skill(skill.clone())
+            .with_subagent_mention(subagent.clone())
             .with_image(RunImage::local_path(
                 "[Image #1]",
                 "/tmp/image.png",
@@ -844,6 +1102,7 @@ mod tests {
         assert_eq!(restored.prompt_intent(), PromptIntent::RealtimeFollowUp);
         assert_eq!(restored.references(), &[reference]);
         assert_eq!(restored.skills(), &[skill]);
+        assert_eq!(restored.subagent_mentions(), &[subagent]);
 
         assert_eq!(restored.images().len(), 1);
         assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
@@ -851,6 +1110,31 @@ mod tests {
             restored.images()[0].source(),
             &ImageSource::local_path("/tmp/image.png", Some(ImageDetail::High))
         );
+    }
+
+    #[test]
+    fn prompt_command_round_trips_hidden_subagent_completions() {
+        let completion = RunSubagentCompletion::new(
+            "agent-42",
+            "explore",
+            "Trace auth callers",
+            SubagentCompletionStatus::Completed,
+            "Found the call graph",
+        )
+        .with_changed_files(["src/auth.rs".to_string()], 2)
+        .with_result_truncated(true);
+        let input = RunInput::subagent_completion_follow_up([completion.clone()]);
+
+        assert!(input.model_text().is_empty());
+        let command = input.prompt_command("prompt-1", PromptCommandStatus::Completed);
+        assert!(command.text.is_empty());
+        assert_eq!(command.subagent_completions.len(), 1);
+
+        let restored = RunInput::from_prompt_command(command);
+
+        assert!(restored.visible_text().is_empty());
+        assert_eq!(restored.prompt_intent(), PromptIntent::Continue);
+        assert_eq!(restored.subagent_completions(), &[completion]);
     }
 
     #[test]
@@ -882,6 +1166,17 @@ mod tests {
             input.skills()[0].path(),
             Some(std::path::Path::new(".mimir/skills/deploy/SKILL.md"))
         );
+    }
+
+    #[test]
+    fn input_records_selected_subagents() {
+        let mention =
+            RunSubagentMention::new("@explore", "explore", "Search and analyze the codebase");
+        let input = RunInput::new("use @explore").with_subagent_mention(mention.clone());
+
+        assert_eq!(input.subagent_mentions(), &[mention]);
+        assert_eq!(input.subagent_mentions()[0].visible_text(), "@explore");
+        assert_eq!(input.subagent_mentions()[0].name(), "explore");
     }
 
     #[test]
