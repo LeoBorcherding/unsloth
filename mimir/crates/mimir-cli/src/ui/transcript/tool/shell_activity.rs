@@ -1,3 +1,9 @@
+//! Preserves Mimir's command-aware shell transcript UX.
+//!
+//! This parser intentionally owns rich list, read, search, pipeline, file-change, and status
+//! summaries. Unsupported or ambiguous commands fall back to the full shell renderer rather than
+//! being flattened into generic tool metadata.
+
 use cersei_tools::ToolDisplayKind;
 
 use crate::state::ToolCall;

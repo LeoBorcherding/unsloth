@@ -251,7 +251,7 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
     if let Some(MessageContent::Blocks(blocks)) = message.content() {
         for block in blocks {
             match block {
-                ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+                ContentBlock::Text { text, .. } | ContentBlock::ModelContext { text } => {
                     parts.push(serde_json::json!({ "text": text }));
                 }
                 ContentBlock::Image { source } => {
@@ -264,7 +264,6 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
                 | ContentBlock::ToolCall { .. }
                 | ContentBlock::Thinking { .. }
                 | ContentBlock::RedactedThinking { .. }
-                | ContentBlock::Document { .. }
                 | ContentBlock::Unknown { .. } => {}
             }
         }
@@ -300,7 +299,7 @@ fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
     if let Some(MessageContent::Blocks(blocks)) = message.content() {
         for block in blocks {
             match block {
-                ContentBlock::Text { text } => {
+                ContentBlock::Text { text, .. } => {
                     parts.push(serde_json::json!({ "text": text }));
                 }
                 ContentBlock::ModelContext { text } => {
@@ -362,6 +361,8 @@ fn function_call_part(
 mod tests {
     use super::*;
 
+    use cersei_types::ProviderMetadata;
+
     fn build_test_body(request: &CompletionRequest) -> serde_json::Value {
         build_body(request, None, false, &serde_json::Map::new())
     }
@@ -381,6 +382,8 @@ mod tests {
                 name: "Search-Files.v2".to_string(),
                 arguments: serde_json::json!({"query": "needle"}),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             }]));
         request.messages.push(Message::tool_result(
             "call-1",
@@ -452,12 +455,16 @@ mod tests {
                 name: "read_file".to_string(),
                 arguments: serde_json::json!({"path": "a.rs"}),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
                 id: "call-2".to_string(),
                 name: "grep".to_string(),
                 arguments: serde_json::json!({"pattern": "needle"}),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             },
         ]));
         request.messages.push(Message::tool_result(

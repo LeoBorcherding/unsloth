@@ -8,7 +8,7 @@ use crate::tool_primitives::process_control;
 use crate::file_context::{FileContextRecord, FileContextSource};
 
 use crate::runtime_observation::{MAX_RUNTIME_OBSERVATIONS, RuntimeObservation};
-use crate::{ask_user, cron, file_context, line_anchors, remote_trigger, status_update};
+use crate::{ask_user, file_context, line_anchors, status_update};
 
 // ─── Runtime state ───────────────────────────────────────────────────────────
 
@@ -23,8 +23,6 @@ pub struct ShellState {
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
     planning: PlanningRuntimeState,
-    triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
-    crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
     background_processes: Arc<dashmap::DashMap<String, Vec<BackgroundProcess>>>,
 
@@ -373,23 +371,6 @@ impl ToolRuntimeState {
         self.file_context.stale_paths(session_id)
     }
 
-    /// Adds a trigger event for a session.
-    pub fn push_trigger(&self, session_id: &str, event: remote_trigger::TriggerEvent) {
-        self.triggers
-            .entry(session_id.to_string())
-            .or_default()
-            .push(event);
-    }
-
-    /// Drains trigger events for a session.
-    #[must_use]
-    pub fn drain_triggers(&self, session_id: &str) -> Vec<remote_trigger::TriggerEvent> {
-        self.triggers
-            .remove(session_id)
-            .map(|(_, events)| events)
-            .unwrap_or_default()
-    }
-
     /// Sets plan-mode state for a session.
     pub fn set_plan_mode(&self, session_id: &str, active: bool) {
         if active {
@@ -408,31 +389,6 @@ impl ToolRuntimeState {
             .plan_modes
             .get(session_id)
             .is_some_and(|active| *active)
-    }
-
-    /// Inserts a cron entry.
-    pub fn insert_cron(&self, entry: cron::CronEntry) {
-        self.crons.insert(entry.id.clone(), entry);
-    }
-
-    /// Lists all cron entries in this runtime.
-    #[must_use]
-    pub fn list_crons(&self) -> Vec<cron::CronEntry> {
-        self.crons
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect()
-    }
-
-    /// Removes a cron entry.
-    #[must_use]
-    pub fn remove_cron(&self, id: &str) -> Option<cron::CronEntry> {
-        self.crons.remove(id).map(|(_, entry)| entry)
-    }
-
-    /// Clears all cron entries.
-    pub fn clear_crons(&self) {
-        self.crons.clear();
     }
 
     /// Returns shell state for a session.

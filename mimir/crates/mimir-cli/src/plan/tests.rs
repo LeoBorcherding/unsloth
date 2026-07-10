@@ -2,17 +2,17 @@ use std::path::Path;
 
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
+use super::PlanStore;
 use super::frontmatter::{normalize_markdown, slug_for_prompt};
 use super::markdown::{parse_sections, submitted_plan_markdown};
-use super::{PlanStatus, PlanStore};
 
 #[test]
 fn normalize_replaces_frontmatter_with_session_id() {
     let markdown = "---\nsessionId: old\n---\n\n# Requirements\nBody";
 
-    let normalized = normalize_markdown("session-new", PlanStatus::ReviewPending, markdown);
+    let normalized = normalize_markdown("session-new", markdown);
 
-    assert!(normalized.starts_with("---\nsessionId: session-new\nstatus: review_pending\n---"));
+    assert!(normalized.starts_with("---\nsessionId: session-new\n---"));
     assert!(normalized.contains("# Requirements\nBody"));
     assert!(!normalized.contains("sessionId: old"));
 }
@@ -210,12 +210,12 @@ fn submitted_plan_markdown_strips_plain_repeated_heading() {
 }
 
 #[test]
-fn save_stopped_writes_under_mimir_plans() {
+fn save_writes_under_mimir_plans() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = PlanStore::for_cwd(tempdir.path());
 
     let document = store
-        .save_stopped("session-a", "my-plan", "# Requirements\nShip it.")
+        .save("session-a", "my-plan", "# Requirements\nShip it.")
         .expect("plan should save");
 
     assert!(
@@ -224,7 +224,7 @@ fn save_stopped_writes_under_mimir_plans() {
             .ends_with(Path::new(".mimir/plans/my-plan.md"))
     );
     assert!(document.markdown.contains("sessionId: session-a"));
-    assert!(document.markdown.contains("status: saved_stopped"));
+    assert!(!document.markdown.contains("status:"));
     assert!(document.path.exists());
 }
 
@@ -280,7 +280,7 @@ fn save_submitted_writes_session_scoped_plan_file() {
     );
     assert_ne!(document.path, other_session_document.path);
     assert!(document.markdown.contains("sessionId: session-a"));
-    assert!(document.markdown.contains("status: review_pending"));
+    assert!(!document.markdown.contains("status:"));
     assert!(document.markdown.contains("# Delivery Plan"));
     assert_eq!(document.proposal.as_ref(), Some(&plan));
     assert_eq!(document.sections[0].title, "Requirements");
@@ -368,9 +368,6 @@ fn save_submitted_uses_available_artifact_when_slug_exists() {
     let original = store
         .save_submitted("session-a", &plan)
         .expect("original plan should save");
-    store
-        .accept(&original)
-        .expect("original plan should become accepted");
 
     let replacement = store
         .save_submitted("session-a", &plan)
@@ -379,12 +376,12 @@ fn save_submitted_uses_available_artifact_when_slug_exists() {
     assert_eq!(original.slug, "session-a-repeat-plan");
     assert_eq!(replacement.slug, "session-a-repeat-plan-2");
     assert_ne!(replacement.path, original.path);
-    assert!(replacement.markdown.contains("status: review_pending"));
+    assert!(!replacement.markdown.contains("status:"));
     let original = store
         .load("session-a", "session-a-repeat-plan")
         .expect("original plan should load")
         .expect("original plan should still exist");
-    assert_eq!(original.status, PlanStatus::Accepted);
+    assert_eq!(original.slug, "session-a-repeat-plan");
 }
 
 #[test]
@@ -393,7 +390,7 @@ fn load_restores_matching_session_slug() {
     let store = PlanStore::for_cwd(tempdir.path());
 
     store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-current-plan",
             "# Requirements\nCurrent",
@@ -406,32 +403,27 @@ fn load_restores_matching_session_slug() {
         .expect("plan should load");
 
     assert_eq!(document.slug, "session-a-current-plan");
-    assert_eq!(document.status, PlanStatus::SavedStopped);
     assert!(document.markdown.contains("# Requirements\nCurrent"));
 }
 
 #[test]
-fn accepted_plan_loads_only_by_known_artifact() {
+fn plan_loads_only_by_known_artifact() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = PlanStore::for_cwd(tempdir.path());
-    let document = store
-        .save_stopped(
+    store
+        .save(
             "session-a",
             "session-a-current-plan",
             "# Requirements\nCurrent",
         )
         .expect("plan should save");
 
-    let accepted = store.accept(&document).expect("plan should be accepted");
-
-    assert_eq!(accepted.status, PlanStatus::Accepted);
-    assert!(accepted.markdown.contains("status: accepted"));
     let loaded = store
         .load("session-a", "session-a-current-plan")
-        .expect("accepted plan load should succeed")
-        .expect("known accepted plan should load");
-    assert_eq!(loaded.status, PlanStatus::Accepted);
+        .expect("plan load should succeed")
+        .expect("known plan should load");
     assert!(loaded.markdown.contains("# Requirements\nCurrent"));
+    assert!(!loaded.markdown.contains("status:"));
 }
 
 #[test]
@@ -440,16 +432,20 @@ fn load_ignores_slug_with_wrong_session_frontmatter() {
     let store = PlanStore::for_cwd(tempdir.path());
 
     store
-        .save_stopped(
+        .save(
             "session-b",
             "session-a-current-plan",
             "# Requirements\nWrong",
         )
         .expect("plan should save");
 
-    let document = store
+    let error = store
         .load("session-a", "session-a-current-plan")
-        .expect("plan load should succeed");
+        .expect_err("wrong-session plan should be rejected");
 
-    assert!(document.is_none());
+    assert!(
+        error
+            .to_string()
+            .contains("invalid session identity metadata")
+    );
 }

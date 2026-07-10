@@ -1,5 +1,4 @@
-//! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
-//! realtime event streaming, and broadcast channels.
+//! cersei-agent: The high-level agent loop, builder, and streaming runtime.
 
 mod builder;
 
@@ -41,15 +40,22 @@ use cersei_memory::{
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
-use cersei_tools::permissions::PermissionPolicy;
 use cersei_tools::status_update::StatusItem;
 use cersei_types::{CerseiError, Message, ModeSelection, Usage};
 use std::collections::HashMap;
 
+use std::future::Future;
+
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+pub(crate) async fn collect_completion(
+    provider: &dyn Provider,
+    request: cersei_provider::CompletionRequest,
+) -> cersei_types::Result<cersei_provider::CompletionResponse> {
+    provider.complete(request).await?.collect().await
+}
 
 // Re-exports
 pub use builder::AgentBuilder;
@@ -65,7 +71,6 @@ pub use events::{
 };
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
-pub type SessionEventFilter = Box<dyn Fn(&SessionEvent) -> bool + Send + Sync>;
 
 /// Tree navigation request for a session transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +133,6 @@ struct PromptSettings {
 struct RuntimeSettings {
     working_dir: PathBuf,
     tool_output_artifact_dir: Option<PathBuf>,
-    permission_policy: Arc<dyn PermissionPolicy>,
-    permission_scope_id: String,
     tool_runtime: cersei_tools::ToolRuntimeState,
     image_cache:
         parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
@@ -150,10 +153,7 @@ struct AgentIntegrations {
 
     mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
-    mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     event_handler: Option<SessionEventHandler>,
-    broadcast_tx: Option<broadcast::Sender<SessionEvent>>,
-    event_filter: Option<SessionEventFilter>,
 }
 
 struct ConversationState {
@@ -281,7 +281,7 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when provider completion, tool execution, memory, MCP,
+    /// Returns an error when provider completion, tool execution, memory,
     /// or hook processing fails.
     pub async fn run(&self, input: RunInput) -> cersei_types::Result<AgentOutput> {
         runner::run_agent(self, input).await
@@ -533,16 +533,12 @@ impl Agent {
     /// # Errors
     ///
     /// Returns an error when another agent run is active.
-    pub async fn execute_tool_once(
+    pub fn execute_tool_once(
         &self,
         tool_name: impl Into<String>,
         input: serde_json::Value,
-    ) -> cersei_types::Result<ToolCallRecord> {
-        if self.runtime.active_run_cancel.lock().is_some() {
-            return Err(CerseiError::AlreadyRunning);
-        }
-
-        runner::execute_tool_once(self, tool_name.into(), input).await
+    ) -> impl Future<Output = cersei_types::Result<ToolCallRecord>> + '_ {
+        runner::execute_tool_once(self, tool_name.into(), input)
     }
 
     /// Get cumulative usage/cost.
@@ -564,32 +560,10 @@ impl Agent {
         self.runtime.tool_output_artifact_dir.as_deref()
     }
 
-    /// Subscribe to the broadcast channel (requires `enable_broadcast` on builder).
-    #[must_use]
-    pub fn subscribe(&self) -> Option<broadcast::Receiver<SessionEvent>> {
-        self.integrations
-            .broadcast_tx
-            .as_ref()
-            .map(broadcast::Sender::subscribe)
-    }
-
-    /// Emit an event to all listeners.
+    /// Emit an event to the product callback.
     pub(crate) fn emit(&self, event: &SessionEvent) {
-        // Apply filter
-        if let Some(filter) = &self.integrations.event_filter
-            && !filter(event)
-        {
-            return;
-        }
-
-        // Callback handler
         if let Some(handler) = &self.integrations.event_handler {
             handler(event);
-        }
-
-        // Broadcast channel
-        if let Some(tx) = &self.integrations.broadcast_tx {
-            let _ = tx.send(event.clone());
         }
     }
 }

@@ -8,20 +8,16 @@ description = "Mimir tool runtime primitives, built-in tools, and permission pol
 
 [dependencies]
 cersei-types = { workspace = true }
-cersei-mcp = { workspace = true }
-cersei-lsp = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
-schemars = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 dashmap = { workspace = true }
 parking_lot = { workspace = true }
 rand = "0.9"
-once_cell = { workspace = true }
 regex = { workspace = true }
 glob = { workspace = true }
 walkdir = { workspace = true }

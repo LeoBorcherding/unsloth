@@ -465,6 +465,8 @@ mod tests {
                         {"step": "Old", "status": "pending"}
                     ]
                 }),
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+
                 provider_data: Value::Null,
             }]),
             Message::tool_result_with_details(
@@ -550,6 +552,8 @@ mod tests {
                         {"step": "Map repository", "status": "completed"}
                     ]
                 }),
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+
                 provider_data: Value::Null,
             }]),
             Message::tool_result(

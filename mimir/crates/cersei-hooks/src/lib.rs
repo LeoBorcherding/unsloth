@@ -160,6 +160,9 @@ pub struct HookContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_input: Option<Value>,
@@ -196,6 +199,8 @@ impl HookContext {
             event,
             session_id: None,
             cwd: None,
+            tool_id: None,
+
             tool_name: None,
             tool_input: None,
             file_path: None,
@@ -770,6 +775,8 @@ mod tests {
     #[test]
     fn command_payload_context_exposes_first_file_path() {
         let mut ctx = HookContext::new(HookEvent::PostToolUse, 1, 0.0, 1);
+
+        ctx.tool_id = Some("call-1".to_string());
         ctx.tool_name = Some("edit_file".to_string());
         ctx.tool_input = Some(json!({
             "files": [
@@ -779,6 +786,7 @@ mod tests {
         }));
 
         let payload = serde_json::to_value(command_payload_context(&ctx)).unwrap();
+        assert_eq!(payload["tool_id"], "call-1");
 
         assert_eq!(payload["file_path"], "src/App.tsx");
     }

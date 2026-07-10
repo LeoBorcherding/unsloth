@@ -376,6 +376,8 @@ mod tests {
                         name: "search_code".to_string(),
                         arguments: serde_json::json!({"query": "dream"}),
                         provider_data: serde_json::Value::Null,
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(

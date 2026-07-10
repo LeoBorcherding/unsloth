@@ -250,15 +250,6 @@ impl RunInput {
             .with_plan_markdown(plan_markdown)
     }
 
-    /// Creates run input for refining the current saved plan from user-visible feedback.
-    #[must_use]
-    pub fn plan_refinement(
-        visible_text: impl Into<String>,
-        current_plan_markdown: impl Into<String>,
-    ) -> Self {
-        Self::new(visible_text).with_plan_markdown(current_plan_markdown)
-    }
-
     /// Creates run input for refining the current saved plan artifact.
     #[must_use]
     pub fn plan_refinement_artifact(

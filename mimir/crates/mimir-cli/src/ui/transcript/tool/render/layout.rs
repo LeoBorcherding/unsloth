@@ -166,9 +166,10 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingS
 }
 
 pub(super) fn activity_verb_style(status: ToolStatus) -> Style {
-    match status {
-        ToolStatus::Error => theme::error_style(),
-        ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => theme::tool_name_style(),
+    if status.is_error() {
+        theme::error_style()
+    } else {
+        theme::tool_name_style()
     }
 }
 
@@ -249,17 +250,22 @@ pub(super) fn tool_status_style(status: ToolStatus) -> Style {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => theme::running_style(),
         ToolStatus::Done => theme::tool_name_style(),
-        ToolStatus::Error => theme::error_style(),
+        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
+            theme::error_style()
+        }
     }
 }
 
 pub(super) fn tool_title_style(status: ToolStatus, style: ToolHeadingTitleStyle) -> Style {
     match style {
         ToolHeadingTitleStyle::Activity => activity_verb_style(status),
-        ToolHeadingTitleStyle::Plain => match status {
-            ToolStatus::Error => theme::error_style(),
-            ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => theme::body_style(),
-        },
+        ToolHeadingTitleStyle::Plain => {
+            if status.is_error() {
+                theme::error_style()
+            } else {
+                theme::body_style()
+            }
+        }
     }
 }
 

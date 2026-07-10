@@ -4,10 +4,9 @@ use std::time::SystemTime;
 use cersei_types::PlanProposal;
 
 use super::artifact::PlanArtifactSnapshot;
-use super::document::{PlanDocument, PlanStatus};
+use super::document::PlanDocument;
 use super::frontmatter::{
-    frontmatter_session_id, frontmatter_status, normalize_markdown, slug_for_prompt,
-    submitted_plan_slug,
+    frontmatter_session_id, normalize_markdown, slug_for_prompt, submitted_plan_slug,
 };
 use super::markdown::submitted_plan_markdown;
 
@@ -27,39 +26,19 @@ impl PlanStore {
         self.root.join(format!("{slug}.md"))
     }
 
-    pub fn save_stopped(
+    pub fn save(
         &self,
         session_id: &str,
         slug: &str,
         markdown: &str,
-    ) -> color_eyre::Result<PlanDocument> {
-        self.save_with_status(session_id, slug, markdown, PlanStatus::SavedStopped)
-    }
-
-    pub fn accept(&self, document: &PlanDocument) -> color_eyre::Result<PlanDocument> {
-        self.save_with_status(
-            &document.session_id,
-            &document.slug,
-            &document.markdown,
-            PlanStatus::Accepted,
-        )
-    }
-
-    fn save_with_status(
-        &self,
-        session_id: &str,
-        slug: &str,
-        markdown: &str,
-        status: PlanStatus,
     ) -> color_eyre::Result<PlanDocument> {
         std::fs::create_dir_all(&self.root)?;
-        let markdown = normalize_markdown(session_id, status, markdown);
+        let markdown = normalize_markdown(session_id, markdown);
         let path = self.path_for_slug(slug);
         std::fs::write(&path, &markdown)?;
         let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::with_status(
+        Ok(PlanDocument::new(
             session_id.to_string(),
-            status,
             slug.to_string(),
             path,
             modified_at,
@@ -113,13 +92,11 @@ impl PlanStore {
         plan: &PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
         std::fs::create_dir_all(&self.root)?;
-        let status = PlanStatus::ReviewPending;
-        let markdown = normalize_markdown(session_id, status, &submitted_plan_markdown(plan));
+        let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
         std::fs::write(&path, &markdown)?;
         let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::from_proposal_with_status(
+        Ok(PlanDocument::from_proposal(
             session_id.to_string(),
-            status,
             slug,
             path,
             modified_at,
@@ -156,16 +133,15 @@ fn load_document(
 
     let markdown = std::fs::read_to_string(&path)?;
     if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
-        return Ok(None);
+        return Err(color_eyre::eyre::eyre!(
+            "plan artifact '{}' has invalid session identity metadata",
+            path.display()
+        ));
     }
-    let Some(status) = frontmatter_status(&markdown) else {
-        return Ok(None);
-    };
 
     let modified_at = file_modified_at(&path);
-    Ok(Some(PlanDocument::with_status(
+    Ok(Some(PlanDocument::new(
         session_id.to_string(),
-        status,
         slug.to_string(),
         path,
         modified_at,

@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 use std::fmt::Write as _;
 
 use crate::context::ToolContext;
-use crate::permissions::PermissionTarget;
 use crate::result::ToolResult;
 use crate::tool_presentation::{ToolDisplayKind, ToolPresentation};
 
@@ -175,19 +174,6 @@ pub trait Tool: Send + Sync {
         true
     }
 
-    /// Category for grouping in tool listings.
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Custom
-    }
-
-    /// Permission targets affected by this invocation.
-    fn permission_targets(&self, _input: &Value, _ctx: &ToolContext) -> Vec<PermissionTarget> {
-        vec![
-            PermissionTarget::tool(self.name()),
-            PermissionTarget::category(self.category()),
-        ]
-    }
-
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
@@ -214,14 +200,6 @@ pub trait Tool: Send + Sync {
     fn to_definition(&self) -> ToolDefinition {
         self.contract().to_definition()
     }
-}
-
-/// Typed tool execution trait — used with `#[derive(Tool)]`.
-#[async_trait]
-pub trait ToolExecute: Send + Sync {
-    type Input: serde::de::DeserializeOwned + schemars::JsonSchema;
-
-    async fn run(&self, input: Self::Input, ctx: &ToolContext) -> ToolResult;
 }
 
 // ─── Permission levels ───────────────────────────────────────────────────────
@@ -269,20 +247,6 @@ impl ToolUseScope {
     pub const fn visible_in_default_mode(self) -> bool {
         matches!(self, Self::AllModes | Self::DefaultModeOnly)
     }
-}
-
-// ─── Tool categories ─────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolCategory {
-    FileSystem,
-    Shell,
-    Web,
-    Memory,
-    Orchestration,
-    Mcp,
-    Custom,
 }
 
 #[cfg(test)]

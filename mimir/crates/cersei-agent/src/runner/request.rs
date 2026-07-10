@@ -154,7 +154,6 @@ fn prompt_cache_hints(
             .system_cache_control
             .then(|| contract.stable_system_prompt.clone())
             .filter(|prefix| !prefix.trim().is_empty()),
-        retention: None,
         local_cache_prompt: policy.local_cache_prompt.then_some(true),
     }
 }
@@ -505,7 +504,7 @@ fn memory_context_snapshot(agent: &Agent) -> Option<String> {
         .flatten()
 }
 
-fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
+pub(super) fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
     let slug = latest_user_slug(agent).unwrap_or_else(|| "request".to_string());
     agent
         .runtime
@@ -749,23 +748,45 @@ mod tests {
         }
     }
 
+    fn planning_tools() -> Vec<Box<dyn cersei_tools::Tool>> {
+        vec![
+            Box::new(cersei_tools::status_update::StatusUpdateTool),
+            Box::new(cersei_tools::submit::SubmitTool),
+            Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
+        ]
+    }
+
+    fn coding_tools() -> Vec<Box<dyn cersei_tools::Tool>> {
+        vec![
+            Box::new(cersei_tools::file_read::ReadFileTool),
+            Box::new(cersei_tools::file_create::CreateFileTool),
+            Box::new(cersei_tools::anchor_edit::EditFileTool),
+            Box::new(cersei_tools::glob_tool::GlobTool),
+            Box::new(cersei_tools::grep_tool::GrepTool),
+            Box::new(cersei_tools::code_search::CodeSearchTool::new()),
+            Box::new(cersei_tools::shell::ShellTool),
+            Box::new(cersei_tools::web_fetch::WebFetchTool),
+            Box::new(cersei_tools::web_search::WebSearchTool::default()),
+        ]
+    }
+
     fn planning_agent() -> Agent {
         Agent::builder()
             .provider(NoopProvider)
-            .tools(cersei_tools::planning())
+            .tools(planning_tools())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("planning agent should build")
     }
 
     fn coding_planning_agent() -> Agent {
-        let mut tools = cersei_tools::coding();
-        tools.extend(cersei_tools::planning());
+        let mut tools = coding_tools();
+        tools.extend(planning_tools());
         Agent::builder()
             .provider(NoopProvider)
             .tools(tools)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("coding planning agent should build")
     }
 
@@ -785,7 +806,7 @@ mod tests {
         if let Some(system_prompt) = system_prompt {
             builder = builder.system_prompt(system_prompt);
         }
-        builder.build_sync().expect("cache agent should build")
+        builder.build().expect("cache agent should build")
     }
 
     fn request_for(agent: &Agent) -> CompletionRequest {
@@ -833,12 +854,7 @@ mod tests {
 
     #[test]
     fn runtime_awareness_is_request_local_context() {
-        let agent = cache_agent(
-            "cache-a",
-            "model-a",
-            Some("project rules"),
-            cersei_tools::coding(),
-        );
+        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
         let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(10).expect("nonzero"), 5);
         let bundle = build_completion_request_with_guidance(
@@ -869,7 +885,7 @@ mod tests {
             "final-turn",
             "model-a",
             Some("project rules"),
-            cersei_tools::coding(),
+            coding_tools(),
         );
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
         let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(3).expect("nonzero"), 5);
@@ -940,7 +956,7 @@ mod tests {
             .session_id("session-a")
             .mimir_memory(memory.clone())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent builds");
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
 
@@ -1001,12 +1017,7 @@ mod tests {
 
     #[test]
     fn cache_family_is_stable_for_repeated_same_mode_turns() {
-        let agent = cache_agent(
-            "cache-a",
-            "model-a",
-            Some("project rules"),
-            cersei_tools::coding(),
-        );
+        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let mode = TurnMode::Build(BuildSubmode::Code);
 
         let first = cache_family_for(&agent, mode);
@@ -1020,12 +1031,12 @@ mod tests {
         let agent = Agent::builder()
             .provider(CacheProvider("openai"))
             .model("gpt-5.5")
-            .tools(cersei_tools::coding())
+            .tools(coding_tools())
             .working_dir("/repo")
             .session_id("session-a")
             .auto_compact(false)
             .cache_environment_bit("project_trusted", "true")
-            .build_sync()
+            .build()
             .expect("cache agent should build");
 
         let request = request_for(&agent);
@@ -1043,12 +1054,7 @@ mod tests {
 
     #[test]
     fn cache_family_changes_for_mode_tools_prompt_model_or_provider() {
-        let base = cache_agent(
-            "cache-a",
-            "model-a",
-            Some("project rules"),
-            cersei_tools::coding(),
-        );
+        let base = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let base_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Code));
 
         let chat_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Chat));
@@ -1057,7 +1063,7 @@ mod tests {
                 "cache-a",
                 "model-a",
                 Some("project rules"),
-                cersei_tools::planning(),
+                planning_tools(),
             ),
             TurnMode::Build(BuildSubmode::Code),
         );
@@ -1066,26 +1072,16 @@ mod tests {
                 "cache-a",
                 "model-a",
                 Some("different project rules"),
-                cersei_tools::coding(),
+                coding_tools(),
             ),
             TurnMode::Build(BuildSubmode::Code),
         );
         let model_family = cache_family_for(
-            &cache_agent(
-                "cache-a",
-                "model-b",
-                Some("project rules"),
-                cersei_tools::coding(),
-            ),
+            &cache_agent("cache-a", "model-b", Some("project rules"), coding_tools()),
             TurnMode::Build(BuildSubmode::Code),
         );
         let provider_family = cache_family_for(
-            &cache_agent(
-                "cache-b",
-                "model-a",
-                Some("project rules"),
-                cersei_tools::coding(),
-            ),
+            &cache_agent("cache-b", "model-a", Some("project rules"), coding_tools()),
             TurnMode::Build(BuildSubmode::Code),
         );
 
@@ -1098,12 +1094,7 @@ mod tests {
 
     #[test]
     fn cache_family_changes_for_selected_mode_set() {
-        let agent = cache_agent(
-            "cache-a",
-            "model-a",
-            Some("project rules"),
-            cersei_tools::coding(),
-        );
+        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selected = TurnMode::Build(BuildSubmode::Code);
         let single = selection_for(selected);
         let code_task = ModeSelection::code_task();
@@ -1129,7 +1120,7 @@ mod tests {
         ));
         assert!(!system.contains("Planning only"));
         assert!(!system.contains("call submit"));
-        assert!(system.contains("### INTERACTION MODES & WORKFLOW"));
+        assert!(system.contains("### INTERACTION MODE & WORKFLOW"));
         assert!(!system.contains("<COMMAND>"));
         assert!(!system.contains("<UPDATE>"));
     }
@@ -1145,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_submode_request_keeps_build_tools_but_prompts_chat_constraints() {
+    fn chat_submode_request_exposes_no_model_tools() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -1159,18 +1150,13 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(has_tool(&request, cersei_tools::tool_names::WEB_FETCH));
-        assert!(has_tool(&request, cersei_tools::tool_names::READ_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::SHELL));
-        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("### TOOL USAGE RULES"));
+        assert!(request.tools.is_empty());
         assert!(system.contains("Immediately answer in the final assistant response"));
         assert!(system.contains("[CHAT]"));
     }
 
     #[test]
-    fn run_verify_submode_keeps_build_tools_but_prompts_no_edits() {
+    fn run_verify_submode_exposes_reads_and_shell_only() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -1184,15 +1170,16 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
+        assert!(has_tool(&request, cersei_tools::tool_names::READ_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::SHELL));
-        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("[RUN_VERIFY]"));
         assert!(system.contains("no project modifications"));
     }
 
     #[test]
-    fn fast_code_submode_keeps_build_tools_but_prompts_fast_constraints() {
+    fn fast_code_submode_exposes_edits_without_status_updates() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -1207,7 +1194,7 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("[FAST_CODE]"));
         assert!(system.contains("no status updates"));
     }
@@ -1309,7 +1296,7 @@ mod tests {
             .tool(cersei_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         agent.runtime.tool_runtime.record_file_context(
             agent.session_id(),
@@ -1361,7 +1348,7 @@ mod tests {
             .session_id("session-a")
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
 
         super::super::history::load_session_history_silent(&agent)

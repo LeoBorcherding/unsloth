@@ -65,15 +65,6 @@ fn apply_catalog_value(
             .get(provider_id)
             .cloned()
             .or_else(|| builtin.provider(provider_id).cloned());
-        if source == CatalogSource::ModelsDev
-            && base.is_none()
-            && provider
-                .as_object()
-                .and_then(|provider| optional_string(provider.get("api")))
-                .is_none()
-        {
-            continue;
-        }
         let catalog_fallbacks = catalog_model_fallbacks(provider_id, provider, source, settings);
         match parse_provider_spec(
             provider_id,
@@ -143,10 +134,13 @@ fn parse_provider_spec(
 
     if let Some(models) = parse_models(
         provider.get("models"),
-        source,
-        spec.api_format,
-        spec.cache_hints,
-        spec.cache_hints_configured,
+        ModelParseContext {
+            source,
+            provider_api_format: spec.api_format,
+            cache_hints: spec.cache_hints,
+            cache_hints_configured: spec.cache_hints_configured,
+            preserve_native_transport: source == CatalogSource::ModelsDev && base.is_some(),
+        },
         &spec.models,
         catalog_fallbacks,
     )? {
@@ -390,11 +384,12 @@ fn apply_models_dev_provider_fields(
         spec.env_keys = parse_string_array(env, "env")?;
     }
     if base.is_none() {
-        spec.api_format = provider
+        let npm = provider
             .get("npm")
             .and_then(|value| optional_string(Some(value)))
-            .and_then(|npm| api_format_from_models_dev_npm(&npm))
-            .unwrap_or(ApiFormat::OpenAiChatCompletions);
+            .ok_or_else(|| "unsupported models.dev transport: missing npm family".to_string())?;
+        spec.api_format = api_format_from_models_dev_npm(&npm)
+            .ok_or_else(|| format!("unsupported models.dev npm family '{npm}'"))?;
         spec.credential_kind = CredentialKind::ApiKey;
         spec.auth = if spec.env_keys.is_empty() {
             AuthRequirement::None
@@ -414,13 +409,18 @@ fn default_credential_kind(api_format: ApiFormat) -> CredentialKind {
         | ApiFormat::GoogleGenerativeAi => CredentialKind::ApiKey,
     }
 }
-
-fn parse_models(
-    value: Option<&Value>,
+#[derive(Clone, Copy)]
+struct ModelParseContext {
     source: CatalogSource,
     provider_api_format: ApiFormat,
     cache_hints: ProviderCacheHintPolicy,
     cache_hints_configured: bool,
+    preserve_native_transport: bool,
+}
+
+fn parse_models(
+    value: Option<&Value>,
+    context: ModelParseContext,
     base_models: &[ModelSpec],
     catalog_fallbacks: &[ModelSpec],
 ) -> Result<Option<Vec<ModelSpec>>, String> {
@@ -439,17 +439,9 @@ fn parse_models(
         let base = find_model(&merged, model_id)
             .or_else(|| find_model(catalog_fallbacks, model_id))
             .cloned();
-        let parsed = parse_model_spec(
-            model_id,
-            model_value,
-            source,
-            provider_api_format,
-            cache_hints,
-            cache_hints_configured,
-            base.as_ref(),
-        )?;
+        let parsed = parse_model_spec(model_id, model_value, context, base.as_ref())?;
         upsert_model(&mut merged, parsed.clone());
-        if source == CatalogSource::ModelsDev {
+        if context.source == CatalogSource::ModelsDev {
             for mode in parse_models_dev_modes(model_id, model_value, &parsed)? {
                 upsert_model(&mut merged, mode);
             }
@@ -473,16 +465,21 @@ fn upsert_model(models: &mut Vec<ModelSpec>, model: ModelSpec) {
 fn parse_model_spec(
     model_id: &str,
     value: &Value,
-    source: CatalogSource,
-    provider_api_format: ApiFormat,
-    cache_hints: ProviderCacheHintPolicy,
-    cache_hints_configured: bool,
+    context: ModelParseContext,
     base: Option<&ModelSpec>,
 ) -> Result<ModelSpec, String> {
+    let ModelParseContext {
+        source,
+        provider_api_format,
+        cache_hints,
+        cache_hints_configured,
+        preserve_native_transport,
+    } = context;
+
     let model = value
         .as_object()
         .ok_or_else(|| format!("model '{model_id}' must be a JSON object"))?;
-    if source == CatalogSource::LocalModelsJson {
+    if context.source == CatalogSource::LocalModelsJson {
         reject_unknown_fields(
             model,
             &[
@@ -513,18 +510,22 @@ fn parse_model_spec(
     if let Some(api_model) = optional_string(model.get("apiModel")) {
         spec.api_model_id = Some(api_model);
     }
-    if let Some(api_format) = parse_model_api(model.get("api"), source)? {
+    if let Some(api_format) = parse_model_api(model.get("api"), source)?
+        && !preserve_native_transport
+    {
         spec.api_format = Some(api_format);
     }
     if source == CatalogSource::ModelsDev
-        && let Some(api_format) = model
-            .get("provider")
-            .and_then(Value::as_object)
-            .and_then(|provider| provider.get("npm"))
+        && let Some(provider) = model.get("provider").and_then(Value::as_object)
+        && let Some(npm) = provider
+            .get("npm")
             .and_then(|value| optional_string(Some(value)))
-            .and_then(|npm| api_format_from_models_dev_npm(&npm))
     {
-        spec.api_format = Some(api_format);
+        let api_format = api_format_from_models_dev_npm(&npm)
+            .ok_or_else(|| format!("unsupported models.dev npm family '{npm}'"))?;
+        if !preserve_native_transport {
+            spec.api_format = Some(api_format);
+        }
     }
     if let Some(limit) = model.get("limit") {
         let limit = parse_limit(limit)?;
@@ -741,7 +742,9 @@ fn parse_model_api(
     };
     match ApiFormat::parse(api) {
         Some(format) => Ok(Some(format)),
-        None if source == CatalogSource::ModelsDev => Ok(None),
+        None if source == CatalogSource::ModelsDev => {
+            Err(format!("unsupported models.dev api family '{api}'"))
+        }
         None => Err(format!("api must be one of: {API_FORMATS}")),
     }
 }

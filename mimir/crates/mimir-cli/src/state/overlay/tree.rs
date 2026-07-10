@@ -856,6 +856,8 @@ mod tests {
                         name: "search_code".to_string(),
                         arguments: serde_json::json!({"query": "dream"}),
                         provider_data: serde_json::Value::Null,
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(
@@ -900,6 +902,8 @@ mod tests {
                         name: "read".to_string(),
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(
@@ -937,12 +941,16 @@ mod tests {
                     Message::assistant_blocks(vec![
                         ContentBlock::Text {
                             text: "visible".to_string(),
+
+                            provider_metadata: cersei_types::ProviderMetadata::default(),
                         },
                         ContentBlock::ToolCall {
                             id: "call-1".to_string(),
                             name: "read".to_string(),
                             arguments: serde_json::json!({}),
                             provider_data: serde_json::Value::Null,
+
+                            provider_metadata: cersei_types::ProviderMetadata::default(),
                         },
                     ]),
                 ),
@@ -983,6 +991,8 @@ mod tests {
                         name: "read".to_string(),
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     }]),
                 ),
             ],
@@ -1015,6 +1025,8 @@ mod tests {
                             name: "read".to_string(),
                             arguments: serde_json::json!({}),
                             provider_data: serde_json::Value::Null,
+
+                            provider_metadata: cersei_types::ProviderMetadata::default(),
                         }]),
                         MessageMetadata {
                             stop_reason: Some(StopReason::MaxTokens),

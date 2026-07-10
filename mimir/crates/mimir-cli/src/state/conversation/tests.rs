@@ -23,15 +23,21 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
         Message::assistant_blocks(vec![
             ContentBlock::Text {
                 text: "before".to_string(),
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
                 name: "shell".to_string(),
                 arguments: serde_json::json!({ "command": "echo ok" }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
             ContentBlock::Text {
                 text: "after".to_string(),
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
         ]),
         Message::tool_result("tool-1", "shell", "ok", false),
@@ -42,9 +48,54 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
     assert!(matches!(turns[0].parts[0], TurnPart::Text(_)));
     let tool = tool_part(&turns[0].parts[1]);
     assert_eq!(tool.input.summary, "echo ok");
-    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
     assert_eq!(tool.output_full(), Some("ok"));
     assert!(matches!(turns[0].parts[2], TurnPart::Text(_)));
+}
+
+#[test]
+fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
+    let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        id: "read-1".to_string(),
+        name: cersei_tools::tool_names::READ_FILE.to_string(),
+        arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
+        provider_data: serde_json::Value::Null,
+        provider_metadata: cersei_types::ProviderMetadata::default(),
+    }])]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.status, ToolStatus::Interrupted);
+    assert_eq!(
+        tool.output_full(),
+        Some("Tool interrupted before completion.")
+    );
+}
+
+#[test]
+fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "read-1".to_string(),
+            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
+            provider_data: serde_json::Value::Null,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        }]),
+        Message::tool_result_with_details(
+            "read-1",
+            cersei_tools::tool_names::READ_FILE,
+            ToolResultContent::Text("content".to_string()),
+            false,
+            serde_json::json!({ "presentation": { "display_kind": 42 } }),
+        ),
+    ]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
+    assert_eq!(
+        tool.presentation.labels.error.as_deref(),
+        Some("Tool metadata unavailable")
+    );
 }
 
 #[test]
@@ -55,10 +106,14 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         },
         ContentBlock::Thinking {
             thinking: String::new(),
             kind: ThinkingKind::Hidden,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
             signature: serde_json::json!({
                 "type": "reasoning",
                 "id": "rs_1",
@@ -71,6 +126,8 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         },
     ])]);
 
@@ -90,6 +147,8 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::Thinking {
         thinking: "**Need another lookup**\n\nNeed the second file.".to_string(),
         kind: ThinkingKind::Summary,
+
+        provider_metadata: cersei_types::ProviderMetadata::default(),
         signature: String::new(),
     }])]);
 
@@ -110,6 +169,8 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
             name: cersei_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "printf lots" }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "tool-1",
@@ -133,7 +194,7 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
         tool.output_full(),
         Some("compact summary\nartifact path is stale")
     );
-    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
 }
 
 #[test]
@@ -169,6 +230,8 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
             name: cersei_tools::tool_names::GLOB.to_string(),
             arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "glob-1",
@@ -205,6 +268,8 @@ fn turns_from_messages_restores_generic_output_profile() {
             name: cersei_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "echo ok" }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "shell-1",
@@ -230,6 +295,8 @@ fn tool_input_keeps_structured_status_preview() {
             ]
         }),
         provider_data: serde_json::Value::Null,
+
+        provider_metadata: cersei_types::ProviderMetadata::default(),
     }])]);
 
     let tool = tool_part(&turns[0].parts[0]);
@@ -412,4 +479,88 @@ fn typed_subagent_completion_renders_as_a_human_notice() {
     );
     assert!(!turns[0].text_content().contains("agent-private-id"));
     assert!(!turns[0].text_content().contains("<subagent_completion>"));
+}
+
+#[test]
+fn plan_ready_lifecycle_renders_saved_artifact() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("plan.md");
+    std::fs::write(
+        &path,
+        "---\nsessionId: session-a\n---\n\n# Delivery Plan\nShip it.\n",
+    )
+    .expect("plan should be written");
+    let lifecycle = SessionPlanLifecycle {
+        artifact: cersei_agent::PlanArtifactRef::new("plan", path, "plan", "Ship plan"),
+        status: PlanLifecycleStatus::ReviewPending,
+        source_tool_id: Some("plan-1".to_string()),
+    };
+
+    let turns =
+        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].role, TurnRole::Assistant);
+    let TurnPart::PlanReady(preview) = &turns[0].parts[0] else {
+        panic!("saved artifact should render a plan-ready preview");
+    };
+    assert_eq!(preview.name, "Ship plan");
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert!(preview.section.body.contains("Ship it."));
+}
+
+#[test]
+fn plan_ready_lifecycle_renders_missing_artifact_error() {
+    let lifecycle = SessionPlanLifecycle {
+        artifact: cersei_agent::PlanArtifactRef::new(
+            "missing",
+            "/missing/plan.md",
+            "missing",
+            "Missing plan",
+        ),
+        status: PlanLifecycleStatus::ReviewPending,
+        source_tool_id: None,
+    };
+
+    let turns =
+        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].role, TurnRole::System);
+    assert_eq!(
+        turns[0].text_content(),
+        "Plan unavailable · Missing plan · file is missing"
+    );
+}
+
+#[test]
+fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("plan.md");
+    std::fs::write(
+        &path,
+        "---\nsessionId: session-a\nstatus: review_pending\n---\n\n# Plan\nOld",
+    )
+    .expect("corrupt plan should be written");
+    let lifecycle = SessionPlanLifecycle {
+        artifact: cersei_agent::PlanArtifactRef::new("plan", path, "plan", "Old plan"),
+        status: PlanLifecycleStatus::ReviewPending,
+        source_tool_id: None,
+    };
+
+    let turns =
+        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].role, TurnRole::System);
+    assert!(
+        turns[0]
+            .text_content()
+            .starts_with("Plan unavailable · Old plan · plan artifact")
+    );
+    assert!(
+        turns[0]
+            .text_content()
+            .contains("invalid session identity metadata")
+    );
 }

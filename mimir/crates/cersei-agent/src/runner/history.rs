@@ -304,7 +304,7 @@ mod tests {
         SessionLeafTarget, SessionProjectionSnapshot, SessionStore, SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{CerseiError, Message, SessionInfo};
+    use cersei_types::{CerseiError, Message};
     use std::{path::Path, sync::Arc};
 
     #[derive(Clone)]
@@ -467,12 +467,8 @@ mod tests {
                 .await
         }
 
-        async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
+        async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
             self.inner.sessions().await
-        }
-
-        async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
-            self.inner.delete(session_id).await
         }
     }
 
@@ -495,7 +491,7 @@ mod tests {
                 .provider(NoopProvider)
                 .memory(memory)
                 .session_id("session-a")
-                .build_sync()
+                .build()
                 .expect("agent should build"),
         );
         for path in ["first.rs", "second.rs", "third.rs"] {
@@ -557,7 +553,7 @@ mod tests {
                 .provider(NoopProvider)
                 .memory(memory)
                 .session_id("session-a")
-                .build_sync()
+                .build()
                 .expect("agent should build"),
         );
 
@@ -601,7 +597,7 @@ mod tests {
             .provider(NoopProvider)
             .memory(memory)
             .session_id("session-a")
-            .build_sync()
+            .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
         assert_eq!(agent.mode(), crate::SessionMode::Plan);

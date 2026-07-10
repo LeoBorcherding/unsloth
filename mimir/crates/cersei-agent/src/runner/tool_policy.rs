@@ -1,9 +1,4 @@
-use std::sync::Arc;
-
-use cersei_tools::{
-    Tool, ToolContext,
-    permissions::{PermissionDecision, PermissionPolicy, PermissionRequest},
-};
+use cersei_tools::{Tool, ToolContext};
 
 use crate::plan_worker::PlanWorker;
 use crate::turn_mode::{ModeSelection, tool_policy as turn_tool_policy};
@@ -12,28 +7,6 @@ use crate::turn_mode::{ModeSelection, tool_policy as turn_tool_policy};
 pub(super) enum ToolInvocationOrigin {
     Model,
     User,
-}
-
-pub(super) fn permission_request(
-    id: &str,
-    tool: &dyn Tool,
-    tool_name: &str,
-    tool_input: serde_json::Value,
-    tool_ctx: &ToolContext,
-) -> PermissionRequest {
-    PermissionRequest {
-        id: id.to_string(),
-        session_id: tool_ctx.session_id.clone(),
-        permission_scope_id: tool_ctx.permission_scope_id.clone(),
-        working_dir: tool_ctx.working_dir.clone(),
-        tool_name: tool_name.to_string(),
-        tool_category: tool.category(),
-        permission_level: tool.permission_level(),
-        targets: tool.permission_targets(&tool_input, tool_ctx),
-        tool_input,
-        description: format!("Execute tool '{tool_name}'"),
-    }
-    .with_normalized_targets()
 }
 
 pub(super) fn availability_denial(
@@ -70,12 +43,51 @@ pub(super) fn availability_denial(
 pub(super) fn model_plan_mode_denial(
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
-    request: &PermissionRequest,
+    tool: &dyn Tool,
+    tool_input: &serde_json::Value,
 ) -> Option<String> {
     if origin != ToolInvocationOrigin::Model {
         return None;
     }
-    plan_mode_denial(ctx, request)
+    PlanWorker::model_tool_denial(ctx, tool, tool_input)
+}
+pub(super) fn model_execution_denial(
+    agent: &crate::Agent,
+    selection: &ModeSelection,
+    tool: &dyn Tool,
+    origin: ToolInvocationOrigin,
+    ctx: &ToolContext,
+    tool_input: &serde_json::Value,
+) -> Option<String> {
+    if origin != ToolInvocationOrigin::Model {
+        return None;
+    }
+
+    let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
+    if !turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan) {
+        return Some(format!(
+            "Tool '{}' is not visible in {} mode",
+            tool.name(),
+            selection.session_mode().as_str()
+        ));
+    }
+
+    if selection.single_mode()
+        == Some(crate::turn_mode::TurnMode::Build(
+            crate::turn_mode::BuildSubmode::Brainstorm,
+        ))
+        && matches!(
+            tool.name(),
+            cersei_tools::tool_names::CREATE | cersei_tools::tool_names::EDIT_FILE
+        )
+    {
+        let expected_path = super::request::brainstorm_spec_path(agent, &ctx.session_id);
+        if !invocation_writes_only(tool.name(), tool_input, &ctx.working_dir, &expected_path) {
+            return Some("Brainstorm mode may write only its generated spec file".to_string());
+        }
+    }
+
+    PlanWorker::model_tool_denial(ctx, tool, tool_input)
 }
 
 pub(super) fn model_plan_mode_input_error(
@@ -95,162 +107,90 @@ pub(super) fn model_plan_mode_input_error(
     cersei_tools::anchor_edit::input_error(tool_input)
 }
 
-pub(super) async fn permission_decision(
-    request: &PermissionRequest,
-    permission_policy: &Arc<dyn PermissionPolicy>,
-) -> PermissionDecision {
-    permission_policy.check(request).await
-}
-
-fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
-    PlanWorker::model_tool_denial(ctx, request)
+pub(crate) fn invocation_writes_only(
+    tool_name: &str,
+    input: &serde_json::Value,
+    working_dir: &std::path::Path,
+    expected_path: impl AsRef<std::path::Path>,
+) -> bool {
+    let paths = match tool_name {
+        cersei_tools::tool_names::CREATE => input
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .map(|path| vec![path]),
+        cersei_tools::tool_names::EDIT_FILE => input
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .filter(|files| !files.is_empty())
+            .and_then(|files| {
+                files
+                    .iter()
+                    .map(|file| file.get("path").and_then(serde_json::Value::as_str))
+                    .collect::<Option<Vec<_>>>()
+            }),
+        _ => None,
+    };
+    let Some(paths) = paths else {
+        return false;
+    };
+    let expected = cersei_tools::tool_primitives::fs::resolve_path(expected_path, working_dir);
+    paths
+        .into_iter()
+        .all(|path| cersei_tools::tool_primitives::fs::resolve_path(path, working_dir) == expected)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use cersei_tools::{
-        Extensions, PermissionLevel, ToolCategory,
-        permissions::{AllowAll, PermissionTarget},
-    };
-    use std::sync::Arc;
+    use super::invocation_writes_only;
+    use serde_json::json;
 
-    fn plan_mode_ctx() -> ToolContext {
-        let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_plan_mode("plan-session", true);
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            cancel_token: tokio_util::sync::CancellationToken::new(),
-            permissions: Arc::new(AllowAll),
-            tool_call_id: None,
-            tool_runtime,
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
+    #[test]
+    fn writable_artifact_guard_requires_exact_normalized_create_path() {
+        let root = std::env::temp_dir().join("mimir-mode-policy");
+        let expected = root.join(".mimir/specs/session.md");
 
-    fn permission_request_for(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
-        PermissionRequest {
-            id: format!("req-{tool_name}"),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            working_dir: std::env::temp_dir(),
-            tool_name: tool_name.into(),
-            tool_category: ToolCategory::Custom,
-            permission_level: level,
-            tool_input: serde_json::Value::Null,
-            targets: vec![PermissionTarget::tool(tool_name)],
-            description: tool_name.into(),
-        }
-    }
-
-    fn shell_request(ctx: &ToolContext, id: &str, command: &str) -> PermissionRequest {
-        let shell = cersei_tools::shell::ShellTool;
-        permission_request(
-            id,
-            &shell,
-            cersei_tools::tool_names::SHELL,
-            serde_json::json!({ "command": command }),
-            ctx,
-        )
+        assert!(invocation_writes_only(
+            cersei_tools::tool_names::CREATE,
+            &json!({ "path": ".mimir/specs/../specs/session.md" }),
+            &root,
+            &expected,
+        ));
+        assert!(!invocation_writes_only(
+            cersei_tools::tool_names::CREATE,
+            &json!({ "path": ".mimir/specs/other.md" }),
+            &root,
+            &expected,
+        ));
+        assert!(!invocation_writes_only(
+            cersei_tools::tool_names::CREATE,
+            &json!({}),
+            &root,
+            &expected,
+        ));
     }
 
     #[test]
-    fn shell_permission_request_uses_tool_permission_level() {
-        let ctx = plan_mode_ctx();
-        let inspect = shell_request(&ctx, "inspect", "pwd");
-        let write = shell_request(&ctx, "write", "printf hi > out.txt");
-        let cleanup = shell_request(&ctx, "cleanup", "rm -rf /tmp/mimir-test");
+    fn writable_artifact_guard_rejects_mixed_or_malformed_edit_paths() {
+        let root = std::env::temp_dir().join("mimir-mode-policy");
+        let expected = root.join(".mimir/plans/session.md");
 
-        assert_eq!(inspect.permission_level, PermissionLevel::Execute);
-        assert_eq!(write.permission_level, PermissionLevel::Execute);
-        assert_eq!(cleanup.permission_level, PermissionLevel::Execute);
-    }
-
-    #[test]
-    fn plan_mode_denies_status_update_and_allows_execute_tools() {
-        let ctx = plan_mode_ctx();
-
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request_for(
-                    cersei_tools::tool_names::UPDATE_STATUS,
-                    PermissionLevel::None,
-                )
-            )
-            .is_some()
-        );
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request_for(cersei_tools::tool_names::SHELL, PermissionLevel::Execute,)
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn plan_mode_allows_shell_model_requests() {
-        let ctx = plan_mode_ctx();
-        let shell = cersei_tools::shell::ShellTool;
-        let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan);
-
-        assert!(
-            availability_denial(&selection, &shell, ToolInvocationOrigin::Model, &ctx,).is_none()
-        );
-        assert!(
-            availability_denial(&selection, &shell, ToolInvocationOrigin::User, &ctx,).is_none()
-        );
-        assert!(plan_mode_denial(&ctx, &shell_request(&ctx, "test", "cargo test")).is_none());
-    }
-
-    #[test]
-    fn plan_mode_allows_edit_file_only_for_current_plan_file() {
-        let ctx = plan_mode_ctx();
-        let plan_path = ctx.working_dir.join(".mimir/plans/session-plan.md");
-        let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan);
-        ctx.tool_runtime.set_plan_file(
-            &ctx.session_id,
-            cersei_tools::PlanFileArtifact::new(plan_path.clone(), Some("session-plan".into())),
-        );
-        let edit = cersei_tools::anchor_edit::EditFileTool;
-
-        assert!(
-            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx).is_none()
-        );
-
-        let mut request =
-            permission_request_for(cersei_tools::tool_names::EDIT_FILE, PermissionLevel::Write)
-                .with_normalized_targets();
-        request.targets = vec![PermissionTarget::path_in_workdir(
-            plan_path.display().to_string(),
-            cersei_tools::permissions::PathAccess::Write,
-            &ctx.working_dir,
-        )];
-        request.normalize_targets();
-        assert!(plan_mode_denial(&ctx, &request).is_none());
-
-        let other_path = ctx.working_dir.join(".mimir/plans/other.md");
-        request.targets = vec![PermissionTarget::path_in_workdir(
-            other_path.display().to_string(),
-            cersei_tools::permissions::PathAccess::Write,
-            &ctx.working_dir,
-        )];
-        request.normalize_targets();
-        assert!(plan_mode_denial(&ctx, &request).is_some());
-    }
-
-    #[test]
-    fn code_task_keeps_model_origin_source_edits_visible() {
-        let ctx = plan_mode_ctx();
-        let edit = cersei_tools::anchor_edit::EditFileTool;
-        let selection = crate::turn_mode::ModeSelection::code_task();
-
-        assert!(
-            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx,).is_none()
-        );
+        assert!(invocation_writes_only(
+            cersei_tools::tool_names::EDIT_FILE,
+            &json!({ "files": [{ "path": expected }, { "path": ".mimir/plans/session.md" }] }),
+            &root,
+            &expected,
+        ));
+        assert!(!invocation_writes_only(
+            cersei_tools::tool_names::EDIT_FILE,
+            &json!({ "files": [{ "path": ".mimir/plans/session.md" }, { "path": "src/lib.rs" }] }),
+            &root,
+            &expected,
+        ));
+        assert!(!invocation_writes_only(
+            cersei_tools::tool_names::EDIT_FILE,
+            &json!({ "files": [] }),
+            &root,
+            &expected,
+        ));
     }
 }

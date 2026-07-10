@@ -1,6 +1,9 @@
 mod session;
 mod workflow;
 
+use cersei_agent::PlanArtifactRef;
+use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
+
 use crate::plan::PlanDocument;
 
 use self::session::PlanSessionState;
@@ -25,6 +28,8 @@ pub struct PlanState {
     control_focus: PlanControlFocus,
     selected_tab: usize,
     scroll: TranscriptScroll,
+    lifecycle: Option<SessionPlanLifecycle>,
+
     workflow: PlanWorkflow,
 }
 
@@ -36,6 +41,8 @@ impl PlanState {
             control_focus: PlanControlFocus::Actions,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
+            lifecycle: None,
+
             workflow: PlanWorkflow::new(),
         }
     }
@@ -50,6 +57,8 @@ impl PlanState {
             self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
+            self.lifecycle = None;
+
             self.workflow.finish_planning();
         }
     }
@@ -71,34 +80,48 @@ impl PlanState {
         self.workflow.mark_submit_pending();
     }
 
-    pub fn mark_accepted(&mut self) {
-        self.control_focus = PlanControlFocus::Actions;
-        self.workflow.mark_accepted();
-    }
-
-    pub fn mark_implementing(&mut self) {
-        self.workflow.mark_implementing();
-    }
-
-    pub fn mark_completed(&mut self) {
-        self.workflow.mark_completed();
-    }
-
-    pub fn mark_abandoned(&mut self) {
-        self.workflow.mark_abandoned();
-    }
-
     pub fn restore_review_pending_after_refinement(&mut self) -> bool {
         self.workflow.restore_review_pending_after_refinement()
     }
 
-    pub fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
+    pub fn lifecycle(&self) -> Option<&SessionPlanLifecycle> {
+        self.lifecycle.as_ref()
+    }
+
+    pub fn set_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
         self.control_focus = PlanControlFocus::Actions;
-        self.workflow.restore_lifecycle(status);
+        self.workflow.restore_lifecycle(lifecycle.status);
+        self.lifecycle = Some(lifecycle);
+    }
+
+    fn set_lifecycle_status(&mut self, status: PlanLifecycleStatus) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let source_tool_id = self
+            .lifecycle
+            .as_ref()
+            .and_then(|lifecycle| lifecycle.source_tool_id.clone());
+        self.lifecycle = Some(SessionPlanLifecycle {
+            artifact: PlanArtifactRef::new(
+                document.slug.clone(),
+                document.path.clone(),
+                document.slug.clone(),
+                document.display_name(),
+            ),
+            status,
+            source_tool_id,
+        });
+    }
+
+    pub fn restore_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
+        self.set_lifecycle(lifecycle);
     }
 
     pub fn is_implementing(&self) -> bool {
-        self.workflow.is_implementing()
+        self.lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| lifecycle.status == PlanLifecycleStatus::Implementing)
     }
 
     pub fn is_idle(&self) -> bool {
@@ -114,11 +137,18 @@ impl PlanState {
 
     pub fn mark_review_pending(&mut self) {
         self.control_focus = PlanControlFocus::Actions;
+
+        self.set_lifecycle_status(PlanLifecycleStatus::ReviewPending);
         self.workflow.mark_review_pending();
     }
 
     pub fn review_is_pending(&self) -> bool {
-        self.workflow.review_is_pending()
+        self.lifecycle.as_ref().is_some_and(|lifecycle| {
+            matches!(
+                lifecycle.status,
+                PlanLifecycleStatus::ReviewPending | PlanLifecycleStatus::Accepted
+            )
+        }) && self.workflow.review_action().is_some()
     }
 
     pub fn review_action(&self) -> Option<&PlanActionChooser> {
@@ -171,6 +201,8 @@ impl PlanState {
             self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
+            self.lifecycle = None;
+
             self.workflow.finish_planning();
             return false;
         }
@@ -181,6 +213,8 @@ impl PlanState {
 
     pub fn clear_document(&mut self) {
         self.session.clear_document();
+
+        self.lifecycle = None;
         self.view_open = false;
         self.control_focus = PlanControlFocus::Actions;
         self.selected_tab = 0;
@@ -347,7 +381,8 @@ mod tests {
             "# One\nA".to_string(),
         ));
 
-        state.mark_implementing();
+        state.set_lifecycle_status(PlanLifecycleStatus::Implementing);
+        state.workflow.finish_planning();
         assert!(state.is_implementing());
         assert!(!state.review_is_pending());
     }
@@ -372,8 +407,8 @@ mod tests {
         assert!(!state.review_is_pending());
         assert!(state.review_action().is_none());
         assert_eq!(
-            state.workflow().lifecycle_status(),
-            cersei_memory::PlanLifecycleStatus::ReviewPending
+            state.lifecycle().map(|lifecycle| lifecycle.status),
+            Some(cersei_memory::PlanLifecycleStatus::ReviewPending)
         );
 
         assert!(state.restore_review_pending_after_refinement());
@@ -402,7 +437,11 @@ mod tests {
             .select_index(1);
         state.mark_submit_pending();
 
-        state.restore_lifecycle(cersei_memory::PlanLifecycleStatus::ReviewPending);
+        let lifecycle = state
+            .lifecycle()
+            .cloned()
+            .expect("plan lifecycle should exist");
+        state.restore_lifecycle(lifecycle);
 
         assert!(state.review_is_pending());
         assert_eq!(

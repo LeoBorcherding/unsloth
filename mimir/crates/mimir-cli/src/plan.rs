@@ -8,5 +8,5 @@ mod store;
 mod tests;
 
 pub use self::artifact::PlanArtifactSnapshot;
-pub use self::document::{PlanDocument, PlanSection, PlanStatus};
+pub use self::document::{PlanDocument, PlanSection};
 pub use self::store::PlanStore;

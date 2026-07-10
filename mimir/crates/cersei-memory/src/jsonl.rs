@@ -1,14 +1,17 @@
 //! JSONL session store.
 
 use crate::session_tree::{
-    ProjectedMessage, PromptCommandStatus, SessionBranchSummary, SessionEntry,
-    SessionFileContextRecord, SessionHeader, SessionLeafTarget, SessionMoveOutcome,
-    SessionPathIndex, SessionProjectionSnapshot, SessionSelection, SessionTranscript,
-    SessionTreeSnapshot, TREE_SESSION_VERSION, branch_messages_after_common_ancestor, parse_tree,
+    CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
+    SessionEntry, SessionFileContextRecord, SessionForkOrigin, SessionHeader, SessionLeafTarget,
+    SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot, SessionPromptCommand,
+    SessionSelection, SessionTranscript, SessionTreeSnapshot, TREE_SESSION_VERSION,
+    branch_messages_after_common_ancestor, parse_entry_line as parse_session_entry_line,
+    parse_tree, summary::parse_header_line as parse_session_header_line,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
-    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult, SessionStore,
+    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    SessionFileDiagnostic, SessionListing, SessionStore,
     append::{SessionAppendContext, append_error, build_append_entries},
     is_valid_session_id,
 };
@@ -16,7 +19,6 @@ use async_trait::async_trait;
 use cersei_types::{CerseiError, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,13 +189,14 @@ impl JsonlSessionStore {
         session.normalize_target(target)
     }
 
-    fn new_header(&self, session_id: &str) -> SessionHeader {
+    fn new_header(&self, session_id: &str, origin: Option<SessionForkOrigin>) -> SessionHeader {
         SessionHeader {
             entry_type: "session".to_string(),
             version: TREE_SESSION_VERSION,
             id: session_id.to_string(),
             timestamp: timestamp(),
             cwd: self.cwd.clone(),
+            origin,
         }
     }
 
@@ -331,7 +334,7 @@ impl JsonlSessionStore {
             return Ok(());
         }
         if !header_present {
-            let header = self.new_header(session_id);
+            let header = self.new_header(session_id, None);
             self.append_entry(session_id, &header).await?;
             self.cache_header(session_id, header);
         }
@@ -435,7 +438,7 @@ impl JsonlSessionStore {
         let changed = current_leaf != active_leaf || summary.is_some();
         if changed {
             if !header_present {
-                let header = self.new_header(session_id);
+                let header = self.new_header(session_id, None);
                 self.append_entry(session_id, &header).await?;
                 self.cache_header(session_id, header);
             }
@@ -505,9 +508,10 @@ impl JsonlSessionStore {
     ///
     /// # Errors
     /// Returns an error if the target exists or the source transcript cannot be copied.
-    pub async fn create_branched_session(
+    pub async fn fork(
         &self,
         source_session_id: &str,
+        source_entry_id: &str,
         target_session_id: &str,
         target: SessionLeafTarget,
     ) -> Result<()> {
@@ -547,13 +551,24 @@ impl JsonlSessionStore {
             let session = cached.get(source_session_id).ok_or_else(|| {
                 CerseiError::Config(format!("Session '{source_session_id}' is not loaded"))
             })?;
+            if session.entry(source_entry_id).is_none() {
+                return Err(CerseiError::Config(format!(
+                    "Fork source entry '{source_entry_id}' does not exist"
+                )));
+            }
             let active_path = session.active_path_entries(&target)?;
             (
                 SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id())),
                 active_path.into_iter().cloned().collect::<Vec<_>>(),
             )
         };
-        let header = self.new_header(target_session_id);
+        let header = self.new_header(
+            target_session_id,
+            Some(SessionForkOrigin {
+                session_id: source_session_id.to_string(),
+                entry_id: source_entry_id.to_string(),
+            }),
+        );
         self.append_entry(target_session_id, &header).await?;
 
         for entry in &target_entries {
@@ -717,7 +732,7 @@ impl JsonlSessionStore {
             .await
             .map_err(|source| append_error(0, Vec::new(), source))?;
         if !header_present {
-            let header = self.new_header(session_id);
+            let header = self.new_header(session_id, None);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| append_error(0, Vec::new(), source))?;
@@ -803,7 +818,7 @@ impl JsonlSessionStore {
             .await
             .map_err(|source| checkpoint_error(0, 0, source))?;
         if !header_present {
-            let header = self.new_header(session_id);
+            let header = self.new_header(session_id, None);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| checkpoint_error(0, 0, source))?;
@@ -947,47 +962,47 @@ impl SessionStore for JsonlSessionStore {
             .await
     }
 
-    async fn sessions(&self) -> Result<Vec<SessionInfo>> {
-        let mut sessions = Vec::new();
+    async fn sessions(&self) -> Result<SessionListing> {
+        let mut listing = SessionListing::default();
         if !self.dir.exists() {
-            return Ok(sessions);
+            return Ok(listing);
         }
         let mut entries = tokio::fs::read_dir(&self.dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                let id = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                if !is_valid_session_id(&id) {
-                    continue;
-                }
-                let session_lock = self.session_lock(&id);
-                let _guard = session_lock.lock().await;
+            if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("")
+                .to_string();
+            if !is_valid_session_id(&id) {
+                continue;
+            }
+            let session_lock = self.session_lock(&id);
+            let _guard = session_lock.lock().await;
+            let result = async {
                 let metadata = tokio::fs::metadata(&path).await?;
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
-                sessions
-                    .push(session_info_from_jsonl_file(&id, &path, created_at, modified_at).await?);
-                tokio::task::yield_now().await;
+                session_info_from_jsonl_file(&id, &path, created_at, modified_at).await
             }
+            .await;
+            match result {
+                Ok(session) => listing.sessions.push(session),
+                Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
+                    path: path.clone(),
+                    message: error.to_string(),
+                }),
+            }
+            tokio::task::yield_now().await;
         }
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        Ok(sessions)
-    }
-
-    async fn delete(&self, session_id: &str) -> Result<()> {
-        self.validate_session_id(session_id)?;
-        let session_lock = self.session_lock(session_id);
-        let _guard = session_lock.lock().await;
-        let path = self.checked_session_path(session_id)?;
-        if path.exists() {
-            tokio::fs::remove_file(&path).await?;
-        }
-        self.cached.lock().remove(session_id);
-        Ok(())
+        listing
+            .sessions
+            .sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        Ok(listing)
     }
 }
 
@@ -1269,7 +1284,6 @@ async fn read_session_summary_file(path: &Path) -> Result<SessionSummary> {
     }
 
     let (header, entries, active_leaf) = parser.finish()?;
-    validate_session_summary_entries(&entries)?;
     Ok(SessionSummary {
         header,
         entries,
@@ -1322,80 +1336,10 @@ struct SessionSummaryMessage {
     model: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 struct SessionSummaryPromptCommand {
     command_id: String,
     status: PromptCommandStatus,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum SessionSummaryContent {
-    Text(String),
-    Blocks(Vec<SessionSummaryContentBlock>),
-}
-
-impl SessionSummaryContent {
-    fn title(self) -> Option<String> {
-        let text = match self {
-            Self::Text(text) => text,
-            Self::Blocks(blocks) => blocks
-                .into_iter()
-                .filter_map(SessionSummaryContentBlock::display_text)
-                .collect::<String>(),
-        };
-        let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!title.is_empty()).then_some(title)
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
-enum SessionSummaryContentBlock {
-    #[serde(rename = "text")]
-    Text { text: String },
-    #[serde(rename = "displayText")]
-    DisplayText { text: String },
-    #[serde(other)]
-    Other,
-}
-
-impl SessionSummaryContentBlock {
-    fn display_text(self) -> Option<String> {
-        match self {
-            Self::Text { text } | Self::DisplayText { text } => Some(text),
-            Self::Other => None,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionSummaryMessageHeader {
-    role: Role,
-    model: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionSummaryUserContent {
-    content: Option<SessionSummaryContent>,
-}
-
-fn summary_message_from_raw(message: &RawValue) -> Result<SessionSummaryMessage> {
-    let header: SessionSummaryMessageHeader = serde_json::from_str(message.get())?;
-    let title = if header.role == Role::User {
-        let user: SessionSummaryUserContent = serde_json::from_str(message.get())?;
-        user.content.and_then(SessionSummaryContent::title)
-    } else {
-        None
-    };
-    Ok(SessionSummaryMessage {
-        role: header.role,
-        title,
-        model: (header.role == Role::Assistant)
-            .then(|| summary_optional_string(header.model.as_deref()))
-            .flatten(),
-    })
 }
 
 fn session_info_from_summary(
@@ -1476,6 +1420,7 @@ struct SessionSummaryParser {
     header: Option<SessionHeader>,
     entries: Vec<SessionSummaryEntry>,
     active_leaf: Option<SessionSummaryActiveLeaf>,
+    validator: CanonicalEntryValidator,
     non_empty_line_count: usize,
 }
 
@@ -1485,244 +1430,190 @@ impl SessionSummaryParser {
             return Ok(());
         }
         self.non_empty_line_count = self.non_empty_line_count.saturating_add(1);
-        let parsed = parse_session_summary_line(line, line_number)?;
-        if self.non_empty_line_count == 1 && !matches!(parsed, SessionSummaryLine::Session { .. }) {
-            return Err(CerseiError::Config(format!(
-                "Session transcript line {line_number} has an entry before the session header"
-            )));
+        if self.non_empty_line_count == 1 {
+            self.header = Some(parse_session_header_line(line, line_number)?);
+            return Ok(());
         }
-        match parsed {
-            SessionSummaryLine::Session {
-                version,
-                id,
-                timestamp,
-                cwd,
-            } => self.set_header(line_number, version, id, timestamp, cwd)?,
-            SessionSummaryLine::ActiveLeaf {
-                id,
-                timestamp,
-                target_leaf_id,
-            } => self.set_active_leaf(id, timestamp, target_leaf_id.as_deref())?,
-            SessionSummaryLine::Message {
+
+        let entry = parse_session_entry_line(line, line_number)?;
+        self.validator.push(&entry)?;
+        self.push_entry(entry);
+        Ok(())
+    }
+
+    fn push_entry(&mut self, entry: SessionEntry) {
+        match entry {
+            SessionEntry::ActiveLeaf { target_leaf_id, .. } => {
+                self.push_active_leaf(target_leaf_id);
+            }
+            SessionEntry::Message {
                 id,
                 parent_id,
                 timestamp,
                 message,
-            } => self.push_message(id, parent_id.as_deref(), timestamp, message)?,
-            SessionSummaryLine::Compaction {
+            } => self.push_message(id, parent_id, timestamp, &message),
+            SessionEntry::Compaction {
                 id,
                 parent_id,
                 timestamp,
                 summary,
                 first_kept_entry_id,
-            } => self.push_compaction(
+                ..
+            } => self.entries.push(SessionSummaryEntry {
                 id,
-                parent_id.as_deref(),
+                parent_id,
                 timestamp,
-                summary,
-                first_kept_entry_id.as_deref(),
-            )?,
-            SessionSummaryLine::BranchSummary {
+                kind: SessionSummaryEntryKind::Compaction,
+                projection: Some(SessionSummaryProjection::Compaction {
+                    summary,
+                    first_kept_entry_id,
+                }),
+                prompt_command: None,
+            }),
+            SessionEntry::BranchSummary {
                 id,
                 parent_id,
                 timestamp,
                 summary,
-            } => self.push_branch_summary(id, parent_id.as_deref(), timestamp, summary)?,
-            SessionSummaryLine::FileContext {
+                ..
+            } => self.entries.push(SessionSummaryEntry {
                 id,
                 parent_id,
                 timestamp,
-            } => self.push_non_projected(
-                id,
-                parent_id.as_deref(),
-                timestamp,
-                SessionSummaryEntryKind::FileContext,
-            )?,
-            SessionSummaryLine::ModeSelection {
-                id,
-                parent_id,
-                timestamp,
-            } => self.push_non_projected(
-                id,
-                parent_id.as_deref(),
-                timestamp,
-                SessionSummaryEntryKind::ModeSelection,
-            )?,
-            SessionSummaryLine::PromptCommand {
+                kind: SessionSummaryEntryKind::BranchSummary,
+                projection: Some(SessionSummaryProjection::UserSummary(summary)),
+                prompt_command: None,
+            }),
+            SessionEntry::PromptCommand {
                 id,
                 parent_id,
                 timestamp,
                 command,
-            } => self.push_prompt_command(id, parent_id.as_deref(), timestamp, command)?,
-            SessionSummaryLine::RunLifecycle {
+            } => self.push_prompt_command(id, parent_id, timestamp, command),
+            SessionEntry::FileContext {
                 id,
                 parent_id,
                 timestamp,
+                ..
             } => self.push_non_projected(
                 id,
-                parent_id.as_deref(),
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::FileContext,
+            ),
+            SessionEntry::ModeSelection {
+                id,
+                parent_id,
+                timestamp,
+                ..
+            } => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::ModeSelection,
+            ),
+            SessionEntry::RunLifecycle {
+                id,
+                parent_id,
+                timestamp,
+                ..
+            } => self.push_non_projected(
+                id,
+                parent_id,
                 timestamp,
                 SessionSummaryEntryKind::RunLifecycle,
-            )?,
-            SessionSummaryLine::PlanLifecycle {
+            ),
+            SessionEntry::PlanLifecycle {
                 id,
                 parent_id,
                 timestamp,
+                ..
             } => self.push_non_projected(
                 id,
-                parent_id.as_deref(),
+                parent_id,
                 timestamp,
                 SessionSummaryEntryKind::PlanLifecycle,
-            )?,
+            ),
         }
-        Ok(())
     }
-
-    fn set_header(
-        &mut self,
-        line_number: usize,
-        version: u8,
-        id: String,
-        timestamp: String,
-        cwd: String,
-    ) -> Result<()> {
-        if self.header.is_some() {
-            return Err(CerseiError::Config(format!(
-                "Session transcript line {line_number} has a duplicate session header",
-            )));
-        }
-        if self.non_empty_line_count != 1 {
-            return Err(CerseiError::Config(format!(
-                "Session transcript line {line_number} has an invalid session header",
-            )));
-        }
-        if version != TREE_SESSION_VERSION {
-            return Err(CerseiError::Config(format!(
-                "Session transcript version {version} is not supported"
-            )));
-        }
-        self.header = Some(SessionHeader {
-            entry_type: "session".to_string(),
-            version,
-            id,
-            timestamp,
-            cwd,
-        });
-        Ok(())
-    }
-
-    fn set_active_leaf(
-        &mut self,
-        id: String,
-        timestamp: String,
-        target_leaf_id: Option<&str>,
-    ) -> Result<()> {
-        required_summary_string(id, "id")?;
-        required_summary_string(timestamp, "timestamp")?;
+    fn push_active_leaf(&mut self, target_leaf_id: Option<String>) {
         self.active_leaf = Some(SessionSummaryActiveLeaf {
             entry_count: self.entries.len(),
-            target: SessionLeafTarget::from_owned(summary_optional_string(target_leaf_id)),
+            target: SessionLeafTarget::from_owned(target_leaf_id),
         });
-        Ok(())
     }
 
     fn push_message(
         &mut self,
         id: String,
-        parent_id: Option<&str>,
+        parent_id: Option<String>,
         timestamp: String,
-        message: &RawValue,
-    ) -> Result<()> {
+        message: &Message,
+    ) {
+        let role = message.role();
+        let title = (role == Role::User)
+            .then(|| {
+                let title = message
+                    .display_text()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!title.is_empty()).then_some(title)
+            })
+            .flatten();
+        let model = (role == Role::Assistant)
+            .then(|| message.metadata().and_then(|metadata| metadata.model))
+            .flatten()
+            .and_then(|model| summary_optional_string(Some(&model)));
         self.entries.push(SessionSummaryEntry {
-            id: required_summary_string(id, "id")?,
-            parent_id: summary_optional_string(parent_id),
-            timestamp: required_summary_string(timestamp, "timestamp")?,
+            id,
+            parent_id,
+            timestamp,
             kind: SessionSummaryEntryKind::Message,
-            projection: Some(SessionSummaryProjection::Message(summary_message_from_raw(
-                message,
-            )?)),
+            projection: Some(SessionSummaryProjection::Message(SessionSummaryMessage {
+                role,
+                title,
+                model,
+            })),
             prompt_command: None,
         });
-        Ok(())
-    }
-
-    fn push_compaction(
-        &mut self,
-        id: String,
-        parent_id: Option<&str>,
-        timestamp: String,
-        summary: String,
-        first_kept_entry_id: Option<&str>,
-    ) -> Result<()> {
-        self.entries.push(SessionSummaryEntry {
-            id: required_summary_string(id, "id")?,
-            parent_id: summary_optional_string(parent_id),
-            timestamp: required_summary_string(timestamp, "timestamp")?,
-            kind: SessionSummaryEntryKind::Compaction,
-            projection: Some(SessionSummaryProjection::Compaction {
-                summary: required_summary_string(summary, "summary")?,
-                first_kept_entry_id: summary_optional_string(first_kept_entry_id),
-            }),
-            prompt_command: None,
-        });
-        Ok(())
-    }
-
-    fn push_branch_summary(
-        &mut self,
-        id: String,
-        parent_id: Option<&str>,
-        timestamp: String,
-        summary: String,
-    ) -> Result<()> {
-        self.entries.push(SessionSummaryEntry {
-            id: required_summary_string(id, "id")?,
-            parent_id: summary_optional_string(parent_id),
-            timestamp: required_summary_string(timestamp, "timestamp")?,
-            kind: SessionSummaryEntryKind::BranchSummary,
-            projection: Some(SessionSummaryProjection::UserSummary(
-                required_summary_string(summary, "summary")?,
-            )),
-            prompt_command: None,
-        });
-        Ok(())
     }
 
     fn push_prompt_command(
         &mut self,
         id: String,
-        parent_id: Option<&str>,
+        parent_id: Option<String>,
         timestamp: String,
-        command: SessionSummaryPromptCommand,
-    ) -> Result<()> {
-        required_summary_string(command.command_id.clone(), "commandId")?;
+        command: SessionPromptCommand,
+    ) {
         self.entries.push(SessionSummaryEntry {
-            id: required_summary_string(id, "id")?,
-            parent_id: summary_optional_string(parent_id),
-            timestamp: required_summary_string(timestamp, "timestamp")?,
+            id,
+            parent_id,
+            timestamp,
             kind: SessionSummaryEntryKind::PromptCommand,
             projection: None,
-            prompt_command: Some(command),
+            prompt_command: Some(SessionSummaryPromptCommand {
+                command_id: command.command_id,
+                status: command.status,
+            }),
         });
-        Ok(())
     }
 
     fn push_non_projected(
         &mut self,
         id: String,
-        parent_id: Option<&str>,
+        parent_id: Option<String>,
         timestamp: String,
         kind: SessionSummaryEntryKind,
-    ) -> Result<()> {
+    ) {
         self.entries.push(SessionSummaryEntry {
-            id: required_summary_string(id, "id")?,
-            parent_id: summary_optional_string(parent_id),
-            timestamp: required_summary_string(timestamp, "timestamp")?,
+            id,
+            parent_id,
+            timestamp,
             kind,
             projection: None,
             prompt_command: None,
         });
-        Ok(())
     }
 
     fn finish(
@@ -1742,305 +1633,6 @@ impl SessionSummaryParser {
         })?;
         Ok((header, self.entries, self.active_leaf))
     }
-}
-
-enum SessionSummaryLine<'a> {
-    Session {
-        version: u8,
-        id: String,
-        timestamp: String,
-        cwd: String,
-    },
-    ActiveLeaf {
-        id: String,
-        timestamp: String,
-        target_leaf_id: Option<String>,
-    },
-    Message {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        message: &'a RawValue,
-    },
-    Compaction {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        summary: String,
-        first_kept_entry_id: Option<String>,
-    },
-    BranchSummary {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        summary: String,
-    },
-    FileContext {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-    },
-    ModeSelection {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-    },
-    PromptCommand {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        command: SessionSummaryPromptCommand,
-    },
-    RunLifecycle {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-    },
-    PlanLifecycle {
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-    },
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryLineKind<'a> {
-    #[serde(rename = "type", borrow)]
-    entry_type: Option<&'a str>,
-}
-
-#[derive(Deserialize)]
-struct SessionSummarySessionLine {
-    version: u8,
-    id: String,
-    timestamp: String,
-    cwd: String,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryActiveLeafLine {
-    id: String,
-    timestamp: String,
-    #[serde(rename = "targetLeafId")]
-    target_leaf_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryMessageLine<'a> {
-    id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-    #[serde(borrow)]
-    message: &'a RawValue,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryCompactionLine {
-    id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-    summary: String,
-    #[serde(rename = "firstKeptEntryId")]
-    first_kept_entry_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryBranchSummaryLine {
-    id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-    summary: String,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryBasicLine {
-    id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-}
-
-#[derive(Deserialize)]
-struct SessionSummaryPromptCommandLine {
-    id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-    command: SessionSummaryPromptCommand,
-}
-
-fn parse_summary_line_as<'a, T>(line: &'a str, line_number: usize) -> Result<T>
-where
-    T: Deserialize<'a>,
-{
-    serde_json::from_str(line).map_err(|source| {
-        CerseiError::Config(format!(
-            "Session transcript line {line_number} has an invalid summary entry: {source}"
-        ))
-    })
-}
-
-fn parse_session_summary_line(line: &str, line_number: usize) -> Result<SessionSummaryLine<'_>> {
-    let kind: SessionSummaryLineKind<'_> = parse_summary_line_as(line, line_number)?;
-    let Some(entry_type) = kind.entry_type else {
-        return Err(CerseiError::Config(format!(
-            "Session transcript line {line_number} is missing a typed entry kind"
-        )));
-    };
-    match entry_type {
-        "session" => parse_summary_session_line(line, line_number),
-        "active_leaf" => parse_summary_active_leaf_line(line, line_number),
-        "message" => parse_summary_message_line(line, line_number),
-        "compaction" => parse_summary_compaction_line(line, line_number),
-        "branch_summary" => parse_summary_branch_summary_line(line, line_number),
-        "prompt_command" => parse_summary_prompt_command_line(line, line_number),
-        entry_type => parse_summary_state_line(entry_type, line, line_number),
-    }
-}
-
-fn parse_summary_session_line(line: &str, line_number: usize) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummarySessionLine = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::Session {
-        version: entry.version,
-        id: entry.id,
-        timestamp: entry.timestamp,
-        cwd: entry.cwd,
-    })
-}
-
-fn parse_summary_active_leaf_line(
-    line: &str,
-    line_number: usize,
-) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummaryActiveLeafLine = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::ActiveLeaf {
-        id: entry.id,
-        timestamp: entry.timestamp,
-        target_leaf_id: entry.target_leaf_id,
-    })
-}
-
-fn parse_summary_message_line(line: &str, line_number: usize) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummaryMessageLine<'_> = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::Message {
-        id: entry.id,
-        parent_id: entry.parent_id,
-        timestamp: entry.timestamp,
-        message: entry.message,
-    })
-}
-
-fn parse_summary_compaction_line(line: &str, line_number: usize) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummaryCompactionLine = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::Compaction {
-        id: entry.id,
-        parent_id: entry.parent_id,
-        timestamp: entry.timestamp,
-        summary: entry.summary,
-        first_kept_entry_id: entry.first_kept_entry_id,
-    })
-}
-
-fn parse_summary_branch_summary_line(
-    line: &str,
-    line_number: usize,
-) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummaryBranchSummaryLine = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::BranchSummary {
-        id: entry.id,
-        parent_id: entry.parent_id,
-        timestamp: entry.timestamp,
-        summary: entry.summary,
-    })
-}
-
-fn parse_summary_prompt_command_line(
-    line: &str,
-    line_number: usize,
-) -> Result<SessionSummaryLine<'_>> {
-    let entry: SessionSummaryPromptCommandLine = parse_summary_line_as(line, line_number)?;
-    Ok(SessionSummaryLine::PromptCommand {
-        id: entry.id,
-        parent_id: entry.parent_id,
-        timestamp: entry.timestamp,
-        command: entry.command,
-    })
-}
-
-fn parse_summary_state_line<'a>(
-    entry_type: &str,
-    line: &'a str,
-    line_number: usize,
-) -> Result<SessionSummaryLine<'a>> {
-    match entry_type {
-        "file_context" => {
-            parse_basic_summary_line(line, line_number, |id, parent_id, timestamp| {
-                SessionSummaryLine::FileContext {
-                    id,
-                    parent_id,
-                    timestamp,
-                }
-            })
-        }
-        "mode_selection" => {
-            parse_basic_summary_line(line, line_number, |id, parent_id, timestamp| {
-                SessionSummaryLine::ModeSelection {
-                    id,
-                    parent_id,
-                    timestamp,
-                }
-            })
-        }
-        "run_lifecycle" => {
-            parse_basic_summary_line(line, line_number, |id, parent_id, timestamp| {
-                SessionSummaryLine::RunLifecycle {
-                    id,
-                    parent_id,
-                    timestamp,
-                }
-            })
-        }
-        "plan_lifecycle" => {
-            parse_basic_summary_line(line, line_number, |id, parent_id, timestamp| {
-                SessionSummaryLine::PlanLifecycle {
-                    id,
-                    parent_id,
-                    timestamp,
-                }
-            })
-        }
-        entry_type => Err(CerseiError::Config(format!(
-            "Session transcript line {line_number} has unsupported summary entry type \
-             '{entry_type}'"
-        ))),
-    }
-}
-
-fn parse_basic_summary_line<'a, F>(
-    line: &'a str,
-    line_number: usize,
-    build: F,
-) -> Result<SessionSummaryLine<'a>>
-where
-    F: FnOnce(String, Option<String>, String) -> SessionSummaryLine<'a>,
-{
-    let entry: SessionSummaryBasicLine = parse_summary_line_as(line, line_number)?;
-    Ok(build(entry.id, entry.parent_id, entry.timestamp))
-}
-
-fn required_summary_string(value: String, key: &str) -> Result<String> {
-    if value.trim().is_empty() {
-        if key == "id" {
-            return Err(CerseiError::Config(
-                "Session transcript contains an entry with an empty id".to_string(),
-            ));
-        }
-        return Err(CerseiError::Config(format!("Session entry missing {key}")));
-    }
-    Ok(value)
 }
 
 fn summary_optional_string(value: Option<&str>) -> Option<String> {
@@ -2130,49 +1722,6 @@ fn summary_path_to_leaf(
     }
     path.reverse();
     Ok(path)
-}
-
-fn validate_session_summary_entries(entries: &[SessionSummaryEntry]) -> Result<()> {
-    let mut seen = HashMap::<&str, &SessionSummaryEntry>::new();
-    for entry in entries {
-        if seen.contains_key(entry.id.as_str()) {
-            return Err(CerseiError::Config(format!(
-                "Session transcript contains duplicate entry id '{}'",
-                entry.id
-            )));
-        }
-        if let Some(parent_id) = entry.parent_id.as_deref()
-            && !seen.contains_key(parent_id)
-        {
-            return Err(CerseiError::Config(format!(
-                "Session transcript entry '{}' references unknown or later parentId \
-                 '{parent_id}'",
-                entry.id
-            )));
-        }
-        seen.insert(entry.id.as_str(), entry);
-        let Some(SessionSummaryProjection::Compaction {
-            first_kept_entry_id,
-            ..
-        }) = entry.projection.as_ref()
-        else {
-            continue;
-        };
-        let Some(first_kept_entry_id) = first_kept_entry_id else {
-            continue;
-        };
-        let Some(first_kept) = seen.get(first_kept_entry_id.as_str()) else {
-            return Err(CerseiError::Config(format!(
-                "Compaction references missing firstKeptEntryId '{first_kept_entry_id}'"
-            )));
-        };
-        if !summary_entry_can_start_compaction_suffix(first_kept) {
-            return Err(CerseiError::Config(format!(
-                "Compaction firstKeptEntryId '{first_kept_entry_id}' does not reference a message or branch summary entry"
-            )));
-        }
-    }
-    Ok(())
 }
 
 struct SessionSummaryAppendContext<'a> {
@@ -2471,7 +2020,11 @@ async fn hydrate_summary_entries(
         if line.trim().is_empty() {
             continue;
         }
-        let envelope: SessionEntryEnvelope<'_> = parse_summary_line_as(&line, line_number)?;
+        let envelope: SessionEntryEnvelope<'_> = serde_json::from_str(&line).map_err(|source| {
+            CerseiError::Config(format!(
+                "Session transcript line {line_number} has an invalid entry envelope: {source}"
+            ))
+        })?;
         if envelope.entry_type == "session" {
             continue;
         }
@@ -2481,7 +2034,7 @@ async fn hydrate_summary_entries(
         if !needed_ids.contains(id) {
             continue;
         }
-        entries.push(parse_full_session_entry_line(&line, line_number)?);
+        entries.push(parse_session_entry_line(&line, line_number)?);
         seen.insert(id.to_string());
     }
 
@@ -2495,14 +2048,6 @@ async fn hydrate_summary_entries(
         )));
     }
     Ok(entries)
-}
-
-fn parse_full_session_entry_line(line: &str, line_number: usize) -> Result<SessionEntry> {
-    serde_json::from_str(line).map_err(|source| {
-        CerseiError::Config(format!(
-            "Session transcript line {line_number} has an invalid session entry: {source}"
-        ))
-    })
 }
 
 fn validate_summary_header_session_id(header: &SessionHeader, session_id: &str) -> Result<()> {
@@ -3379,7 +2924,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_branched_session_writes_selected_path_only() {
+    async fn fork_writes_selected_path_and_exact_origin() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -3417,8 +2962,9 @@ mod tests {
                 .unwrap();
 
         memory
-            .create_branched_session(
+            .fork(
                 "source",
+                &context,
                 "target",
                 SessionLeafTarget::Entry(context.clone()),
             )
@@ -3441,10 +2987,21 @@ mod tests {
             transcript.default_leaf_id().as_deref(),
             Some(context.as_str())
         );
+
+        assert_eq!(
+            transcript
+                .header
+                .as_ref()
+                .and_then(|header| header.origin.as_ref()),
+            Some(&SessionForkOrigin {
+                session_id: "source".to_string(),
+                entry_id: context,
+            })
+        );
     }
 
     #[tokio::test]
-    async fn create_branched_session_preserves_tool_output_artifact_metadata() {
+    async fn fork_preserves_tool_output_artifact_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -3459,6 +3016,8 @@ mod tests {
                 name: "shell".to_string(),
                 arguments: json!({ "command": "printf lots" }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             }]),
             Some(&root),
         )
@@ -3486,7 +3045,12 @@ mod tests {
         .unwrap();
 
         memory
-            .create_branched_session("source", "target", SessionLeafTarget::Entry(tool_result))
+            .fork(
+                "source",
+                &tool_result,
+                "target",
+                SessionLeafTarget::Entry(tool_result.clone()),
+            )
             .await
             .unwrap();
 
@@ -3502,7 +3066,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_branched_session_preserves_compaction_entry() {
+    async fn fork_preserves_compaction_entry() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -3533,8 +3097,9 @@ mod tests {
         .unwrap();
 
         memory
-            .create_branched_session(
+            .fork(
                 "source",
+                &compaction,
                 "target",
                 SessionLeafTarget::Entry(compaction.clone()),
             )
@@ -3558,7 +3123,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_branched_session_preserves_summary_with_external_source_metadata() {
+    async fn fork_preserves_summary_with_external_source_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -3589,8 +3154,9 @@ mod tests {
         .unwrap();
 
         memory
-            .create_branched_session(
+            .fork(
                 "source",
+                &summary,
                 "target",
                 SessionLeafTarget::Entry(summary.clone()),
             )
@@ -3613,19 +3179,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_branched_session_rejects_existing_target_session() {
+    async fn fork_rejects_existing_target_session() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
-        write_test_message_entry(&memory, "source", Message::user("root"), None)
+        let source = write_test_message_entry(&memory, "source", Message::user("root"), None)
             .await
             .unwrap();
+
         write_test_message_entry(&memory, "target", Message::user("existing"), None)
             .await
             .unwrap();
 
         let error = memory
-            .create_branched_session("source", "target", SessionLeafTarget::Default)
+            .fork("source", &source, "target", SessionLeafTarget::Default)
             .await
             .expect_err("branch target collision should be rejected");
 
@@ -3636,12 +3203,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_branched_session_rejects_missing_source() {
+    async fn fork_rejects_missing_source() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         let error = memory
-            .create_branched_session("missing", "target", SessionLeafTarget::Default)
+            .fork(
+                "missing",
+                "missing-entry",
+                "target",
+                SessionLeafTarget::Default,
+            )
             .await
             .expect_err("missing source should be rejected");
 
@@ -3742,33 +3314,6 @@ mod tests {
             .expect_err("parent cycles should be rejected");
 
         assert!(error.to_string().contains("parentId"));
-    }
-
-    #[tokio::test]
-    async fn delete_clears_cached_active_leaf() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("root"), None)
-            .await
-            .unwrap();
-        let old_leaf =
-            write_test_message_entry(&memory, "session-a", Message::assistant("old"), None)
-                .await
-                .unwrap();
-        memory
-            .set_active_leaf_target("session-a", SessionLeafTarget::Entry(old_leaf))
-            .await
-            .unwrap();
-        memory.delete("session-a").await.unwrap();
-        write_test_message_entry(&memory, "session-a", Message::user("new root"), None)
-            .await
-            .unwrap();
-
-        let messages = memory.load("session-a").await.unwrap();
-
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].display_text(), "new root");
     }
 
     #[tokio::test]
@@ -4657,7 +4202,7 @@ mod tests {
 
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
-            .create_branched_session("source", "target", SessionLeafTarget::Default)
+            .fork("source", "root", "target", SessionLeafTarget::Default)
             .await
             .expect_err("branching should reject header/session mismatch");
 
@@ -4746,7 +4291,7 @@ mod tests {
 
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         let error = memory
-            .create_branched_session("source", "target", SessionLeafTarget::Default)
+            .fork("source", "root", "target", SessionLeafTarget::Default)
             .await
             .expect_err("branching should reject malformed source JSONL");
 
@@ -4769,7 +4314,7 @@ mod tests {
             .await
             .unwrap();
 
-        let sessions = memory.sessions().await.unwrap();
+        let sessions = memory.sessions().await.unwrap().sessions;
 
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "session-a");
@@ -4837,7 +4382,7 @@ mod tests {
             .unwrap();
 
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let sessions = memory.sessions().await.unwrap();
+        let sessions = memory.sessions().await.unwrap().sessions;
 
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].message_count, 2);
@@ -4899,10 +4444,260 @@ mod tests {
             .unwrap();
 
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let sessions = memory.sessions().await.unwrap();
+        let sessions = memory.sessions().await.unwrap().sessions;
 
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].message_count, 2);
         assert_eq!(sessions[0].title, "selected title");
+    }
+
+    #[tokio::test]
+    async fn sessions_isolate_malformed_files_with_diagnostics() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        memory
+            .checkpoint("valid", &[Message::user("valid session")], &[])
+            .await
+            .unwrap();
+        tokio::fs::write(temp.path().join("broken.jsonl"), "{not-json\n")
+            .await
+            .unwrap();
+
+        let listing = memory.sessions().await.unwrap();
+
+        assert_eq!(listing.sessions.len(), 1);
+        assert_eq!(listing.sessions[0].id, "valid");
+        assert_eq!(listing.diagnostics.len(), 1);
+        assert_eq!(
+            listing.diagnostics[0]
+                .path
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("broken.jsonl")
+        );
+        assert!(!listing.diagnostics[0].message.trim().is_empty());
+    }
+    #[tokio::test]
+    async fn session_listing_has_canonical_schema_and_invariant_parity() {
+        let cases = [
+            (
+                "missing-source",
+                json!({
+                    "type": "branch_summary",
+                    "id": "summary",
+                    "parentId": "root",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "summary": "summary",
+                    "targetLeafId": "root",
+                    "messageCount": 1
+                }),
+            ),
+            (
+                "invalid-target",
+                json!({
+                    "type": "branch_summary",
+                    "id": "summary",
+                    "parentId": "root",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "",
+                    "messageCount": 1
+                }),
+            ),
+            (
+                "missing-count",
+                json!({
+                    "type": "branch_summary",
+                    "id": "summary",
+                    "parentId": "root",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "root"
+                }),
+            ),
+            (
+                "unknown-field",
+                json!({
+                    "type": "branch_summary",
+                    "id": "summary",
+                    "parentId": "root",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "root",
+                    "messageCount": 1,
+                    "unexpected": true
+                }),
+            ),
+            (
+                "unknown-active-leaf",
+                json!({
+                    "type": "active_leaf",
+                    "id": "selection",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "targetLeafId": "missing"
+                }),
+            ),
+        ];
+
+        for (session_id, malformed_entry) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let raw = jsonl_lines([
+                json!({
+                    "type": "session",
+                    "version": TREE_SESSION_VERSION,
+                    "id": session_id,
+                    "timestamp": "2026-06-02T08:23:48.917Z",
+                    "cwd": "/workspace/app"
+                }),
+                canonical_message("root", None, "root"),
+                malformed_entry,
+            ]);
+            let canonical_error = parse_tree(&raw)
+                .expect_err("canonical loading should reject malformed entry")
+                .to_string();
+            tokio::fs::write(temp.path().join(format!("{session_id}.jsonl")), raw)
+                .await
+                .unwrap();
+
+            let listing = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+                .sessions()
+                .await
+                .unwrap();
+
+            assert!(listing.sessions.is_empty(), "{session_id}");
+            assert_eq!(listing.diagnostics.len(), 1, "{session_id}");
+            assert_eq!(
+                listing.diagnostics[0].message, canonical_error,
+                "listing and canonical load diverged for {session_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_previous_mimir_version_explicitly() {
+        let temp = tempfile::tempdir().unwrap();
+        let content = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION - 1,
+                "id": "old",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "old"),
+        ]);
+        tokio::fs::write(temp.path().join("old.jsonl"), content)
+            .await
+            .unwrap();
+
+        let error = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .load_transcript("old")
+            .await
+            .expect_err("previous Mimir version must be rejected");
+
+        assert!(error.to_string().contains("version 5 is not supported"));
+        assert!(error.to_string().contains("expected Mimir version 6"));
+    }
+
+    #[tokio::test]
+    async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        memory
+            .append_entries(
+                "live",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::Message(Message::user("start")),
+                    SessionAppendItem::Message(Message::assistant("working")),
+                ],
+            )
+            .await
+            .unwrap();
+        let command = crate::SessionPromptCommand {
+            command_id: "prompt-live".to_string(),
+            status: crate::PromptCommandStatus::Queued,
+            text: "Live Prompting — steer the agent mid-task".to_string(),
+            references: Vec::new(),
+            skills: Vec::new(),
+            subagents: Vec::new(),
+            subagent_completions: Vec::new(),
+            images: Vec::new(),
+            prompt_intent: cersei_types::PromptIntent::RealtimeFollowUp,
+            task_intent: cersei_types::TaskIntent::AutoRoute,
+        };
+        memory
+            .append_entries(
+                "live",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::PromptCommand(command.clone())],
+            )
+            .await
+            .unwrap();
+        let mut started = command.clone();
+        started.status = crate::PromptCommandStatus::Started;
+        memory
+            .append_entries(
+                "live",
+                SessionAppendParent::Active,
+                &[
+                    SessionAppendItem::PromptCommand(started),
+                    SessionAppendItem::Message(Message::user(command.text.clone())),
+                    SessionAppendItem::Message(Message::assistant("steered")),
+                ],
+            )
+            .await
+            .unwrap();
+        let mut completed = command;
+        completed.status = crate::PromptCommandStatus::Completed;
+        memory
+            .append_entries(
+                "live",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::PromptCommand(completed)],
+            )
+            .await
+            .unwrap();
+
+        let snapshot = memory
+            .tree_snapshot("live", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        let rows = snapshot
+            .rows
+            .iter()
+            .map(|row| (row.kind, row.snippet.as_str(), row.parent_id.as_deref()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(snapshot.rows.len(), 4);
+        assert_eq!(
+            snapshot
+                .rows
+                .iter()
+                .filter(|row| row.snippet.contains("Live Prompting"))
+                .count(),
+            1
+        );
+        assert_eq!(rows[0].1, "start");
+        assert_eq!(rows[1].1, "working");
+        assert_eq!(rows[2].1, "Live Prompting — steer the agent mid-task");
+        assert_eq!(rows[2].2, Some(snapshot.rows[1].entry_id.as_str()));
+        assert_eq!(rows[3].1, "steered");
+        assert!(snapshot.rows[3].is_active_leaf);
+        assert_eq!(
+            snapshot.selected_entry_id.as_deref(),
+            Some(snapshot.rows[3].entry_id.as_str())
+        );
+        assert_eq!(
+            snapshot
+                .rows
+                .iter()
+                .filter(|row| row.parent_id.is_none())
+                .count(),
+            1
+        );
     }
 }

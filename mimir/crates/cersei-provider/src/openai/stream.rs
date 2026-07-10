@@ -636,7 +636,7 @@ mod tests {
         ));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Text { text } if text == "Hello"
+            ContentBlock::Text { text, .. } if text == "Hello"
         ));
     }
 
@@ -681,7 +681,7 @@ mod tests {
         ));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Text { text } if text == "Hello"
+            ContentBlock::Text { text, .. } if text == "Hello"
         ));
     }
 

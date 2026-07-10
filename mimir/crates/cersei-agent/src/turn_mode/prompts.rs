@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use super::types::{BuildSubmode, ModeSelection, TurnMode};
 
 /// Build prompt switches derived from the visible Mimir tool surface.
@@ -27,7 +25,7 @@ pub fn build_mode_contract(
     }
 }
 
-/// Renders build-mode guidance for a selected mode set.
+/// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
 pub fn build_selection_contract(
     selection: &ModeSelection,
@@ -56,21 +54,14 @@ pub fn build_interaction_modes_contract(
     if selection.session_mode() != cersei_types::SessionMode::Build {
         return String::new();
     }
-    let mut text = String::from("### INTERACTION MODES & WORKFLOW");
-    if let Some(mode) = selection.single_mode() {
-        let _ = write!(text, "\n  You are operating in [{}] mode.", mode.mode_id());
-    }
-    for mode in selection.modes() {
-        if let TurnMode::Build(submode) = mode {
-            text.push_str("\n\n");
-            text.push_str(&build_mode_contract(
-                *submode,
-                brainstorm_spec_path,
-                context,
-            ));
-        }
-    }
-    text.trim().to_string()
+    let Some(TurnMode::Build(submode)) = selection.single_mode() else {
+        return String::new();
+    };
+    format!(
+        "### INTERACTION MODE & WORKFLOW\n  You are operating in [{}] mode.\n\n{}",
+        submode.mode_id(),
+        build_mode_contract(submode, brainstorm_spec_path, context)
+    )
 }
 
 /// Renders mode-selection guidance for Build-mode selections.
@@ -79,151 +70,15 @@ pub fn selection_contract(selection: &ModeSelection) -> String {
     if selection.session_mode() != cersei_types::SessionMode::Build {
         return String::new();
     }
-
-    if let Some(mode) = selection.single_mode() {
-        return format!(
-            "### MODE SELECTION PRIMER\n\
-             - At the very beginning of the first step, use the selected interaction mode once and memorize it; no mode re-evaluation on each step.\n\
-             - Each mode has a stable identifier `modeId`. Always reference modes by `modeId`.\n\
-             - Mode choice has already been narrowed to `[{}]` for this request.",
-            mode.mode_id()
-        );
-    }
-
-    let mut text = String::from(
-        "### MODE SELECTION PRIMER\n\
-         - At the very beginning of the first step, choose the interaction mode once and memorize it; no mode re-evaluation on each step. Then strictly follow the instructions for that chosen mode.\n\
-         - Each mode has a stable identifier `modeId`. Always reference modes by `modeId`.\n\
-         - Fast decision rules:\n\
-           - Apply the decision tree top-to-bottom at once, no backtracking.\n\
-           - If nothing matches instantly -> default to `[CODE]`.\n\
-           - Use tie-breakers immediately, without reasoning loops.\n\
-           - Mode choice must be made in under ~1 second of thought.",
-    );
-    let _ = write!(
-        text,
-        "\n\nSelected-mode set: {}",
-        mode_set_list(selection.modes()),
-    );
-    text.push_str("\n\n  - Decision tree (apply top-to-bottom, pick the first match fast):");
-    for (index, mode) in selection.decision_modes().iter().enumerate() {
-        if let TurnMode::Build(submode) = mode {
-            let _ = write!(
-                text,
-                "\n    {}. {} -> `[{}]`",
-                index + 1,
-                mode_decision_text(*submode),
-                submode.mode_id()
-            );
-        }
-    }
-    text.push_str("\n\n  - Tie-breakers and guardrails:");
-    for mode in selection.decision_modes() {
-        if let TurnMode::Build(submode) = mode {
-            let _ = write!(
-                text,
-                "\n    - [{}]: {}",
-                submode.mode_id(),
-                mode_tie_breaker(submode)
-            );
-        }
-    }
-    text.push_str("\n\n  - Mode persistence & switching:");
-    text.push_str(
-        "\n    - Keep using the chosen mode until circumstances explicitly require a switch.",
-    );
-    for mode in selection.decision_modes() {
-        if let TurnMode::Build(submode) = mode {
-            let _ = write!(
-                text,
-                "\n    - `[{}]` -> {}",
-                submode.mode_id(),
-                mode_persistence(submode)
-            );
-        }
-    }
-    text
-}
-
-fn mode_set_list(modes: &[TurnMode]) -> String {
-    modes
-        .iter()
-        .map(|mode| format!("[{}]", mode.mode_id()))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn mode_decision_text(submode: BuildSubmode) -> &'static str {
-    match submode {
-        BuildSubmode::Chat => "Greetings, small talk, quick factual questions, simple math",
-        BuildSubmode::AdvancedChat => {
-            "Requests to explain, analyze, find relevant information/code, or propose options, without asking for project changes"
-        }
-        BuildSubmode::Brainstorm => {
-            "Request the creation or improvement of a plan/specification for a large new feature"
-        }
-        BuildSubmode::FastCode => {
-            "Truly trivial edit or micro-refactor, done in 1-3 steps, single file, without additional context gathering"
-        }
-        BuildSubmode::Code => {
-            "Any non-trivial project changes (more than 1-3 steps, multiple files, needs investigation)"
-        }
-        BuildSubmode::RunVerify => "Run app/tests or short safe commands (no edits)",
-        BuildSubmode::Setup => {
-            "Build, install, configure infrastructure, fix broken environment, or check system state"
-        }
-        BuildSubmode::Niche => {
-            "ONLY when NO other mode fits: forensics, reverse engineering, data recovery, security research - minimal or no code writing"
-        }
-    }
-}
-
-fn mode_tie_breaker(submode: BuildSubmode) -> &'static str {
-    match submode {
-        BuildSubmode::Chat => {
-            "If unsure between `[CHAT]` and `[ADVANCED_CHAT]`, choose `[CHAT]`; leaving the `[CHAT]` contract is strictly forbidden."
-        }
-        BuildSubmode::AdvancedChat => {
-            "If the user explicitly asks for implementation or file changes, choose `[CODE]`; continue under the `[CODE]` contract if, after the answer, the user explicitly asks to modify the project."
-        }
-        BuildSubmode::Brainstorm => {
-            "If unsure between `[BRAINSTORM]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract once the spec is ready or the user refuses more questions."
-        }
-        BuildSubmode::FastCode => {
-            "If unsure between `[FAST_CODE]` and `[CODE]`, choose `[FAST_CODE]`; continue under the `[CODE]` contract if you cannot finish after 3 steps."
-        }
-        BuildSubmode::Code => "Default here when implementation or task scope is uncertain.",
-        BuildSubmode::RunVerify => {
-            "If unsure between `[RUN_VERIFY]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract if you cannot finish after 3 steps."
-        }
-        BuildSubmode::Setup => {
-            "If unsure between `[SETUP]` and `[CODE]`, choose `[SETUP]`; continue under the `[CODE]` contract if significant application code changes are required."
-        }
-        BuildSubmode::Niche => {
-            "If unsure between `[NICHE]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract if the task reveals need for significant code implementation."
-        }
-    }
-}
-
-fn mode_persistence(submode: BuildSubmode) -> &'static str {
-    match submode {
-        BuildSubmode::Chat | BuildSubmode::Code => "switching modes is strictly forbidden.",
-        BuildSubmode::AdvancedChat => {
-            "switch to `[CODE]` if, after the analysis/answer, the user explicitly asks to implement changes or modify the project."
-        }
-        BuildSubmode::Brainstorm => {
-            "switch to `[CODE]` once the Spec is ready or the user refuses to answer the questions."
-        }
-        BuildSubmode::FastCode | BuildSubmode::RunVerify => {
-            "must switch to `[CODE]` if you cannot finish after 3 steps."
-        }
-        BuildSubmode::Setup => {
-            "may switch to `[CODE]` if application code modification is required after setup."
-        }
-        BuildSubmode::Niche => {
-            "may switch to `[CODE]` if the task reveals need for significant code implementation."
-        }
-    }
+    let Some(mode) = selection.single_mode() else {
+        return "### MODE SELECTION\n- The runtime did not resolve an active mode; do not invoke tools."
+            .to_string();
+    };
+    format!(
+        "### ACTIVE MODE\n- The runtime selected `[{}]` for this request.\n- Follow only the `[{}]` workflow; do not choose or switch modes in the model response.",
+        mode.mode_id(),
+        mode.mode_id()
+    )
 }
 
 /// Returns response-format guidance for the selected Build submode.
@@ -475,7 +330,7 @@ mod tests {
 
         let rendered = build_selection_contract(&selection, None, prompt_context());
 
-        assert!(rendered.contains("MODE SELECTION PRIMER"));
+        assert!(rendered.contains("ACTIVE MODE"));
         assert!(rendered.contains("You are operating in [ADVANCED_CHAT] mode."));
         assert!(!rendered.contains("default to `[CODE]`"));
         assert!(!rendered.contains("Decision tree"));
@@ -491,20 +346,14 @@ mod tests {
     }
 
     #[test]
-    fn multi_mode_selection_contract_renders_selected_mode_set() {
+    fn unresolved_multi_mode_selection_does_not_render_union_contract() {
         let selection = ModeSelection::code_task();
 
         let rendered = build_selection_contract(&selection, None, prompt_context());
 
-        assert!(
-            rendered
-                .contains("Selected-mode set: [FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]")
-        );
-        assert!(
-            rendered
-                .contains("1. Run app/tests or short safe commands (no edits) -> `[RUN_VERIFY]`")
-        );
-        assert!(rendered.contains("2. Truly trivial edit or micro-refactor, done in 1-3 steps"));
-        assert!(rendered.contains("### INTERACTION MODES & WORKFLOW"));
+        assert!(rendered.contains("runtime did not resolve an active mode"));
+        assert!(!rendered.contains("Selected-mode set"));
+        assert!(!rendered.contains("[RUN_VERIFY] - Run & Verify"));
+        assert!(!rendered.contains("[CODE] - Code Mode"));
     }
 }

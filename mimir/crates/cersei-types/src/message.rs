@@ -18,10 +18,63 @@ pub enum Role {
 
 // ─── Content blocks ──────────────────────────────────────────────────────────
 
+/// Typed provider metadata persisted with a content block.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMetadata {
+    /// `OpenAI` Responses item identity and phase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openai_responses: Option<OpenAiResponsesMetadata>,
+}
+
+impl ProviderMetadata {
+    /// Creates `OpenAI` Responses metadata for an output item.
+    #[must_use]
+    pub fn openai_responses(
+        item_id: impl Into<String>,
+        phase: Option<OpenAiResponsesPhase>,
+    ) -> Self {
+        Self {
+            openai_responses: Some(OpenAiResponsesMetadata {
+                item_id: item_id.into(),
+                phase,
+            }),
+        }
+    }
+
+    /// Returns true when no provider metadata is present.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.openai_responses.is_none()
+    }
+}
+
+/// `OpenAI` Responses metadata needed for lossless assistant replay.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAiResponsesMetadata {
+    /// Provider output item ID.
+    pub item_id: String,
+    /// Provider output phase when supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<OpenAiResponsesPhase>,
+}
+
+/// `OpenAI` Responses assistant output phase.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiResponsesPhase {
+    /// Commentary emitted before the final answer.
+    Commentary,
+    /// Final answer output.
+    FinalAnswer,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContentBlock {
     Text {
         text: String,
+        provider_metadata: ProviderMetadata,
     },
     DisplayText {
         text: String,
@@ -37,20 +90,16 @@ pub enum ContentBlock {
         name: String,
         arguments: Value,
         provider_data: Value,
+        provider_metadata: ProviderMetadata,
     },
     Thinking {
         thinking: String,
         signature: String,
         kind: ThinkingKind,
+        provider_metadata: ProviderMetadata,
     },
     RedactedThinking {
         data: String,
-    },
-    Document {
-        source: DocumentSource,
-        title: Option<String>,
-        context: Option<String>,
-        citations: Option<CitationsConfig>,
     },
     /// Lossless escape hatch for provider-specific block types.
     Unknown {
@@ -74,9 +123,13 @@ impl Serialize for ContentBlock {
     {
         let mut map = Map::new();
         match self {
-            Self::Text { text } => {
+            Self::Text {
+                text,
+                provider_metadata,
+            } => {
                 map.insert("type".into(), Value::String("text".into()));
                 map.insert("text".into(), Value::String(text.clone()));
+                insert_provider_metadata(&mut map, provider_metadata, &serializer)?;
             }
             Self::DisplayText { text } => {
                 map.insert("type".into(), Value::String("displayText".into()));
@@ -98,6 +151,7 @@ impl Serialize for ContentBlock {
                 name,
                 arguments,
                 provider_data,
+                provider_metadata,
             } => {
                 map.insert("type".into(), Value::String("toolCall".into()));
                 map.insert("id".into(), Value::String(id.clone()));
@@ -106,11 +160,13 @@ impl Serialize for ContentBlock {
                 if !provider_data.is_null() {
                     map.insert("providerData".into(), provider_data.clone());
                 }
+                insert_provider_metadata(&mut map, provider_metadata, &serializer)?;
             }
             Self::Thinking {
                 thinking,
                 signature,
                 kind,
+                provider_metadata,
             } => {
                 map.insert("type".into(), Value::String("thinking".into()));
                 map.insert("thinking".into(), Value::String(thinking.clone()));
@@ -123,34 +179,11 @@ impl Serialize for ContentBlock {
                 if !signature.is_empty() {
                     map.insert("signature".into(), Value::String(signature.clone()));
                 }
+                insert_provider_metadata(&mut map, provider_metadata, &serializer)?;
             }
             Self::RedactedThinking { data } => {
                 map.insert("type".into(), Value::String("redactedThinking".into()));
                 map.insert("data".into(), Value::String(data.clone()));
-            }
-            Self::Document {
-                source,
-                title,
-                context,
-                citations,
-            } => {
-                map.insert("type".into(), Value::String("document".into()));
-                map.insert(
-                    "source".into(),
-                    serde_json::to_value(source).map_err(serde::ser::Error::custom)?,
-                );
-                if let Some(title) = title {
-                    map.insert("title".into(), Value::String(title.clone()));
-                }
-                if let Some(context) = context {
-                    map.insert("context".into(), Value::String(context.clone()));
-                }
-                if let Some(citations) = citations {
-                    map.insert(
-                        "citations".into(),
-                        serde_json::to_value(citations).map_err(serde::ser::Error::custom)?,
-                    );
-                }
             }
             Self::Unknown { block_type, data } => {
                 map.clone_from(data);
@@ -159,6 +192,23 @@ impl Serialize for ContentBlock {
         }
         Value::Object(map).serialize(serializer)
     }
+}
+
+fn insert_provider_metadata<S>(
+    map: &mut Map<String, Value>,
+    metadata: &ProviderMetadata,
+    _serializer: &S,
+) -> std::result::Result<(), S::Error>
+where
+    S: Serializer,
+{
+    if !metadata.is_empty() {
+        map.insert(
+            "providerMetadata".into(),
+            serde_json::to_value(metadata).map_err(serde::ser::Error::custom)?,
+        );
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for ContentBlock {
@@ -175,6 +225,8 @@ impl<'de> Deserialize<'de> for ContentBlock {
         match block_type.as_str() {
             "text" => Ok(Self::Text {
                 text: take_string(&mut map, "text")?,
+                provider_metadata: optional_value(&mut map, "providerMetadata")?
+                    .unwrap_or_default(),
             }),
             "displayText" => Ok(Self::DisplayText {
                 text: take_string(&mut map, "text")?,
@@ -190,6 +242,8 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 name: take_string(&mut map, "name")?,
                 arguments: map.remove("arguments").unwrap_or(Value::Null),
                 provider_data: map.remove("providerData").unwrap_or(Value::Null),
+                provider_metadata: optional_value(&mut map, "providerMetadata")?
+                    .unwrap_or_default(),
             }),
             "thinking" => Ok(Self::Thinking {
                 thinking: take_string(&mut map, "thinking")?,
@@ -198,19 +252,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
                     .remove("signature")
                     .and_then(|value| value.as_str().map(ToString::to_string))
                     .unwrap_or_default(),
+                provider_metadata: optional_value(&mut map, "providerMetadata")?
+                    .unwrap_or_default(),
             }),
             "redactedThinking" => Ok(Self::RedactedThinking {
                 data: take_string(&mut map, "data")?,
-            }),
-            "document" => Ok(Self::Document {
-                source: take_value(&mut map, "source")?,
-                title: optional_string(&mut map, "title"),
-                context: optional_string(&mut map, "context"),
-                citations: map
-                    .remove("citations")
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(serde::de::Error::custom)?,
             }),
             other => Ok(Self::Unknown {
                 block_type: other.to_string(),
@@ -227,11 +273,6 @@ where
     map.remove(key)
         .and_then(|value| value.as_str().map(ToString::to_string))
         .ok_or_else(|| E::custom(format!("missing field `{key}`")))
-}
-
-fn optional_string(map: &mut Map<String, Value>, key: &str) -> Option<String> {
-    map.remove(key)
-        .and_then(|value| value.as_str().map(ToString::to_string))
 }
 
 fn take_value<T, E>(map: &mut Map<String, Value>, key: &str) -> std::result::Result<T, E>
@@ -360,23 +401,6 @@ impl ImageSource {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DocumentSource {
-    #[serde(rename = "type")]
-    pub source_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CitationsConfig {
-    pub enabled: bool,
-}
-
 // ─── Messages ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -445,7 +469,10 @@ impl ToolResultMessage {
     #[must_use]
     pub fn model_content_blocks(&self) -> Vec<ContentBlock> {
         let mut blocks = match &self.content {
-            ToolResultContent::Text(text) => vec![ContentBlock::Text { text: text.clone() }],
+            ToolResultContent::Text(text) => vec![ContentBlock::Text {
+                text: text.clone(),
+                provider_metadata: ProviderMetadata::default(),
+            }],
             ToolResultContent::Blocks(blocks) => blocks.clone(),
         };
         if let Some(guidance) = model_guidance(&self.details) {
@@ -687,7 +714,10 @@ impl Message {
     #[must_use]
     pub fn content_blocks(&self) -> Vec<ContentBlock> {
         match self.content() {
-            Some(MessageContent::Text(text)) => vec![ContentBlock::Text { text: text.clone() }],
+            Some(MessageContent::Text(text)) => vec![ContentBlock::Text {
+                text: text.clone(),
+                provider_metadata: ProviderMetadata::default(),
+            }],
             Some(MessageContent::Blocks(blocks)) => blocks.clone(),
             None => Vec::new(),
         }
@@ -708,14 +738,16 @@ fn text_block(block: &ContentBlock) -> Option<&str> {
 
 fn display_text_block(block: &ContentBlock) -> Option<&str> {
     match block {
-        ContentBlock::Text { text } | ContentBlock::DisplayText { text } => Some(text.as_str()),
+        ContentBlock::Text { text, .. } | ContentBlock::DisplayText { text } => Some(text.as_str()),
         _ => None,
     }
 }
 
 fn model_text_block(block: &ContentBlock) -> Option<&str> {
     match block {
-        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => Some(text.as_str()),
+        ContentBlock::Text { text, .. } | ContentBlock::ModelContext { text } => {
+            Some(text.as_str())
+        }
         _ => None,
     }
 }

@@ -117,7 +117,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session_config.trace.dir.clone_from(&args.trace_dir);
 
     let (credentials, _) = config_store.load_auth();
-    let connection = default_headless_connection(&session_config, &credentials)?;
+    let connection =
+        default_headless_connection(&config_store, &mut session_config, &credentials).await?;
     let classifier_connection =
         match connection::classifier_connection(&connection, &session_config, &credentials) {
             Ok(connection) => connection,
@@ -144,20 +145,18 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
 
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
-    let agent = builder
-        .build_parent(agent::ParentAgentBuild {
-            connection: &connection,
-            classifier_connection: classifier_connection.as_ref(),
-            mode: args.mode,
-            trace_recorder: Some(trace_recorder.clone()),
-            interactive: false,
-            session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
-                session_config.dir.clone(),
-                &session_config.cwd,
-            )),
-            subagents: Some(subagents.clone()),
-        })
-        .await?;
+    let agent = builder.build_parent(agent::ParentAgentBuild {
+        connection: &connection,
+        classifier_connection: classifier_connection.as_ref(),
+        mode: args.mode,
+        trace_recorder: Some(trace_recorder.clone()),
+        interactive: false,
+        session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+            session_config.dir.clone(),
+            &session_config.cwd,
+        )),
+        subagents: Some(subagents.clone()),
+    })?;
 
     let mut session = MimirSession::new();
     session.attach_agent(Arc::new(agent));
@@ -210,10 +209,35 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-fn default_headless_connection(
-    session: &SessionConfig,
+async fn default_headless_connection(
+    store: &crate::config::ConfigStore,
+    session: &mut SessionConfig,
     credentials: &std::collections::HashMap<String, cersei_provider::registry::ProviderCredential>,
 ) -> Result<Connection> {
+    if let Ok(connection) = resolve_headless_connection(session, credentials) {
+        return Ok(connection);
+    }
+
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    if let Some(snapshot) = store
+        .refresh_models_dev_catalog(&cancellation)
+        .await
+        .map_err(|error| eyre!(error))?
+    {
+        let (settings, warnings) =
+            store.load_settings_with_snapshot(&session.cwd, session.project_trusted, &snapshot);
+        for warning in warnings {
+            eprintln!("Config warning: {warning}");
+        }
+        session.apply_settings(settings);
+    }
+    resolve_headless_connection(session, credentials).map_err(|error| eyre!(error))
+}
+
+fn resolve_headless_connection(
+    session: &SessionConfig,
+    credentials: &std::collections::HashMap<String, cersei_provider::registry::ProviderCredential>,
+) -> Result<Connection, String> {
     connection::saved_default_connection(session, credentials)
         .ok()
         .flatten()
@@ -222,7 +246,6 @@ fn default_headless_connection(
             || connection::environment_default_connection_for_session(session),
             Ok,
         )
-        .map_err(|error| eyre!(error))
 }
 
 async fn next_subagent_follow_up(
@@ -278,31 +301,22 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
     session_config.id.clone_from(&args.session_id);
 
     let (credentials, _) = config_store.load_auth();
-    let connection = connection::saved_default_connection(&session_config, &credentials)
-        .ok()
-        .flatten()
-        .or_else(|| connection::first_available_connection(&session_config, &credentials))
-        .map_or_else(
-            || connection::environment_default_connection_for_session(&session_config),
-            Ok,
-        )
-        .map_err(|error| eyre!(error))?;
+    let connection =
+        default_headless_connection(&config_store, &mut session_config, &credentials).await?;
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
     let builder = agent::MimirAgentBuilder::new(session_config.clone(), mimir_memory);
-    let agent = builder
-        .build_parent(agent::ParentAgentBuild {
-            connection: &connection,
-            classifier_connection: None,
-            mode: SessionMode::Build,
-            trace_recorder: None,
-            interactive: false,
-            session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
-                session_config.dir.clone(),
-                &session_config.cwd,
-            )),
-            subagents: None,
-        })
-        .await?;
+    let agent = builder.build_parent(agent::ParentAgentBuild {
+        connection: &connection,
+        classifier_connection: None,
+        mode: SessionMode::Build,
+        trace_recorder: None,
+        interactive: false,
+        session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+            session_config.dir.clone(),
+            &session_config.cwd,
+        )),
+        subagents: None,
+    })?;
 
     let _ =
         cersei_agent::session_memory::generate_and_append_exit_summary(&agent, args.reason).await?;
@@ -716,7 +730,7 @@ fn contract_dump_selection(
     }
     let selected = contract_dump_turn_mode(args);
     let selection = match (args.mode, args.submode) {
-        (SessionMode::Build, None) => ModeSelection::code_task(),
+        (SessionMode::Build, None) => ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
         _ => ModeSelection::single(selected),
     };
     Ok(selection)
@@ -1221,7 +1235,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_dump_default_build_uses_code_task_modes() {
+    fn contract_dump_default_build_uses_single_code_mode() {
         let tempdir = tempfile::tempdir().unwrap();
         let mut session = SessionConfig::with_id(tempdir.path(), "contract-dump");
         session.brainstorm_mode_enabled = true;
@@ -1232,12 +1246,13 @@ mod tests {
             interactive: true,
             format: ContractDumpFormat::Json,
         };
-        let brainstorm = TurnMode::Build(BuildSubmode::Brainstorm);
 
         let selection = contract_dump_selection(&interactive_args, &session).unwrap();
 
-        assert_eq!(selection, ModeSelection::code_task());
-        assert!(!selection.modes().contains(&brainstorm));
+        assert_eq!(
+            selection,
+            ModeSelection::single(TurnMode::Build(BuildSubmode::Code))
+        );
     }
 
     #[test]

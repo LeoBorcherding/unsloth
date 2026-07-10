@@ -1,20 +1,19 @@
 //! Mimir agent runtime benchmark.
 //!
-//! Four axes:
-//!   1. Instantiation (μs) — Agent::builder().build_sync()
+//! Three axes:
+//!   1. Instantiation (μs) — `Agent::builder().build()`
 //!   2. Per-agent memory (bytes) — jemalloc allocated delta over N instantiations
 //!   3. Max concurrent agents — spawn N tasks, first-tool-call latency p99, process RSS
-//!   4. Semantic search under load — Cersei-only
 //!
 //! Writes JSON output to bench/general-agents/results/cersei.json matching the
 //! shared schema read by bench/general-agents/aggregate.py.
 //!
 //! Run:
-//!   cargo run --release -p cersei-agent --example general_agent_bench \
+//!   cargo run --release -p cersei-agent --example `general_agent_bench` \
 //!     --features bench-full
 //!
 //! Scoped run (skip slow axes during iteration):
-//!   CERSEI_BENCH_AXES=1,2,3 cargo run --release ...
+//!   `CERSEI_BENCH_AXES=1,2,3` cargo run --release ...
 
 #[cfg(feature = "jemalloc-bench")]
 #[global_allocator]
@@ -23,14 +22,12 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use async_trait::async_trait;
 use cersei_agent::{Agent, TurnLimit};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::permissions::AllowAll;
-use cersei_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
-use cersei_types::*;
+use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use cersei_types::{Result, StopReason, StreamEvent, Usage};
 use serde::Serialize;
 use serde_json::json;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -44,8 +41,6 @@ struct Report {
     axis_1_instantiation_us: Option<LatencyStats>,
     axis_2_per_agent_bytes: Option<MemStats>,
     axis_3_max_concurrent: Option<Vec<ConcurrencyPoint>>,
-    axis_4_graph_recall_us: Option<ScalingLatency>,
-    axis_5_semantic_search_us: Option<ScalingLatency>,
 }
 
 #[derive(Serialize)]
@@ -82,37 +77,33 @@ struct ConcurrencyPoint {
     wall_ms: f64,
 }
 
-#[derive(Serialize)]
-struct ScalingLatency {
-    at_10k: LatencyStats,
-    at_100k: LatencyStats,
-}
-
 // ─── Stats helpers ─────────────────────────────────────────────────────────
 
-fn percentile(sorted_us: &[f64], p: f64) -> f64 {
+fn percentile(sorted_us: &[f64], percent: usize) -> f64 {
     if sorted_us.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted_us.len() as f64 - 1.0) * p).round() as usize;
-    sorted_us[idx.min(sorted_us.len() - 1)]
+    let last = sorted_us.len() - 1;
+    let idx = last.saturating_mul(percent).saturating_add(50) / 100;
+    sorted_us[idx.min(last)]
 }
 
 fn summarize(mut samples: Vec<f64>) -> LatencyStats {
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = samples.len();
-    let mean = samples.iter().sum::<f64>() / n.max(1) as f64;
+    let sample_count = u32::try_from(n.max(1)).unwrap_or(u32::MAX);
+    let mean = samples.iter().sum::<f64>() / f64::from(sample_count);
     LatencyStats {
-        p50: percentile(&samples, 0.50),
-        p95: percentile(&samples, 0.95),
-        p99: percentile(&samples, 0.99),
+        p50: percentile(&samples, 50),
+        p95: percentile(&samples, 95),
+        p99: percentile(&samples, 99),
         mean,
         samples: n,
     }
 }
 
 fn us(d: Duration) -> f64 {
-    d.as_nanos() as f64 / 1000.0
+    d.as_secs_f64() * 1_000_000.0
 }
 
 // ─── RSS reader (cross-platform, best-effort) ──────────────────────────────
@@ -123,12 +114,12 @@ fn read_rss_mb() -> f64 {
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
             for line in status.lines() {
                 if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    let kb: u64 = rest
+                    let kb: u32 = rest
                         .split_whitespace()
                         .next()
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(0);
-                    return kb as f64 / 1024.0;
+                    return f64::from(kb) / 1024.0;
                 }
             }
         }
@@ -241,8 +232,7 @@ fn detect_ram_gb() -> u64 {
                     .and_then(|l| l.split_whitespace().nth(1))
                     .and_then(|s| s.parse::<u64>().ok())
             })
-            .map(|kb| kb / 1_048_576)
-            .unwrap_or(0)
+            .map_or(0, |kb| kb / 1_048_576)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -260,14 +250,14 @@ fn detect_cgroup_gb() -> Option<u64> {
 
 // ─── Stub provider ─────────────────────────────────────────────────────────
 
-/// Minimal in-process provider — returns a canned assistant text + EndTurn
+/// Minimal in-process provider — returns a canned assistant text + `EndTurn`
 /// immediately. Zero network, zero allocation in the hot path beyond the
 /// channel buffer.
 struct StubProvider;
 
 #[async_trait]
 impl Provider for StubProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "stub"
     }
     fn context_window(&self, _model: &str) -> u64 {
@@ -331,7 +321,7 @@ struct EchoTool;
 
 #[async_trait]
 impl Tool for EchoTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "echo"
     }
 
@@ -339,14 +329,11 @@ impl Tool for EchoTool {
         cersei_tools::ToolDisplayKind::Generic
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Return the input text unchanged."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
-    }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Custom
     }
     fn input_schema(&self) -> serde_json::Value {
         json!({
@@ -365,9 +352,8 @@ fn build_agent() -> Agent {
     Agent::builder()
         .provider(StubProvider)
         .tools(vec![Box::new(EchoTool) as Box<dyn Tool>])
-        .permission_policy(AllowAll)
         .turn_limit(TurnLimit::new(NonZeroU32::MIN, 0))
-        .build_sync()
+        .build()
         .expect("agent build")
 }
 
@@ -399,7 +385,7 @@ fn axis_2_per_agent_memory(iters: usize) -> MemStats {
     }
     let after = jemalloc_allocated();
     let delta = after.saturating_sub(before);
-    let mean = delta / iters as u64;
+    let mean = delta / u64::try_from(iters).unwrap_or(u64::MAX);
     drop(agents);
     MemStats {
         mean_bytes: mean,
@@ -436,13 +422,13 @@ async fn axis_3_max_concurrent(steps: &[usize]) -> Vec<ConcurrencyPoint> {
         for h in handles {
             if let Ok((a, d)) = h.await {
                 agents.push(a);
-                latencies.push(d.as_nanos() as f64 / 1_000_000.0); // ms
+                latencies.push(d.as_secs_f64() * 1_000.0);
             }
         }
-        let wall_ms = wall_start.elapsed().as_nanos() as f64 / 1_000_000.0;
+        let wall_ms = wall_start.elapsed().as_secs_f64() * 1_000.0;
         latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let p50 = percentile(&latencies, 0.50);
-        let p99 = percentile(&latencies, 0.99);
+        let p50 = percentile(&latencies, 50);
+        let p99 = percentile(&latencies, 99);
         let rss_mb = read_rss_mb();
         println!(
             "  axis-3 n={n:>6}  p50={p50:>7.2}ms  p99={p99:>7.2}ms  rss={rss_mb:>7.1}MB  wall={wall_ms:>7.1}ms",
@@ -457,113 +443,6 @@ async fn axis_3_max_concurrent(steps: &[usize]) -> Vec<ConcurrencyPoint> {
         drop(agents); // release before the next step
     }
     out
-}
-
-// ─── Axis 4 — Semantic search under load ───────────────────────────────────
-
-use cersei_embeddings::{EmbeddingError, EmbeddingProvider, EmbeddingStore, Metric};
-
-/// Deterministic stub embedder — hashes text into a 64-d vector. Zero network.
-struct StubEmbedder {
-    dim: usize,
-}
-
-#[async_trait]
-impl EmbeddingProvider for StubEmbedder {
-    fn name(&self) -> &str {
-        "stub"
-    }
-    fn dimensions(&self) -> usize {
-        self.dim
-    }
-
-    async fn embed_batch(
-        &self,
-        texts: &[String],
-    ) -> std::result::Result<Vec<Vec<f32>>, EmbeddingError> {
-        Ok(texts.iter().map(|t| hash_vec(t, self.dim)).collect())
-    }
-}
-
-fn hash_vec(text: &str, dim: usize) -> Vec<f32> {
-    use std::hash::{Hash, Hasher};
-    let mut v = Vec::with_capacity(dim);
-    for i in 0..dim {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut h);
-        (i as u64).hash(&mut h);
-        let x = h.finish() as f32 / u64::MAX as f32;
-        v.push(x * 2.0 - 1.0);
-    }
-    // L2-normalize so cosine makes sense
-    let mag = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-8);
-    for x in v.iter_mut() {
-        *x /= mag;
-    }
-    v
-}
-
-async fn axis_5_semantic_under_load() -> ScalingLatency {
-    async fn measure(n_chunks: usize) -> LatencyStats {
-        let store =
-            Arc::new(EmbeddingStore::new(StubEmbedder { dim: 64 }, Metric::Cosine).expect("store"));
-        println!("  axis-5  seeding {n_chunks} chunks...");
-        let batch: Vec<(u64, String)> = (0..n_chunks)
-            .map(|i| (i as u64, format!("chunk_{i} about rust topic_{}", i % 20)))
-            .collect();
-        // Ingest in batches of 5000 to keep memory reasonable
-        for slice in batch.chunks(5000) {
-            store.add_batch(slice).await.expect("add_batch");
-        }
-
-        // Semantic search is async-native — can sustain higher concurrency
-        // cleanly, so we keep 50 concurrent "agents" × 100 queries each.
-        let concurrency = 50usize;
-        let per_agent = 100usize;
-        let mut handles = Vec::with_capacity(concurrency);
-        for a in 0..concurrency {
-            let store = Arc::clone(&store);
-            handles.push(tokio::spawn(async move {
-                let mut samples = Vec::with_capacity(per_agent);
-                for q in 0..per_agent {
-                    let query = format!("rust topic_{}", (a + q) % 20);
-                    let t = Instant::now();
-                    let _ = store.search(&query, 5).await;
-                    samples.push(us(t.elapsed()));
-                }
-                samples
-            }));
-        }
-        let mut all = Vec::with_capacity(concurrency * per_agent);
-        for h in handles {
-            all.extend(h.await.unwrap());
-        }
-        let stats = summarize(all);
-        println!(
-            "  axis-5  n={n_chunks} p50={:.1}us p95={:.1}us p99={:.1}us",
-            stats.p50, stats.p95, stats.p99
-        );
-        stats
-    }
-
-    let max = std::env::var("CERSEI_BENCH_SEMANTIC_MAX")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(10_000);
-    ScalingLatency {
-        at_10k: measure(max.min(10_000)).await,
-        at_100k: if max >= 100_000 {
-            measure(100_000).await
-        } else {
-            LatencyStats {
-                p50: 0.0,
-                p95: 0.0,
-                p99: 0.0,
-                mean: 0.0,
-                samples: 0,
-            }
-        },
-    }
 }
 
 // ─── Entry point ───────────────────────────────────────────────────────────
@@ -584,9 +463,8 @@ fn parse_axes() -> Vec<u8> {
 }
 
 fn write_report(report: &Report) -> PathBuf {
-    let out_dir = std::env::var("CERSEI_BENCH_OUT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
+    let out_dir = std::env::var("CERSEI_BENCH_OUT_DIR").map_or_else(
+        |_| {
             // default: repo-root bench/general-agents/results/
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
@@ -594,7 +472,9 @@ fn write_report(report: &Report) -> PathBuf {
                 .join("bench")
                 .join("general-agents")
                 .join("results")
-        });
+        },
+        PathBuf::from,
+    );
     std::fs::create_dir_all(&out_dir).ok();
     let path = out_dir.join("cersei.json");
     let json = serde_json::to_string_pretty(report).expect("serialize report");
@@ -655,14 +535,6 @@ async fn main() {
         None
     };
 
-    // Axis 4
-    let axis_5 = if enabled(&axes, 4) {
-        println!("\n[axis 4] semantic search under load (100 agents × 100 queries)...");
-        Some(axis_5_semantic_under_load().await)
-    } else {
-        None
-    };
-
     let report = Report {
         framework: "cersei",
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -670,8 +542,6 @@ async fn main() {
         axis_1_instantiation_us: axis_1,
         axis_2_per_agent_bytes: axis_2,
         axis_3_max_concurrent: axis_3,
-        axis_4_graph_recall_us: None,
-        axis_5_semantic_search_us: axis_5,
     };
 
     let out = write_report(&report);

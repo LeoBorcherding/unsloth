@@ -66,7 +66,7 @@ fn responses_content_blocks(blocks: &[ContentBlock]) -> Vec<serde_json::Value> {
     blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+            ContentBlock::Text { text, .. } | ContentBlock::ModelContext { text } => {
                 Some(serde_json::json!({ "type": "input_text", "text": text }))
             }
             ContentBlock::Image { source } => responses_image_content(source),
@@ -74,7 +74,6 @@ fn responses_content_blocks(blocks: &[ContentBlock]) -> Vec<serde_json::Value> {
             | ContentBlock::ToolCall { .. }
             | ContentBlock::Thinking { .. }
             | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Document { .. }
             | ContentBlock::Unknown { .. } => None,
         })
         .collect()

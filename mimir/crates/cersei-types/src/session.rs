@@ -17,10 +17,3 @@ pub struct SessionInfo {
     pub message_count: usize,
     pub model: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MemoryEntry {
-    pub content: String,
-    pub relevance: f32,
-    pub source: String,
-}

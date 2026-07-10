@@ -2,7 +2,7 @@
 //!
 //! All functions use `tokio::process::Command` — no blocking I/O.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Git repository status.
 #[derive(Debug, Clone)]
@@ -68,22 +68,6 @@ async fn git_cmd(path: &Path, args: &[&str]) -> Result<String, GitError> {
     }
 }
 
-/// Check if a path is inside a git repository.
-pub async fn is_repo(path: &Path) -> bool {
-    git_cmd(path, &["rev-parse", "--is-inside-work-tree"])
-        .await
-        .map(|s| s == "true")
-        .unwrap_or(false)
-}
-
-/// Get the repository root directory.
-pub async fn repo_root(path: &Path) -> Option<PathBuf> {
-    git_cmd(path, &["rev-parse", "--show-toplevel"])
-        .await
-        .ok()
-        .map(PathBuf::from)
-}
-
 /// Get the current branch name.
 pub async fn current_branch(path: &Path) -> Option<String> {
     git_cmd(path, &["branch", "--show-current"])
@@ -124,11 +108,6 @@ pub async fn diff(path: &Path, staged: bool) -> Result<String, GitError> {
     .await
 }
 
-/// Get the diff for a specific file.
-pub async fn diff_file_content(path: &Path, file: &str) -> Result<String, GitError> {
-    git_cmd(path, &["diff", "--", file]).await
-}
-
 /// Get recent log entries.
 pub async fn log(path: &Path, n: usize) -> Result<Vec<GitLogEntry>, GitError> {
     let output = git_cmd(path, &["log", "--oneline", &format!("-{n}")]).await?;
@@ -145,52 +124,11 @@ pub async fn log(path: &Path, n: usize) -> Result<Vec<GitLogEntry>, GitError> {
     Ok(entries)
 }
 
-/// List files modified since HEAD.
-pub async fn list_modified_files(path: &Path) -> Result<Vec<String>, GitError> {
-    let output = git_cmd(path, &["diff", "--name-only", "HEAD"]).await?;
-    Ok(output
-        .lines()
-        .map(String::from)
-        .filter(|s| !s.is_empty())
-        .collect())
-}
-
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn test_is_repo_false() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(!is_repo(tmp.path()).await);
-    }
-
-    #[tokio::test]
-    async fn test_is_repo_true() {
-        let tmp = tempfile::tempdir().unwrap();
-        tokio::process::Command::new("git")
-            .args(["init"])
-            .current_dir(tmp.path())
-            .output()
-            .await
-            .unwrap();
-        assert!(is_repo(tmp.path()).await);
-    }
-
-    #[tokio::test]
-    async fn test_repo_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        tokio::process::Command::new("git")
-            .args(["init"])
-            .current_dir(tmp.path())
-            .output()
-            .await
-            .unwrap();
-        let root = repo_root(tmp.path()).await;
-        assert!(root.is_some());
-    }
 
     #[tokio::test]
     async fn test_status_empty_repo() {

@@ -12,7 +12,6 @@ cersei-provider = { workspace = true }
 cersei-tools = { workspace = true }
 cersei-hooks = { workspace = true }
 cersei-memory = { workspace = true }
-cersei-mcp = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
@@ -34,13 +33,7 @@ tempfile = { workspace = true }
 [features]
 # Benchmark features — opt-in for general_agent_bench example.
 jemalloc-bench = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
-bench-full     = ["jemalloc-bench", "dep:cersei-embeddings"]
-
-[dependencies.cersei-embeddings]
-workspace = true
-optional = true
-
-
+bench-full = ["jemalloc-bench"]
 [dependencies.tikv-jemallocator]
 version  = "0.7"
 optional = true

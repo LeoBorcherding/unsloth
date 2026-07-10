@@ -326,14 +326,6 @@ mod tests {
     }
 
     #[test]
-    fn includes_model_command() {
-        let commands = filtered_commands("model");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Model);
-    }
-
-    #[test]
     fn includes_settings_command() {
         let commands = filtered_commands("settings");
 

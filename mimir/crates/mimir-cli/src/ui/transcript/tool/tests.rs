@@ -109,6 +109,73 @@ fn image_view_uses_semantic_exploration_summary() {
     assert!(!rendered.iter().any(|line| line.contains("Read image.webp")));
 }
 
+#[test]
+fn image_view_presentation_drives_active_and_success_labels() {
+    let presentation = cersei_tools::view_image::ViewImageTool
+        .presentation(&json!({ "path": "/repo/artifacts/screenshots/image.webp" }));
+    assert_eq!(presentation.summary.as_deref(), Some("image.webp"));
+
+    let running = ToolCall::running(
+        "image-1",
+        "view_image",
+        &json!({ "path": "/repo/artifacts/screenshots/image.webp" }),
+        presentation.clone(),
+    );
+    let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(running_lines, ["● Viewing Image image.webp"]);
+
+    let completed = tool_with_input_presentation(
+        "view_image",
+        presentation,
+        json!({ "path": "/repo/artifacts/screenshots/image.webp" }),
+        Some("Attached image for model viewing."),
+    );
+    let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(completed_lines, ["● Viewed Image image.webp"]);
+    assert!(
+        !completed_lines
+            .iter()
+            .any(|line| line.contains("Attached image"))
+    );
+}
+
+#[test]
+fn interrupted_and_missing_metadata_tools_never_render_as_success() {
+    let mut interrupted = ToolCall::running(
+        "shell-1",
+        "shell",
+        &json!({ "command": "echo ok" }),
+        RuntimeToolPresentation::new(ToolDisplayKind::Shell),
+    );
+    interrupted.status = ToolStatus::Interrupted;
+    interrupted.output_full = Some("Tool interrupted before completion.".to_string());
+    let interrupted_lines = tool_lines(&interrupted, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(interrupted_lines[0].starts_with("● Ran"));
+    assert!(!interrupted_lines[0].contains("success"));
+
+    let mut missing = ToolCall::running(
+        "read-1",
+        "read_file",
+        &json!({ "paths": ["src/lib.rs"] }),
+        RuntimeToolPresentation::new(ToolDisplayKind::Generic)
+            .with_labels(ToolDisplayLabels::new().error("Tool metadata unavailable")),
+    );
+    missing.status = ToolStatus::MetadataUnavailable;
+    missing.output_full = Some("content".to_string());
+    let missing_lines = tool_lines(&missing, 80, ToolOutputMode::Preview);
+    assert!(line_text(&missing_lines[0]).starts_with("● Tool metadata unavailable"));
+    assert_eq!(missing_lines[0].spans[0].style.fg, theme::error_style().fg);
+}
+
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
     let defaults = tool.presentation.clone();
     tool.presentation = RuntimeToolPresentation::no_matches(display_kind).merge_defaults(defaults);
@@ -1251,7 +1318,10 @@ fn shell_exploration_error_hides_output() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered, vec!["● Explored", "│ └ Search missing in src"]);
+    assert_eq!(
+        rendered,
+        vec!["● Exploration failed", "│ └ Search missing in src"]
+    );
     assert_eq!(span_fg(&lines[1], "Search"), theme::error_style().fg);
     assert!(!rendered.iter().any(|line| line.contains("command failed")));
 }

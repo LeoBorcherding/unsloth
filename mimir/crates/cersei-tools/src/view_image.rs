@@ -8,10 +8,7 @@ use image::GenericImageView as _;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::permissions::{PathAccess, PermissionTarget};
-use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolResult, ToolRetryPolicy,
-};
+use crate::{PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolResult, ToolRetryPolicy};
 
 /// Capability marker inserted into [`ToolContext`] for image-aware sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +50,21 @@ impl Tool for ViewImageTool {
         ToolDisplayKind::ImageView
     }
 
-    fn presentation(&self, _input: &Value) -> crate::ToolPresentation {
-        crate::ToolPresentation::new(ToolDisplayKind::ImageView)
+    fn presentation(&self, input: &Value) -> crate::ToolPresentation {
+        let basename = input
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| !name.is_empty());
+        let presentation = crate::ToolPresentation::new(ToolDisplayKind::ImageView)
             .with_labels(
                 crate::ToolDisplayLabels::new()
-                    .success("Viewed image")
-                    .error("View image failed"),
+                    .success("Viewed Image")
+                    .error("View Image Failed"),
             )
-            .with_preview(crate::ToolPreviewPolicy::Compact)
+            .with_preview(crate::ToolPreviewPolicy::Compact);
+        basename.map_or(presentation.clone(), |name| presentation.with_summary(name))
     }
 
     fn description(&self) -> &str {
@@ -69,24 +73,6 @@ impl Tool for ViewImageTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
-    }
-
-    fn permission_targets(&self, input: &Value, ctx: &ToolContext) -> Vec<PermissionTarget> {
-        let Some(path) = input.get("path").and_then(Value::as_str) else {
-            return vec![
-                PermissionTarget::tool(self.name()),
-                PermissionTarget::category(self.category()),
-            ];
-        };
-        vec![PermissionTarget::path_in_workdir(
-            path,
-            PathAccess::Read,
-            &ctx.working_dir,
-        )]
     }
 
     fn input_schema(&self) -> Value {
@@ -134,7 +120,7 @@ impl Tool for ViewImageTool {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid input: {error}")),
         };
-        let path = crate::permissions::resolve_path(&input.path, &ctx.working_dir);
+        let path = crate::tool_primitives::fs::resolve_path(&input.path, &ctx.working_dir);
         let image = match read_local_image(&path).await {
             Ok(image) => image,
             Err(error) => return contract_error(error),
@@ -256,6 +242,20 @@ mod tests {
                     && source.detail == Some(ImageDetail::High)
         ));
         assert!(result.content.contains("2x3"));
+    }
+
+    #[test]
+    fn presentation_uses_semantic_image_labels_and_basename() {
+        let presentation = ViewImageTool.presentation(&json!({
+            "path": "artifacts/screenshots/dashboard.webp"
+        }));
+
+        assert_eq!(presentation.summary.as_deref(), Some("dashboard.webp"));
+        assert_eq!(presentation.labels.success.as_deref(), Some("Viewed Image"));
+        assert_eq!(
+            presentation.labels.error.as_deref(),
+            Some("View Image Failed")
+        );
     }
 
     #[tokio::test]

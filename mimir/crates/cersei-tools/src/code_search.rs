@@ -1,8 +1,8 @@
 //! `search_code` tool: local BM25 code search.
 
 use crate::{
-    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
-    ToolOutputProfile, ToolResult, ToolUseScope,
+    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolOutputProfile,
+    ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -262,7 +262,7 @@ struct SearchInput {
 fn resolve_search_dir(input: &SearchInput, ctx: &ToolContext) -> Result<PathBuf, String> {
     let search_dir = input.path.as_ref().map_or_else(
         || ctx.working_dir.clone(),
-        |path| crate::permissions::resolve_path(path, &ctx.working_dir),
+        |path| crate::tool_primitives::fs::resolve_path(path, &ctx.working_dir),
     );
     if search_dir.exists() {
         return Ok(search_dir);
@@ -409,10 +409,6 @@ impl Tool for CodeSearchTool {
 
     fn use_scope(&self) -> ToolUseScope {
         ToolUseScope::AllModes
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
     }
 
     fn input_schema(&self) -> serde_json::Value {

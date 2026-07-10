@@ -1,9 +1,8 @@
 //! File read tool.
 
 use crate::{
-    FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolCategory,
-    ToolContext, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
-    ToolRetryPolicy,
+    FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolContext,
+    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
 use crate::{anchored_document, line_anchors};
 use async_trait::async_trait;
@@ -41,18 +40,6 @@ impl Tool for ReadFileTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
-    }
-
-    fn permission_targets(
-        &self,
-        input: &Value,
-        ctx: &ToolContext,
-    ) -> Vec<crate::permissions::PermissionTarget> {
-        path_permission_targets(input, ctx)
     }
 
     fn input_schema(&self) -> Value {
@@ -175,42 +162,12 @@ fn read_file_presentation() -> ToolPresentation {
     )
 }
 
-fn path_permission_targets(
-    input: &Value,
-    ctx: &ToolContext,
-) -> Vec<crate::permissions::PermissionTarget> {
-    let Some(paths) = input.get("paths").and_then(Value::as_array) else {
-        return vec![crate::permissions::PermissionTarget::category(
-            ToolCategory::FileSystem,
-        )];
-    };
-
-    let targets = paths
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|path| {
-            crate::permissions::PermissionTarget::path_in_workdir(
-                path,
-                crate::permissions::PathAccess::Read,
-                &ctx.working_dir,
-            )
-        })
-        .collect::<Vec<_>>();
-    if targets.is_empty() {
-        vec![crate::permissions::PermissionTarget::category(
-            ToolCategory::FileSystem,
-        )]
-    } else {
-        targets
-    }
-}
-
 async fn read_one_file(
     requested_path: &str,
     input: &ReadFileInput,
     ctx: &ToolContext,
 ) -> Result<ReadFileOutput, ToolResult> {
-    let path = crate::permissions::resolve_path(requested_path, &ctx.working_dir);
+    let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
     validate_regular_file(requested_path, &path, ctx).await?;
 
     let full_file_read = input.start_line.is_none() && input.end_line.is_none();

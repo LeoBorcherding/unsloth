@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 
 pub type SessionListItem = cersei_types::SessionInfo;
 
-pub async fn load_sessions(dir: &Path) -> color_eyre::Result<Vec<SessionListItem>> {
+pub type SessionListResult = cersei_memory::SessionListing;
+
+pub async fn load_sessions(dir: &Path) -> color_eyre::Result<SessionListResult> {
     let memory = cersei_memory::JsonlSessionStore::new(dir);
     Ok(memory.sessions().await?)
 }
@@ -43,7 +45,7 @@ mod tests {
         [
             json!({
                 "type": "session",
-                "version": 5,
+                "version": 6,
                 "id": id,
                 "timestamp": timestamp,
                 "cwd": "/tmp",
@@ -72,7 +74,7 @@ mod tests {
             [
                 json!({
                     "type": "session",
-                    "version": 5,
+                    "version": 6,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": "/tmp",
@@ -98,6 +100,8 @@ mod tests {
             .await
             .expect("sessions should load");
 
+        let sessions = sessions.sessions;
+
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "session-a");
         assert_eq!(sessions[0].title, "build a sessions list");
@@ -121,6 +125,8 @@ mod tests {
         let sessions = load_sessions(tempdir.path())
             .await
             .expect("sessions should load");
+
+        let sessions = sessions.sessions;
 
         assert_eq!(sessions[0].id, "newer");
         assert_eq!(sessions[1].id, "older");

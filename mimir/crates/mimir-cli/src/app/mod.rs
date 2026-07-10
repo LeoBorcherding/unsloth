@@ -194,6 +194,8 @@ pub struct App {
     pending_clipboard_paste: Option<u64>,
 
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
+
+    catalog_refresh: Option<CatalogRefreshTask>,
 }
 
 #[derive(Debug)]
@@ -225,6 +227,12 @@ struct PendingSessionAgentAttach {
 struct ChatGptOAuthRequest {
     request_id: u64,
     cancellation: CancellationToken,
+}
+
+#[derive(Debug)]
+struct CatalogRefreshTask {
+    cancellation: CancellationToken,
+    handle: tokio::task::JoinHandle<()>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -424,6 +432,8 @@ impl App {
             pending_clipboard_paste: None,
 
             pending_chatgpt_oauth: None,
+
+            catalog_refresh: None,
         }
     }
 
@@ -501,7 +511,7 @@ impl App {
         self.session_config.subagents.widget_mode
     }
 
-    pub(super) async fn build_agent_for_connection(
+    pub(super) fn build_agent_for_connection(
         &mut self,
         connection: &Connection,
     ) -> color_eyre::Result<cersei_agent::Agent> {
@@ -536,17 +546,15 @@ impl App {
             self.state
                 .set_status(format!("Subagent config warning: {warning}"));
         }
-        builder
-            .build_parent(agent::ParentAgentBuild {
-                connection,
-                classifier_connection: classifier_connection.as_ref(),
-                mode,
-                trace_recorder,
-                interactive: true,
-                session_memory: Arc::new(self.memory.clone()),
-                subagents: Some(self.subagents.clone()),
-            })
-            .await
+        builder.build_parent(agent::ParentAgentBuild {
+            connection,
+            classifier_connection: classifier_connection.as_ref(),
+            mode,
+            trace_recorder,
+            interactive: true,
+            session_memory: Arc::new(self.memory.clone()),
+            subagents: Some(self.subagents.clone()),
+        })
     }
 
     fn trace_recorder_for_current_session(
@@ -718,6 +726,10 @@ impl App {
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let result = self.run_loop(terminal).await;
         self.subagents.reset(self.session_config.id.clone());
+        if let Some(task) = self.catalog_refresh.take() {
+            task.cancellation.cancel();
+            let _ = task.handle.await;
+        }
         result
     }
 
@@ -864,8 +876,7 @@ impl App {
                 session,
                 result,
             } => {
-                self.handle_session_resumed(request_id, session, *result)
-                    .await?;
+                self.handle_session_resumed(request_id, &session, *result)?;
             }
 
             AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
@@ -883,6 +894,10 @@ impl App {
                 results,
             } => {
                 self.handle_provider_models_refreshed(request_id, results);
+            }
+
+            AppEvent::ModelsDevCatalogRefreshed { result } => {
+                self.handle_models_dev_catalog_refreshed(result).await;
             }
             AppEvent::ProviderReachabilityResolved {
                 provider_id,

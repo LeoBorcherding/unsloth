@@ -11,23 +11,34 @@ use super::schema::{
 use super::transcript::SessionTranscript;
 
 pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
-    let mut seen = HashSet::new();
-    let mut seen_compaction_boundaries = HashSet::new();
-    let mut seen_branch_entries = HashSet::new();
-    let mut parent_by_id = HashMap::new();
-
+    let mut validator = CanonicalEntryValidator::default();
     for entry in &transcript.entries {
+        validator.push(entry)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CanonicalEntryValidator {
+    seen: HashSet<String>,
+    seen_compaction_boundaries: HashSet<String>,
+    seen_branch_entries: HashSet<String>,
+    parent_by_id: HashMap<String, Option<String>>,
+}
+
+impl CanonicalEntryValidator {
+    pub(crate) fn push(&mut self, entry: &SessionEntry) -> Result<()> {
         let id = entry.id().trim();
         validate_entry_basics(
             entry,
             id,
-            &mut seen,
-            &mut seen_compaction_boundaries,
-            &mut seen_branch_entries,
+            &mut self.seen,
+            &mut self.seen_compaction_boundaries,
+            &mut self.seen_branch_entries,
         )?;
-        validate_parent(entry, id, &seen_branch_entries)?;
+        validate_parent(entry, id, &self.seen_branch_entries)?;
         if entry.is_branch_entry() {
-            parent_by_id.insert(
+            self.parent_by_id.insert(
                 id.to_string(),
                 entry.parent_id().map(str::trim).map(ToString::to_string),
             );
@@ -40,9 +51,9 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
                 id,
                 entry.parent_id().map(str::trim),
                 compaction,
-                &seen,
-                &seen_compaction_boundaries,
-                &parent_by_id,
+                &self.seen,
+                &self.seen_compaction_boundaries,
+                &self.parent_by_id,
             )?;
         }
         if let Some(context) = entry.file_context() {
@@ -65,11 +76,10 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
             validate_plan_lifecycle(id, lifecycle)?;
         }
         if let Some(active_leaf) = entry.active_leaf_target() {
-            validate_active_leaf(id, &active_leaf, &seen_branch_entries)?;
+            validate_active_leaf(id, &active_leaf, &self.seen_branch_entries)?;
         }
+        Ok(())
     }
-
-    Ok(())
 }
 
 fn validate_entry_basics(

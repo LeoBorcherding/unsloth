@@ -191,7 +191,7 @@ mod tests {
     fn agent() -> Agent {
         Agent::builder()
             .provider(NoopProvider)
-            .build_sync()
+            .build()
             .expect("agent should build")
     }
 
@@ -302,17 +302,17 @@ mod tests {
     fn cap_tool_result_keeps_numbered_crate_root_file_reads_nonempty() {
         let agent = agent();
         let content = "\
-1  //! # cersei-embeddings
-2  //! Provider-agnostic text embeddings.
-3  mod error;
-4  mod provider;
-5  pub use error::EmbeddingError;
-6  pub use provider::EmbeddingProvider;
+1  //! # cersei-tools
+2  //! Tool runtime primitives for Mimir.
+3  mod context;
+4  mod contract;
+5  pub use context::ToolContext;
+6  pub use contract::Tool;
 ";
         let result = cersei_tools::ToolResult::success(content).with_output_profile(
             ToolOutputProfile::FileRead(FileReadProfile {
                 files: vec![FileReadEntry {
-                    path: "crates/cersei-embeddings/src/lib.rs".to_string(),
+                    path: "crates/cersei-tools/src/lib.rs".to_string(),
                     include_anchors: false,
                     file_hash: "file-hash".to_string(),
                     start_line: Some(1),
@@ -331,13 +331,13 @@ mod tests {
             &agent,
             "tool-1",
             cersei_tools::tool_names::READ_FILE,
-            &serde_json::json!({ "paths": ["crates/cersei-embeddings/src/lib.rs"] }),
+            &serde_json::json!({ "paths": ["crates/cersei-tools/src/lib.rs"] }),
             &result,
         );
 
         assert!(!capped.content.trim().is_empty());
-        assert!(capped.content.contains("Provider-agnostic text embeddings"));
-        assert!(capped.content.contains("pub use error::EmbeddingError"));
+        assert!(capped.content.contains("Tool runtime primitives for Mimir"));
+        assert!(capped.content.contains("pub use context::ToolContext"));
         assert!(capped.compactions.is_empty());
     }
 

@@ -521,7 +521,7 @@ mod tests {
                 .session_id("tree-session")
                 .model("tree-model")
                 .auto_compact(false)
-                .build_sync()
+                .build()
                 .expect("agent should build"),
         )
     }

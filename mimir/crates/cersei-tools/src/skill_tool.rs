@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::skills::discovery;
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolPreviewPolicy, ToolResult,
 };
 pub struct SkillTool {
     /// Project root for skill discovery.
@@ -58,9 +58,6 @@ impl Tool for SkillTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
-    }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Custom
     }
 
     fn input_schema(&self) -> Value {

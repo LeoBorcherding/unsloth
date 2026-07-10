@@ -2,8 +2,8 @@
 
 use crate::tool_args::parse_tool_arguments;
 use cersei_types::{
-    ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent,
-    ThinkingKind, Usage,
+    ContentBlock, Message, MessageContent, MessageMetadata, ProviderMetadata, Result, StopReason,
+    StreamEvent, ThinkingKind, Usage,
 };
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -130,6 +130,7 @@ impl StreamAccumulator {
                 while self.content_blocks.len() <= index {
                     self.content_blocks.push(ContentBlock::Text {
                         text: String::new(),
+                        provider_metadata: ProviderMetadata::default(),
                     });
                 }
                 self.content_blocks[index] = block;
@@ -168,18 +169,18 @@ impl StreamAccumulator {
         match block_type.as_str() {
             "text" => ContentBlock::Text {
                 text: self.partial_text.remove(&index).unwrap_or_default(),
+                provider_metadata: self.take_provider_metadata(index).0,
             },
             "tool_use" => {
                 let json_str = self.partial_json.remove(&index).unwrap_or_default();
                 let arguments = parse_tool_arguments(&json_str);
+                let (provider_metadata, provider_data) = self.take_provider_metadata(index);
                 ContentBlock::ToolCall {
                     id: self.tool_call_id(index),
                     name: self.tool_call_names.remove(&index).unwrap_or_default(),
                     arguments,
-                    provider_data: self
-                        .provider_data
-                        .remove(&index)
-                        .unwrap_or(serde_json::Value::Null),
+                    provider_data,
+                    provider_metadata,
                 }
             }
             "thinking" => ContentBlock::Thinking {
@@ -192,6 +193,7 @@ impl StreamAccumulator {
                     .partial_thinking_kinds
                     .remove(&index)
                     .unwrap_or_default(),
+                provider_metadata: self.take_provider_metadata(index).0,
             },
             "redacted_thinking" | "redactedThinking" => ContentBlock::RedactedThinking {
                 data: self.redacted_thinking_data(index),
@@ -208,6 +210,16 @@ impl StreamAccumulator {
             .remove(&index)
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| generated_tool_call_id(index))
+    }
+    fn take_provider_metadata(&mut self, index: usize) -> (ProviderMetadata, serde_json::Value) {
+        let provider_data = self
+            .provider_data
+            .remove(&index)
+            .unwrap_or(serde_json::Value::Null);
+        match serde_json::from_value::<ProviderMetadata>(provider_data.clone()) {
+            Ok(metadata) if !metadata.is_empty() => (metadata, serde_json::Value::Null),
+            _ => (ProviderMetadata::default(), provider_data),
+        }
     }
 
     fn redacted_thinking_data(&mut self, index: usize) -> String {
@@ -231,6 +243,7 @@ impl StreamAccumulator {
         if protocol_diagnostic.is_some() {
             self.content_blocks = vec![ContentBlock::Text {
                 text: MINIMAX_PROTOCOL_ERROR_TEXT.to_string(),
+                provider_metadata: ProviderMetadata::default(),
             }];
             if self.stop_reason != Some(StopReason::Cancelled) {
                 self.stop_reason = Some(StopReason::Error);
@@ -297,12 +310,6 @@ impl StreamAccumulator {
         self.into_response()
     }
 
-    /// Get accumulated text so far (for streaming display).
-    #[must_use]
-    pub fn current_text(&self) -> String {
-        self.partial_text.values().cloned().collect()
-    }
-
     fn finish_open_blocks(&mut self) {
         let mut pending = BTreeSet::new();
         pending.extend(self.block_types.keys().copied());
@@ -325,6 +332,7 @@ impl StreamAccumulator {
             while self.content_blocks.len() <= index {
                 self.content_blocks.push(ContentBlock::Text {
                     text: String::new(),
+                    provider_metadata: ProviderMetadata::default(),
                 });
             }
             self.content_blocks[index] = block;
@@ -378,7 +386,7 @@ fn minimax_protocol_diagnostic(
     for character in content_blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .flat_map(str::chars)
@@ -701,6 +709,7 @@ mod tests {
                 thinking,
                 signature,
                 kind,
+                ..
             } if thinking == "reasoning" && signature == "sig-1" && *kind == ThinkingKind::Hidden
         ));
     }

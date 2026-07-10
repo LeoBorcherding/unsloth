@@ -6,8 +6,8 @@ use cersei_memory::{
     MimirMemory, ProjectIdentity,
 };
 use cersei_tools::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy, explicit_contract,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolResult, ToolRetryPolicy, explicit_contract,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -151,10 +151,6 @@ impl Tool for MemoryWriteTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Memory
     }
 
     fn is_available(&self) -> bool {
@@ -334,10 +330,6 @@ impl Tool for MemoryReadTool {
         PermissionLevel::ReadOnly
     }
 
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Memory
-    }
-
     fn is_available(&self) -> bool {
         self.project_trusted
     }
@@ -489,9 +481,7 @@ fn render_hits(hits: &[MemoryRetrievalHit]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use cersei_tools::{Extensions, ToolContext, ToolRuntimeState, permissions::AllowAll};
+    use cersei_tools::{Extensions, ToolContext, ToolRuntimeState};
     use serde_json::json;
 
     use super::*;
@@ -500,12 +490,9 @@ mod tests {
         ToolContext {
             working_dir: cwd.to_path_buf(),
             session_id: "session-a".to_string(),
-            permission_scope_id: "scope-a".to_string(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
-            permissions: Arc::new(AllowAll),
             tool_call_id: None,
             tool_runtime: ToolRuntimeState::new(),
-            mcp_manager: None,
             extensions: Extensions::default(),
         }
     }

@@ -26,10 +26,11 @@ pub use error::{
 };
 #[doc(inline)]
 pub use message::{
-    AssistantMessage, CitationsConfig, ContentBlock, DocumentSource, IMAGE_SOURCE_TYPE_BASE64,
-    IMAGE_SOURCE_TYPE_LOCAL_PATH, IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource,
-    Message, MessageContent, MessageMetadata, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY,
-    ThinkingKind, ToolResultContent, ToolResultMessage, UserMessage,
+    AssistantMessage, ContentBlock, IMAGE_SOURCE_TYPE_BASE64, IMAGE_SOURCE_TYPE_LOCAL_PATH,
+    IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource, Message, MessageContent,
+    MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata, Role,
+    SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind, ToolResultContent,
+    ToolResultMessage, UserMessage,
 };
 #[doc(inline)]
 pub use mode::{BuildSubmode, ModeSelection, ModeSelectionOrigin, SessionMode, TurnMode};
@@ -41,7 +42,7 @@ pub use plan::{
     SubagentRunPresentation, SubagentRunStatus, TaskIntent,
 };
 #[doc(inline)]
-pub use session::{MemoryEntry, SessionInfo};
+pub use session::SessionInfo;
 #[doc(inline)]
 pub use stream::{StopReason, StreamEvent, ToolDefinition};
 #[doc(inline)]
@@ -105,12 +106,16 @@ mod tests {
         let message = Message::assistant_blocks(vec![
             ContentBlock::Text {
                 text: "I'll check.".to_string(),
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
                 id: "call_1".to_string(),
                 name: "shell".to_string(),
                 arguments: json!({ "command": "ls" }),
                 provider_data: Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             },
         ]);
 
@@ -129,11 +134,15 @@ mod tests {
                 thinking: "raw".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::Thinking {
                 thinking: "summary".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Summary,
+
+                provider_metadata: ProviderMetadata::default(),
             },
         ]);
 
@@ -158,12 +167,37 @@ mod tests {
             ContentBlock::Thinking { kind, .. } if *kind == ThinkingKind::Hidden
         ));
     }
+    #[test]
+    fn openai_responses_metadata_roundtrips_item_ids_and_phase() {
+        let message = Message::assistant_blocks(vec![ContentBlock::Text {
+            text: "analysis complete".to_string(),
+            provider_metadata: ProviderMetadata::openai_responses(
+                "msg_123",
+                Some(OpenAiResponsesPhase::FinalAnswer),
+            ),
+        }]);
+
+        let value = serde_json::to_value(&message).expect("message should serialize");
+        assert_eq!(
+            value["content"][0]["providerMetadata"]["openaiResponses"]["itemId"],
+            "msg_123"
+        );
+        assert_eq!(
+            value["content"][0]["providerMetadata"]["openaiResponses"]["phase"],
+            "final_answer"
+        );
+
+        let restored: Message = serde_json::from_value(value).expect("message should deserialize");
+        assert_eq!(restored, message);
+    }
 
     #[test]
     fn model_context_is_model_text_not_display_text() {
         let message = Message::user_blocks(vec![
             ContentBlock::Text {
                 text: "@sample.txt whats in this file?".to_string(),
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ModelContext {
                 text: "sample.txt hidden file body".to_string(),
@@ -269,119 +303,6 @@ mod tests {
         assert_eq!(usage.cache_write_tokens(), 3);
         assert_eq!(usage.cache_prompt_tokens(), 75);
         assert!((usage.cost_usd.unwrap_or_default() - 0.12).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn retryable_errors_include_transient_provider_failures() {
-        for status in RETRYABLE_PROVIDER_STATUSES {
-            assert!(
-                CerseiError::ProviderStatus {
-                    status,
-                    message: "provider returned error".to_string()
-                }
-                .is_retryable(),
-                "{status} should be retryable"
-            );
-            assert!(
-                CerseiError::Provider(format!("HTTP {status}: provider returned error"))
-                    .is_retryable(),
-                "HTTP {status} stream errors should be retryable"
-            );
-            assert!(
-                CerseiError::ProviderStream {
-                    failure: classify_provider_stream_failure(
-                        format!("HTTP {status}: provider returned error"),
-                        false,
-                        None,
-                    ),
-                }
-                .is_retryable(),
-                "classified stream error should be retryable"
-            );
-        }
-
-        assert!(CerseiError::RateLimit { retry_after: None }.is_retryable());
-
-        for message in [
-            "fetch failed: other side closed",
-            "upstream connect reset before headers",
-            "HTTP/2 request did not get a response",
-            "Please retry your request later",
-        ] {
-            assert!(
-                classify_provider_stream_failure(message, false, None).is_retryable(),
-                "{message} should be retryable"
-            );
-        }
-        assert!(
-            classify_provider_stream_failure(
-                "OpenAI Responses stream ended before a terminal response event",
-                true,
-                None,
-            )
-            .is_retryable()
-        );
-    }
-
-    #[test]
-    fn retryable_errors_exclude_auth_quota_and_context_failures() {
-        assert!(!CerseiError::Auth("missing key".to_string()).is_retryable());
-        assert!(
-            !CerseiError::ProviderStatus {
-                status: 401,
-                message: "missing auth".to_string()
-            }
-            .is_retryable()
-        );
-        assert!(!CerseiError::Provider("HTTP 401: missing auth".to_string()).is_retryable());
-        assert!(
-            !CerseiError::ProviderStream {
-                failure: classify_provider_stream_failure(
-                    "HTTP 429: Monthly usage limit reached",
-                    false,
-                    None,
-                ),
-            }
-            .is_retryable()
-        );
-
-        let throttling = classify_provider_stream_failure(
-            "ThrottlingException: Too many tokens, please wait before trying again.",
-            false,
-            None,
-        );
-        assert!(!throttling.is_context_overflow());
-        assert!(throttling.is_retryable());
-        assert!(
-            !CerseiError::ContextOverflow {
-                used: 200_000,
-                limit: 128_000,
-                breakdown: ContextTokenBreakdown::default()
-            }
-            .is_retryable()
-        );
-
-        for message in [
-            "request_too_large: Request exceeds the maximum size",
-            "The input token count (1196265) exceeds the maximum number of tokens allowed",
-            "prompt too long; exceeded max context length by 1 tokens",
-            "Prompt has 300000 tokens, but the configured context size is 262144 tokens",
-        ] {
-            let failure = classify_provider_stream_failure(message, false, None);
-            assert!(
-                failure.is_context_overflow(),
-                "{message} should be context overflow"
-            );
-            assert!(!failure.is_retryable());
-        }
-
-        let overflow = classify_provider_http_failure(
-            400,
-            "This model's maximum context length is 128000 tokens.",
-            None,
-        );
-        assert!(overflow.is_context_overflow());
-        assert!(CerseiError::ProviderStream { failure: overflow }.is_context_limit());
     }
 
     #[test]

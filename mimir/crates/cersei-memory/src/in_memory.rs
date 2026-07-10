@@ -3,8 +3,8 @@
 use crate::{
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
     SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection,
-    SessionStore, SessionTranscript, SessionTreeSnapshot,
+    SessionLeafTarget, SessionListing, SessionMoveOutcome, SessionProjectionSnapshot,
+    SessionSelection, SessionStore, SessionTranscript, SessionTreeSnapshot,
     append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
@@ -403,9 +403,9 @@ impl SessionStore for InMemorySessionStore {
         transcript.abandoned_branch_messages(from_leaf_id, &to_target)
     }
 
-    async fn sessions(&self) -> Result<Vec<SessionInfo>> {
+    async fn sessions(&self) -> Result<SessionListing> {
         let store = self.store.lock();
-        Ok(store
+        let sessions = store
             .iter()
             .map(|(id, transcript)| {
                 let messages = transcript
@@ -428,14 +428,11 @@ impl SessionStore for InMemorySessionStore {
                         .find_map(|message| message.metadata()?.model.clone()),
                 }
             })
-            .collect())
-    }
-
-    async fn delete(&self, session_id: &str) -> Result<()> {
-        self.store.lock().remove(session_id);
-        self.active.lock().remove(session_id);
-        self.generation.lock().remove(session_id);
-        Ok(())
+            .collect();
+        Ok(SessionListing {
+            sessions,
+            diagnostics: Vec::new(),
+        })
     }
 }
 

@@ -91,6 +91,9 @@ pub(super) fn tool_lines(
 
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
     let kind = tool_display_kind(tool);
+    if kind == cersei_tools::ToolDisplayKind::ImageView {
+        return false;
+    }
     let activities = tool_activities(tool, kind);
     tool_grouping(&activities) == ToolGrouping::Explore
 }
@@ -211,7 +214,7 @@ const fn fallback_subagent_status_icon(status: ToolStatus) -> char {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => '⠹',
         ToolStatus::Done => '✓',
-        ToolStatus::Error => '✗',
+        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => '✗',
     }
 }
 
@@ -467,7 +470,10 @@ fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
 fn exploration_header_status(status: ToolStatus) -> ToolStatus {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => ToolStatus::Running,
-        ToolStatus::Done | ToolStatus::Error => ToolStatus::Done,
+        ToolStatus::Done => ToolStatus::Done,
+        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
+            ToolStatus::Error
+        }
     }
 }
 

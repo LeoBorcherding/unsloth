@@ -3,7 +3,7 @@ use cersei_types::{CerseiError, Result};
 
 use super::{
     auth::{AuthStore, resolve_provider_auth},
-    builder::build_provider,
+    builder::{build_provider, build_transport},
     catalog::builtin_provider_specs,
     spec::{AuthRequirement, HeaderSpec, ModelRow, ModelSpec, ProviderSpec, ResolvedModel},
 };
@@ -163,7 +163,7 @@ impl ProviderRegistry {
             headers: provider.headers.clone(),
             cache_hints,
         };
-        build_provider(&resolved)
+        build_transport(&resolved)
     }
 }
 

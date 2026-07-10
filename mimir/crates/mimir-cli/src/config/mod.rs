@@ -18,7 +18,8 @@ use self::json_io::read_optional_json_for_update;
 use self::json_io::{
     object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
 };
-use self::models_dev::apply_models_dev_catalog;
+pub(crate) use self::models_dev::ModelsDevCatalogSnapshot;
+use self::models_dev::{apply_models_dev_catalog, refresh_models_dev_catalog};
 use self::provider_models::apply_models_file;
 use self::settings::apply_settings_file;
 
@@ -165,10 +166,35 @@ impl ConfigStore {
         self.agent_dir.join("cache").join("models.dev.json")
     }
 
+    pub(crate) async fn refresh_models_dev_catalog(
+        &self,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<ModelsDevCatalogSnapshot>, String> {
+        refresh_models_dev_catalog(self, cancellation).await
+    }
+
     pub fn load_settings_with_project(
         &self,
         cwd: &Path,
         include_project: bool,
+    ) -> (MimirSettings, Vec<String>) {
+        self.load_settings_with_catalog(cwd, include_project, None)
+    }
+
+    pub(crate) fn load_settings_with_snapshot(
+        &self,
+        cwd: &Path,
+        include_project: bool,
+        snapshot: &ModelsDevCatalogSnapshot,
+    ) -> (MimirSettings, Vec<String>) {
+        self.load_settings_with_catalog(cwd, include_project, Some(snapshot))
+    }
+
+    fn load_settings_with_catalog(
+        &self,
+        cwd: &Path,
+        include_project: bool,
+        snapshot: Option<&ModelsDevCatalogSnapshot>,
     ) -> (MimirSettings, Vec<String>) {
         let mut settings = MimirSettings::default();
         let mut warnings = Vec::new();
@@ -177,7 +203,11 @@ impl ConfigStore {
         if include_project {
             Self::apply_project_settings(cwd, &mut settings, &mut warnings);
         }
-        apply_models_dev_catalog(self, &mut settings, &mut warnings);
+        if let Some(snapshot) = snapshot {
+            snapshot.apply(&mut settings, &mut warnings);
+        } else {
+            apply_models_dev_catalog(self, &mut settings, &mut warnings);
+        }
         apply_models_file(&self.models_path(), &mut settings, &mut warnings);
 
         (settings, warnings)

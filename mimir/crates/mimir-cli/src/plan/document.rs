@@ -6,56 +6,9 @@ use cersei_types::PlanProposal;
 use super::frontmatter::slug_for_prompt;
 use super::markdown::{parse_sections, sections_from_proposal};
 
-/// Review lifecycle status persisted in plan frontmatter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanStatus {
-    /// A plan is being drafted.
-    Drafting,
-    /// A submitted plan awaits user review.
-    ReviewPending,
-    /// A plan was saved and the task flow stopped.
-    SavedStopped,
-    /// A plan accepted for implementation.
-    Accepted,
-    /// A plan is being implemented.
-    Implementing,
-    /// A plan implementation completed.
-    Completed,
-    /// A plan was abandoned on this branch.
-    Abandoned,
-}
-
-impl PlanStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Drafting => "drafting",
-            Self::ReviewPending => "review_pending",
-            Self::SavedStopped => "saved_stopped",
-            Self::Accepted => "accepted",
-            Self::Implementing => "implementing",
-            Self::Completed => "completed",
-            Self::Abandoned => "abandoned",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
-            "drafting" => Some(Self::Drafting),
-            "review_pending" => Some(Self::ReviewPending),
-            "saved_stopped" => Some(Self::SavedStopped),
-            "accepted" => Some(Self::Accepted),
-            "implementing" => Some(Self::Implementing),
-            "completed" => Some(Self::Completed),
-            "abandoned" => Some(Self::Abandoned),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDocument {
     pub session_id: String,
-    pub status: PlanStatus,
     pub slug: String,
     pub path: PathBuf,
     pub modified_at: Option<SystemTime>,
@@ -78,28 +31,9 @@ impl PlanDocument {
         modified_at: Option<SystemTime>,
         markdown: String,
     ) -> Self {
-        Self::with_status(
-            session_id,
-            PlanStatus::ReviewPending,
-            slug,
-            path,
-            modified_at,
-            markdown,
-        )
-    }
-
-    pub fn with_status(
-        session_id: String,
-        status: PlanStatus,
-        slug: String,
-        path: PathBuf,
-        modified_at: Option<SystemTime>,
-        markdown: String,
-    ) -> Self {
         let sections = parse_sections(&markdown);
         Self {
             session_id,
-            status,
             slug,
             path,
             modified_at,
@@ -117,30 +51,9 @@ impl PlanDocument {
         markdown: String,
         proposal: PlanProposal,
     ) -> Self {
-        Self::from_proposal_with_status(
-            session_id,
-            PlanStatus::ReviewPending,
-            slug,
-            path,
-            modified_at,
-            markdown,
-            proposal,
-        )
-    }
-
-    pub fn from_proposal_with_status(
-        session_id: String,
-        status: PlanStatus,
-        slug: String,
-        path: PathBuf,
-        modified_at: Option<SystemTime>,
-        markdown: String,
-        proposal: PlanProposal,
-    ) -> Self {
         let sections = sections_from_proposal(&proposal);
         Self {
             session_id,
-            status,
             slug,
             path,
             modified_at,

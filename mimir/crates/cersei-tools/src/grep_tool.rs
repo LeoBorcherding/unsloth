@@ -7,9 +7,9 @@ use std::{
 
 use crate::tool_primitives::search as psearch;
 use crate::{
-    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
-    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
-    ToolUseScope, anchored_document, line_anchors,
+    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
+    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolUseScope,
+    anchored_document, line_anchors,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -47,10 +47,6 @@ impl Tool for GrepTool {
 
     fn use_scope(&self) -> ToolUseScope {
         ToolUseScope::AllModes
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
     }
 
     fn input_schema(&self) -> Value {
@@ -120,7 +116,7 @@ impl Tool for GrepTool {
         let requested_path = input.path.as_deref().unwrap_or(".");
         let search_path = input.path.as_ref().map_or_else(
             || ctx.working_dir.clone(),
-            |path| crate::permissions::resolve_path(path, &ctx.working_dir),
+            |path| crate::tool_primitives::fs::resolve_path(path, &ctx.working_dir),
         );
         if !search_path.exists() {
             return ToolResult::error(crate::path_guidance::missing_path_error(

@@ -1,11 +1,8 @@
 use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_memory::MimirMemory;
-use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_provider::ProviderCapabilities;
 use cersei_tools::{PermissionLevel, ToolUseScope};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-};
+use std::collections::{HashMap, HashSet};
 
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderCredential,
@@ -17,13 +14,9 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    MimirAgentBuilder, ParentAgentBuild,
-    provider::{MimirCatalogProvider, provider_for_session},
-    thinking_budget_for_capabilities,
+    MimirAgentBuilder, ParentAgentBuild, thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
 };
-
-struct TestProvider;
 
 fn custom_provider(
     id: &str,
@@ -37,7 +30,6 @@ fn custom_provider(
         name: name.to_string(),
         base_url: base_url.to_string(),
         api_format: ApiFormat::OpenAiChatCompletions,
-
         credential_kind: CredentialKind::ApiKey,
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
@@ -63,7 +55,6 @@ fn custom_provider(
                 caching: false,
             },
             thinking_level_map: None,
-
             thinking_toggle: false,
             reasoning_options: Vec::new(),
             headers: Vec::new(),
@@ -91,113 +82,6 @@ fn test_mimir_memory() -> MimirMemory {
     MimirMemory::for_agent_dir(dir).expect("test memory should open")
 }
 
-#[async_trait::async_trait]
-impl Provider for TestProvider {
-    #[expect(
-        clippy::unnecessary_literal_bound,
-        reason = "the provider trait fixes this lifetime in its signature"
-    )]
-    fn name(&self) -> &str {
-        "test"
-    }
-
-    fn context_window(&self, _model: &str) -> u64 {
-        128_000
-    }
-
-    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(
-        &self,
-        _request: CompletionRequest,
-    ) -> cersei_types::Result<CompletionStream> {
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
-        Ok(CompletionStream::new(rx))
-    }
-}
-
-#[test]
-fn mimir_context_window_provider_returns_mimir_window() {
-    let provider = MimirCatalogProvider {
-        inner: Box::new(TestProvider),
-        catalog_model_id: "catalog-model".to_string(),
-        api_model_id: "api-model".to_string(),
-        context_window: Some(200_000),
-        capabilities: ProviderCapabilities {
-            streaming: true,
-            ..ProviderCapabilities::default()
-        },
-    };
-
-    assert_eq!(provider.name(), "test");
-    assert_eq!(provider.context_window("any-model"), 200_000);
-    assert!(provider.capabilities("any-model").streaming);
-}
-
-#[tokio::test]
-async fn mimir_catalog_provider_rewrites_catalog_alias_to_api_model() {
-    struct CapturingProvider {
-        seen_model: Arc<Mutex<Option<String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for CapturingProvider {
-        #[expect(
-            clippy::unnecessary_literal_bound,
-            reason = "the provider trait fixes this lifetime in its signature"
-        )]
-        fn name(&self) -> &str {
-            "test"
-        }
-
-        fn context_window(&self, _model: &str) -> u64 {
-            0
-        }
-
-        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(
-            &self,
-            request: CompletionRequest,
-        ) -> cersei_types::Result<CompletionStream> {
-            *self
-                .seen_model
-                .lock()
-                .expect("capture lock should not poison") = Some(request.model);
-            let (_tx, rx) = tokio::sync::mpsc::channel(1);
-            Ok(CompletionStream::new(rx))
-        }
-    }
-
-    let seen_model = Arc::new(Mutex::new(None));
-    let provider = MimirCatalogProvider {
-        inner: Box::new(CapturingProvider {
-            seen_model: Arc::clone(&seen_model),
-        }),
-        catalog_model_id: "gpt-5.4-fast".to_string(),
-        api_model_id: "gpt-5.4".to_string(),
-        context_window: None,
-        capabilities: ProviderCapabilities::default(),
-    };
-
-    provider
-        .complete(CompletionRequest::new("gpt-5.4-fast"))
-        .await
-        .expect("capturing provider should complete");
-
-    assert_eq!(
-        seen_model
-            .lock()
-            .expect("capture lock should not poison")
-            .as_deref(),
-        Some("gpt-5.4")
-    );
-}
-
 #[test]
 fn configured_custom_model_context_window_comes_from_connection() {
     let mut session = SessionConfig::with_id(".", "qwen-session");
@@ -215,7 +99,7 @@ fn configured_custom_model_context_window_comes_from_connection() {
     let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
         .expect("configured model should resolve");
 
-    let provider = provider_for_session(&connection).expect("provider should build");
+    let provider = connection.build_provider().expect("provider should build");
 
     assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
 }
@@ -288,7 +172,6 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
             )),
             subagents: None,
         })
-        .await
         .expect("agent should build");
 
     assert_eq!(
@@ -493,10 +376,11 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
 }
 
 #[test]
-fn mimir_tool_catalog_names_match_product_contract() {
+fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let interactive = mimir_toolset_for_test(&session, true);
     let headless = mimir_toolset_for_test(&session, false);
+    let vision = mimir_toolset(&session, true, test_mimir_memory(), true, None, None);
 
     let interactive_names = interactive
         .tools
@@ -504,6 +388,11 @@ fn mimir_tool_catalog_names_match_product_contract() {
         .map(|tool| tool.name().to_string())
         .collect::<HashSet<_>>();
     let headless_names = headless
+        .tools
+        .iter()
+        .map(|tool| tool.name().to_string())
+        .collect::<HashSet<_>>();
+    let vision_names = vision
         .tools
         .iter()
         .map(|tool| tool.name().to_string())
@@ -534,9 +423,17 @@ fn mimir_tool_catalog_names_match_product_contract() {
         .filter(|name| name.as_str() != cersei_tools::tool_names::ASK_USER)
         .cloned()
         .collect::<HashSet<_>>();
+    let expected_vision = expected_interactive
+        .iter()
+        .cloned()
+        .chain(std::iter::once(
+            cersei_tools::tool_names::VIEW_IMAGE.to_string(),
+        ))
+        .collect::<HashSet<_>>();
 
     assert_eq!(interactive_names, expected_interactive);
     assert_eq!(headless_names, expected_headless);
+    assert_eq!(vision_names, expected_vision);
 }
 
 #[test]

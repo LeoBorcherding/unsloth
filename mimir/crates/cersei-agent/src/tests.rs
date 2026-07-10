@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
-use cersei_mcp::McpServerConfig;
 use cersei_memory::{InMemorySessionStore, SessionStore};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{CerseiError, Message};
@@ -30,19 +27,29 @@ impl Provider for NoopProvider {
 }
 
 #[test]
+fn builder_constructs_agent_through_single_sync_path() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build synchronously");
+
+    assert_eq!(agent.mode(), SessionMode::Build);
+}
+
+#[test]
 fn session_mode_facade_is_session_scoped() {
     let runtime = cersei_tools::ToolRuntimeState::new();
     let first = Agent::builder()
         .provider(NoopProvider)
         .session_id("first")
         .inherited_tool_runtime(runtime.clone())
-        .build_sync()
+        .build()
         .expect("first agent should build");
     let second = Agent::builder()
         .provider(NoopProvider)
         .session_id("second")
         .inherited_tool_runtime(runtime)
-        .build_sync()
+        .build()
         .expect("second agent should build");
 
     assert_eq!(first.mode(), SessionMode::Build);
@@ -52,25 +59,6 @@ fn session_mode_facade_is_session_scoped() {
 
     first.set_mode(SessionMode::Build);
     assert_eq!(first.mode(), SessionMode::Build);
-}
-
-#[tokio::test]
-async fn attached_mcp_manager_does_not_add_raw_mcp_tools() {
-    let manager = Arc::new(
-        cersei_mcp::McpManager::connect(&[])
-            .await
-            .expect("empty MCP manager should connect"),
-    );
-
-    let agent = Agent::builder()
-        .provider(NoopProvider)
-        .mcp_manager(Arc::clone(&manager))
-        .build()
-        .await
-        .expect("agent should build with attached MCP manager");
-
-    assert!(agent.integrations.mcp_manager.is_some());
-    assert!(agent.tools.is_empty());
 }
 
 #[tokio::test]
@@ -89,7 +77,7 @@ async fn append_message_preserves_loaded_history_shape() {
         .provider(NoopProvider)
         .memory(memory.clone())
         .session_id("session-a")
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     agent
@@ -107,29 +95,4 @@ async fn append_message_preserves_loaded_history_shape() {
         .collect::<Vec<_>>();
 
     assert_eq!(texts, ["first", "second", "next"]);
-}
-
-#[tokio::test]
-async fn attached_mcp_manager_rejects_mcp_servers() {
-    let manager = Arc::new(
-        cersei_mcp::McpManager::connect(&[])
-            .await
-            .expect("empty MCP manager should connect"),
-    );
-
-    let result = Agent::builder()
-        .provider(NoopProvider)
-        .mcp_manager(manager)
-        .mcp_server(McpServerConfig::stdio("raw", "missing-command", &[]))
-        .build()
-        .await;
-    let Err(error) = result else {
-        panic!("builder should reject both MCP paths");
-    };
-
-    assert!(
-        error
-            .to_string()
-            .contains("either MCP servers or an MCP manager")
-    );
 }

@@ -118,16 +118,28 @@ fn environment_default_connection_from_registry(
     registry: &ProviderRegistry,
 ) -> Result<Connection, String> {
     let auth = AuthStore::environment();
-    let entry = registry
-        .available_providers(&auth)
+    environment_default_connection_with_auth(registry, &auth)
+}
+
+fn environment_default_connection_with_auth(
+    registry: &ProviderRegistry,
+    auth: &AuthStore,
+) -> Result<Connection, String> {
+    let available = registry
+        .available_providers(auth)
         .into_iter()
+        .filter(|entry| environment_default_model(entry).is_some())
+        .collect::<Vec<_>>();
+    let entry = available
+        .iter()
+        .copied()
         .find(|entry| entry.requires_auth())
-        .or_else(|| registry.available_providers(&auth).into_iter().next())
+        .or_else(|| available.first().copied())
         .ok_or_else(|| no_environment_default_message(registry))?;
     let model = environment_default_model(entry)
         .ok_or_else(|| format!("No models registered for {}", entry.name))?;
     let resolved = registry
-        .resolve_model(&entry.id, &model, &auth)
+        .resolve_model(&entry.id, &model, auth)
         .map_err(|error| error.to_string())?;
     Ok(Connection { resolved })
 }
@@ -602,6 +614,21 @@ mod tests {
             environment_default_model(&entry).as_deref(),
             Some("custom-default")
         );
+    }
+
+    #[test]
+    fn credentialed_provider_without_models_is_not_an_environment_default() {
+        let mut provider = openai_proxy_provider();
+        provider.default_model.clear();
+        provider.models.clear();
+        let registry = ProviderRegistry::with_configured([provider]);
+        let mut auth = AuthStore::no_credentials();
+        auth.insert_provider_key("openai", "key");
+
+        let error = environment_default_connection_with_auth(&registry, &auth)
+            .expect_err("an empty provider must be skipped");
+
+        assert!(error.contains("No provider is configured"));
     }
 
     #[test]

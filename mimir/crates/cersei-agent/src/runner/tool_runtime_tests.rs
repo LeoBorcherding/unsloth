@@ -6,7 +6,6 @@ use super::{
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
         annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
-        tool_path_key,
     },
     tool_state::ToolExecutionState,
 };
@@ -16,17 +15,11 @@ mod tests {
     use async_trait::async_trait;
     use cersei_hooks::{Hook, HookContext, HookEvent, HookOutcome};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::{
-        PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy,
-        permissions::{PermissionDecision, PermissionPolicy, PermissionRequest},
-    };
+    use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
     use serde_json::json;
-    use std::{
-        collections::HashSet,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
 
@@ -39,8 +32,6 @@ mod tests {
     struct TestReadTool;
 
     struct ToolCallIdTool;
-
-    struct DenyAllPermissions;
 
     #[derive(Clone)]
     struct CountingHook {
@@ -58,6 +49,28 @@ mod tests {
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         ToolExecutionState::new(agent, CancellationToken::new())
     }
+    fn observe_anchor_words(state: &mut ToolExecutionState, path: &str, visible_content: &str) {
+        let result = ToolResult::success(visible_content).with_output_profile(
+            cersei_tools::ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+                subject: "test anchors".to_string(),
+                total: Some(1),
+                shown: Some(1),
+                anchors: vec![cersei_tools::RetrievalAnchor {
+                    label: Some(format!("{path}:1")),
+                    read_path: Some(path.to_string()),
+                    start_line: Some(1),
+                    end_line: Some(1),
+                }],
+            }),
+        );
+        record_visible_anchor_observation(
+            state,
+            "observe-anchors",
+            cersei_tools::tool_names::GREP,
+            &result,
+            visible_content,
+        );
+    }
 
     fn tool_batch_metadata(
         state: &ToolExecutionState,
@@ -70,7 +83,9 @@ mod tests {
         {
             crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan)
         } else {
-            crate::turn_mode::ModeSelection::code_task()
+            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+                crate::turn_mode::BuildSubmode::Code,
+            ))
         };
         ToolBatchMetadata {
             turn: 1,
@@ -188,22 +203,13 @@ mod tests {
         }
     }
 
-    #[async_trait]
-    impl PermissionPolicy for DenyAllPermissions {
-        async fn check(&self, _: &PermissionRequest) -> PermissionDecision {
-            PermissionDecision::Deny {
-                reason: "denied by test policy".to_string(),
-            }
-        }
-    }
-
     #[tokio::test]
     async fn parallel_tools_receive_their_own_call_id() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(ToolCallIdTool)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let state = tool_state(&agent);
 
@@ -214,6 +220,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &calls,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -222,6 +229,114 @@ mod tests {
         assert_eq!(results[0].3.content, "call-a");
         assert_eq!(results[1].3.content, "call-b");
         assert_eq!(state.tool_ctx.tool_call_id, None);
+    }
+
+    #[tokio::test]
+    async fn model_crafted_hidden_tool_call_is_denied_before_execution() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestWriteTool)
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let calls = vec![(
+            "hidden-call".to_string(),
+            "TestWrite".to_string(),
+            json!({}),
+        )];
+        let metadata = ToolBatchMetadata {
+            mode_selection: crate::turn_mode::ModeSelection::single(
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
+            ),
+            ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
+        };
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &state.context_ledger,
+            &calls,
+            metadata,
+        )
+        .await;
+
+        assert!(results[0].3.is_error);
+        assert_eq!(results[0].3.retry_policy, ToolRetryPolicy::PolicyDenied);
+        assert!(results[0].3.content.contains("not visible"));
+        assert!(!results[0].3.content.contains("write executed"));
+    }
+    #[tokio::test]
+    async fn brainstorm_writes_are_restricted_to_generated_spec_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_create::CreateFileTool)
+            .working_dir(temp.path())
+            .session_id("brainstorm-session")
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let metadata = ToolBatchMetadata {
+            mode_selection: crate::turn_mode::ModeSelection::single(
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+            ),
+            ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
+        };
+        let expected = temp
+            .path()
+            .join(".mimir/specs/brainstorm-session-spec-request.md");
+
+        let allowed = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &state.context_ledger,
+            &[(
+                "spec-call".to_string(),
+                cersei_tools::tool_names::CREATE.to_string(),
+                json!({ "path": expected, "content": "# Spec\n" }),
+            )],
+            metadata.clone(),
+        )
+        .await;
+        let denied = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &state.context_ledger,
+            &[(
+                "source-call".to_string(),
+                cersei_tools::tool_names::CREATE.to_string(),
+                json!({ "path": "src/lib.rs", "content": "forbidden" }),
+            )],
+            metadata,
+        )
+        .await;
+
+        assert!(!allowed[0].3.is_error, "{}", allowed[0].3.content);
+        assert!(expected.exists());
+        assert!(denied[0].3.is_error);
+        assert_eq!(denied[0].3.retry_policy, ToolRetryPolicy::PolicyDenied);
+        assert!(denied[0].3.content.contains("generated spec file"));
+        assert!(!temp.path().join("src/lib.rs").exists());
+    }
+
+    #[tokio::test]
+    async fn explicit_tool_reserves_cancellation_before_first_poll() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+
+        let operation = agent.execute_tool_once("TestRead", json!({ "value": "must not run" }));
+        agent.cancel();
+        let record = operation.await.expect("cancelled tool returns a record");
+
+        assert!(record.is_error);
+        assert!(record.result.to_ascii_lowercase().contains("cancel"));
+        assert_ne!(record.result, "must not run");
     }
 
     #[async_trait]
@@ -263,7 +378,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
 
@@ -328,7 +443,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
 
@@ -414,7 +529,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
         let input = json!({ "files": "src/lib.rs" });
@@ -451,7 +566,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
         let input = json!({
@@ -494,7 +609,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_file_reconciles_without_current_request_visibility() {
+    async fn edit_file_rejects_anchor_without_current_request_visibility() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -507,7 +622,7 @@ mod tests {
             .working_dir(temp.path())
             .session_id("fresh-reconcile")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let state = tool_state(&agent);
 
@@ -521,6 +636,8 @@ mod tests {
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+
+            &state.context_ledger,
             &[(
                 "edit-1".to_string(),
                 cersei_tools::tool_names::EDIT_FILE.to_string(),
@@ -541,10 +658,16 @@ mod tests {
         .await;
         let (_, _, _, result, _) = results.pop().expect("edit result");
 
-        assert!(!result.is_error);
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("not present in the current model-visible context")
+        );
+        assert!(result.content.contains("include_anchors=true"));
         assert_eq!(
             std::fs::read_to_string(&file).expect("file should be readable"),
-            "fn changed() {}\n"
+            "fn main() {}\n"
         );
     }
 
@@ -561,12 +684,18 @@ mod tests {
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
-        let state = tool_state(&agent);
+        let mut state = tool_state(&agent);
+        observe_anchor_words(
+            &mut state,
+            "src/lib.rs",
+            "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nApple§two",
+        );
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &[(
                 "edit-1".to_string(),
                 cersei_tools::tool_names::EDIT_FILE.to_string(),
@@ -609,13 +738,14 @@ mod tests {
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
-        let key = tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir);
-        state
-            .visible_anchor_words
-            .insert(key, HashSet::from(["Apple".to_string()]));
+        observe_anchor_words(
+            &mut state,
+            "src/lib.rs",
+            "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nApple§old",
+        );
         let blocks = vec![
             (
                 "read-1".to_string(),
@@ -645,6 +775,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -663,6 +794,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_read_authorizes_only_anchor_words_actually_shown() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        std::fs::write(src.join("lib.rs"), "first\nsecond\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_read::ReadFileTool)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+        let mut results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &state.context_ledger,
+            &[(
+                "read-1".to_string(),
+                cersei_tools::tool_names::READ_FILE.to_string(),
+                json!({
+                    "paths": ["src/lib.rs"],
+                    "start_line": 1,
+                    "end_line": 1,
+                    "include_anchors": true
+                }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        let (tool_id, tool_name, _, result, _) = results.pop().expect("read result");
+        assert!(!result.is_error);
+        let visible_content = result.content.clone();
+        let shown_word = visible_content
+            .lines()
+            .find_map(|line| line.split_once('§').map(|(word, _)| word.to_string()))
+            .expect("anchored line should be shown");
+
+        record_visible_anchor_observation(
+            &mut state,
+            &tool_id,
+            &tool_name,
+            &result,
+            &visible_content,
+        );
+
+        let allowed = state
+            .context_ledger
+            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
+            .expect("shown read anchor should be authorized");
+        assert_eq!(allowed.len(), 1);
+        assert!(allowed.contains(&shown_word));
+    }
+
+    #[tokio::test]
     async fn successful_edit_file_refreshes_visible_anchor_words() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
@@ -675,7 +861,7 @@ mod tests {
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
         let split = cersei_tools::line_anchors::split_file_text("old\n");
@@ -684,10 +870,13 @@ mod tests {
             .tool_runtime
             .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
             .expect("anchors should reconcile");
-        let key = tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir);
-        state.visible_anchor_words.insert(
-            key.clone(),
-            std::collections::HashSet::from([anchors[0].clone()]),
+        observe_anchor_words(
+            &mut state,
+            "src/lib.rs",
+            &format!(
+                "--- src/lib.rs ---\n[Lines: 1-1 of 1]\n{}",
+                cersei_tools::line_anchors::format_line(&anchors[0], "old")
+            ),
         );
         let blocks = vec![(
             "tool-1".to_string(),
@@ -708,6 +897,7 @@ mod tests {
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -716,11 +906,17 @@ mod tests {
         assert!(!result.is_error);
 
         let visible_content = result.content.clone();
-        record_visible_anchor_observation(&mut state, &tool_name, &result, &visible_content);
+        record_visible_anchor_observation(
+            &mut state,
+            "tool-1",
+            &tool_name,
+            &result,
+            &visible_content,
+        );
 
         let refreshed = state
-            .visible_anchor_words
-            .get(&key)
+            .context_ledger
+            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
             .expect("edit output should refresh visible anchors");
         assert!(!refreshed.is_empty());
         assert!(!refreshed.contains(&anchors[0]));
@@ -736,7 +932,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .working_dir(temp.path())
-            .build_sync()
+            .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
         let visible_content = "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nAnchor§fn needle() {}";
@@ -756,15 +952,15 @@ mod tests {
 
         record_visible_anchor_observation(
             &mut state,
+            "grep-1",
             cersei_tools::tool_names::GREP,
             &result,
             visible_content,
         );
 
-        let key = tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir);
         let anchor_words = state
-            .visible_anchor_words
-            .get(&key)
+            .context_ledger
+            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
             .expect("grep anchors should be visible to edit guard");
         assert!(anchor_words.contains("Anchor"));
     }
@@ -781,7 +977,7 @@ mod tests {
             .provider(NoopProvider)
             .working_dir(temp.path())
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let state = tool_state(&agent);
         let blocks = vec![
@@ -800,6 +996,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -832,7 +1029,7 @@ mod tests {
             })
             .session_id("plan-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
         let state = tool_state(&agent);
@@ -841,6 +1038,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -864,7 +1062,7 @@ mod tests {
             })
             .session_id("plan-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
         let state = tool_state(&agent);
@@ -877,6 +1075,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -890,19 +1089,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_tool_allow_preapproves_permission_policy() {
+    async fn pre_tool_allow_preserves_execution() {
         let calls = Arc::new(AtomicUsize::new(0));
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestReadTool)
-            .permission_policy(DenyAllPermissions)
             .hook(CountingHook {
                 calls: Arc::clone(&calls),
                 outcome: HookOutcome::allow(),
             })
             .session_id("allow-hook-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let state = tool_state(&agent);
         let blocks = vec![(
@@ -914,6 +1112,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -945,7 +1144,7 @@ mod tests {
             })
             .session_id("post-tool-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build");
         let state = tool_state(&agent);
         let blocks = vec![
@@ -964,6 +1163,7 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
+            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )

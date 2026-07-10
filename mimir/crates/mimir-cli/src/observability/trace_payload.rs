@@ -488,9 +488,8 @@ fn tool_details_capture(details: &Value) -> Value {
 }
 
 fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Value>) {
-    const DETAIL_FIELDS: [&str; 16] = [
+    const DETAIL_FIELDS: [&str; 15] = [
         "source",
-        "mcp_tool",
         "tool",
         "format",
         "project",

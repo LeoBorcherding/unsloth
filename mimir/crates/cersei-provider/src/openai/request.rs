@@ -328,7 +328,7 @@ fn assistant_reasoning(content: &MessageContent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_types::{ImageSource, ThinkingKind};
+    use cersei_types::{ImageSource, ProviderMetadata, ThinkingKind};
 
     #[test]
     fn replay_reasoning_content_when_enabled() {
@@ -338,9 +338,12 @@ mod tests {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::Text {
                 text: "Hello".to_string(),
+                provider_metadata: ProviderMetadata::default(),
             },
         ]));
 
@@ -358,9 +361,12 @@ mod tests {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+
+                provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::Text {
                 text: "Hello".to_string(),
+                provider_metadata: ProviderMetadata::default(),
             },
         ]));
 
@@ -628,6 +634,8 @@ mod tests {
                 name: "Write".to_string(),
                 arguments: serde_json::Value::Null,
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             }]));
 
         let body = build_body(&request, "local", false, None, false);
@@ -648,6 +656,8 @@ mod tests {
                 name: "Write".to_string(),
                 arguments: serde_json::json!({ "file_path": "vm.js", "content": "code" }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: ProviderMetadata::default(),
             }]));
 
         let body = build_body(&request, "local", false, None, false);

@@ -423,6 +423,31 @@ fn duplicate_tool_finish_by_id_is_ignored() {
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.output_full(), Some("first"));
 }
+#[test]
+fn finish_without_start_records_lifecycle_error() {
+    let mut transcript = TranscriptState::default();
+
+    assert!(transcript.finish_tool(&finished(
+        "orphan-tool",
+        "shell",
+        "provider reported success",
+        false,
+        ToolPresentation::default(),
+    )));
+
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Error);
+    assert!(
+        tool.output_full()
+            .is_some_and(|output| output.contains("without a matching start"))
+    );
+    assert!(
+        !tool
+            .output_full()
+            .unwrap_or_default()
+            .contains("provider reported success")
+    );
+}
 
 #[test]
 fn empty_tool_ids_finish_same_name_starts_in_order() {
@@ -478,6 +503,82 @@ fn user_request_presentation() -> ToolPresentation {
 }
 
 #[test]
+fn user_request_finish_without_start_records_lifecycle_error() {
+    let mut transcript = TranscriptState::default();
+
+    assert!(transcript.finish_tool(&finished(
+        "orphan-request",
+        "ask_user",
+        "provider reported success",
+        false,
+        user_request_presentation(),
+    )));
+
+    assert!(transcript.active_requests().is_empty());
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Error);
+    assert_eq!(tool.presentation.display_kind, ToolDisplayKind::UserRequest);
+    assert!(
+        tool.output_full()
+            .is_some_and(|output| output.contains("without a matching start"))
+    );
+    assert!(
+        !tool
+            .output_full()
+            .unwrap_or_default()
+            .contains("provider reported success")
+    );
+}
+
+#[test]
+fn duplicate_user_request_finish_records_lifecycle_error() {
+    let mut transcript = TranscriptState::default();
+    let presentation = user_request_presentation();
+
+    assert!(transcript.start_tool(started(
+        "ask-1",
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "proceed",
+                "prompt": "Proceed?"
+            }]
+        }),
+        presentation.clone(),
+    )));
+    assert!(transcript.finish_tool(&finished(
+        "ask-1",
+        "ask_user",
+        "first completion",
+        false,
+        presentation.clone(),
+    )));
+
+    assert!(transcript.finish_tool(&finished(
+        "ask-1",
+        "ask_user",
+        "duplicate provider success",
+        false,
+        presentation,
+    )));
+
+    assert!(transcript.active_requests().is_empty());
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Error);
+    assert_eq!(tool.presentation.display_kind, ToolDisplayKind::UserRequest);
+    assert!(
+        tool.output_full()
+            .is_some_and(|output| output.contains("without a matching start"))
+    );
+    assert!(
+        !tool
+            .output_full()
+            .unwrap_or_default()
+            .contains("duplicate provider success")
+    );
+}
+
+#[test]
 fn streamed_user_request_opens_prompt_without_inline_tool_row() {
     let mut transcript = TranscriptState::default();
     let presentation = user_request_presentation();
@@ -526,48 +627,34 @@ fn streamed_user_request_opens_prompt_without_inline_tool_row() {
 }
 
 #[test]
-fn user_request_stays_active_and_out_of_ready_transcript() {
+fn answered_user_request_is_removed_when_completed() {
     let mut transcript = TranscriptState::default();
     let presentation = user_request_presentation();
 
     assert!(transcript.start_tool(started(
-            "ask-1",
-            "ask_user",
-            &serde_json::json!({
-                "questions": [{
-                    "id": "target_file",
-                    "prompt": "Which file should I edit?",
-                    "options": [
-                        {"label": "Current file", "description": "Use the file already under discussion."},
-                        {"label": "Nearest match", "description": "Use the closest codebase match."}
-                    ]
-                }]
-            }),
-            presentation.clone(),
-        )));
+        "ask-1",
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "target_file",
+                "prompt": "Which file should I edit?",
+                "options": [
+                    {"label": "Current file", "description": "Use the file already under discussion."},
+                    {"label": "Nearest match", "description": "Use the closest codebase match."}
+                ]
+            }]
+        }),
+        presentation.clone(),
+    )));
 
     assert!(transcript.progressing_parts().is_empty());
     assert_eq!(transcript.active_requests().len(), 1);
     assert_eq!(transcript.active_requests()[0].id(), "ask-1");
+    assert!(transcript.select_highlighted_user_request_option());
+    assert!(transcript.commit_current_user_request_answer());
     assert_eq!(
-        transcript.active_requests()[0]
-            .tool()
-            .input
-            .question
-            .as_deref(),
-        Some("Which file should I edit?")
-    );
-    assert_eq!(
-        transcript.active_requests()[0]
-            .tool()
-            .input
-            .ask_questions
-            .len(),
-        1
-    );
-    assert_eq!(
-        transcript.active_requests()[0].tool().input.ask_questions[0].options[0].label,
-        "Current file"
+        transcript.selected_user_request_response().as_deref(),
+        Some("target_file: Current file")
     );
 
     assert!(transcript.finish_tool(&finished(
@@ -578,9 +665,59 @@ fn user_request_stays_active_and_out_of_ready_transcript() {
         presentation,
     )));
 
-    assert_eq!(transcript.active_requests().len(), 1);
+    assert!(transcript.active_requests().is_empty());
     assert!(!transcript.commit_assistant());
     assert!(transcript.turns.is_empty());
+}
+
+#[test]
+fn completing_user_requests_preserves_queue_order() {
+    let mut transcript = TranscriptState::default();
+    let presentation = user_request_presentation();
+
+    for (id, prompt) in [("ask-1", "First question?"), ("ask-2", "Second question?")] {
+        assert!(transcript.start_tool(started(
+            id,
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": id,
+                    "prompt": prompt
+                }]
+            }),
+            presentation.clone(),
+        )));
+    }
+
+    assert_eq!(
+        transcript
+            .active_requests()
+            .iter()
+            .map(ActiveRequest::id)
+            .collect::<Vec<_>>(),
+        ["ask-1", "ask-2"]
+    );
+
+    assert!(transcript.finish_tool(&finished(
+        "ask-1",
+        "ask_user",
+        "first answer",
+        false,
+        presentation.clone(),
+    )));
+    assert_eq!(
+        transcript.active_user_request().map(ActiveRequest::id),
+        Some("ask-2")
+    );
+
+    assert!(transcript.finish_tool(&finished(
+        "ask-2",
+        "ask_user",
+        "second answer",
+        false,
+        presentation,
+    )));
+    assert!(transcript.active_requests().is_empty());
 }
 
 #[test]

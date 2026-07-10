@@ -17,9 +17,7 @@ use super::{
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
-    tool_result_guards::{
-        annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
-    },
+    tool_result_guards::{annotate_tool_error_counts, tool_outcome_guidance},
     tool_state::ToolExecutionState,
 };
 
@@ -53,7 +51,6 @@ pub(super) async fn record_tool_results(
             .await;
         }
         let content = finalized.content;
-        record_visible_anchor_observation(state, &tool_name, &result, &content);
         let mut details = result.details();
         if let Some(artifact) = finalized.raw_output_artifact.as_ref() {
             artifact.write_to_details(&mut details);
@@ -84,7 +81,7 @@ pub(super) async fn record_tool_results(
             is_error: result.is_error,
             details: details.clone(),
             output_profile: result.output_profile.clone(),
-            presentation: result.presentation_or(ToolPresentation::default()),
+            presentation: completed_tool_presentation(&result),
             duration,
         });
         let model_content = model_visible_tool_result_content(agent, &result, &content)?;
@@ -96,6 +93,10 @@ pub(super) async fn record_tool_results(
             details,
         ));
     }
+
+    state
+        .context_ledger
+        .ingest_visible_tool_result_round(&result_blocks, &state.tool_ctx.working_dir);
 
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await
 }
@@ -111,6 +112,7 @@ fn model_visible_tool_result_content(
 
     let mut model_blocks = vec![ContentBlock::Text {
         text: finalized_text.to_string(),
+        provider_metadata: cersei_types::ProviderMetadata::default(),
     }];
     for block in blocks {
         match block {
@@ -182,10 +184,16 @@ async fn emit_tool_end(
         is_error: result.is_error,
         details: details.clone(),
         output_profile: result.output_profile.clone(),
-        presentation: result.presentation_or(ToolPresentation::default()),
+        presentation: completed_tool_presentation(result),
         duration,
     });
     emit_agent_event(agent, event_tx, event).await;
+}
+fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
+    result
+        .presentation
+        .clone()
+        .expect("completed tool results carry presentation metadata")
 }
 
 #[cfg(test)]

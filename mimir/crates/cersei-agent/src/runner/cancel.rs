@@ -25,6 +25,11 @@ pub(super) fn combined_cancellation(
     run_cancel: CancellationToken,
     graceful_cancel: CancellationToken,
 ) -> CancellationToken {
+    if global_cancel.is_cancelled() || run_cancel.is_cancelled() || graceful_cancel.is_cancelled() {
+        let combined = CancellationToken::new();
+        combined.cancel();
+        return combined;
+    }
     let combined = CancellationToken::new();
     let child = combined.clone();
     tokio::spawn(async move {

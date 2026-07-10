@@ -188,6 +188,24 @@ pub enum ToolStatus {
     Running,
     Done,
     Error,
+    Interrupted,
+    MetadataUnavailable,
+}
+
+impl ToolStatus {
+    pub(crate) const fn is_error(self) -> bool {
+        matches!(
+            self,
+            Self::Error | Self::Interrupted | Self::MetadataUnavailable
+        )
+    }
+
+    pub(crate) const fn is_finished(self) -> bool {
+        matches!(
+            self,
+            Self::Done | Self::Error | Self::Interrupted | Self::MetadataUnavailable
+        )
+    }
 }
 
 impl Turn {
@@ -412,10 +430,6 @@ impl ToolFinishedUpdate {
         self.context_visibility = context_visibility_from_details(details);
         self
     }
-
-    pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
-        self.presentation.display_kind
-    }
 }
 
 pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
@@ -447,6 +461,7 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
         }
     }
 
+    mark_interrupted_tools(&mut turns);
     turns
 }
 
@@ -490,6 +505,8 @@ enum TranscriptItem {
     Message(Message),
     SubagentCompletions(Vec<cersei_types::PromptCommandSubagentCompletion>),
     PlanReady(PlanReadyPreview),
+
+    PlanArtifactError(String),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
 }
@@ -504,7 +521,7 @@ fn transcript_item_from_display_item(
             Some(TranscriptItem::SubagentCompletions(completions.clone()))
         }
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
-            plan_ready_preview_from_lifecycle(session_id, lifecycle).map(TranscriptItem::PlanReady)
+            plan_ready_item_from_lifecycle(session_id, lifecycle)
         }
         SessionDisplayItem::Compaction(compaction) => Some(TranscriptItem::Compaction(
             compaction_outcome(compaction.as_ref()),
@@ -515,24 +532,32 @@ fn transcript_item_from_display_item(
     }
 }
 
-fn plan_ready_preview_from_lifecycle(
+fn plan_ready_item_from_lifecycle(
     session_id: &str,
     lifecycle: &SessionPlanLifecycle,
-) -> Option<PlanReadyPreview> {
+) -> Option<TranscriptItem> {
     if lifecycle.status != PlanLifecycleStatus::ReviewPending {
         return None;
     }
     let snapshot = PlanArtifactSnapshot::from_artifact_ref(session_id, &lifecycle.artifact);
-    PlanStore::load_artifact(&snapshot)
-        .ok()
-        .flatten()
-        .map(|document| {
+    let item = match PlanStore::load_artifact(&snapshot) {
+        Ok(Some(document)) => {
             let mut preview = PlanReadyPreview::from_document(&document);
             if !lifecycle.artifact.display_name.trim().is_empty() {
                 preview.name.clone_from(&lifecycle.artifact.display_name);
             }
-            preview
-        })
+            TranscriptItem::PlanReady(preview)
+        }
+        Ok(None) => TranscriptItem::PlanArtifactError(format!(
+            "Plan unavailable · {} · file is missing",
+            lifecycle.artifact.display_name
+        )),
+        Err(error) => TranscriptItem::PlanArtifactError(format!(
+            "Plan unavailable · {} · {error}",
+            lifecycle.artifact.display_name
+        )),
+    };
+    Some(item)
 }
 
 fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
@@ -557,6 +582,12 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
                     role: TurnRole::Assistant,
                     parts: vec![TurnPart::PlanReady(preview.clone())],
                 });
+            }
+
+            TranscriptItem::PlanArtifactError(message) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.push(Turn::text(TurnRole::System, message.clone()));
             }
             TranscriptItem::Compaction(outcome) => {
                 turns.extend(turns_from_messages(&messages));
@@ -786,11 +817,12 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
     let mut parts = Vec::new();
     for block in message.content_blocks() {
         match block {
-            ContentBlock::Text { text } => push_text_part(&mut parts, &text),
+            ContentBlock::Text { text, .. } => push_text_part(&mut parts, &text),
             ContentBlock::Thinking {
                 thinking,
                 signature,
                 kind,
+                ..
             } => {
                 if thinking.is_empty() && !signature.is_empty() {
                     parts.push(TurnPart::Thinking(ThinkingPart::new(String::new(), kind)));
@@ -813,7 +845,6 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
             | ContentBlock::DisplayText { .. }
             | ContentBlock::ModelContext { .. }
             | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Document { .. }
             | ContentBlock::Unknown { .. } => {}
         }
     }
@@ -847,17 +878,44 @@ fn apply_tool_result_message(
     } else {
         ToolStatus::Done
     };
+    let presentation = ToolPresentation::from_details(&tool_result.details);
+    let status = match presentation {
+        Some(_) => status,
+        None => ToolStatus::MetadataUnavailable,
+    };
+    // Restored results without typed presentation metadata are explicit failures.
+
     tool.finish(&ToolFinishedUpdate {
         id: tool_result.tool_call_id.clone(),
         name: tool.name.clone(),
         output: message.display_text(),
         status,
         output_profile: ToolOutputProfile::from_details(&tool_result.details),
-        presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
+        presentation: presentation.unwrap_or_else(metadata_unavailable_presentation),
         duration_ms: duration_ms_from_details(&tool_result.details),
         transcript_group_id: transcript_group_id_from_details(&tool_result.details),
         context_visibility: context_visibility_from_details(&tool_result.details),
     });
+}
+
+fn metadata_unavailable_presentation() -> ToolPresentation {
+    ToolPresentation::new(ToolDisplayKind::Generic)
+        .with_labels(cersei_tools::ToolDisplayLabels::new().error("Tool metadata unavailable"))
+}
+
+fn mark_interrupted_tools(turns: &mut [Turn]) {
+    for tool in turns
+        .iter_mut()
+        .flat_map(|turn| turn.parts.iter_mut())
+        .filter_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .filter(|tool| matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running))
+    {
+        tool.status = ToolStatus::Interrupted;
+        tool.output_full = Some("Tool interrupted before completion.".to_string());
+    }
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {

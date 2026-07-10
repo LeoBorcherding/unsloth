@@ -586,15 +586,21 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
         Message::assistant_blocks(vec![
             ContentBlock::Text {
                 text: "before".to_string(),
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
                 name: "shell".to_string(),
                 arguments: serde_json::json!({ "command": "echo ok" }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
             ContentBlock::Text {
                 text: "after".to_string(),
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
         ]),
         Message::tool_result("tool-1", "shell", "ok", false),
@@ -608,7 +614,7 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
     ));
     let tool = tool_part(&state.transcript.turns[0].parts[1]);
     assert_eq!(tool.input.summary, "echo ok");
-    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
     assert_eq!(tool.output_full(), Some("ok"));
     assert!(matches!(
         state.transcript.turns[0].parts[2],
@@ -630,6 +636,8 @@ fn replace_history_restores_status_snapshot() {
                 ]
             }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "status-1",

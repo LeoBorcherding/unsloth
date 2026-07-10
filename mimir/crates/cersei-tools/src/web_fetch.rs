@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolResult,
 };
 
 pub struct WebFetchTool;
@@ -35,9 +35,6 @@ impl Tool for WebFetchTool {
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
-    }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Web
     }
 
     fn input_schema(&self) -> Value {
@@ -101,6 +98,5 @@ mod tests {
         let schema = tool.input_schema();
         assert!(schema["properties"]["url"].is_object());
         assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
-        assert_eq!(tool.category(), ToolCategory::Web);
     }
 }

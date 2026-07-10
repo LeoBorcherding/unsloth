@@ -1,12 +1,14 @@
 use super::*;
 use crate::plan::PlanDocument;
 use crate::session::{ActiveStreamKind, QueuedFollowUp};
+
 use crate::state::PlanActionChooser;
 use cersei_agent::events::{
     ContextCompactionOutcome, ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
     ToolEvent,
 };
 use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
+use cersei_memory::SessionStore;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
@@ -396,11 +398,11 @@ fn attach_noop_agent_with_memory(
 ) {
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
-        .memory(memory)
+        .shared_memory(Arc::new(memory))
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("noop agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
@@ -410,15 +412,22 @@ fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
 ) {
-    let mut tools = cersei_tools::coding();
-    tools.extend(cersei_tools::planning());
+    let tools = crate::agent::tools::mimir_toolset(
+        &app.session_config,
+        false,
+        app.mimir_memory.clone(),
+        false,
+        None,
+        None,
+    )
+    .tools;
     let agent = cersei_agent::Agent::builder()
         .provider(RecordingProvider { request })
         .tools(tools)
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("recording agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
@@ -430,11 +439,11 @@ fn attach_pending_agent_with_memory(
 ) {
     let agent = cersei_agent::Agent::builder()
         .provider(PendingProvider)
-        .memory(memory)
+        .shared_memory(Arc::new(memory))
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("pending agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
@@ -586,12 +595,8 @@ impl cersei_memory::SessionStore for LifecycleStatusFailMemory {
         .await
     }
 
-    async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
+    async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
         cersei_memory::SessionStore::sessions(&self.inner).await
-    }
-
-    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
-        cersei_memory::SessionStore::delete(&self.inner, session_id).await
     }
 }
 
@@ -602,6 +607,25 @@ fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &st
         .expect("plan artifact should register on the agent runtime");
     assert_eq!(artifact.path(), document.path.as_path());
     assert_eq!(artifact.name(), Some(name));
+}
+fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifecycleStatus) {
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan document should exist before setting lifecycle");
+    app.state
+        .plan
+        .set_lifecycle(cersei_memory::SessionPlanLifecycle {
+            artifact: cersei_agent::PlanArtifactRef::new(
+                document.slug.clone(),
+                document.path.clone(),
+                document.slug.clone(),
+                document.display_name(),
+            ),
+            status,
+            source_tool_id: None,
+        });
 }
 
 fn transcript_with_plan_lifecycle(
@@ -645,11 +669,12 @@ fn restore_plan_for_document(
     let transcript = transcript_with_plan_lifecycle(document, status);
     let lifecycle = transcript
         .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))?;
-    app.restore_plan_for_session(lifecycle)
+    app.restore_plan_for_session(lifecycle);
+    Ok(())
 }
 
-fn restore_without_plan_lifecycle(app: &mut App) -> color_eyre::Result<()> {
-    app.restore_plan_for_session(None)
+fn restore_without_plan_lifecycle(app: &mut App) {
+    app.restore_plan_for_session(None);
 }
 
 fn open_plan_review(app: &mut App) {
@@ -1660,6 +1685,12 @@ fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
     let Overlay::Model(overlay) = &mut app.state.view.overlay else {
         panic!("expected model overlay");
     };
+    assert!(matches!(
+        overlay.selected_action(),
+        crate::state::ModelOverlayAction::SelectModel(choice)
+            if choice.provider_id == "gateway-test" && choice.model == "model-old"
+    ));
+
     overlay.begin_provider_refresh(request_id, 1);
 
     app.handle_provider_models_refreshed(
@@ -1673,6 +1704,12 @@ fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
     let Overlay::Model(overlay) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
+    assert!(matches!(
+        overlay.selected_action(),
+        crate::state::ModelOverlayAction::SelectModel(choice)
+            if choice.provider_id == "gateway-test" && choice.model == "model-old"
+    ));
+
     assert!(
         overlay
             .choices
@@ -2250,18 +2287,15 @@ fn implementing_compaction_context_recovers_accepted_plan_from_disk() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-accepted-plan",
             "# Requirements\nAccepted implementation plan",
         )
         .expect("plan should save");
-    let accepted = app
-        .plan_store
-        .accept(&document)
-        .expect("plan should be accepted");
+    let accepted = document;
     app.state.plan.set_document(accepted.clone());
-    app.state.plan.mark_implementing();
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
 
     let context = app
         .compaction_plan_mode_context()
@@ -2271,7 +2305,7 @@ fn implementing_compaction_context_recovers_accepted_plan_from_disk() {
     assert!(context.contains("plan implementation has started after user acceptance"));
     assert!(context.contains("[CURRENT_SESSION_PLAN]"));
     assert!(context.contains("Accepted implementation plan"));
-    assert!(context.contains("status: accepted"));
+    assert!(!context.contains("status:"));
     assert!(context.contains(&accepted.path.display().to_string()));
 }
 
@@ -2688,7 +2722,7 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
         .save_submitted("session-a", &submitted_plan("Old plan"))
         .expect("old plan should save");
     app.plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-z-restored-plan",
             "# Requirements\nSaved\n# Testing\nRun tests.",
@@ -2715,6 +2749,40 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
 }
 
 #[test]
+fn session_reload_surfaces_missing_plan_artifact() {
+    let tmp = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let document = PlanDocument::new(
+        "session-a".to_string(),
+        "missing-plan".to_string(),
+        tmp.path().join("missing-plan.md"),
+        None,
+        "# Plan\nMissing".to_string(),
+    );
+    let transcript = transcript_with_plan_lifecycle(
+        &document,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    );
+
+    app.state
+        .replace_history_transcript(&transcript)
+        .expect("session transcript should project");
+    let lifecycle = transcript
+        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))
+        .expect("plan lifecycle should project");
+    app.restore_plan_for_session(lifecycle);
+
+    assert!(app.state.plan.document().is_none());
+    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.role == crate::state::TurnRole::System
+            && turn.text_content().contains("Plan unavailable")
+            && turn.text_content().contains("file is missing")
+    }));
+}
+
+#[test]
 fn restore_accepted_lifecycle_returns_to_actionable_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
@@ -2723,16 +2791,13 @@ fn restore_accepted_lifecycle_returns_to_actionable_review() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-accepted-plan",
             "# Requirements\nSaved\n# Testing\nRun tests.",
         )
         .expect("saved plan should save");
-    let accepted = app
-        .plan_store
-        .accept(&document)
-        .expect("accepted plan should save status");
+    let accepted = document;
 
     restore_plan_for_document(
         &mut app,
@@ -2757,16 +2822,13 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-accepted-plan",
             "# Requirements\nSaved\n# Testing\nRun tests.",
         )
         .expect("saved plan should save");
-    let accepted = app
-        .plan_store
-        .accept(&document)
-        .expect("accepted plan should save status");
+    let accepted = document;
     let messages = vec![
         Message::user(cersei_agent::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
         Message::assistant("Implementation work after accepting the plan."),
@@ -2812,7 +2874,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nOriginal",
@@ -2825,7 +2887,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
     )
     .expect("saved plan should restore");
     app.plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nEdited on disk",
@@ -2854,7 +2916,7 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nOriginal",
@@ -2875,7 +2937,7 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
         document.markdown,
     );
     app.plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nEdited on disk",
@@ -2903,7 +2965,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nOriginal",
@@ -2924,7 +2986,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
     assert!(app.session.plan_artifact().is_none());
-    assert_eq!(app.state.view.status, "No submitted plan yet");
+    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
 }
 
 #[test]
@@ -2935,7 +2997,7 @@ fn stale_plan_artifact_change_is_ignored() {
 
     let document = app
         .plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nOriginal",
@@ -2948,7 +3010,7 @@ fn stale_plan_artifact_change_is_ignored() {
     )
     .expect("saved plan should restore");
     app.plan_store
-        .save_stopped(
+        .save(
             "session-a",
             "session-a-restored-plan",
             "# Requirements\nEdited on disk",
@@ -2977,7 +3039,7 @@ fn restore_without_lifecycle_ignores_untagged_markdown() {
     ];
 
     app.state.replace_history(&messages);
-    restore_without_plan_lifecycle(&mut app).expect("untagged history should not fail");
+    restore_without_plan_lifecycle(&mut app);
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
@@ -3449,10 +3511,7 @@ async fn bare_enter_without_agent_keeps_plan_review_pending() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(app.state.plan.review_is_pending());
-    assert!(matches!(
-        app.state.plan.document().map(|document| document.status),
-        Some(crate::plan::PlanStatus::ReviewPending)
-    ));
+    assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.view.status, "No agent attached");
 }
 
@@ -3462,15 +3521,14 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     attach_noop_agent(&mut app);
     let session_id = app.session_config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::with_status(
+    assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
-        crate::plan::PlanStatus::Accepted,
         "ship-feature".to_string(),
         "plan.md".into(),
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    app.state.plan.mark_implementing();
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
     app.set_input_mode(crate::state::InputMode::Chat);
 
     app.enqueue_realtime_follow_up(prompt_submission("tighten scope"));
@@ -3762,7 +3820,7 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
 
     app.handle_session_resumed(
         request_id,
-        cersei_types::SessionInfo {
+        &cersei_types::SessionInfo {
             id: target_session_id,
             path: None,
             cwd: Some(app.session_config.cwd.clone()),
@@ -3774,7 +3832,6 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
         },
         Err("session unavailable".to_string()),
     )
-    .await
     .unwrap();
 
     assert!(app.pending_subagent_completions.is_empty());
@@ -3782,10 +3839,14 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
 }
 
 #[tokio::test]
-async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "single chronological integration scenario verifies cancellation, persistence, tree shape, restoration, and rendering"
+)]
+async fn realtime_follow_up_persists_one_chronological_visible_turn() {
     let memory = cersei_memory::InMemorySessionStore::new();
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, memory);
+    attach_pending_agent_with_memory(&mut app, memory.clone());
 
     app.submit_prompt(prompt_submission("long task"));
     assert!(app.session.is_streaming());
@@ -3877,6 +3938,113 @@ async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() 
     );
     assert!(app.session.is_streaming());
     assert!(app.state.view.is_streaming);
+
+    let session_id = app.session_config.id.clone();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let transcript = loop {
+        assert!(
+            Instant::now() < deadline,
+            "follow-up user message should reach session persistence"
+        );
+        let transcript = memory
+            .load_transcript(&session_id)
+            .expect("persisted transcript should load");
+        if transcript
+            .entries
+            .iter()
+            .filter_map(cersei_memory::SessionEntry::message)
+            .any(|message| message.display_text() == "steer this")
+        {
+            break transcript;
+        }
+        tokio::task::yield_now().await;
+    };
+    let active_leaf = cersei_memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
+    let projection = memory
+        .project_session(&session_id, active_leaf.clone())
+        .await
+        .expect("persisted follow-up should project");
+    let tree = memory
+        .tree_snapshot(&session_id, active_leaf)
+        .await
+        .expect("persisted follow-up should produce a tree");
+
+    let follow_up_rows = tree
+        .rows
+        .iter()
+        .filter(|row| row.prompt_text.as_deref() == Some("steer this"))
+        .collect::<Vec<_>>();
+    assert_eq!(follow_up_rows.len(), 1);
+    let follow_up_row = follow_up_rows[0];
+    let root_row = tree
+        .rows
+        .iter()
+        .find(|row| row.prompt_text.as_deref() == Some("long task"))
+        .expect("prior prompt should remain in the tree");
+    assert_eq!(
+        tree.rows
+            .iter()
+            .filter(|row| row.parent_id.is_none())
+            .count(),
+        1,
+        "no synthetic root should appear"
+    );
+    assert!(
+        tree.rows
+            .iter()
+            .all(|row| row.kind != cersei_memory::SessionTreeRowKind::BranchSummary),
+        "live steering should not create a branch summary"
+    );
+    assert_eq!(root_row.parent_id, None);
+    let follow_up_index = tree
+        .rows
+        .iter()
+        .position(|row| row.entry_id == follow_up_row.entry_id)
+        .unwrap();
+    let parent_index = tree
+        .rows
+        .iter()
+        .position(|row| Some(row.entry_id.as_str()) == follow_up_row.parent_id.as_deref())
+        .expect("follow-up should retain its chronological parent");
+    assert!(parent_index < follow_up_index);
+    assert!(follow_up_row.is_active_leaf);
+    assert_eq!(
+        tree.selected_entry_id.as_deref(),
+        Some(follow_up_row.entry_id.as_str())
+    );
+
+    let mut restored = App::new_with_events(EventHandler::new_for_test());
+    restored.session_config.id.clone_from(&session_id);
+    restored.state.replace_history_projection(&projection);
+    let visible_turns = restored
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<Vec<_>>();
+    assert_eq!(visible_turns.first().map(String::as_str), Some("long task"));
+    assert_eq!(visible_turns.last().map(String::as_str), Some("steer this"));
+    assert_eq!(
+        visible_turns
+            .iter()
+            .filter(|text| text.as_str() == "steer this")
+            .count(),
+        1
+    );
+
+    let area = ratatui::layout::Rect::new(0, 0, 80, 20);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    ratatui::widgets::Widget::render(&restored, area, &mut buffer);
+    let mut rendered = String::new();
+    for row in area.top()..area.bottom() {
+        for column in area.left()..area.right() {
+            rendered.push_str(buffer[(column, row)].symbol());
+        }
+    }
+    assert_eq!(rendered.matches("steer this").count(), 1);
+    assert!(rendered.contains("long task"));
+    assert!(!rendered.contains("<real_time_follow_up>"));
 }
 
 #[tokio::test]
@@ -3935,15 +4103,14 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let session_id = app.session_config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::with_status(
+    assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
-        crate::plan::PlanStatus::Accepted,
         "ship-feature".to_string(),
         "plan.md".into(),
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    app.state.plan.mark_implementing();
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
 
     let artifact = cersei_agent::PlanArtifactRef::new(
         "ship-feature",
@@ -4247,15 +4414,14 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::with_status(
+    assert!(app.state.plan.set_document(PlanDocument::new(
         session_id.clone(),
-        crate::plan::PlanStatus::Accepted,
         "ship-feature".to_string(),
         "plan.md".into(),
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    app.state.plan.mark_implementing();
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
     app.state.begin_stream();
 
     app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
@@ -4315,15 +4481,14 @@ async fn failed_completed_lifecycle_save_keeps_plan_implementing() {
     );
     let session_id = app.session_config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::with_status(
+    assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
-        crate::plan::PlanStatus::Accepted,
         "ship-feature".to_string(),
         "plan.md".into(),
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    app.state.plan.mark_implementing();
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
 
     app.complete_implementing_plan().await;
 
@@ -4340,7 +4505,7 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
     attach_noop_agent(&mut app);
     let original = app
         .plan_store
-        .save_stopped("session-a", "session-a-saved-plan", "# Requirements\nOld")
+        .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
         .expect("saved plan should write");
     app.state.plan.start_session("session-a");
     assert!(app.state.plan.set_document(original.clone()));
@@ -4614,16 +4779,17 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     let session_config = SessionConfig::with_id(tmp.path(), "shell-cancel-session");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
+    let marker = tmp.path().join("cancelled-child-finished");
     let command = if cfg!(windows) {
-        "ping -n 6 127.0.0.1 >NUL"
+        "ping -n 6 127.0.0.1 >NUL".to_string()
     } else {
-        "sleep 5"
+        format!("sleep 1; printf finished > {}", marker.display())
     };
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
         .await
         .unwrap();
-    app.state.insert_str(command);
+    app.state.insert_str(&command);
     tokio::time::timeout(
         Duration::from_millis(200),
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -4662,6 +4828,77 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     assert!(app.pending_shell_command.is_none());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Shell cancelled");
+
+    let agent = app.session.agent().expect("agent remains attached");
+    assert!(agent.messages().last().is_some_and(|message| {
+        message
+            .display_text()
+            .contains("<user_shell_command status=\"cancelled\">")
+    }));
+    if cfg!(unix) {
+        tokio::time::sleep(Duration::from_millis(1_250)).await;
+        assert!(
+            !marker.exists(),
+            "cancelled foreground child must not complete its delayed side effect"
+        );
+    }
+}
+#[tokio::test]
+async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "stale-shell-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+    let command = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 >NUL"
+    } else {
+        "sleep 5"
+    };
+
+    app.run_user_shell(command);
+    assert!(app.pending_shell_command.is_some());
+    app.session.hard_cancel();
+    app.state.abort_stream();
+    app.state.set_status("Cancelled state retained");
+    let transcript_parts = app.state.transcript.progressing_parts().len();
+    let history_messages = app
+        .session
+        .agent()
+        .expect("agent remains attached")
+        .messages()
+        .len();
+
+    let event = tokio::time::timeout(Duration::from_secs(3), app.events.next())
+        .await
+        .expect("hard-cancelled shell should terminate promptly")
+        .unwrap();
+    match event {
+        Event::App(AppEvent::ShellCommandFinished { request_id, result }) => {
+            app.handle_app_event(AppEvent::ShellCommandFinished { request_id, result })
+                .await
+                .unwrap();
+        }
+        event => panic!("expected stale shell completion, got {event:?}"),
+    }
+
+    assert!(app.pending_shell_command.is_none());
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelled state retained");
+
+    assert_eq!(
+        app.state.transcript.progressing_parts().len(),
+        transcript_parts,
+        "stale completion must not mutate the transcript"
+    );
+    assert_eq!(
+        app.session
+            .agent()
+            .expect("agent remains attached")
+            .messages()
+            .len(),
+        history_messages,
+        "stale completion must not append model-visible history"
+    );
 }
 
 #[tokio::test]
@@ -5389,7 +5626,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     let content = [
         json!({
             "type": "session",
-            "version": 5,
+            "version": 6,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": "/workspace/app"
@@ -5568,9 +5805,8 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    assert!(app.state.plan.set_document(PlanDocument::with_status(
+    assert!(app.state.plan.set_document(PlanDocument::new(
         "current-session".to_string(),
-        crate::plan::PlanStatus::Accepted,
         "current-plan".to_string(),
         "plan.md".into(),
         None,
@@ -5582,7 +5818,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             "{}\n",
             json!({
                 "type": "session",
-                "version": 5,
+                "version": 6,
                 "id": "other-session",
                 "timestamp": "2026-06-08T10:00:00Z",
                 "cwd": "/workspace/app"
@@ -5760,16 +5996,15 @@ async fn context_compaction_projection_rebuilds_visible_history() {
         .provider(NoopProvider)
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
-        .memory(memory.clone())
+        .shared_memory(Arc::new(memory.clone()))
         .with_messages(messages.clone())
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("noop agent should build");
     app.session.attach_agent(Arc::new(agent));
     assert_eq!(app.state.transcript.turns.len(), 4);
 
-    app.apply_session_projection(&projection)
-        .expect("compacted projection should apply");
+    app.apply_session_projection(&projection);
 
     let contents = app
         .state
@@ -5833,8 +6068,7 @@ async fn projection_without_mode_selection_resets_plan_input_mode() {
     app.state.set_input_mode(crate::state::InputMode::Plan);
     assert!(app.state.is_plan_mode());
 
-    app.apply_session_projection(&projection)
-        .expect("projection should apply");
+    app.apply_session_projection(&projection);
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.is_plan_mode());

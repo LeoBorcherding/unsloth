@@ -22,7 +22,7 @@ use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{
-    PermissionLevel, ShellState, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
+    PermissionLevel, ShellState, Tool, ToolContext, ToolContract, ToolDisplayKind,
     ToolDisplayLabels, ToolPresentation, ToolResult,
 };
 
@@ -62,25 +62,6 @@ impl Tool for ShellTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Shell
-    }
-
-    fn permission_targets(
-        &self,
-        input: &Value,
-        _ctx: &ToolContext,
-    ) -> Vec<crate::permissions::PermissionTarget> {
-        input.get("command").and_then(Value::as_str).map_or_else(
-            || {
-                vec![crate::permissions::PermissionTarget::category(
-                    ToolCategory::Shell,
-                )]
-            },
-            |command| vec![crate::permissions::PermissionTarget::command(command)],
-        )
     }
 
     fn input_schema(&self) -> Value {

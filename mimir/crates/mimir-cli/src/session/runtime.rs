@@ -3,9 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use cersei_agent::events::{RunEvent, SessionEvent, TreeEvent};
-use cersei_agent::{
-    Agent, AgentStream, RunInput, SessionMode, ToolCallRecord, TreeNavigationRequest,
-};
+use cersei_agent::{Agent, AgentStream, RunInput, SessionMode, TreeNavigationRequest};
 use cersei_tools::PlanFileArtifact;
 use cersei_types::Message;
 use color_eyre::eyre::{Result, eyre};
@@ -88,6 +86,8 @@ pub struct MimirSession {
     agent: Option<Arc<Agent>>,
     stream: Option<AgentStream>,
     stream_kind: Option<ActiveStreamKind>,
+
+    active_tool_operation: Option<u64>,
     last_prompt: Option<String>,
     cancelling_stream: bool,
     pending_follow_ups: VecDeque<QueuedFollowUp>,
@@ -176,7 +176,7 @@ impl MimirSession {
     }
 
     pub(crate) const fn is_cancelling_stream(&self) -> bool {
-        self.stream.is_some() && self.cancelling_stream
+        (self.stream.is_some() || self.active_tool_operation.is_some()) && self.cancelling_stream
     }
 
     #[cfg(test)]
@@ -339,16 +339,29 @@ impl MimirSession {
         Ok(agent.append_plan_lifecycle(lifecycle).await?)
     }
 
-    pub async fn execute_tool_once(
-        &self,
-        tool_name: impl Into<String>,
-        input: serde_json::Value,
-    ) -> Result<ToolCallRecord> {
+    pub(crate) fn begin_tool_operation(&mut self, operation_id: u64) -> Result<Arc<Agent>> {
+        if self.stream.is_some() || self.active_tool_operation.is_some() {
+            return Err(eyre!("an agent operation is already active"));
+        }
         let agent = self
             .agent
             .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        Ok(agent.execute_tool_once(tool_name, input).await?)
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?
+            .clone();
+        self.active_tool_operation = Some(operation_id);
+        self.cancelling_stream = false;
+        Ok(agent)
+    }
+
+    pub(crate) fn finish_tool_operation(&mut self, operation_id: u64) -> bool {
+        if self.active_tool_operation != Some(operation_id) {
+            return false;
+        }
+        self.active_tool_operation = None;
+        if self.stream.is_none() {
+            self.cancelling_stream = false;
+        }
+        true
     }
 
     pub async fn next_event(&mut self) -> Option<SessionEvent> {
@@ -377,6 +390,12 @@ impl MimirSession {
     }
 
     pub fn cancel(&mut self) {
+        if self.active_tool_operation.is_some()
+            && let Some(agent) = &self.agent
+        {
+            agent.cancel();
+            self.cancelling_stream = true;
+        }
         if let Some(stream) = &self.stream {
             stream.cancel();
             self.cancelling_stream = true;
@@ -403,6 +422,7 @@ impl MimirSession {
         if let Some(agent) = &self.agent {
             agent.cancel();
         }
+        self.active_tool_operation = None;
         self.clear_active_stream();
     }
 }

@@ -49,7 +49,6 @@ pub(crate) fn configure(
         async move {
             builder
                 .build_subagent(launch)
-                .await
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }

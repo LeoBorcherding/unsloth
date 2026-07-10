@@ -398,6 +398,8 @@ async fn select_mode_for_run(
     requested_mode: SessionMode,
 ) -> Result<ModeSelection> {
     if let Some((selection, origin)) = request_local_mode_selection(agent, input, requested_mode) {
+        let (selection, origin) =
+            resolve_mode_candidates(agent, event_tx, input, selection, origin).await;
         activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
         return Ok(selection);
     }
@@ -409,7 +411,7 @@ async fn select_mode_for_run(
     }
 
     let selection = if requested_mode == SessionMode::Build {
-        ModeSelection::code_task()
+        ModeSelection::single(TurnMode::Build(BuildSubmode::Code))
     } else {
         default_selection_for_session_mode(requested_mode)
     };
@@ -444,7 +446,10 @@ async fn route_fresh_build_request(
                 &format!("Mode router failed; using default mode selection: {error}"),
             )
             .await;
-            (ModeSelection::code_task(), ModeSelectionOrigin::Default)
+            (
+                ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+                ModeSelectionOrigin::Default,
+            )
         }
     };
     activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
@@ -472,9 +477,10 @@ fn request_local_mode_selection(
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        TaskIntent::PlanImplement { .. } => {
-            Some((ModeSelection::code_task(), ModeSelectionOrigin::Requested))
-        }
+        TaskIntent::PlanImplement { .. } => Some((
+            ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            ModeSelectionOrigin::Requested,
+        )),
         TaskIntent::Mode { selection } => Some((selection.clone(), ModeSelectionOrigin::Requested)),
         TaskIntent::AutoRoute if requested_mode == SessionMode::Plan => Some((
             default_selection_for_session_mode(SessionMode::Plan),
@@ -483,15 +489,87 @@ fn request_local_mode_selection(
         TaskIntent::AutoRoute => match input.prompt_intent() {
             PromptIntent::Fresh | PromptIntent::RealtimeFollowUp => None,
             PromptIntent::Ask => Some((
-                ModeSelection::new(vec![
-                    TurnMode::Build(BuildSubmode::Chat),
-                    TurnMode::Build(BuildSubmode::AdvancedChat),
-                ]),
+                ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
                 ModeSelectionOrigin::Requested,
             )),
             PromptIntent::Continue => Some(continued_mode_selection(agent, requested_mode)),
         },
     }
+}
+
+async fn resolve_mode_candidates(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    input: &RunInput,
+    candidates: ModeSelection,
+    origin: ModeSelectionOrigin,
+) -> (ModeSelection, ModeSelectionOrigin) {
+    if candidates.single_mode().is_some() {
+        return (candidates, origin);
+    }
+
+    if matches!(
+        input.prompt_intent(),
+        PromptIntent::Fresh | PromptIntent::RealtimeFollowUp
+    ) && candidates.session_mode() == SessionMode::Build
+        && let Some(router) = &agent.router
+    {
+        let messages = router_history_messages(agent, input);
+        match router
+            .classify(input, &messages, agent.build_brainstorm_enabled())
+            .await
+        {
+            Ok(selection)
+                if selection
+                    .single_mode()
+                    .is_some_and(|mode| candidates.contains(mode)) =>
+            {
+                return (selection, ModeSelectionOrigin::Router);
+            }
+            Ok(_) => {
+                emit_status(
+                    agent,
+                    event_tx,
+                    "Mode router selected a mode outside the allowed candidates; using safe fallback",
+                )
+                .await;
+            }
+            Err(error) => {
+                emit_status(
+                    agent,
+                    event_tx,
+                    &format!("Mode router failed; using safe candidate fallback: {error}"),
+                )
+                .await;
+            }
+        }
+    }
+
+    (
+        ModeSelection::single(candidate_fallback(&candidates, input.prompt_intent())),
+        ModeSelectionOrigin::Default,
+    )
+}
+
+fn candidate_fallback(candidates: &ModeSelection, prompt_intent: PromptIntent) -> TurnMode {
+    let preferred = match prompt_intent {
+        PromptIntent::Ask => [
+            TurnMode::Build(BuildSubmode::AdvancedChat),
+            TurnMode::Build(BuildSubmode::Chat),
+            TurnMode::Build(BuildSubmode::RunVerify),
+            TurnMode::Build(BuildSubmode::Code),
+        ],
+        PromptIntent::Fresh | PromptIntent::Continue | PromptIntent::RealtimeFollowUp => [
+            TurnMode::Build(BuildSubmode::Code),
+            TurnMode::Build(BuildSubmode::RunVerify),
+            TurnMode::Build(BuildSubmode::AdvancedChat),
+            TurnMode::Build(BuildSubmode::Chat),
+        ],
+    };
+    preferred
+        .into_iter()
+        .find(|mode| candidates.contains(*mode))
+        .unwrap_or(candidates.modes()[0])
 }
 
 fn continued_mode_selection(
@@ -813,7 +891,9 @@ async fn stream_model_turn(
             )?;
         }
     }
-    tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
+    tool_state
+        .context_ledger
+        .replace_with(std::mem::take(&mut context_outcome.ledger));
     emit_context_snapshot(
         agent,
         event_tx,
@@ -1042,7 +1122,9 @@ async fn handle_failed_provider_attempt(
                     *request_bundle = next_request_bundle;
                     *analysis = next_analysis;
                     *context_outcome = next_context_outcome;
-                    tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
+                    tool_state
+                        .context_ledger
+                        .replace_with(std::mem::take(&mut context_outcome.ledger));
                     Ok(())
                 }
                 None if graceful_cancel.is_cancelled()

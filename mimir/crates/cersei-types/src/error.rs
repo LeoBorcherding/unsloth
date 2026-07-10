@@ -46,9 +46,6 @@ pub enum CerseiError {
     #[error("Configuration error: {0}")]
     Config(String),
 
-    #[error("MCP error: {0}")]
-    Mcp(String),
-
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

@@ -207,7 +207,7 @@ impl ModeSelectionOrigin {
     }
 }
 
-/// Request-local selected mode set available to the main prompt.
+/// Candidate modes supplied to routing, or one resolved active mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSelection {
     modes: Vec<TurnMode>,
@@ -233,7 +233,7 @@ impl ModeSelection {
         Ok(selection)
     }
 
-    /// Returns the selected mode set.
+    /// Returns candidate modes, or the single resolved active mode.
     #[must_use]
     pub fn modes(&self) -> &[TurnMode] {
         &self.modes
@@ -310,7 +310,7 @@ impl ModeSelection {
     #[must_use]
     pub fn default_for_session_mode(mode: SessionMode) -> Self {
         match mode {
-            SessionMode::Build => Self::code_task(),
+            SessionMode::Build => Self::single(TurnMode::Build(BuildSubmode::Code)),
             SessionMode::Plan => Self::single(TurnMode::Plan),
         }
     }
@@ -395,13 +395,14 @@ mod tests {
     }
 
     #[test]
-    fn default_build_selection_uses_code_task_modes() {
+    fn default_build_selection_uses_single_code_mode() {
         let selection = ModeSelection::default_for_session_mode(SessionMode::Build);
 
         assert_eq!(selection.session_mode(), SessionMode::Build);
+        assert_eq!(selection.mode_labels(), vec!["code"]);
         assert_eq!(
-            selection.mode_labels(),
-            vec!["fast_code", "code", "run_verify", "setup", "niche"]
+            selection.single_mode(),
+            Some(TurnMode::Build(BuildSubmode::Code))
         );
     }
 

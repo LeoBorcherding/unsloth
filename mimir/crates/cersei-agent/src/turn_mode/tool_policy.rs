@@ -1,10 +1,10 @@
-use cersei_tools::{Tool, tool_names};
+use cersei_tools::{PermissionLevel, Tool, tool_names};
 
 use crate::{SessionMode, plan_worker::PlanWorker};
 
-use super::types::ModeSelection;
+use super::types::{BuildSubmode, ModeSelection, TurnMode};
 
-/// Returns whether a tool is visible to the model for the selected request modes.
+/// Returns whether the selected execution policy permits a model tool.
 #[must_use]
 pub fn model_visible_tool(
     selection: &ModeSelection,
@@ -14,19 +14,40 @@ pub fn model_visible_tool(
     if !tool.is_available() {
         return false;
     }
-    if tool.name() == tool_names::NOTEBOOK_EDIT {
-        return false;
-    }
 
     if selection.session_mode() == SessionMode::Plan {
         return PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
-    build_tool_visible(tool)
+    match selection.single_mode() {
+        Some(TurnMode::Build(submode)) => build_mode_tool_visible(submode, tool),
+        Some(TurnMode::Plan) | None => false,
+    }
 }
 
-fn build_tool_visible(tool: &dyn Tool) -> bool {
-    tool.use_scope().visible_in_build_mode()
+fn build_mode_tool_visible(submode: BuildSubmode, tool: &dyn Tool) -> bool {
+    if !tool.use_scope().visible_in_build_mode() {
+        return false;
+    }
+
+    let read_only = tool.permission_level() == PermissionLevel::ReadOnly;
+    match submode {
+        BuildSubmode::Chat => false,
+        BuildSubmode::AdvancedChat => read_only,
+        BuildSubmode::Brainstorm => {
+            read_only
+                || matches!(
+                    tool.name(),
+                    tool_names::ASK_USER
+                        | tool_names::UPDATE_STATUS
+                        | tool_names::CREATE
+                        | tool_names::EDIT_FILE
+                )
+        }
+        BuildSubmode::RunVerify => read_only || tool.name() == tool_names::SHELL,
+        BuildSubmode::FastCode => tool.name() != tool_names::UPDATE_STATUS,
+        BuildSubmode::Code | BuildSubmode::Setup | BuildSubmode::Niche => true,
+    }
 }
 
 #[cfg(test)]
@@ -34,7 +55,6 @@ mod tests {
     use crate::turn_mode::{BuildSubmode, TurnMode};
     use async_trait::async_trait;
     use cersei_tools::PermissionLevel;
-    use cersei_tools::notebook_edit::NotebookEditTool;
     use cersei_tools::{ToolContext, ToolDisplayKind, ToolResult, ToolUseScope};
     use serde_json::Value;
 
@@ -93,60 +113,37 @@ mod tests {
     }
 
     #[test]
-    fn notebook_edit_is_hidden_in_every_turn_mode() {
-        let tool = NotebookEditTool;
-        assert!(!model_visible_tool(
-            &ModeSelection::single(TurnMode::Plan),
-            &tool,
-            true
-        ));
+    fn build_submodes_expose_only_contract_permitted_tools() {
+        let create = NamedTool::write(tool_names::CREATE);
+        let read = NamedTool::read(tool_names::WEB_SEARCH);
+        let shell = NamedTool::write(tool_names::SHELL);
 
-        for submode in [
-            BuildSubmode::Chat,
-            BuildSubmode::AdvancedChat,
-            BuildSubmode::Brainstorm,
-            BuildSubmode::FastCode,
-            BuildSubmode::Code,
-            BuildSubmode::RunVerify,
-            BuildSubmode::Setup,
-            BuildSubmode::Niche,
-        ] {
-            assert!(!model_visible_tool(
-                &ModeSelection::single(TurnMode::Build(submode)),
-                &tool,
-                true
-            ));
+        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::Chat));
+        assert!(!model_visible_tool(&selection, &create, false));
+        assert!(!model_visible_tool(&selection, &read, false));
+        assert!(!model_visible_tool(&selection, &shell, false));
+
+        for submode in [BuildSubmode::AdvancedChat, BuildSubmode::Brainstorm] {
+            let selection = ModeSelection::single(TurnMode::Build(submode));
+            assert!(!model_visible_tool(&selection, &shell, false));
+            assert!(model_visible_tool(&selection, &read, false));
         }
-    }
 
-    #[test]
-    fn normal_build_submodes_do_not_filter_tools_by_submode() {
+        let run_verify = ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify));
+        assert!(!model_visible_tool(&run_verify, &create, false));
+        assert!(model_visible_tool(&run_verify, &read, false));
+        assert!(model_visible_tool(&run_verify, &shell, false));
+
         for submode in [
-            BuildSubmode::Chat,
-            BuildSubmode::AdvancedChat,
-            BuildSubmode::Brainstorm,
             BuildSubmode::FastCode,
             BuildSubmode::Code,
-            BuildSubmode::RunVerify,
             BuildSubmode::Setup,
             BuildSubmode::Niche,
         ] {
             let selection = ModeSelection::single(TurnMode::Build(submode));
-            assert!(model_visible_tool(
-                &selection,
-                &NamedTool::write(tool_names::CREATE),
-                false
-            ));
-            assert!(model_visible_tool(
-                &selection,
-                &NamedTool::read(tool_names::WEB_SEARCH),
-                false
-            ));
-            assert!(model_visible_tool(
-                &selection,
-                &NamedTool::write(tool_names::SHELL),
-                false
-            ));
+            assert!(model_visible_tool(&selection, &create, false));
+            assert!(model_visible_tool(&selection, &read, false));
+            assert!(model_visible_tool(&selection, &shell, false));
         }
     }
 }

@@ -407,14 +407,11 @@ impl TranscriptState {
     }
 
     pub(crate) fn finish_tool(&mut self, update: &ToolFinishedUpdate) -> bool {
-        if update.display_kind() == ToolDisplayKind::UserRequest
-            || self.active_requests.has_seen_tool_id(&update.id)
+        if self.active_requests.has_seen_tool_id(&update.id)
+            && self.active_requests.finish_tool(&update.id)
         {
-            let changed = self.active_requests.finish_tool(&update.id);
-            if changed {
-                self.mark_progressing_changed();
-            }
-            return changed;
+            self.mark_progressing_changed();
+            return true;
         }
 
         let changed = self.progressing.finish_tool(update);
@@ -1078,7 +1075,11 @@ impl ProgressingTranscript {
                 input: ToolInput::default(),
                 presentation: update.presentation.clone(),
             });
-            tool.finish(update);
+            let mut lifecycle_error = update.clone();
+            lifecycle_error.status = ToolStatus::Error;
+            lifecycle_error.output =
+                "Tool lifecycle error: received completion without a matching start".to_string();
+            tool.finish(&lifecycle_error);
             self.parts.push(TurnPart::Tool(tool));
             self.ids.complete(&update.id);
             true
@@ -1125,7 +1126,7 @@ impl ProgressingTranscript {
     fn take_parts(&mut self) -> Vec<TurnPart> {
         self.ids.clear();
         self.stream_blocks.clear();
-        std::mem::take(&mut self.parts)
+        let mut parts = std::mem::take(&mut self.parts)
             .into_iter()
             .filter(|part| match part {
                 TurnPart::Text(text) => !text.is_empty(),
@@ -1138,7 +1139,17 @@ impl ProgressingTranscript {
                 | TurnPart::Compaction(_)
                 | TurnPart::BranchSummary(_) => true,
             })
-            .collect()
+            .collect::<Vec<_>>();
+        for part in &mut parts {
+            let TurnPart::Tool(tool) = part else {
+                continue;
+            };
+            if tool.status == ToolStatus::Running {
+                tool.status = ToolStatus::Interrupted;
+                tool.output_full = Some("Tool interrupted before completion.".to_string());
+            }
+        }
+        parts
     }
 
     fn clear(&mut self) {

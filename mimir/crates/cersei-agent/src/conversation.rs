@@ -89,12 +89,16 @@ mod tests {
                 MessageContent::Blocks(vec![
                     ContentBlock::Text {
                         text: "partial".to_string(),
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     },
                     ContentBlock::ToolCall {
                         id: "call-1".to_string(),
                         name: "submit".to_string(),
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
+
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
                     },
                 ]),
                 MessageMetadata {
@@ -108,6 +112,8 @@ mod tests {
                     name: "submit".to_string(),
                     arguments: serde_json::json!({}),
                     provider_data: serde_json::Value::Null,
+
+                    provider_metadata: cersei_types::ProviderMetadata::default(),
                 }]),
                 MessageMetadata {
                     stop_reason: Some(StopReason::ToolUse),

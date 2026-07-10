@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolResult,
 };
 
 /// Environment variable for the Perplexity Search API key.
@@ -186,10 +186,6 @@ impl Tool for WebSearchTool {
 
     fn is_available(&self) -> bool {
         resolve_provider(self.provider).is_ok()
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Web
     }
 
     fn input_schema(&self) -> Value {
@@ -704,7 +700,6 @@ mod tests {
         let schema = tool.input_schema();
         assert!(schema["properties"]["query"].is_object());
         assert_eq!(schema["additionalProperties"].as_bool(), Some(false));
-        assert_eq!(tool.category(), ToolCategory::Web);
         assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
         assert_eq!(tool.name(), "web_search");
 

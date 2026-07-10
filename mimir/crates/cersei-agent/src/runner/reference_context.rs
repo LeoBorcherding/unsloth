@@ -650,7 +650,7 @@ mod tests {
             .provider(NoopProvider)
             .working_dir(root)
             .tool_output_artifact_dir(root)
-            .build_sync()
+            .build()
             .expect("agent should build")
     }
 
@@ -673,6 +673,8 @@ mod tests {
         let message = Message::user_blocks(vec![
             ContentBlock::Text {
                 text: input.visible_text().to_string(),
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             },
             ContentBlock::ModelContext { text: context },
         ]);

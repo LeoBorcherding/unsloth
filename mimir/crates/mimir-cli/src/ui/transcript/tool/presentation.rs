@@ -123,7 +123,7 @@ pub(super) fn tool_transcript_view(
         }
         ToolDisplayKind::Web => web_heading(tool),
         ToolDisplayKind::FileRead => ToolHeading::plain(read_title(tool)),
-        ToolDisplayKind::ImageView => ToolHeading::plain(lifecycle_title(tool, "View image")),
+        ToolDisplayKind::ImageView => image_heading(tool),
         ToolDisplayKind::FileChange => ToolHeading::plain(lifecycle_title(tool, "Edited files")),
         ToolDisplayKind::FileContentSearch => search_heading(tool, SearchPresentationKind::Content),
         ToolDisplayKind::FilePathSearch => search_heading(tool, SearchPresentationKind::Path),
@@ -153,13 +153,49 @@ pub(super) fn tool_transcript_view(
         grouping,
     }
 }
+fn image_heading(tool: &ToolCall) -> ToolHeading {
+    let title = match tool.status {
+        ToolStatus::Preparing | ToolStatus::Running => "Viewing Image",
+        ToolStatus::Done => tool
+            .presentation
+            .labels
+            .success
+            .as_deref()
+            .unwrap_or("Viewed Image"),
+        ToolStatus::Error => tool
+            .presentation
+            .labels
+            .error
+            .as_deref()
+            .unwrap_or("View Image Failed"),
+        ToolStatus::Interrupted => "Image viewing interrupted",
+        ToolStatus::MetadataUnavailable => "Image metadata unavailable",
+    };
+    ToolHeading::plain(title).with_inline_text_summary(tool.presentation.summary.clone().or_else(
+        || {
+            tool.input
+                .path
+                .as_deref()
+                .map(image_basename)
+                .map(ToOwned::to_owned)
+        },
+    ))
+}
+
+fn image_basename(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
 
 fn agent_heading(tool: &ToolCall) -> ToolHeading {
     let run = tool.presentation.subagent.as_ref();
     match tool.input.subagent.as_ref() {
         Some(SubagentToolInput::Launch { agent, description }) => {
             if let Some(run) = run {
-                let title = if tool.status == ToolStatus::Error {
+                let title = if tool.status.is_error() {
                     format!("{} failed", presentation_identity(run))
                 } else if run.status.is_terminal() {
                     format!("{} {}", presentation_identity(run), run.status.as_str())
@@ -183,19 +219,20 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
                 (ToolStatus::Preparing | ToolStatus::Running, Some(run)) => {
                     format!("Checking {}", presentation_identity(run))
                 }
-                (ToolStatus::Done | ToolStatus::Error, Some(run)) if run.status.is_terminal() => {
+                (status, Some(run)) if status.is_finished() && run.status.is_terminal() => {
                     format!("{} {}", presentation_identity(run), run.status.as_str())
                 }
-                (ToolStatus::Done | ToolStatus::Error, Some(run)) => {
+                (status, Some(run)) if status.is_finished() => {
                     format!("{} is {}", presentation_identity(run), run.status.as_str())
                 }
                 (ToolStatus::Preparing | ToolStatus::Running, None) if *wait => {
                     "Waiting for agent".to_string()
                 }
                 (ToolStatus::Preparing | ToolStatus::Running, None) => "Checking agent".to_string(),
-                (ToolStatus::Done | ToolStatus::Error, None) => {
+                (status, None) if status.is_finished() => {
                     lifecycle_label(tool).unwrap_or("Agent result").to_string()
                 }
+                _ => "Agent result".to_string(),
             };
             ToolHeading::plain(title).with_colon_summary(
                 run.and_then(|run| agent_run_summary(run, run.status.is_terminal()))
@@ -318,18 +355,15 @@ pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => "Exploring",
-        ToolStatus::Done | ToolStatus::Error => "Explored",
+        ToolStatus::Done => "Explored",
+        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
+            "Exploration failed"
+        }
     }
 }
 
 pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> StandaloneLead {
     match kind {
-        ToolDisplayKind::ImageView => tool
-            .input
-            .path
-            .clone()
-            .map_or(StandaloneLead::None, StandaloneLead::Text),
-
         ToolDisplayKind::FileRead => {
             read_lead(tool).map_or(StandaloneLead::None, StandaloneLead::Text)
         }
@@ -344,7 +378,8 @@ pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> Standal
             .question
             .clone()
             .map_or(StandaloneLead::None, StandaloneLead::Text),
-        ToolDisplayKind::Generic
+        ToolDisplayKind::ImageView
+        | ToolDisplayKind::Generic
         | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
         | ToolDisplayKind::FileContentSearch
@@ -444,7 +479,9 @@ fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> Stri
             ToolResultState::NoMatches | ToolResultState::Empty,
             SearchPresentationKind::Path,
         ) => "No files matched".to_string(),
-        (ToolStatus::Error, _, _) => lifecycle_title(tool, "Search failed"),
+        (ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable, _, _) => {
+            lifecycle_title(tool, "Search failed")
+        }
     }
 }
 
@@ -456,7 +493,9 @@ fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
     let labels = &tool.presentation.labels;
     match tool.status {
         ToolStatus::Preparing | ToolStatus::Running => None,
-        ToolStatus::Error => labels.error.as_deref().or(labels.success.as_deref()),
+        ToolStatus::Interrupted => Some("Tool interrupted"),
+        ToolStatus::MetadataUnavailable => Some("Tool metadata unavailable"),
+        ToolStatus::Error => labels.error.as_deref().or(Some("Tool failed")),
         ToolStatus::Done => match tool.presentation.result_state {
             ToolResultState::NoMatches => {
                 labels.no_matches.as_deref().or(labels.success.as_deref())

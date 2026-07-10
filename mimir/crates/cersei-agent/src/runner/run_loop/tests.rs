@@ -26,6 +26,12 @@ use super::*;
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
+fn active_code_selection() -> crate::turn_mode::ModeSelection {
+    crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::Code,
+    ))
+}
+
 fn turn_limit(soft_limit: u32, grace_turns: u32) -> crate::TurnLimit {
     crate::TurnLimit::new(
         std::num::NonZeroU32::new(soft_limit).expect("test turn limits are positive"),
@@ -211,6 +217,12 @@ struct FastToolThenEndProvider {
     calls: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Default)]
+struct CreateThenEndProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+}
+
 #[derive(Clone)]
 struct StaticTextProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
@@ -325,12 +337,8 @@ impl cersei_memory::SessionStore for CountingCheckpointMemory {
             .await
     }
 
-    async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
+    async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
         self.inner.sessions().await
-    }
-
-    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
-        self.inner.delete(session_id).await
     }
 }
 
@@ -877,6 +885,44 @@ impl Provider for FastToolThenEndProvider {
     }
 }
 
+impl CreateThenEndProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Provider for CreateThenEndProvider {
+    fn name(&self) -> &'static str {
+        "create-then-end"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests.lock().unwrap().push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                cersei_tools::tool_names::CREATE,
+                serde_json::json!({"path": "forbidden.txt", "content": "must not exist"}),
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
 #[async_trait]
 impl Provider for StaticTextProvider {
     fn name(&self) -> &'static str {
@@ -1366,7 +1412,6 @@ async fn end_turn_run_does_not_checkpoint_live_history() {
             .session_id("checkpoint-count")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -1384,7 +1429,7 @@ fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("agent should build");
     let completion = crate::PromptCommandSubagentCompletion::new(
         "agent-42",
@@ -1416,7 +1461,7 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
             .memory(memory.clone())
             .session_id("completion-persistence")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
     let completion = crate::PromptCommandSubagentCompletion::new(
@@ -1461,7 +1506,7 @@ async fn usage_events_do_not_invent_model_cost() {
             .model("claude-sonnet-4-6")
             .session_id("cost-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1512,7 +1557,6 @@ async fn accepted_plan_intent_is_request_local_system_text() {
         .system_prompt("base")
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(
@@ -1535,8 +1579,8 @@ async fn accepted_plan_intent_is_request_local_system_text() {
     assert!(system.contains("base"));
     assert!(system.contains("The user accepted the saved plan"));
     assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
-    assert!(system.contains("[FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]"));
-    assert!(!system.contains("[CHAT], [ADVANCED_CHAT]"));
+    assert!(system.contains("Active mode: [CODE]"));
+    assert!(!system.contains("Selected-mode set"));
     assert!(agent.messages().iter().all(|message| {
         !message
             .display_text()
@@ -1564,7 +1608,6 @@ async fn mode_selection_only_session_history_restore_remembers_mode_selection() 
         .session_id("selection-only-session")
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     super::super::history::load_session_history_silent(&agent)
@@ -1594,7 +1637,6 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
         .session_id("persisted-plan-session")
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("continue in build mode"))
@@ -1602,10 +1644,7 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
         .expect("agent should complete");
 
     assert_eq!(agent.mode(), SessionMode::Build);
-    assert_eq!(
-        agent.mode_selection(),
-        Some(crate::turn_mode::ModeSelection::code_task())
-    );
+    assert_eq!(agent.mode_selection(), Some(active_code_selection()));
 }
 
 #[tokio::test]
@@ -1626,8 +1665,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
         .expect("selection should persist");
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
-    let router_provider =
-        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let router_provider = StaticTextProvider::new("MODE: [CODE]");
     let captured_router = router_provider.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -1636,7 +1674,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
             .memory(memory)
             .session_id("persisted-chat-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1644,10 +1682,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
 
     assert_eq!(captured_router.requests().len(), 1);
     assert_eq!(captured.requests().len(), 1);
-    assert_eq!(
-        agent.mode_selection(),
-        Some(crate::turn_mode::ModeSelection::code_task())
-    );
+    assert_eq!(agent.mode_selection(), Some(active_code_selection()));
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -1655,7 +1690,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
                 mode_selection,
                 origin: crate::turn_mode::ModeSelectionOrigin::Router,
                 ..
-            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+            }) if mode_selection == &active_code_selection()
         )
     }));
 }
@@ -1696,7 +1731,7 @@ async fn continuation_reuses_persisted_mode_selection_without_router() {
             .memory(memory)
             .session_id("continue-chat-session")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1735,7 +1770,7 @@ async fn continuation_without_persisted_mode_defaults_without_router() {
             .provider(provider)
             .mode_router(Box::new(router_provider), "router-model")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1744,10 +1779,7 @@ async fn continuation_without_persisted_mode_defaults_without_router() {
 
     assert!(captured_router.requests().is_empty());
     assert_eq!(captured.requests().len(), 1);
-    assert_eq!(
-        agent.mode_selection(),
-        Some(crate::turn_mode::ModeSelection::code_task())
-    );
+    assert_eq!(agent.mode_selection(), Some(active_code_selection()));
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -1755,7 +1787,7 @@ async fn continuation_without_persisted_mode_defaults_without_router() {
                 mode_selection,
                 origin: crate::turn_mode::ModeSelectionOrigin::Default,
                 ..
-            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+            }) if mode_selection == &active_code_selection()
         )
     }));
 }
@@ -1772,17 +1804,16 @@ async fn ask_mode_selects_chat_modes_without_router() {
             .provider(provider)
             .mode_router(Box::new(router_provider), "router-model")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
     let events =
         collect_stream_events_input(Arc::clone(&agent), RunInput::ask_mode("what changed?")).await;
 
-    let selection = crate::turn_mode::ModeSelection::new(vec![
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Chat),
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
-    ]);
+    let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::AdvancedChat,
+    ));
     assert!(captured_router.requests().is_empty());
     assert_eq!(captured.requests().len(), 1);
     assert_eq!(agent.mode_selection(), Some(selection.clone()));
@@ -1790,9 +1821,7 @@ async fn ask_mode_selects_chat_modes_without_router() {
         captured.requests()[0]
             .system
             .as_deref()
-            .is_some_and(|system| {
-                system.contains("Selected-mode set: [CHAT], [ADVANCED_CHAT]")
-            })
+            .is_some_and(|system| system.contains("Active mode: [ADVANCED_CHAT]"))
     );
     assert!(events.iter().any(|event| {
         matches!(
@@ -1814,7 +1843,6 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     let output = run_agent(&agent, RunInput::new("what is auto dream feature for?"))
@@ -1834,7 +1862,6 @@ async fn fake_provider_leaked_minimax_control_protocol_is_terminal_error() {
         .provider(StaticTextProvider::new(raw_protocol))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     let output = run_agent(&agent, RunInput::new("inspect the workspace"))
@@ -1858,7 +1885,7 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
         .provider(provider.clone())
         .tool(FastTool)
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let output = run_agent(&agent, RunInput::new("go ahead?"))
@@ -1871,7 +1898,7 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
         agent
             .mode_selection()
             .expect("selection should be remembered"),
-        crate::turn_mode::ModeSelection::code_task()
+        active_code_selection()
     );
 
     let followup = run_agent(&agent, RunInput::new("continue"))
@@ -1883,11 +1910,99 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
 }
 
 #[tokio::test]
+async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let provider = CreateThenEndProvider::default();
+    let captured = provider.clone();
+    let candidates = crate::turn_mode::ModeSelection::new(vec![
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+    ]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .mode_router(
+            Box::new(StaticTextProvider::new("MODE: [RUN_VERIFY]")),
+            "router-model",
+        )
+        .tool(cersei_tools::file_create::CreateFileTool)
+        .tool(cersei_tools::anchor_edit::EditFileTool)
+        .working_dir(temp.path())
+        .auto_compact(false)
+        .build()
+        .expect("agent should build");
+    let input =
+        RunInput::new("run verification only").with_task_intent(cersei_types::TaskIntent::Mode {
+            selection: candidates,
+        });
+
+    let output = run_agent(&agent, input)
+        .await
+        .expect("agent should complete");
+    let requests = captured.requests();
+    let first_tool_names = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+
+    assert!(!first_tool_names.contains(&cersei_tools::tool_names::CREATE));
+    assert!(!first_tool_names.contains(&cersei_tools::tool_names::EDIT_FILE));
+    assert_eq!(
+        agent.mode_selection(),
+        Some(crate::turn_mode::ModeSelection::single(
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
+        ))
+    );
+    assert_eq!(output.tool_calls.len(), 1);
+    assert!(output.tool_calls[0].is_error);
+    assert!(output.tool_calls[0].result.contains("not visible"));
+    assert!(!temp.path().join("forbidden.txt").exists());
+}
+
+#[tokio::test]
+async fn routed_code_candidates_keep_write_tools_visible() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let candidates = crate::turn_mode::ModeSelection::new(vec![
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+    ]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .mode_router(
+            Box::new(StaticTextProvider::new("MODE: [CODE]")),
+            "router-model",
+        )
+        .tool(cersei_tools::file_create::CreateFileTool)
+        .tool(cersei_tools::anchor_edit::EditFileTool)
+        .auto_compact(false)
+        .build()
+        .expect("agent should build");
+    let input =
+        RunInput::new("implement the change").with_task_intent(cersei_types::TaskIntent::Mode {
+            selection: candidates,
+        });
+
+    run_agent(&agent, input)
+        .await
+        .expect("agent should complete");
+    let requests = captured.requests();
+    let first_tool_names = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+
+    assert!(first_tool_names.contains(&cersei_tools::tool_names::CREATE));
+    assert!(first_tool_names.contains(&cersei_tools::tool_names::EDIT_FILE));
+    assert_eq!(agent.mode_selection(), Some(active_code_selection()));
+}
+
+#[tokio::test]
 async fn router_selects_code_task_tools_for_fresh_build_request() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
-    let router_provider =
-        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let router_provider = StaticTextProvider::new("MODE: [CODE]");
     let captured_router = router_provider.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -1895,7 +2010,7 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
             .tool(cersei_tools::status_update::StatusUpdateTool)
             .mode_router(Box::new(router_provider), "router-model")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1914,9 +2029,12 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
     assert!(first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
-    assert!(requests[0].system.as_deref().is_some_and(|system| {
-        system.contains("Selected-mode set: [FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]")
-    }));
+    assert!(
+        requests[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| { system.contains("Active mode: [CODE]") })
+    );
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -1924,7 +2042,7 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
                 mode_selection,
                 origin: crate::turn_mode::ModeSelectionOrigin::Router,
                 ..
-            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+            }) if mode_selection == &active_code_selection()
         )
     }));
 }
@@ -1940,7 +2058,7 @@ async fn router_failure_records_default_mode_origin() {
             .provider(provider)
             .mode_router(Box::new(router_provider), "router-model")
             .auto_compact(false)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1962,7 +2080,7 @@ async fn router_failure_records_default_mode_origin() {
                 mode_selection,
                 origin: crate::turn_mode::ModeSelectionOrigin::Default,
                 ..
-            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+            }) if mode_selection == &active_code_selection()
         )
     }));
 }
@@ -1976,7 +2094,6 @@ async fn max_tokens_continuation_is_request_local_system_text() {
         .turn_limit(turn_limit(3, 0))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("write a long answer"))
@@ -2008,7 +2125,6 @@ async fn role_prompt_is_separate_from_project_guidelines() {
         .role_prompt("specialist instructions")
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("hello"))
@@ -2040,7 +2156,6 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             .provider(provider)
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2102,7 +2217,6 @@ async fn lifecycle_hooks_observe_model_turn_order_and_metadata() {
         .hook(hook)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("hello"))
@@ -2154,7 +2268,6 @@ async fn observe_only_lifecycle_hooks_do_not_short_circuit_on_action() {
         .hook(observing_hook)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("hello"))
@@ -2181,7 +2294,6 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
             .provider(provider)
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2251,6 +2363,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                     "start_line": 1
                 }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             }]),
             cersei_types::Message::tool_result(
                 "old_read",
@@ -2265,6 +2379,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                     "command": "echo middle"
                 }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             }]),
             cersei_types::Message::tool_result(
                 "middle_shell",
@@ -2280,6 +2396,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                     "start_line": 225
                 }),
                 provider_data: serde_json::Value::Null,
+
+                provider_metadata: cersei_types::ProviderMetadata::default(),
             }]),
             cersei_types::Message::tool_result(
                 "latest_read",
@@ -2289,7 +2407,6 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
             ),
         ])
         .build()
-        .await
         .expect("agent should build");
     let (event_tx, mut event_rx) = mpsc::channel(64);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
@@ -2365,7 +2482,6 @@ async fn runtime_awareness_uses_repaired_request_frame() {
             ),
         ])
         .build()
-        .await
         .expect("agent should build");
     let (event_tx, _event_rx) = mpsc::channel(64);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
@@ -2429,6 +2545,8 @@ async fn request_frame_preserves_persisted_history_content() {
                 "start_line": 1
             }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         cersei_types::Message::tool_result(
             "old_read",
@@ -2443,6 +2561,8 @@ async fn request_frame_preserves_persisted_history_content() {
                 "command": "echo middle"
             }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         cersei_types::Message::tool_result(
             "middle_shell",
@@ -2458,6 +2578,8 @@ async fn request_frame_preserves_persisted_history_content() {
                 "start_line": 225
             }),
             provider_data: serde_json::Value::Null,
+
+            provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
         cersei_types::Message::tool_result(
             "latest_read",
@@ -2477,7 +2599,6 @@ async fn request_frame_preserves_persisted_history_content() {
             .memory(memory.clone())
             .session_id("session-a")
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2523,7 +2644,6 @@ async fn threshold_pressure_triggers_preflight_compaction() {
             .provider(provider)
             .auto_compact_threshold(0.000_01)
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2548,7 +2668,6 @@ async fn request_guidance_survives_preflight_compaction() {
         .turn_limit(turn_limit(3, 0))
         .auto_compact_threshold(0.000_01)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("continue after max tokens"))
@@ -2574,7 +2693,6 @@ async fn large_output_limit_does_not_abort_before_provider_call() {
         .max_tokens(79_900)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("hi"))
@@ -2597,7 +2715,6 @@ async fn provider_context_overflow_compacts_and_retries_once() {
                 Message::assistant("old answer"),
             ])
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2646,7 +2763,6 @@ async fn provider_context_overflow_recovery_is_attempted_once() {
                 Message::assistant("old answer"),
             ])
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2693,7 +2809,6 @@ async fn provider_context_overflow_does_not_compact_when_auto_compact_disabled()
                 Message::assistant("old answer"),
             ])
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2730,7 +2845,6 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
                 }
             })
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2775,7 +2889,6 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
             .session_id("stream-cancel-retry-wait")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel during retry"));
@@ -2821,7 +2934,6 @@ async fn retry_budget_exhaustion_persists_final_failed_attempt() {
                 }
             })
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2866,7 +2978,6 @@ async fn retryable_stream_error_after_model_progress_retries_from_last_committed
             .provider(provider)
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
 
@@ -2919,7 +3030,6 @@ async fn plan_mode_instructions_are_request_local_system_text() {
         .turn_limit(turn_limit(1, 0))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("hello"))
@@ -2972,7 +3082,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .turn_limit(turn_limit(2, 0))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("default work"))
@@ -3046,7 +3155,6 @@ async fn default_main_agent_can_exceed_ten_turns() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     let output = run_agent(&agent, RunInput::new("keep using tools"))
@@ -3066,7 +3174,6 @@ async fn turn_limit_allows_grace_then_reports_hard_exhaustion() {
         .turn_limit(turn_limit(3, 5))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     let output = run_agent(&agent, RunInput::new("keep using tools"))
@@ -3090,7 +3197,6 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
         .turn_limit(turn_limit(2, 0))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     agent.set_mode(crate::SessionMode::Plan);
 
@@ -3120,7 +3226,6 @@ async fn submit_tool_result_emits_plan_submitted() {
             .session_id("plan-session")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     agent.set_mode(crate::SessionMode::Plan);
@@ -3171,7 +3276,6 @@ async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
             .session_id("plan-session")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     agent.set_mode(crate::SessionMode::Plan);
@@ -3201,7 +3305,6 @@ async fn second_submit_tool_result_emits_plan_updated() {
             .session_id("plan-session")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     agent.set_mode(crate::SessionMode::Plan);
@@ -3232,7 +3335,6 @@ async fn cancellation_during_slow_tool_returns_promptly() {
         .cancel_token(cancel_token.clone())
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     let run = tokio::spawn(async move { run_agent(&agent, RunInput::new("use slow tool")).await });
@@ -3258,7 +3360,6 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
             .session_id("plan-session")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let running_agent = Arc::clone(&agent);
@@ -3312,7 +3413,6 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
             .session_id("tool-session")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let running_agent = Arc::clone(&agent);
@@ -3366,7 +3466,6 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
             .session_id("stream-cancel-router")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel while routing"));
@@ -3402,7 +3501,6 @@ async fn stream_cancel_during_preflight_compaction_does_not_apply_compaction() {
             .session_id("stream-cancel-preflight")
             .auto_compact_threshold(0.000_01)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel during preflight"));
@@ -3445,7 +3543,6 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
             .session_id("stream-cancel-empty")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel before token"));
@@ -3481,7 +3578,6 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
             .session_id("stream-cancel-open-pending")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel after stream opens"));
@@ -3517,7 +3613,6 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
             .session_id("stream-cancel-partial")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("cancel mid text"));
@@ -3555,7 +3650,6 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
             .session_id("stream-cancel-tool-before-next-turn")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
@@ -3597,7 +3691,6 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
             .session_id("stream-steering-boundary")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
@@ -3651,7 +3744,6 @@ async fn cancelled_marker_after_assistant_appends_distinct_turn() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     {
         let mut messages = agent.conversation.messages.lock();
@@ -3691,7 +3783,6 @@ async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     {
         let mut messages = agent.conversation.messages.lock();
@@ -3738,7 +3829,6 @@ async fn stream_cancel_after_tool_result_preserves_tool_history() {
             .session_id("stream-cancel-tool")
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("use the fast tool"));
@@ -3775,7 +3865,6 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
         .tool(UnavailableReadTool)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     run_agent(&agent, RunInput::new("fix the bug"))
@@ -3793,20 +3882,6 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
     assert!(!tools.contains(&"UnavailableRead"));
 }
 
-#[test]
-fn sync_build_rejects_mcp_servers() {
-    let provider = CapturingProvider::new([StopReason::EndTurn]);
-    let result = Agent::builder()
-        .provider(provider)
-        .mcp_server(cersei_mcp::McpServerConfig::stdio("docs", "node", &[]))
-        .build_sync();
-    let Err(error) = result else {
-        panic!("sync build should reject MCP config");
-    };
-
-    assert!(error.to_string().contains("build().await"));
-}
-
 #[tokio::test]
 async fn idle_agent_cancel_does_not_cancel_future_run() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
@@ -3814,7 +3889,6 @@ async fn idle_agent_cancel_does_not_cancel_future_run() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
 
     agent.cancel();
@@ -3833,7 +3907,6 @@ async fn concurrent_runs_return_already_running() {
             .provider(provider.clone())
             .auto_compact(false)
             .build()
-            .await
             .expect("agent should build"),
     );
     let running_agent = Arc::clone(&agent);
@@ -3881,7 +3954,6 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -3911,7 +3983,6 @@ async fn closed_control_channel_cancels_provider_setup() {
         .provider(provider.clone())
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     let (control_tx, mut control_rx) = mpsc::channel(1);
     drop(control_tx);
@@ -3949,7 +4020,6 @@ async fn closed_control_channel_cancels_stream_collection() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     let (event_tx, _event_rx) = mpsc::channel(4);
     let (_stream_tx, stream_rx) = mpsc::channel(1);
@@ -3994,7 +4064,6 @@ async fn stream_collection_forwards_block_events_in_order() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     let (event_tx, mut event_rx) = mpsc::channel(16);
     let (stream_tx, stream_rx) = mpsc::channel(16);
@@ -4144,7 +4213,6 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
         .provider(provider)
         .auto_compact(false)
         .build()
-        .await
         .expect("agent should build");
     let (event_tx, _event_rx) = mpsc::channel(4);
     let (_stream_tx, stream_rx) = mpsc::channel(1);

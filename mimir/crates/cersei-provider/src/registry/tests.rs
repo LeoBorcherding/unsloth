@@ -221,6 +221,28 @@ fn auth_resolution_handles_required_optional_and_none() {
         ResolvedAuth::None
     ));
 }
+#[test]
+fn resolved_provider_metadata_overrides_transport_placeholders() {
+    let mut provider = catalog_provider("resolved", "catalog-model");
+    provider.api_format = ApiFormat::OpenAiResponses;
+    provider.models[0].api_model_id = Some("wire-model".to_string());
+    provider.models[0].capabilities.vision = true;
+    provider.models[0].capabilities.thinking = true;
+    provider.cache_hints = crate::ProviderCacheHintPolicy::openai_responses();
+    provider.cache_hints_configured = true;
+    let registry = ProviderRegistry::with_configured([provider]);
+    let resolved = registry
+        .resolve_model("resolved", "catalog-model", &AuthStore::no_credentials())
+        .expect("model should resolve");
+
+    let built = ProviderRegistry::build_provider(&resolved).expect("provider should build");
+
+    assert_eq!(built.name(), "resolved");
+    assert_eq!(built.context_window("ignored"), 128_000);
+    assert!(built.capabilities("ignored").vision);
+    assert!(built.capabilities("ignored").thinking);
+    assert_eq!(built.cache_hint_policy(), resolved.cache_hints);
+}
 
 #[test]
 fn chatgpt_provider_requires_oauth_credentials() {

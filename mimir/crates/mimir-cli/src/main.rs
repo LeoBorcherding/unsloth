@@ -60,6 +60,8 @@ async fn run_tui(project_trust_override: Option<bool>) -> color_eyre::Result<()>
 
     let events = EventHandler::new(terminal.event_reader());
     let mut app = App::new_with_config_store(events, session_config, config_store, warnings);
+
+    app.schedule_models_dev_refresh();
     app.attach_saved_default_model().await;
     let result = Box::pin(app.run(&mut terminal)).await;
     let restore_result = terminal.restore();

@@ -1,131 +1,58 @@
-use std::fmt::Write as _;
 use std::path::Path;
 
-use cersei_tools::{
-    FileChangeProfile, RetrievalProfile, ToolOutputProfile, ToolResult, ToolResultState,
-    ToolRetryPolicy,
-};
-use sha2::{Digest, Sha256};
+use cersei_tools::{ToolResult, ToolResultState, ToolRetryPolicy};
 
-use super::tool_state::ToolExecutionState;
+use super::{context::ContextLedger, tool_state::ToolExecutionState};
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
+pub(super) fn guard_model_visible_edit_anchors(
+    ledger: &ContextLedger,
+    tool_input: &serde_json::Value,
+    working_dir: &Path,
+) -> Option<ToolResult> {
+    let files = tool_input.get("files")?.as_array()?;
+    for file in files {
+        let path = file.get("path")?.as_str()?;
+        let allowed = ledger.allowed_anchor_words(path, working_dir);
+        let edits = file.get("edits")?.as_array()?;
+        for edit in edits {
+            for field in ["anchor", "end_anchor"] {
+                let Some(anchor) = edit.get(field).and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let Some((word, _line)) = anchor.split_once('§') else {
+                    continue;
+                };
+                if !allowed.is_some_and(|words| words.contains(word)) {
+                    return Some(
+                        ToolResult::error(format!(
+                            "Anchor word '{word}' for '{path}' is not present in the current model-visible context. Rerun read_file for this file or exact range with include_anchors=true, then retry edit_file with a current full-line anchor."
+                        ))
+                        .with_retry_policy(ToolRetryPolicy::ContractRejected),
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 pub(super) fn record_visible_anchor_observation(
     state: &mut ToolExecutionState,
+    tool_call_id: &str,
     tool_name: &str,
     result: &ToolResult,
     visible_content: &str,
 ) {
-    if result.is_error {
-        return;
-    }
-
-    match &result.output_profile {
-        ToolOutputProfile::FileRead(profile)
-            if tool_name == cersei_tools::tool_names::READ_FILE =>
-        {
-            if model_visible_read_matches_profile(profile, visible_content) {
-                record_read_file_anchor_words(state, profile, visible_content);
-            }
-        }
-        ToolOutputProfile::FileChange(profile)
-            if tool_name == cersei_tools::tool_names::EDIT_FILE =>
-        {
-            record_file_change_anchor_words(state, profile, visible_content);
-        }
-        ToolOutputProfile::Retrieval(profile) if tool_name == cersei_tools::tool_names::GREP => {
-            record_retrieval_anchor_words(state, profile, visible_content);
-        }
-        ToolOutputProfile::Generic
-        | ToolOutputProfile::Retrieval(_)
-        | ToolOutputProfile::FileRead(_)
-        | ToolOutputProfile::FileChange(_) => {}
-    }
-}
-
-fn record_read_file_anchor_words(
-    state: &mut ToolExecutionState,
-    profile: &cersei_tools::FileReadProfile,
-    visible_content: &str,
-) {
-    let anchor_words_by_path = super::context::visible_anchor_words_by_path(visible_content);
-    for file in profile.files.iter().filter(|file| file.include_anchors) {
-        let Some(anchor_words) = anchor_words_by_path.get(&file.path) else {
-            continue;
-        };
-        if anchor_words.is_empty() {
-            continue;
-        }
-        let resolved =
-            cersei_tools::permissions::resolve_path(&file.path, &state.tool_ctx.working_dir);
-        state.visible_anchor_words.insert(
-            tool_path_key(
-                resolved.to_string_lossy().as_ref(),
-                &state.tool_ctx.working_dir,
-            ),
-            anchor_words.clone(),
-        );
-    }
-}
-
-fn record_file_change_anchor_words(
-    state: &mut ToolExecutionState,
-    profile: &FileChangeProfile,
-    visible_content: &str,
-) {
-    let anchor_words_by_path =
-        super::context::visible_anchor_words_for_file_change(profile, visible_content);
-    for (path, anchor_words) in anchor_words_by_path {
-        if anchor_words.is_empty() {
-            continue;
-        }
-        let resolved = cersei_tools::permissions::resolve_path(&path, &state.tool_ctx.working_dir);
-        state.visible_anchor_words.insert(
-            tool_path_key(
-                resolved.to_string_lossy().as_ref(),
-                &state.tool_ctx.working_dir,
-            ),
-            anchor_words,
-        );
-    }
-}
-
-fn record_retrieval_anchor_words(
-    state: &mut ToolExecutionState,
-    profile: &RetrievalProfile,
-    visible_content: &str,
-) {
-    let anchor_words_by_path = super::context::visible_anchor_words_by_path(visible_content);
-    for read_path in profile
-        .anchors
-        .iter()
-        .filter_map(|anchor| anchor.read_path.as_deref())
-    {
-        let Some(anchor_words) = anchor_words_by_path.get(read_path) else {
-            continue;
-        };
-        if anchor_words.is_empty() {
-            continue;
-        }
-        let resolved =
-            cersei_tools::permissions::resolve_path(read_path, &state.tool_ctx.working_dir);
-        state.visible_anchor_words.insert(
-            tool_path_key(
-                resolved.to_string_lossy().as_ref(),
-                &state.tool_ctx.working_dir,
-            ),
-            anchor_words.clone(),
-        );
-    }
-}
-
-pub(super) fn model_visible_read_matches_profile(
-    profile: &cersei_tools::FileReadProfile,
-    visible_content: &str,
-) -> bool {
-    profile.includes_anchors()
-        && profile.content_fingerprint == sha256_hex(visible_content.as_bytes())
+    state.context_ledger.ingest_visible_tool_result(
+        tool_call_id,
+        tool_name,
+        result,
+        visible_content,
+        &state.tool_ctx.working_dir,
+    );
 }
 
 fn is_file_read_tool(tool_name: &str) -> bool {
@@ -313,7 +240,10 @@ fn tool_error_count_key(
         .or_else(|| tool_input.get("path"))
         .and_then(serde_json::Value::as_str)
     {
-        return format!("{tool_name}:path:{}", tool_path_key(path, working_dir));
+        return format!(
+            "{tool_name}:path:{}",
+            super::context::normalized_path(path, working_dir)
+        );
     }
 
     let input = serde_json::to_string(tool_input).unwrap_or_else(|_| tool_input.to_string());
@@ -325,28 +255,11 @@ fn edit_file_input_paths_key(tool_input: &serde_json::Value, working_dir: &Path)
     let mut paths = files
         .iter()
         .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str))
-        .map(|path| tool_path_key(path, working_dir))
+        .map(|path| super::context::normalized_path(path, working_dir))
         .collect::<Vec<_>>();
     if paths.is_empty() {
         return None;
     }
     paths.sort();
     Some(paths.join("|"))
-}
-
-pub(super) fn tool_path_key(path: &str, working_dir: &Path) -> String {
-    let resolved = cersei_tools::permissions::resolve_path(path, working_dir);
-    let canonical = resolved.canonicalize().unwrap_or(resolved);
-    canonical.to_string_lossy().replace('\\', "/")
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut output = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
 }

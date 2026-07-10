@@ -37,37 +37,6 @@ impl DiffLine {
     }
 }
 
-/// Produce a unified diff string (standard format with @@ hunk headers).
-///
-/// ```rust,ignore
-/// let diff = unified_diff("hello\nworld\n", "hello\nearth\n", 3);
-/// assert!(diff.contains("-world"));
-/// assert!(diff.contains("+earth"));
-/// ```
-#[must_use]
-pub fn unified_diff(old: &str, new: &str, context_lines: usize) -> String {
-    let diff = TextDiff::from_lines(old, new);
-    diff.unified_diff()
-        .context_radius(context_lines)
-        .header("old", "new")
-        .to_string()
-}
-
-/// Return a structured per-line diff.
-///
-/// Each line includes the change tag, old/new line numbers, and content.
-#[must_use]
-pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
-    let diff = TextDiff::from_lines(old, new);
-    let mut result = Vec::new();
-
-    for change in diff.iter_all_changes() {
-        result.push(diff_line_from_change(change));
-    }
-
-    result
-}
-
 /// Return a structured per-line diff grouped into hunks.
 ///
 /// The `context_lines` value controls unchanged context around each change.
@@ -98,64 +67,5 @@ fn diff_line_from_change(change: similar::Change<&str>) -> DiffLine {
         line_number_old: change.old_index().map(|line| line.saturating_add(1)),
         line_number_new: change.new_index().map(|line| line.saturating_add(1)),
         content: change.to_string_lossy().to_string(),
-    }
-}
-
-// ─── Tests ─────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_unified_diff_basic() {
-        let old = "hello\nworld\n";
-        let new = "hello\nearth\n";
-        let diff = unified_diff(old, new, 3);
-        assert!(diff.contains("-world"));
-        assert!(diff.contains("+earth"));
-        assert!(diff.contains("@@"));
-    }
-
-    #[test]
-    fn test_unified_diff_identical() {
-        let text = "same\ncontent\n";
-        let diff = unified_diff(text, text, 3);
-        assert!(diff.is_empty() || !diff.contains("@@"));
-    }
-
-    #[test]
-    fn test_line_diff_basic() {
-        let old = "a\nb\nc\n";
-        let new = "a\nB\nc\n";
-        let lines = line_diff(old, new);
-
-        let removed: Vec<_> = lines
-            .iter()
-            .filter(|l| l.tag == ChangeTag::Removed)
-            .collect();
-        let added: Vec<_> = lines.iter().filter(|l| l.tag == ChangeTag::Added).collect();
-
-        assert_eq!(removed.len(), 1);
-        assert_eq!(added.len(), 1);
-        assert!(removed[0].content.contains('b'));
-        assert!(added[0].content.contains('B'));
-    }
-
-    #[test]
-    fn test_line_diff_empty() {
-        let lines = line_diff("", "");
-        assert!(lines.is_empty());
-    }
-
-    #[test]
-    fn test_line_numbers() {
-        let old = "a\nb\nc\n";
-        let new = "a\nc\n";
-        let lines = line_diff(old, new);
-
-        let removed = lines.iter().find(|l| l.tag == ChangeTag::Removed).unwrap();
-        assert_eq!(removed.line_number_old, Some(2));
-        assert_eq!(removed.line_number_new, None);
     }
 }

@@ -462,7 +462,7 @@ mod tests {
             .provider(NoopProvider)
             .working_dir(root)
             .tool_output_artifact_dir(root)
-            .build_sync()
+            .build()
             .expect("agent should build")
     }
 

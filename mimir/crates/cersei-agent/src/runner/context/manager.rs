@@ -7,7 +7,7 @@ use crate::{
 use super::super::{
     context_events::request_context_analysis, request, runtime_awareness::RuntimePromptContext,
 };
-use super::{VisibleAnchoredRead, ledger::ContextLedger, repair, tool_round::ContextToolRound};
+use super::{ledger::ContextLedger, repair};
 
 pub(in crate::runner) struct ContextManager<'a> {
     agent: &'a Agent,
@@ -21,8 +21,7 @@ pub(in crate::runner) struct ContextRequestFrame {
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::runner) struct ContextFrameOutcome {
-    pub(in crate::runner) visible_anchored_reads: Vec<VisibleAnchoredRead>,
-    pub(in crate::runner) tool_rounds: Vec<ContextToolRound>,
+    pub(in crate::runner) ledger: ContextLedger,
 }
 
 impl<'a> ContextManager<'a> {
@@ -38,14 +37,8 @@ impl<'a> ContextManager<'a> {
         runtime_context: Option<RuntimePromptContext>,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
-        let preliminary = request::build_completion_request_with_guidance(
-            self.agent,
-            transcript_messages,
-            request_guidance.to_vec(),
-            selection,
-            runtime_context,
-        );
-        let (mut messages, outcome) = Self::frame_messages(preliminary.request.messages);
+        let (mut messages, outcome) =
+            Self::frame_messages(transcript_messages, &self.agent.runtime.working_dir);
         crate::images::prepare_message_images(self.agent, &mut messages)?;
         let request_bundle = request::build_completion_request_with_guidance(
             self.agent,
@@ -65,21 +58,13 @@ impl<'a> ContextManager<'a> {
 
     pub(super) fn frame_messages(
         mut messages: Vec<Message>,
+        working_dir: &std::path::Path,
     ) -> (Vec<Message>, ContextFrameOutcome) {
-        let mut outcome = ContextFrameOutcome::default();
-        let mut rounds = ContextToolRound::from_messages(&messages);
-        outcome.tool_rounds.clone_from(&rounds);
-
         let repair = repair::ensure_tool_results_follow_tool_use(&mut messages);
-        rounds = ContextToolRound::from_messages(&messages);
-        let mut final_ledger = ContextLedger::from_messages(&messages);
+        let mut ledger = ContextLedger::from_messages(&messages, working_dir);
         if repair.repaired {
-            final_ledger.visible_anchored_reads.clear();
+            ledger = ContextLedger::default();
         }
-        outcome
-            .visible_anchored_reads
-            .clone_from(&final_ledger.visible_anchored_reads);
-        outcome.tool_rounds = rounds;
-        (messages, outcome)
+        (messages, ContextFrameOutcome { ledger })
     }
 }

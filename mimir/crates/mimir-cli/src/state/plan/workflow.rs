@@ -14,10 +14,6 @@ pub enum PlanWorkflowPhase {
     SubmitPending,
     ReviewPending { chooser: PlanActionChooser },
     ReviewRefinementPending { chooser: PlanActionChooser },
-    Accepted { chooser: PlanActionChooser },
-    Implementing,
-    Completed,
-    Abandoned,
 }
 
 /// Plan review action chooser state.
@@ -67,11 +63,7 @@ impl PlanWorkflow {
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
             | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. }
-            | PlanWorkflowPhase::Accepted { .. }
-            | PlanWorkflowPhase::Implementing
-            | PlanWorkflowPhase::Completed
-            | PlanWorkflowPhase::Abandoned => PlanWorkflowPhase::SubmitPending,
+            | PlanWorkflowPhase::ReviewRefinementPending { .. } => PlanWorkflowPhase::SubmitPending,
         };
     }
 
@@ -79,24 +71,6 @@ impl PlanWorkflow {
         self.phase = PlanWorkflowPhase::ReviewPending {
             chooser: PlanActionChooser::new(),
         };
-    }
-
-    pub(super) fn mark_accepted(&mut self) {
-        self.phase = PlanWorkflowPhase::Accepted {
-            chooser: PlanActionChooser::new(),
-        };
-    }
-
-    pub(super) fn mark_implementing(&mut self) {
-        self.phase = PlanWorkflowPhase::Implementing;
-    }
-
-    pub(super) fn mark_completed(&mut self) {
-        self.phase = PlanWorkflowPhase::Completed;
-    }
-
-    pub(super) fn mark_abandoned(&mut self) {
-        self.phase = PlanWorkflowPhase::Abandoned;
     }
 
     pub(super) fn restore_review_pending_after_refinement(&mut self) -> bool {
@@ -109,16 +83,16 @@ impl PlanWorkflow {
         true
     }
 
-    /// Restores workflow phase from durable memory lifecycle state.
+    /// Restores transient review controls from durable memory lifecycle state.
     pub(super) fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
         match status {
             cersei_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),
-            cersei_memory::PlanLifecycleStatus::ReviewPending => self.restore_review_lifecycle(),
-            cersei_memory::PlanLifecycleStatus::Accepted => self.mark_accepted(),
-            cersei_memory::PlanLifecycleStatus::SavedStopped => self.finish_planning(),
-            cersei_memory::PlanLifecycleStatus::Implementing => self.mark_implementing(),
-            cersei_memory::PlanLifecycleStatus::Completed => self.mark_completed(),
-            cersei_memory::PlanLifecycleStatus::Abandoned => self.mark_abandoned(),
+            cersei_memory::PlanLifecycleStatus::ReviewPending
+            | cersei_memory::PlanLifecycleStatus::Accepted => self.restore_review_lifecycle(),
+            cersei_memory::PlanLifecycleStatus::SavedStopped
+            | cersei_memory::PlanLifecycleStatus::Implementing
+            | cersei_memory::PlanLifecycleStatus::Completed
+            | cersei_memory::PlanLifecycleStatus::Abandoned => self.finish_planning(),
         }
     }
 
@@ -132,84 +106,38 @@ impl PlanWorkflow {
             }
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::Accepted { .. }
-            | PlanWorkflowPhase::Implementing
-            | PlanWorkflowPhase::Completed
-            | PlanWorkflowPhase::Abandoned => PlanWorkflowPhase::ReviewPending {
+            | PlanWorkflowPhase::SubmitPending => PlanWorkflowPhase::ReviewPending {
                 chooser: PlanActionChooser::new(),
             },
         };
     }
 
-    /// Returns true when a submitted plan awaits a user decision.
-    #[must_use]
-    pub const fn review_is_pending(&self) -> bool {
-        matches!(
-            self.phase,
-            PlanWorkflowPhase::ReviewPending { .. } | PlanWorkflowPhase::Accepted { .. }
-        )
-    }
-
-    /// Returns true when implementation has started for the accepted plan.
-    #[must_use]
-    pub const fn is_implementing(&self) -> bool {
-        matches!(self.phase, PlanWorkflowPhase::Implementing)
-    }
-
-    /// Returns true when the workflow is idle.
+    /// Returns the visible review action chooser when actionable.
+    /// Returns true when no transient plan workflow is active.
     #[must_use]
     pub const fn is_idle(&self) -> bool {
         matches!(self.phase, PlanWorkflowPhase::Idle)
     }
 
-    /// Returns the visible review action chooser when actionable.
     #[must_use]
     pub const fn review_action(&self) -> Option<&PlanActionChooser> {
         match &self.phase {
-            PlanWorkflowPhase::ReviewPending { chooser }
-            | PlanWorkflowPhase::Accepted { chooser } => Some(chooser),
+            PlanWorkflowPhase::ReviewPending { chooser } => Some(chooser),
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
             | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. }
-            | PlanWorkflowPhase::Implementing
-            | PlanWorkflowPhase::Completed
-            | PlanWorkflowPhase::Abandoned => None,
+            | PlanWorkflowPhase::ReviewRefinementPending { .. } => None,
         }
     }
 
     /// Returns the mutable visible review action chooser when actionable.
     pub fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
         match &mut self.phase {
-            PlanWorkflowPhase::ReviewPending { chooser }
-            | PlanWorkflowPhase::Accepted { chooser } => Some(chooser),
+            PlanWorkflowPhase::ReviewPending { chooser } => Some(chooser),
             PlanWorkflowPhase::Idle
             | PlanWorkflowPhase::Drafting
             | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. }
-            | PlanWorkflowPhase::Implementing
-            | PlanWorkflowPhase::Completed
-            | PlanWorkflowPhase::Abandoned => None,
-        }
-    }
-
-    /// Returns the current workflow projection for memory lifecycle persistence.
-    #[must_use]
-    pub const fn lifecycle_status(&self) -> cersei_memory::PlanLifecycleStatus {
-        match self.phase {
-            PlanWorkflowPhase::Idle => cersei_memory::PlanLifecycleStatus::SavedStopped,
-            PlanWorkflowPhase::Drafting | PlanWorkflowPhase::SubmitPending => {
-                cersei_memory::PlanLifecycleStatus::Drafting
-            }
-            PlanWorkflowPhase::ReviewPending { .. }
-            | PlanWorkflowPhase::ReviewRefinementPending { .. } => {
-                cersei_memory::PlanLifecycleStatus::ReviewPending
-            }
-            PlanWorkflowPhase::Accepted { .. } => cersei_memory::PlanLifecycleStatus::Accepted,
-            PlanWorkflowPhase::Implementing => cersei_memory::PlanLifecycleStatus::Implementing,
-            PlanWorkflowPhase::Completed => cersei_memory::PlanLifecycleStatus::Completed,
-            PlanWorkflowPhase::Abandoned => cersei_memory::PlanLifecycleStatus::Abandoned,
+            | PlanWorkflowPhase::ReviewRefinementPending { .. } => None,
         }
     }
 
@@ -218,23 +146,52 @@ impl PlanWorkflow {
     pub fn compaction_state<'a>(
         &'a self,
         document: Option<&'a PlanDocument>,
+        lifecycle_status: Option<cersei_memory::PlanLifecycleStatus>,
     ) -> PlanCompactionState<'a> {
         match &self.phase {
-            PlanWorkflowPhase::ReviewPending { chooser } => {
+            PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
+                return PlanCompactionState::ReviewRefinementPending { chooser, document };
+            }
+            PlanWorkflowPhase::SubmitPending => return PlanCompactionState::SubmitPending,
+            PlanWorkflowPhase::Drafting if lifecycle_status.is_none() => {
+                return PlanCompactionState::Drafting;
+            }
+            PlanWorkflowPhase::Idle
+            | PlanWorkflowPhase::Drafting
+            | PlanWorkflowPhase::ReviewPending { .. } => {}
+        }
+
+        match lifecycle_status {
+            Some(cersei_memory::PlanLifecycleStatus::Drafting) => PlanCompactionState::Drafting,
+            Some(cersei_memory::PlanLifecycleStatus::ReviewPending) => {
+                let chooser = self.review_chooser();
                 PlanCompactionState::ReviewPending { chooser, document }
             }
-            PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
-                PlanCompactionState::ReviewRefinementPending { chooser, document }
-            }
-            PlanWorkflowPhase::Accepted { chooser } => {
+            Some(cersei_memory::PlanLifecycleStatus::Accepted) => {
+                let chooser = self.review_chooser();
                 PlanCompactionState::Accepted { chooser, document }
             }
-            PlanWorkflowPhase::Implementing => PlanCompactionState::Implementing { document },
-            PlanWorkflowPhase::Drafting => PlanCompactionState::Drafting,
-            PlanWorkflowPhase::SubmitPending => PlanCompactionState::SubmitPending,
+            Some(cersei_memory::PlanLifecycleStatus::Implementing) => {
+                PlanCompactionState::Implementing { document }
+            }
+            Some(
+                cersei_memory::PlanLifecycleStatus::SavedStopped
+                | cersei_memory::PlanLifecycleStatus::Completed
+                | cersei_memory::PlanLifecycleStatus::Abandoned,
+            )
+            | None => PlanCompactionState::Idle { document },
+        }
+    }
+
+    fn review_chooser(&self) -> &PlanActionChooser {
+        match &self.phase {
+            PlanWorkflowPhase::ReviewPending { chooser }
+            | PlanWorkflowPhase::ReviewRefinementPending { chooser } => chooser,
             PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Completed
-            | PlanWorkflowPhase::Abandoned => PlanCompactionState::Idle { document },
+            | PlanWorkflowPhase::Drafting
+            | PlanWorkflowPhase::SubmitPending => {
+                panic!("review lifecycle must restore review controls")
+            }
         }
     }
 }

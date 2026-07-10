@@ -283,7 +283,7 @@ fn build_test_agent(
         .model("test-model")
         .turn_limit(subagent_turn_limit(max_turns))
         .auto_compact(false)
-        .build_sync()
+        .build()
         .map(Arc::new)
         .map_err(|error| error.to_string())
 }
@@ -802,7 +802,7 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
                 .role_prompt("explore role marker")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
                 .auto_compact(false)
-                .build_sync()
+                .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }
@@ -868,7 +868,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
                 }])
                 .turn_limit(subagent_turn_limit(launch.max_turns))
                 .auto_compact(false)
-                .build_sync()
+                .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }
@@ -979,7 +979,7 @@ async fn resolved_soft_limit_preserves_tools_through_five_grace_turns() {
                 .model("test-model")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
                 .auto_compact(false)
-                .build_sync()
+                .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }
@@ -1094,7 +1094,7 @@ async fn steering_remains_available_at_the_soft_boundary() {
                 .model("test-model")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
                 .auto_compact(false)
-                .build_sync()
+                .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }

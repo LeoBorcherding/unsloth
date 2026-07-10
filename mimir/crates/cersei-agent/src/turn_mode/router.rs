@@ -2,8 +2,7 @@
 
 use cersei_provider::{CompletionRequest, Provider};
 use cersei_types::{
-    BuildSubmode, CerseiError, Message, ModeSelection, Result, TurnMode,
-    text::truncate_end_with_marker,
+    BuildSubmode, Message, ModeSelection, Result, TurnMode, text::truncate_end_with_marker,
 };
 
 use crate::RunInput;
@@ -41,19 +40,19 @@ impl ModeRouter {
         &self.model
     }
 
-    /// Classifies one fresh Build request.
+    /// Classifies one fresh Build request into one active mode.
     ///
     /// # Errors
-    /// Returns provider or response parsing errors. Callers may fall back.
+    /// Returns provider errors. Unparseable responses safely fall back to Code.
     pub async fn classify(
         &self,
         input: &RunInput,
         messages: &[Message],
         brainstorm_enabled: bool,
     ) -> Result<ModeSelection> {
-        let response = self
-            .provider
-            .complete_blocking(CompletionRequest {
+        let response = crate::collect_completion(
+            self.provider.as_ref(),
+            CompletionRequest {
                 model: self.model.clone(),
                 messages: vec![Message::user(router_user_message(input, messages))],
                 system: Some(router_system_prompt(brainstorm_enabled)),
@@ -63,9 +62,13 @@ impl ModeRouter {
                 temperature: Some(0.0),
                 stop_sequences: Vec::new(),
                 options: cersei_provider::ProviderOptions::default(),
-            })
-            .await?;
-        parse_router_response(&response.message.display_text(), brainstorm_enabled)
+            },
+        )
+        .await?;
+        Ok(parse_router_response(
+            &response.message.display_text(),
+            brainstorm_enabled,
+        ))
     }
 }
 
@@ -112,15 +115,15 @@ fn router_system_prompt(brainstorm_enabled: bool) -> String {
         ""
     };
     let brainstorm_rule = if brainstorm_enabled {
-        "- For large unclear features that need a spec before implementation, return MODES: [BRAINSTORM] [CODE].\n"
+        "- Select [BRAINSTORM] only when the user is asking to develop a specification before implementation.\n"
     } else {
-        "- For large unclear features that need a spec before implementation, select [CODE]; brainstorm mode is not available in this session.\n"
+        "- Select [CODE] for large unclear feature work; brainstorm mode is unavailable.\n"
     };
     format!(
-        r"You are Mimir's mode router. Classify the current fresh Build request into the selected-mode set the main model may choose from once.
+        r"You are Mimir's mode router. Select exactly one active mode for the current request.
 
 Return ONLY one line:
-MODES: [MODE] [MODE] ...
+MODE: [MODE]
 
 Known modes:
 - [CHAT]: greetings, small talk, direct general answers, and quick questions that do not need project context.
@@ -132,39 +135,36 @@ Known modes:
 - [NICHE]: specialized forensic/reverse-engineering/recovery/security work.
 
 Rules:
-- For greetings, small talk, quick general answers, or direct questions that do not need project context, return MODES: [CHAT].
-- For read-only project questions that need repository context, explanations, advice, option comparison, or codebase analysis, return MODES: [ADVANCED_CHAT].
-- For ordinary coding tasks, return MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE].
-- For trivial edits that appear finishable in 1-3 steps, return the ordinary coding mode set.
-- For verification-only prompts such as 'run tests' or 'verify it', return MODES: [RUN_VERIFY] [CODE].
-- For setup/configuration/install/build-environment prompts, return MODES: [SETUP] [CODE].
-{brainstorm_rule}- Use [NICHE] only for clearly specialized forensic/reverse-engineering/recovery/security tasks; include [CODE] when implementation may be needed.
-- If no specific rule above matches, return the ordinary coding mode set."
+- Select [CHAT] for greetings, small talk, quick general answers, or direct questions that do not need project context.
+- Select [ADVANCED_CHAT] for read-only project questions, explanations, advice, option comparison, or codebase analysis.
+- Select [RUN_VERIFY] only when the request is verification or command execution without requested source changes.
+- Select [SETUP] for installation, configuration, infrastructure, or build-environment work.
+{brainstorm_rule}- Select [FAST_CODE] only for an obviously trivial edit requiring no investigation.
+- Select [NICHE] only for clearly specialized forensic, reverse-engineering, recovery, or security work.
+- Select [CODE] for ordinary implementation and whenever coding scope is ambiguous."
     )
 }
 
-fn parse_router_response(text: &str, brainstorm_enabled: bool) -> Result<ModeSelection> {
-    let modes = mode_set(text, brainstorm_enabled);
-    if modes.is_empty() {
-        return Ok(ModeSelection::code_task());
-    }
-    ModeSelection::try_new(modes).map_err(CerseiError::Config)
+fn parse_router_response(text: &str, brainstorm_enabled: bool) -> ModeSelection {
+    let mode =
+        mode_from_response(text, brainstorm_enabled).unwrap_or(TurnMode::Build(BuildSubmode::Code));
+    ModeSelection::single(mode)
 }
 
-fn mode_set(text: &str, brainstorm_enabled: bool) -> Vec<TurnMode> {
+fn mode_from_response(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
     let mode_lines = text
         .lines()
-        .filter(|line| line.to_ascii_uppercase().contains("MODES"))
+        .filter(|line| line.to_ascii_uppercase().contains("MODE"))
         .collect::<Vec<_>>();
     if mode_lines.is_empty() {
-        return Vec::new();
+        return None;
     }
-    extract_modes(&mode_lines.join("\n"), brainstorm_enabled)
+    first_mode(&mode_lines.join("\n"), brainstorm_enabled)
 }
 
-fn extract_modes(text: &str, brainstorm_enabled: bool) -> Vec<TurnMode> {
-    let mut modes = Vec::new();
-    for submode in [
+fn first_mode(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
+    let upper = text.to_ascii_uppercase();
+    [
         BuildSubmode::Chat,
         BuildSubmode::AdvancedChat,
         BuildSubmode::Brainstorm,
@@ -173,32 +173,17 @@ fn extract_modes(text: &str, brainstorm_enabled: bool) -> Vec<TurnMode> {
         BuildSubmode::RunVerify,
         BuildSubmode::Setup,
         BuildSubmode::Niche,
-    ] {
-        if submode == BuildSubmode::Brainstorm && !brainstorm_enabled {
-            continue;
-        }
+    ]
+    .into_iter()
+    .filter(|submode| brainstorm_enabled || *submode != BuildSubmode::Brainstorm)
+    .filter_map(|submode| {
         let label = format!("[{}]", submode.mode_id());
-        if text.to_ascii_uppercase().contains(&label) && !modes.contains(&TurnMode::Build(submode))
-        {
-            modes.push(TurnMode::Build(submode));
-        }
-    }
-    modes.sort_by_key(|mode| mode_order(*mode));
-    modes
-}
-
-const fn mode_order(mode: TurnMode) -> u8 {
-    match mode {
-        TurnMode::Plan => 0,
-        TurnMode::Build(BuildSubmode::Chat) => 1,
-        TurnMode::Build(BuildSubmode::AdvancedChat) => 2,
-        TurnMode::Build(BuildSubmode::Brainstorm) => 3,
-        TurnMode::Build(BuildSubmode::FastCode) => 4,
-        TurnMode::Build(BuildSubmode::Code) => 5,
-        TurnMode::Build(BuildSubmode::RunVerify) => 6,
-        TurnMode::Build(BuildSubmode::Setup) => 7,
-        TurnMode::Build(BuildSubmode::Niche) => 8,
-    }
+        upper
+            .find(&label)
+            .map(|position| (position, TurnMode::Build(submode)))
+    })
+    .min_by_key(|(position, _)| *position)
+    .map(|(_, mode)| mode)
 }
 
 #[cfg(test)]
@@ -206,39 +191,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parser_extracts_current_route_shapes() {
+    fn parser_resolves_exactly_one_mode() {
         let cases = [
+            ("MODE: [RUN_VERIFY]", true, "run_verify"),
+            ("MODE: [CHAT]", true, "chat"),
+            ("MODE: [ADVANCED_CHAT]", true, "advanced_chat"),
+            ("MODE: [SETUP]", true, "setup"),
+            ("MODE: [FAST_CODE]", true, "fast_code"),
             (
-                "MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]",
+                "reason: [CHAT]\nMODE: [RUN_VERIFY] [CODE]",
                 true,
-                vec!["fast_code", "code", "run_verify", "setup", "niche"],
+                "run_verify",
             ),
-            ("MODES: [CHAT]", true, vec!["chat"]),
-            (
-                "MODES: [ADVANCED_CHAT] [CODE]",
-                true,
-                vec!["advanced_chat", "code"],
-            ),
-            ("MODES: [SETUP] [CODE]", true, vec!["code", "setup"]),
-            ("MODES: [FAST_CODE] [CODE]", true, vec!["fast_code", "code"]),
-            (
-                "MODES: [ADVANCED_CHAT] [CHAT]",
-                true,
-                vec!["chat", "advanced_chat"],
-            ),
-            (
-                "reason: [CHAT]\nMODES: [RUN_VERIFY] [CODE]",
-                true,
-                vec!["code", "run_verify"],
-            ),
-            ("MODES: [BRAINSTORM] [CODE]", false, vec!["code"]),
+            ("MODE: [BRAINSTORM] [CODE]", false, "code"),
+            ("not a valid response", true, "code"),
         ];
 
-        for (response, brainstorm_enabled, expected_labels) in cases {
-            let selection =
-                parse_router_response(response, brainstorm_enabled).expect("valid router response");
+        for (response, brainstorm_enabled, expected_label) in cases {
+            let selection = parse_router_response(response, brainstorm_enabled);
 
-            assert_eq!(selection.mode_labels(), expected_labels);
+            assert_eq!(selection.mode_labels(), vec![expected_label]);
+            assert!(selection.single_mode().is_some());
         }
     }
 }

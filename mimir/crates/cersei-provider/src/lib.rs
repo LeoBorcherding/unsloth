@@ -31,6 +31,8 @@ mod multimodal;
 
 mod chatgpt_responses;
 mod openai_responses;
+
+mod openai_responses_request;
 mod provider_http;
 pub mod registry;
 mod sse;
@@ -107,24 +109,12 @@ pub trait Provider: Send + Sync {
     /// Send a streaming completion request.
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
-    /// Send a blocking (non-streaming) completion request.
-    async fn complete_blocking(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-        self.complete(request).await?.collect().await
-    }
-
     /// List models exposed by the provider, when supported.
     async fn list_models(&self) -> Result<Vec<String>> {
         Err(CerseiError::Provider(format!(
             "{} does not support model listing",
             self.name()
         )))
-    }
-
-    /// Count tokens for a message list. Returns an estimate if exact counting is unavailable.
-    async fn count_tokens(&self, messages: &[Message], _model: &str) -> Result<u64> {
-        // Default: rough estimate based on character count
-        let chars: usize = messages.iter().map(|m| m.model_text().len()).sum();
-        Ok((chars as u64) / 4) // ~4 chars per token
     }
 }
 
@@ -146,14 +136,8 @@ impl Provider for Box<dyn Provider> {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await
     }
-    async fn complete_blocking(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-        (**self).complete_blocking(request).await
-    }
     async fn list_models(&self) -> Result<Vec<String>> {
         (**self).list_models().await
-    }
-    async fn count_tokens(&self, messages: &[Message], model: &str) -> Result<u64> {
-        (**self).count_tokens(messages, model).await
     }
 }
 
@@ -324,8 +308,6 @@ pub struct PromptCacheHints {
     pub provider_session_id: Option<String>,
     /// Stable system prompt prefix that providers may mark as a cache breakpoint.
     pub system_cache_prefix: Option<String>,
-    /// Optional retention request for providers with explicit cache lifetimes.
-    pub retention: Option<PromptCacheRetention>,
     /// Enables llama.cpp-compatible local prompt caching when a provider profile opts in.
     pub local_cache_prompt: Option<bool>,
 }
@@ -337,16 +319,8 @@ impl PromptCacheHints {
         self.cache_family.is_none()
             && self.provider_session_id.is_none()
             && self.system_cache_prefix.is_none()
-            && self.retention.is_none()
             && self.local_cache_prompt.is_none()
     }
-}
-
-/// Provider cache retention classes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptCacheRetention {
-    /// Provider default ephemeral retention.
-    Ephemeral,
 }
 
 /// Provider policy controlling which automatic cache hints are safe to send.

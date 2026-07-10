@@ -271,7 +271,7 @@ fn should_write_large_artifact(tool_name: &str, profile: &ToolOutputProfile) -> 
         return false;
     }
 
-    matches!(tool_name, tool_names::WEB_SEARCH | tool_names::SYNTHETIC_OUTPUT) || !matches!(
+    matches!(tool_name, tool_names::WEB_SEARCH) || !matches!(
         tool_name.trim().to_ascii_lowercase().as_str(),
         "ask_user"
             | "create"
@@ -445,7 +445,7 @@ mod tests {
             .provider(NoopProvider::new(128_000))
             .model("test-model")
             .tool_output_artifact_dir(dir)
-            .build_sync()
+            .build()
             .expect("agent should build")
     }
 
@@ -622,7 +622,7 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider::new(128_000))
             .model("test-model")
-            .build_sync()
+            .build()
             .expect("agent should build");
         let content = "visible line\n".repeat(3_000);
         let capped = CompactedToolText::unchanged(&content);

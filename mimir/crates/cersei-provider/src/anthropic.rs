@@ -342,7 +342,7 @@ fn anthropic_content(content: &MessageContent) -> serde_json::Value {
 
 fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
     match block {
-        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+        ContentBlock::Text { text, .. } | ContentBlock::ModelContext { text } => {
             Some(serde_json::json!({
                 "type": "text",
                 "text": text,
@@ -379,27 +379,6 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             })
         }),
         ContentBlock::DisplayText { .. } => None,
-        ContentBlock::Document {
-            source,
-            title,
-            context,
-            citations,
-        } => {
-            let mut value = serde_json::json!({
-                "type": "document",
-                "source": source,
-            });
-            if let Some(title) = title {
-                value["title"] = serde_json::json!(title);
-            }
-            if let Some(context) = context {
-                value["context"] = serde_json::json!(context);
-            }
-            if let Some(citations) = citations {
-                value["citations"] = serde_json::json!(citations);
-            }
-            Some(value)
-        }
         _ => None,
     }
 }
@@ -685,39 +664,21 @@ mod tests {
     use futures::StreamExt;
 
     #[test]
-    fn anthropic_content_preserves_multimodal_blocks() {
-        let message = Message::user_blocks(vec![
-            ContentBlock::Image {
-                source: ImageSource {
-                    source_type: "base64".to_string(),
-                    media_type: Some("image/png".to_string()),
-                    data: Some("abc123".to_string()),
-                    url: None,
-
-                    detail: Some(cersei_types::ImageDetail::High),
-                },
+    fn anthropic_content_preserves_image_blocks() {
+        let message = Message::user_blocks(vec![ContentBlock::Image {
+            source: ImageSource {
+                source_type: "base64".to_string(),
+                media_type: Some("image/png".to_string()),
+                data: Some("abc123".to_string()),
+                url: None,
+                detail: Some(cersei_types::ImageDetail::High),
             },
-            ContentBlock::Document {
-                source: DocumentSource {
-                    source_type: "text".to_string(),
-                    media_type: Some("text/plain".to_string()),
-                    data: Some("hello".to_string()),
-                    url: None,
-                },
-                title: Some("note.txt".to_string()),
-                context: Some("test fixture".to_string()),
-                citations: Some(CitationsConfig { enabled: true }),
-            },
-        ]);
+        }]);
 
         let value = anthropic_content(message.content().expect("user message has content"));
 
         assert_eq!(value[0]["type"], "image");
         assert_eq!(value[0]["source"]["media_type"], "image/png");
-        assert_eq!(value[1]["type"], "document");
-        assert_eq!(value[1]["source"]["media_type"], "text/plain");
-        assert_eq!(value[1]["title"], "note.txt");
-        assert_eq!(value[1]["citations"]["enabled"], true);
     }
 
     #[test]
@@ -745,12 +706,16 @@ mod tests {
                     name: "read_file".to_string(),
                     arguments: serde_json::json!({"path": "a.rs"}),
                     provider_data: serde_json::Value::Null,
+
+                    provider_metadata: ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
                     id: "tool-2".to_string(),
                     name: "search".to_string(),
                     arguments: serde_json::json!({"query": "needle"}),
                     provider_data: serde_json::Value::Null,
+
+                    provider_metadata: ProviderMetadata::default(),
                 },
             ]),
             Message::tool_result("tool-1", "read_file", "file output", false),

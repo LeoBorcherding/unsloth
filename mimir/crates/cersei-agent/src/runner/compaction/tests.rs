@@ -6,7 +6,7 @@ use cersei_memory::{
     SessionCompaction, SessionFileContextRecord, SessionLeafTarget, SessionStore,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_types::{SessionInfo, StopReason, StreamEvent, Usage};
+use cersei_types::{StopReason, StreamEvent, Usage};
 use std::{
     future::pending,
     path::Path,
@@ -136,7 +136,7 @@ async fn manual_compaction_with_hanging_append(
             .auto_compact(false)
             .memory(memory.clone())
             .session_id(session_id)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
     (agent, memory)
@@ -235,12 +235,8 @@ impl SessionStore for HangingAppendMemory {
             .await
     }
 
-    async fn sessions(&self) -> Result<Vec<SessionInfo>> {
+    async fn sessions(&self) -> Result<cersei_memory::SessionListing> {
         self.inner.sessions().await
-    }
-
-    async fn delete(&self, session_id: &str) -> Result<()> {
-        self.inner.delete(session_id).await
     }
 }
 
@@ -451,12 +447,8 @@ impl SessionStore for FailingOrderedMemory {
             .await
     }
 
-    async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
+    async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
         self.inner.sessions().await
-    }
-
-    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
-        self.inner.delete(session_id).await
     }
 }
 
@@ -629,7 +621,7 @@ async fn manual_compaction_runs_when_auto_compact_is_disabled() {
             .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -668,7 +660,7 @@ async fn manual_compaction_passes_custom_instructions_to_summary() {
             .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -704,7 +696,7 @@ async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
             .auto_compact(false)
             .memory(memory)
             .session_id("manual-load")
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -748,7 +740,7 @@ async fn manual_compaction_cancel_during_summary_does_not_persist_compaction() {
             .auto_compact(false)
             .memory(memory)
             .session_id("manual-cancel")
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
     let mut stream = agent.compact_stream();
@@ -789,7 +781,7 @@ async fn manual_compaction_immediate_cancel_completes_cancelled() {
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")
         .auto_compact(false)
-        .build_sync()
+        .build()
         .expect("agent should build");
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
     let (_control_tx, control_rx) = tokio::sync::mpsc::channel(1);
@@ -889,7 +881,7 @@ async fn manual_compaction_emits_compaction_snapshot_then_complete() {
             .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -952,7 +944,7 @@ async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
             .auto_compact_threshold(0.0)
             .auto_compact(false)
             .with_messages(original.clone())
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1015,7 +1007,7 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
             .auto_compact(false)
             .memory(memory)
             .session_id(session_id)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1084,7 +1076,7 @@ async fn repeated_manual_compaction_skips_when_nothing_changed() {
             .auto_compact(false)
             .memory(memory)
             .session_id(session_id)
-            .build_sync()
+            .build()
             .expect("agent should build"),
     );
 
@@ -1107,7 +1099,7 @@ async fn preflight_compaction_emits_llm_summary_events() {
         .auto_compact_threshold(0.1)
         .working_dir(temp.path())
         .with_messages(compactable_messages(20))
-        .build_sync()
+        .build()
         .expect("agent should build");
     let file = temp.path().join("src/lib.rs");
     std::fs::create_dir_all(file.parent().expect("file should have parent"))
@@ -1197,7 +1189,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
         .memory(memory)
         .session_id("persist-normal")
         .with_messages(messages)
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;
@@ -1293,7 +1285,7 @@ async fn repeated_compaction_persists_merged_file_operations() {
         .memory(memory)
         .session_id(session_id)
         .with_messages(messages)
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;
@@ -1344,7 +1336,7 @@ async fn preflight_compaction_surfaces_ordered_persistence_failure() {
         .memory(memory)
         .session_id("failing-ordered")
         .with_messages(messages)
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
@@ -1405,7 +1397,7 @@ async fn preflight_compaction_reports_summary_failure_without_mutation() {
         .model("custom/tiny-context")
         .auto_compact_threshold(0.1)
         .with_messages(compactable_messages(20))
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;
@@ -1434,7 +1426,7 @@ async fn preflight_compaction_reports_static_overhead_failure() {
         .model("custom/tiny-context")
         .auto_compact_threshold(0.1)
         .with_messages(vec![Message::user("active request")])
-        .build_sync()
+        .build()
         .expect("agent should build");
     let analysis = ContextAnalysis {
         system_prompt_tokens: 60,
@@ -1464,7 +1456,7 @@ async fn preflight_compaction_reports_no_safe_boundary_for_single_active_turn() 
         .model("custom/tiny-context")
         .auto_compact_threshold(0.0)
         .with_messages(vec![Message::user("active request ".repeat(200))])
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;
@@ -1491,7 +1483,7 @@ async fn preflight_compaction_replaces_history_with_checkpoint() {
             Message::user("old context ".repeat(1_000)),
             Message::user("active request"),
         ])
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;
@@ -1659,7 +1651,7 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
             Message::user("checkpoint summary"),
             Message::user("kept request"),
         ])
-        .build_sync()
+        .build()
         .expect("agent should build");
     let pending = PendingContextCompaction {
         turn: 1,
@@ -1748,7 +1740,7 @@ async fn preflight_compaction_ignores_large_output_limit_before_threshold() {
         .max_tokens(131_072)
         .auto_compact_threshold(1.0)
         .with_messages(compactable_messages(20))
-        .build_sync()
+        .build()
         .expect("agent should build");
     let input_tokens = 141_846;
     let analysis = ContextAnalysis {
@@ -1778,7 +1770,7 @@ async fn preflight_compaction_starts_at_reserve_boundary() {
         .max_tokens(131_072)
         .auto_compact_threshold(1.0)
         .with_messages(compactable_messages(20))
-        .build_sync()
+        .build()
         .expect("agent should build");
     let trigger_tokens = compaction_trigger_tokens(context_window, 1.0);
     let pressure_tokens = trigger_tokens + 1;
@@ -1817,7 +1809,7 @@ async fn preflight_compaction_uses_provider_context_window() {
         .model("custom/huge-context")
         .auto_compact_threshold(0.1)
         .with_messages(compactable_messages(20))
-        .build_sync()
+        .build()
         .expect("agent should build");
 
     let events = compact_events(&agent).await;

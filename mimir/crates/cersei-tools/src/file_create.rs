@@ -2,9 +2,8 @@
 
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
-    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors,
-    tool_primitives::fs as pfs,
+    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
+    ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors, tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -43,31 +42,6 @@ impl Tool for CreateFileTool {
         PermissionLevel::Write
     }
 
-    fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
-    }
-
-    fn permission_targets(
-        &self,
-        input: &Value,
-        ctx: &ToolContext,
-    ) -> Vec<crate::permissions::PermissionTarget> {
-        input.get("path").and_then(Value::as_str).map_or_else(
-            || {
-                vec![crate::permissions::PermissionTarget::category(
-                    ToolCategory::FileSystem,
-                )]
-            },
-            |path| {
-                vec![crate::permissions::PermissionTarget::path_in_workdir(
-                    path,
-                    crate::permissions::PathAccess::Write,
-                    &ctx.working_dir,
-                )]
-            },
-        )
-    }
-
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -102,7 +76,7 @@ impl Tool for CreateFileTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let path = crate::permissions::resolve_path(&input.path, &ctx.working_dir);
+        let path = pfs::resolve_path(&input.path, &ctx.working_dir);
         if path.exists() {
             let target = if path.is_dir() { "directory" } else { "file" };
             return ToolResult::error(format!(

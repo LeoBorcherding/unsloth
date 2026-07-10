@@ -17,7 +17,7 @@ impl App {
             return;
         }
 
-        let Some(agent) = self.session.agent() else {
+        if !self.session.has_agent() {
             self.state.push_shell_transcript(
                 command,
                 "No agent is connected yet. Type / and choose /model.",
@@ -26,10 +26,20 @@ impl App {
             );
             self.state.set_status("No agent attached");
             return;
-        };
+        }
 
         let request_id = self.next_background_request_id();
         let command = command.to_string();
+
+        let agent = match self.session.begin_tool_operation(request_id) {
+            Ok(agent) => agent,
+            Err(error) => {
+                self.state
+                    .push_shell_transcript(&command, error.to_string(), true, None);
+                self.state.set_status("Shell failed");
+                return;
+            }
+        };
         self.pending_shell_command = Some(PendingShellCommand {
             request_id,
             command: command.clone(),
@@ -66,12 +76,16 @@ impl App {
             self.pending_shell_command = Some(pending);
             return;
         }
+        if !self.session.finish_tool_operation(request_id) {
+            return;
+        }
         let command = pending.command;
         let was_cancelling = self.state.view.is_cancelling_stream();
 
         match result {
             Ok(record) => {
                 let duration_ms = u64::try_from(record.duration.as_millis()).unwrap_or(u64::MAX);
+                let cancelled = was_cancelling || shell_record_was_cancelled(&record);
                 let terminal_status = record
                     .details
                     .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
@@ -87,10 +101,11 @@ impl App {
                     &command,
                     &record.result,
                     record.is_error,
+                    cancelled,
                     terminal_status,
                 );
                 let mut final_status = if record.is_error {
-                    if was_cancelling || shell_record_was_cancelled(&record) {
+                    if cancelled {
                         "Shell cancelled"
                     } else {
                         "Shell failed"
@@ -129,10 +144,17 @@ fn shell_context_message(
     command: &str,
     output: &str,
     is_error: bool,
+    cancelled: bool,
     terminal_status: Option<&str>,
 ) -> String {
     const MAX_OUTPUT_CHARS: usize = 8_000;
-    let status = if is_error { "failed" } else { "succeeded" };
+    let status = if cancelled {
+        "cancelled"
+    } else if is_error {
+        "failed"
+    } else {
+        "succeeded"
+    };
     let output =
         truncate_end_with_marker(output.trim_end(), MAX_OUTPUT_CHARS, "\n[output truncated]");
     let terminal_status = terminal_status

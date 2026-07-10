@@ -18,7 +18,6 @@ pub struct SessionTreeRow {
     pub parent_id: Option<String>,
     pub depth: usize,
     pub kind: SessionTreeRowKind,
-    pub action_target: SessionLeafTarget,
     pub on_active_path: bool,
     pub is_active_leaf: bool,
     pub child_count: usize,
@@ -113,14 +112,13 @@ pub(crate) fn tree_rows_from_entries(
         let prompt_text = entry.user_prompt_text();
         rows.push(SessionTreeRow {
             entry_id: entry.id().to_string(),
-            parent_id: parent_id.clone(),
+            parent_id,
             depth: visible_links
                 .depths
                 .get(entry.id())
                 .copied()
                 .unwrap_or_default(),
             kind,
-            action_target: action_target(kind, entry, parent_id.clone()),
             on_active_path,
             is_active_leaf: active_leaf_id == Some(entry.id()),
             child_count: visible_links
@@ -179,18 +177,6 @@ fn visible_tree_links(entries: &[SessionEntry]) -> VisibleTreeLinks {
         parent_ids,
         depths,
         child_counts,
-    }
-}
-
-fn action_target(
-    kind: SessionTreeRowKind,
-    entry: &SessionEntry,
-    parent_id: Option<String>,
-) -> SessionLeafTarget {
-    if kind == SessionTreeRowKind::User {
-        SessionLeafTarget::from_entry_id(parent_id)
-    } else {
-        SessionLeafTarget::Entry(entry.id().to_string())
     }
 }
 

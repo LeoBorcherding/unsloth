@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 use cersei_types::{Message, Result};
 use tokio::sync::mpsc;
 
@@ -38,6 +38,7 @@ pub(super) async fn execute_tool_calls(
     let results = run_tools_parallel(
         agent,
         &state.tool_ctx,
+        &state.context_ledger,
         &tool_use_blocks,
         ToolBatchMetadata {
             turn: run_context.turn,
@@ -84,13 +85,16 @@ pub(super) async fn execute_tool_once(
     let mut results = run_tools_parallel(
         agent,
         &state.tool_ctx,
+        &state.context_ledger,
         &blocks,
         ToolBatchMetadata {
             turn: 0,
             cumulative_cost_usd,
             message_count,
             origin: ToolInvocationOrigin::User,
-            mode_selection: ModeSelection::code_task(),
+            mode_selection: ModeSelection::single(crate::turn_mode::TurnMode::Build(
+                crate::turn_mode::BuildSubmode::Code,
+            )),
         },
     )
     .await;
@@ -104,13 +108,17 @@ pub(super) async fn execute_tool_once(
             is_error: true,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::default(),
+            presentation: ToolPresentation::new(ToolDisplayKind::Generic)
+                .with_labels(ToolDisplayLabels::new().error("Tool metadata unavailable")),
             duration: Duration::default(),
         };
     };
 
     let details = result.details();
-    let presentation = result.presentation_or(ToolPresentation::default());
+    let presentation = result
+        .presentation
+        .clone()
+        .expect("completed tool results carry presentation metadata");
     ToolCallRecord {
         name: tool_name,
         id: tool_id,

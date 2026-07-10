@@ -155,7 +155,9 @@ fn estimate_tool_result_tokens(content: &ToolResultContent) -> u64 {
 
 fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {
     match block {
-        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => estimate_tokens(text),
+        ContentBlock::Text { text, .. } | ContentBlock::ModelContext { text } => {
+            estimate_tokens(text)
+        }
         ContentBlock::ToolCall { arguments, .. } => {
             estimate_tokens(&serde_json::to_string(arguments).unwrap_or_default())
         }
@@ -243,12 +245,16 @@ mod tests {
             Message::assistant_blocks(vec![
                 ContentBlock::Text {
                     text: "Here's the file:".into(),
+
+                    provider_metadata: cersei_types::ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
                     id: "t1".into(),
                     name: "Read".into(),
                     arguments: serde_json::json!({"file_path": "src/main.rs"}),
                     provider_data: serde_json::Value::Null,
+
+                    provider_metadata: cersei_types::ProviderMetadata::default(),
                 },
             ]),
             Message::tool_result(

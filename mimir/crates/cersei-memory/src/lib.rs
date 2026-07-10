@@ -32,7 +32,8 @@ pub use paths::{
 };
 #[doc(inline)]
 pub use session_store::{
-    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult, SessionStore,
+    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    SessionFileDiagnostic, SessionListing, SessionStore,
 };
 #[doc(inline)]
 pub use session_tree::{
@@ -40,7 +41,7 @@ pub use session_tree::{
     PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
     SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
     SessionDisplayItem, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
-    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
+    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
     SessionProjectionSnapshot, SessionPromptCommand, SessionRunLifecycle, SessionSelection,
     SessionTranscript, SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind,
     SessionTreeSnapshot,

@@ -3,7 +3,6 @@
 use crate::body_params::apply_body_params;
 use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
 use crate::sse::{SseByteStream, SseRead};
-use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
@@ -11,6 +10,9 @@ use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
+
+// OpenAI Responses rejects smaller output budgets.
+const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS: u32 = 16;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// OpenAI Responses API provider.
@@ -20,6 +22,7 @@ pub struct OpenAiResponses {
     default_model: String,
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
+    thinking: bool,
     thinking_level_map: Option<ThinkingLevelMap>,
     body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
@@ -35,6 +38,7 @@ impl OpenAiResponses {
             default_model: String::new(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::openai_responses(),
+            thinking: false,
             thinking_level_map: None,
             body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),
@@ -73,7 +77,7 @@ impl Provider for OpenAiResponses {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: self.thinking_level_map.is_some(),
+            thinking: self.thinking,
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -93,6 +97,7 @@ impl Provider for OpenAiResponses {
         let body = build_body(
             &request,
             &model,
+            self.thinking,
             self.thinking_level_map.as_ref(),
             &self.body_params,
         );
@@ -144,6 +149,7 @@ pub struct OpenAiResponsesBuilder {
     model: Option<String>,
     headers: Vec<HeaderSpec>,
     cache_hints: Option<ProviderCacheHintPolicy>,
+    thinking: bool,
     thinking_level_map: Option<ThinkingLevelMap>,
     body_params: serde_json::Map<String, serde_json::Value>,
 }
@@ -191,6 +197,13 @@ impl OpenAiResponsesBuilder {
         self
     }
 
+    /// Sets the resolved model thinking capability.
+    #[must_use]
+    pub fn thinking(mut self, thinking: bool) -> Self {
+        self.thinking = thinking;
+        self
+    }
+
     /// Sets the provider-specific thinking effort map.
     #[must_use]
     pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
@@ -221,6 +234,7 @@ impl OpenAiResponsesBuilder {
             cache_hints: self
                 .cache_hints
                 .unwrap_or_else(ProviderCacheHintPolicy::openai_responses),
+            thinking: self.thinking,
             thinking_level_map: self.thinking_level_map,
             body_params: self.body_params,
             client: reqwest::Client::new(),
@@ -235,46 +249,26 @@ fn openai_auth_header(auth: &Auth) -> Option<String> {
     }
 }
 
-fn build_body(
+pub(crate) fn build_body(
     request: &CompletionRequest,
     model: &str,
+    thinking: bool,
     thinking_level_map: Option<&ThinkingLevelMap>,
     body_params: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Value {
-    let mut input = Vec::new();
-
-    if let Some(system) = &request.system {
-        input.push(message_item("system", "input_text", system));
-    }
-
-    for message in &request.messages {
-        match message {
-            Message::User(_) => {
-                input.push(crate::multimodal::responses_user_message_item(message));
-            }
-            Message::System(_) => {
-                input.push(message_item("system", "input_text", &message.model_text()));
-            }
-            Message::Assistant(assistant) => {
-                input.extend(assistant_items(&assistant.content));
-            }
-            Message::ToolResult(tool_result) => {
-                input.push(serde_json::json!({
-                    "type": "function_call_output",
-                    "call_id": tool_result.tool_call_id,
-                    "output": crate::multimodal::responses_tool_result_output(tool_result),
-                }));
-            }
-        }
-    }
-    if let Some(context) = request.request_context_text() {
-        input.push(message_item("system", "input_text", &context));
-    }
+    let input = crate::openai_responses_request::input_items(
+        request,
+        model,
+        crate::openai_responses_request::ResponsesConversion {
+            include_system_prompt: true,
+            developer_role: thinking,
+        },
+    );
 
     let mut body = serde_json::json!({
         "model": model,
         "input": input,
-        "max_output_tokens": request.max_tokens,
+        "max_output_tokens": request.max_tokens.max(OPENAI_RESPONSES_MIN_OUTPUT_TOKENS),
         "stream": true,
         "store": false,
     });
@@ -312,19 +306,9 @@ fn build_body(
     }
 
     if !request.tools.is_empty() {
-        let tools = request
-            .tools
-            .iter()
-            .map(|tool| {
-                serde_json::json!({
-                    "type": "function",
-                    "name": ProviderToolNameMapper::to_provider_name(&tool.name),
-                    "description": tool.description,
-                    "parameters": tool.input_schema,
-                })
-            })
-            .collect::<Vec<_>>();
-        body["tools"] = serde_json::Value::Array(tools);
+        body["tools"] = serde_json::Value::Array(
+            crate::openai_responses_request::tool_definitions(&request.tools, Some(false)),
+        );
     }
 
     apply_body_params(&mut body, body_params, RESPONSES_RESERVED_BODY_PARAMS);
@@ -339,75 +323,6 @@ const RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
     "store",
     "tools",
 ];
-
-fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value {
-    serde_json::json!({
-        "role": role,
-        "content": [{
-            "type": content_type,
-            "text": text,
-        }],
-    })
-}
-
-fn assistant_items(content: &MessageContent) -> Vec<serde_json::Value> {
-    match content {
-        MessageContent::Text(text) if text.is_empty() => Vec::new(),
-        MessageContent::Text(text) => vec![message_item("assistant", "output_text", text)],
-        MessageContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(assistant_block_item)
-            .collect::<Vec<_>>(),
-    }
-}
-
-fn assistant_block_item(block: &ContentBlock) -> Option<serde_json::Value> {
-    match block {
-        ContentBlock::Text { text } if text.is_empty() => None,
-        ContentBlock::Text { text } => Some(message_item("assistant", "output_text", text)),
-        ContentBlock::Thinking { signature, .. } => {
-            serde_json::from_str::<serde_json::Value>(signature).ok()
-        }
-        ContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            provider_data,
-        } => Some(tool_call_item(id, name, arguments, provider_data)),
-        ContentBlock::ModelContext { .. }
-        | ContentBlock::DisplayText { .. }
-        | ContentBlock::Image { .. }
-        | ContentBlock::RedactedThinking { .. }
-        | ContentBlock::Document { .. }
-        | ContentBlock::Unknown { .. } => None,
-    }
-}
-
-fn tool_call_item(
-    id: &str,
-    name: &str,
-    arguments: &serde_json::Value,
-    provider_data: &serde_json::Value,
-) -> serde_json::Value {
-    let mut item = serde_json::json!({
-        "type": "function_call",
-        "call_id": id,
-        "name": ProviderToolNameMapper::to_provider_name(name),
-        "arguments": tool_arguments_json(arguments),
-    });
-    if let Some(item_id) = openai_responses_item_id(provider_data) {
-        item["id"] = serde_json::Value::String(item_id.to_string());
-    }
-    item
-}
-
-fn openai_responses_item_id(provider_data: &serde_json::Value) -> Option<&str> {
-    provider_data
-        .get("openaiResponses")
-        .and_then(|data| data.get("itemId"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty())
-}
 
 fn reasoning_effort(
     request: &CompletionRequest,
@@ -555,6 +470,8 @@ struct ResponsesOutputSlot {
     id: String,
     name: String,
     item_id: String,
+
+    phase: Option<OpenAiResponsesPhase>,
     text: String,
     thinking_kind: Option<ThinkingKind>,
     thinking_part_text: String,
@@ -604,6 +521,8 @@ impl OpenAiResponsesStreamState {
                 id: String::new(),
                 name: String::new(),
                 item_id: String::new(),
+
+                phase: None,
                 text: String::new(),
                 thinking_kind: None,
                 thinking_part_text: String::new(),
@@ -924,6 +843,8 @@ async fn handle_message_item(
 ) {
     let keys = event_slot_keys(state, ResponsesSlotKind::Text, json);
     let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
+
+    merge_item_metadata(state.slot_mut(&key), item);
     start_slot(tx, state, &key).await;
     if json["type"].as_str() == Some("response.output_item.done") {
         let final_text = message_item_text(item);
@@ -940,6 +861,8 @@ async fn handle_reasoning_item(
 ) {
     let keys = event_slot_keys(state, ResponsesSlotKind::Thinking, json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+
+    merge_item_metadata(state.slot_mut(&key), item);
     start_slot(tx, state, &key).await;
     if json["type"].as_str() == Some("response.output_item.done") {
         let (final_text, kind) = reasoning_item_text(item);
@@ -976,10 +899,19 @@ async fn handle_tool_call_item(
     }
 }
 
-fn merge_tool_call_item(call: &mut ResponsesOutputSlot, item: &serde_json::Value) {
+fn merge_item_metadata(slot: &mut ResponsesOutputSlot, item: &serde_json::Value) {
     if let Some(item_id) = non_empty_str(&item["id"]) {
-        call.item_id = item_id.to_string();
+        slot.item_id = item_id.to_string();
     }
+    slot.phase = match item["phase"].as_str() {
+        Some("commentary") => Some(OpenAiResponsesPhase::Commentary),
+        Some("final_answer") => Some(OpenAiResponsesPhase::FinalAnswer),
+        _ => slot.phase,
+    };
+}
+
+fn merge_tool_call_item(call: &mut ResponsesOutputSlot, item: &serde_json::Value) {
+    merge_item_metadata(call, item);
     if let Some(id) = non_empty_str(&item["call_id"]).or_else(|| non_empty_str(&item["id"])) {
         call.id = id.to_string();
     }
@@ -1002,18 +934,11 @@ async fn start_slot(
     if slot.started {
         return;
     }
-    let (block_type, id, name, provider_data) = match slot.kind {
-        ResponsesSlotKind::Text => ("text", None, None, serde_json::Value::Null),
-        ResponsesSlotKind::Thinking => ("thinking", None, None, serde_json::Value::Null),
-        ResponsesSlotKind::ToolCall => {
-            let provider_data = tool_call_provider_data(&slot.item_id);
-            (
-                "tool_use",
-                Some(slot.id.clone()),
-                Some(slot.name.clone()),
-                provider_data,
-            )
-        }
+    let provider_data = responses_provider_metadata(&slot.item_id, slot.phase);
+    let (block_type, id, name) = match slot.kind {
+        ResponsesSlotKind::Text => ("text", None, None),
+        ResponsesSlotKind::Thinking => ("thinking", None, None),
+        ResponsesSlotKind::ToolCall => ("tool_use", Some(slot.id.clone()), Some(slot.name.clone())),
     };
     slot.started = true;
     let _ = tx
@@ -1320,15 +1245,15 @@ fn text_array_field(item: &serde_json::Value, field: &str) -> String {
         .join("\n\n")
 }
 
-fn tool_call_provider_data(item_id: &str) -> serde_json::Value {
+fn responses_provider_metadata(
+    item_id: &str,
+    phase: Option<OpenAiResponsesPhase>,
+) -> serde_json::Value {
     if item_id.is_empty() {
         return serde_json::Value::Null;
     }
-    serde_json::json!({
-        "openaiResponses": {
-            "itemId": item_id,
-        }
-    })
+    serde_json::to_value(ProviderMetadata::openai_responses(item_id, phase))
+        .expect("provider metadata serialization should be infallible")
 }
 
 async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value) {
@@ -1471,7 +1396,13 @@ mod tests {
         });
         let map = ThinkingLevelMap::canonical();
 
-        let body = build_body(&request, "gpt-5.4", Some(&map), &serde_json::Map::new());
+        let body = build_body(
+            &request,
+            "gpt-5.4",
+            true,
+            Some(&map),
+            &serde_json::Map::new(),
+        );
 
         assert_eq!(body["model"], "gpt-5.4");
         assert_eq!(body["max_output_tokens"], 2048);
@@ -1482,12 +1413,45 @@ mod tests {
         assert_eq!(body["reasoning"]["summary"], "concise");
         assert_eq!(body["service_tier"], "flex");
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
-        assert_eq!(body["input"][0]["role"], "system");
+        assert_eq!(body["input"][0]["role"], "developer");
         assert_eq!(body["input"][1]["content"][0]["text"], "Hello");
         assert_eq!(
             ProviderToolNameMapper::to_original_name(body["tools"][0]["name"].as_str().unwrap()),
             "Search-Files.v2"
         );
+
+        assert_eq!(
+            body["tools"][0].get("strict"),
+            Some(&serde_json::Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn catalog_thinking_capability_selects_the_responses_instruction_role() {
+        let mut request = CompletionRequest::new("catalog-thinking");
+        request.system = Some("Follow the instructions.".to_string());
+
+        let mut thinking_catalog_model = crate::registry::ModelSpec::new("catalog-thinking");
+        thinking_catalog_model.capabilities.thinking = true;
+        let non_thinking_catalog_model = crate::registry::ModelSpec::new("catalog-nonthinking");
+
+        let thinking_model = build_body(
+            &request,
+            &thinking_catalog_model.id,
+            thinking_catalog_model.capabilities.thinking,
+            thinking_catalog_model.thinking_level_map.as_ref(),
+            &serde_json::Map::new(),
+        );
+        let non_thinking_model = build_body(
+            &request,
+            &non_thinking_catalog_model.id,
+            non_thinking_catalog_model.capabilities.thinking,
+            Some(&ThinkingLevelMap::canonical()),
+            &serde_json::Map::new(),
+        );
+
+        assert_eq!(thinking_model["input"][0]["role"], "developer");
+        assert_eq!(non_thinking_model["input"][0]["role"], "system");
     }
 
     #[test]
@@ -1512,7 +1476,7 @@ mod tests {
             },
         ]));
 
-        let body = build_body(&request, "gpt-4o", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-4o", false, None, &serde_json::Map::new());
 
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][0]["text"], "look [Image #1]");
@@ -1534,6 +1498,7 @@ mod tests {
         let body = build_body(
             &request,
             "openrouter/openai/gpt-5.4",
+            true,
             Some(&map),
             &serde_json::Map::new(),
         );
@@ -1552,7 +1517,7 @@ mod tests {
             serde_json::json!({ "mode": "fast" }),
         );
 
-        let body = build_body(&request, "gpt-5.4", None, &params);
+        let body = build_body(&request, "gpt-5.4", false, None, &params);
 
         assert_eq!(body["model"], "gpt-5.4");
         assert_eq!(body["service_tier"], "flex");
@@ -1564,7 +1529,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.4");
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
         assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
     }
@@ -1575,7 +1540,7 @@ mod tests {
         request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
         assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
     }
@@ -1585,7 +1550,7 @@ mod tests {
         let mut request = CompletionRequest::new("gpt-5.4");
         request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
         assert!(body.get("prompt_cache_key").is_none());
     }
@@ -1612,7 +1577,7 @@ mod tests {
         request.messages.push(Message::user("hello"));
         request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
 
-        let body = build_body(&request, "gpt-5.4", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
         assert_eq!(body["input"][0]["role"], "user");
         assert_eq!(body["input"][1]["role"], "system");
@@ -1638,26 +1603,26 @@ mod tests {
                 id: "call-1".to_string(),
                 name: "read_file".to_string(),
                 arguments: serde_json::json!({ "file_path": "a.rs" }),
-                provider_data: serde_json::json!({
-                    "openaiResponses": { "itemId": "fc_1" }
-                }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::openai_responses("fc_1", None),
             },
             ContentBlock::Thinking {
                 thinking: "Need another lookup.".to_string(),
                 signature: reasoning_item.to_string(),
                 kind: ThinkingKind::Summary,
+
+                provider_metadata: ProviderMetadata::openai_responses("rs_1", None),
             },
             ContentBlock::ToolCall {
                 id: "call-2".to_string(),
                 name: "read_file".to_string(),
                 arguments: serde_json::json!({ "file_path": "b.rs" }),
-                provider_data: serde_json::json!({
-                    "openaiResponses": { "itemId": "fc_2" }
-                }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::openai_responses("fc_2", None),
             },
         ]));
 
-        let body = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
+        let body = build_body(&request, "gpt-5.5", false, None, &serde_json::Map::new());
         let input = body["input"].as_array().expect("input should be an array");
 
         assert_eq!(input[0]["type"], "function_call");
@@ -1671,17 +1636,121 @@ mod tests {
     }
 
     #[test]
+    fn standard_responses_clamps_small_output_budget_to_sixteen() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.max_tokens = 1;
+
+        let body = build_body(&request, "gpt-5.5", false, None, &serde_json::Map::new());
+
+        assert_eq!(body["max_output_tokens"], 16);
+    }
+
+    #[test]
+    fn cross_model_replay_omits_paired_function_call_item_id() {
+        let message = Message::assistant_with_metadata(
+            MessageContent::Blocks(vec![ContentBlock::ToolCall {
+                id: "call_1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::openai_responses("fc_1", None),
+            }]),
+            MessageMetadata {
+                model: Some("gpt-5.4".to_string()),
+                ..MessageMetadata::default()
+            },
+        );
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(message);
+
+        let body = build_body(&request, "gpt-5.5", false, None, &serde_json::Map::new());
+
+        assert_eq!(body["input"][0]["call_id"], "call_1");
+        assert!(body["input"][0].get("id").is_none());
+    }
+
+    #[test]
     fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
         let mut request = CompletionRequest::new("glm-5.2");
         request.options.thinking_budget = Some(8_192);
         let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
 
-        let body = build_body(&request, "glm-5.2", Some(&map), &serde_json::Map::new());
+        let body = build_body(
+            &request,
+            "glm-5.2",
+            true,
+            Some(&map),
+            &serde_json::Map::new(),
+        );
         assert_eq!(body["reasoning"]["effort"], "high");
 
         request.options.thinking_budget = Some(32_768);
-        let body = build_body(&request, "glm-5.2", Some(&map), &serde_json::Map::new());
+        let body = build_body(
+            &request,
+            "glm-5.2",
+            true,
+            Some(&map),
+            &serde_json::Map::new(),
+        );
         assert_eq!(body["reasoning"]["effort"], "max");
+    }
+
+    #[tokio::test]
+    async fn text_item_id_and_phase_survive_stream_accumulation() {
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp_1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "phase": "final_answer",
+                    "content": []
+                }
+            }),
+            serde_json::json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "delta": "Done."
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "phase": "final_answer",
+                    "content": [{ "type": "output_text", "text": "Done." }]
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": { "usage": {} }
+            }),
+        ];
+        let (tx, rx) = mpsc::channel(16);
+
+        parse_byte_stream_with_idle_timeout(event_stream(events), tx, Duration::from_secs(1)).await;
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain blocks");
+        };
+        let ContentBlock::Text {
+            provider_metadata, ..
+        } = &blocks[0]
+        else {
+            panic!("response should contain text");
+        };
+        let metadata = provider_metadata
+            .openai_responses
+            .as_ref()
+            .expect("Responses metadata should be retained");
+        assert_eq!(metadata.item_id, "msg_1");
+        assert_eq!(metadata.phase, Some(OpenAiResponsesPhase::FinalAnswer));
     }
 
     #[tokio::test]
@@ -1747,7 +1816,7 @@ mod tests {
         ));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Text { text } if text == "Checking."
+            ContentBlock::Text { text, .. } if text == "Checking."
         ));
         assert!(matches!(
             &blocks[2],
@@ -1872,9 +1941,15 @@ mod tests {
         };
         assert!(matches!(
             &blocks[0],
-            ContentBlock::ToolCall { id, provider_data, .. }
-                if id == "call-1"
-                    && provider_data["openaiResponses"]["itemId"] == "fc_1"
+            ContentBlock::ToolCall {
+                id,
+                provider_metadata,
+                ..
+            } if id == "call-1"
+                && provider_metadata
+                    .openai_responses
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.item_id == "fc_1")
         ));
         assert!(matches!(
             &blocks[1],
@@ -1882,6 +1957,7 @@ mod tests {
                 thinking,
                 signature,
                 kind,
+                ..
             }
                 if thinking == "Need the second file."
                     && signature.contains("\"encrypted_content\":\"encrypted\"")
@@ -1889,9 +1965,15 @@ mod tests {
         ));
         assert!(matches!(
             &blocks[2],
-            ContentBlock::ToolCall { id, provider_data, .. }
-                if id == "call-2"
-                    && provider_data["openaiResponses"]["itemId"] == "fc_2"
+            ContentBlock::ToolCall {
+                id,
+                provider_metadata,
+                ..
+            } if id == "call-2"
+                && provider_metadata
+                    .openai_responses
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.item_id == "fc_2")
         ));
     }
 
@@ -1953,6 +2035,7 @@ mod tests {
                 thinking,
                 signature,
                 kind,
+                ..
             } if thinking == "Thinking: Inspecting CLI modules"
                 && signature.contains("\"encrypted_content\":\"encrypted\"")
                 && *kind == ThinkingKind::Summary
@@ -2056,6 +2139,7 @@ mod tests {
                 thinking,
                 signature,
                 kind,
+                ..
             } if thinking == "Thinking: Looking for memory file\n\nI need to avoid writing to a file."
                 && signature.contains("\"encrypted_content\":\"encrypted\"")
                 && *kind == ThinkingKind::Summary
@@ -2120,11 +2204,19 @@ mod tests {
         assert_eq!(response.stop_reason, StopReason::ToolUse);
         assert!(matches!(
             &blocks[0],
-            ContentBlock::ToolCall { id, name, arguments, provider_data }
-                if id == "call-1"
-                    && name == "read_file"
-                    && arguments["file_path"] == "a.rs"
-                    && provider_data["openaiResponses"]["itemId"] == "fc_1"
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                provider_metadata,
+                ..
+            } if id == "call-1"
+                && name == "read_file"
+                && arguments["file_path"] == "a.rs"
+                && provider_metadata
+                    .openai_responses
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.item_id == "fc_1")
         ));
     }
 

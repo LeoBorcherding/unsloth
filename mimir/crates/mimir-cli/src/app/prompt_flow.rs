@@ -509,7 +509,17 @@ impl App {
         let mut context = String::from(
             "[CURRENT_PLAN_MODE_STATE]\n- This is state metadata for compaction, not a user request.\n",
         );
-        match self.state.plan.workflow().compaction_state(plan.as_ref()) {
+        let lifecycle_status = self
+            .state
+            .plan
+            .lifecycle()
+            .map(|lifecycle| lifecycle.status);
+        match self
+            .state
+            .plan
+            .workflow()
+            .compaction_state(plan.as_ref(), lifecycle_status)
+        {
             PlanCompactionState::ReviewPending { chooser, .. } => {
                 append_review_pending_compaction_context(
                     &mut context,

@@ -144,13 +144,19 @@ impl ModelOverlay {
     }
 
     fn filtered_choices(&self, include_hidden: bool) -> Vec<ModelChoice> {
+        self.filtered_choice_refs(include_hidden)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn filtered_choice_refs(&self, include_hidden: bool) -> Vec<&ModelChoice> {
         let filter = self.filter.text();
         let filter = filter.trim();
         self.choices
             .iter()
             .filter(|choice| include_hidden || !self.is_hidden(choice))
             .filter(|choice| filter.is_empty() || choice.matches(filter))
-            .cloned()
             .collect()
     }
 
@@ -169,6 +175,45 @@ impl ModelOverlay {
 
     pub fn clamp_selection(&mut self) {
         self.selected = choice_index::clamp(self.selected, self.selectable_count());
+    }
+
+    pub(crate) fn replace_choices(
+        &mut self,
+        choices: Vec<ModelChoice>,
+        hidden_models: HashMap<String, Vec<String>>,
+    ) {
+        let selected_choice = self.selected_choice().cloned();
+        self.choices = choices;
+        self.hidden_models = hidden_models;
+
+        if let Some(selected_choice) = selected_choice
+            && let Some(selected) = self.choice_index(&selected_choice)
+        {
+            self.selected = selected;
+            return;
+        }
+        self.clamp_selection();
+    }
+
+    fn selected_choice(&self) -> Option<&ModelChoice> {
+        match self.mode {
+            ModelOverlayMode::Select => self
+                .filtered_choice_refs(false)
+                .get(self.selected.checked_sub(1)?)
+                .copied(),
+            ModelOverlayMode::Manage => self.filtered_choice_refs(true).get(self.selected).copied(),
+        }
+    }
+
+    fn choice_index(&self, selected_choice: &ModelChoice) -> Option<usize> {
+        let index = self
+            .filtered_choice_refs(self.mode == ModelOverlayMode::Manage)
+            .iter()
+            .position(|choice| choice.same_identity(selected_choice))?;
+        Some(match self.mode {
+            ModelOverlayMode::Select => index.saturating_add(1),
+            ModelOverlayMode::Manage => index,
+        })
     }
 
     pub fn add_error(&mut self, error: String) {
@@ -195,11 +240,9 @@ impl ModelOverlay {
         errors: Vec<String>,
     ) {
         self.refresh_request_id = None;
-        self.choices = choices;
-        self.hidden_models = hidden_models;
+        self.replace_choices(choices, hidden_models);
         self.message = Some(message);
         self.errors.extend(errors);
-        self.clamp_selection();
     }
 
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {
@@ -262,6 +305,10 @@ impl ModelChoice {
         format!("{}/{model}", self.provider_name)
     }
 
+    fn same_identity(&self, other: &Self) -> bool {
+        self.provider_id == other.provider_id && self.model == other.model
+    }
+
     fn matches(&self, filter: &str) -> bool {
         let filter = filter.to_lowercase();
         self.provider_id.to_lowercase().contains(&filter)
@@ -277,5 +324,73 @@ impl ModelChoice {
         hidden_models
             .get(&self.provider_id)
             .is_some_and(|models| models.iter().any(|model| model == &self.model))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(provider: &str, model: &str) -> ModelChoice {
+        ModelChoice::new(
+            provider.to_string(),
+            provider.to_string(),
+            model.to_string(),
+        )
+    }
+
+    #[test]
+    fn replacing_selector_choices_preserves_filtered_choice_identity() {
+        let selected = choice("provider", "claude-z");
+        let mut overlay = ModelOverlay::new(
+            vec![choice("provider", "claude-b"), selected.clone()],
+            HashMap::new(),
+            None,
+            None,
+        );
+        overlay.insert_paste_text("claude");
+        overlay.selected = 2;
+
+        overlay.replace_choices(
+            vec![
+                choice("provider", "claude-a"),
+                choice("provider", "claude-b"),
+                selected.clone(),
+            ],
+            HashMap::new(),
+        );
+
+        assert_eq!(
+            overlay.selected_action(),
+            ModelOverlayAction::SelectModel(selected)
+        );
+    }
+
+    #[test]
+    fn replacing_managed_choices_preserves_hidden_choice_identity() {
+        let selected = choice("provider", "model-z");
+        let hidden_models = HashMap::from([("provider".to_string(), vec![selected.model.clone()])]);
+        let mut overlay = ModelOverlay::new(
+            vec![choice("provider", "model-b"), selected.clone()],
+            hidden_models.clone(),
+            None,
+            None,
+        );
+        overlay.show_manage();
+        overlay.selected = 1;
+
+        overlay.replace_choices(
+            vec![
+                choice("provider", "model-a"),
+                choice("provider", "model-b"),
+                selected.clone(),
+            ],
+            hidden_models,
+        );
+
+        assert_eq!(
+            overlay.selected_action(),
+            ModelOverlayAction::ToggleModel(selected)
+        );
     }
 }

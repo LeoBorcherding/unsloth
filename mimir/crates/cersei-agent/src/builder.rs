@@ -1,19 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use cersei_hooks::Hook;
-use cersei_mcp::McpServerConfig;
 use cersei_memory::{MimirMemory, SessionStore};
 use cersei_provider::Provider;
-use cersei_tools::permissions::{AllowAll, PermissionPolicy};
-use cersei_tools::{Tool, ToolContext, ToolResult};
-use cersei_types::{CerseiError, Message, ToolDefinition, Usage};
-use tokio::sync::broadcast;
+use cersei_tools::Tool;
 
 use crate::{
-    Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
-    RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler, TurnLimit,
+    Agent, AgentIntegrations, CerseiError, ConversationState, Message, ModelSettings,
+    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, TurnLimit, Usage,
     contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
@@ -39,8 +34,6 @@ pub struct AgentBuilder {
 struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
-    permission_policy: Option<Arc<dyn PermissionPolicy>>,
-    permission_scope_id: Option<String>,
     tool_runtime: cersei_tools::ToolRuntimeState,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     auto_compact: bool,
@@ -57,11 +50,7 @@ struct BuilderIntegrations {
 
     mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
-    mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
-    mcp_servers: Vec<McpServerConfig>,
     event_handler: Option<SessionEventHandler>,
-    broadcast_capacity: Option<usize>,
-    event_filter: Option<SessionEventFilter>,
 }
 
 #[derive(Default)]
@@ -89,8 +78,6 @@ impl Default for AgentBuilder {
             runtime: BuilderRuntimeSettings {
                 working_dir: None,
                 tool_output_artifact_dir: None,
-                permission_policy: None,
-                permission_scope_id: None,
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 auto_compact: true,
@@ -106,11 +93,7 @@ impl Default for AgentBuilder {
 
                 mimir_memory: None,
                 hooks: Vec::new(),
-                mcp_manager: None,
-                mcp_servers: Vec::new(),
                 event_handler: None,
-                broadcast_capacity: None,
-                event_filter: None,
             },
             conversation: BuilderConversationState::default(),
         }
@@ -256,31 +239,14 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn permission_policy(mut self, p: impl PermissionPolicy + 'static) -> Self {
-        self.runtime.permission_policy = Some(Arc::new(p));
-        self
-    }
-
-    #[must_use]
-    pub fn permission_policy_arc(mut self, p: Arc<dyn PermissionPolicy>) -> Self {
-        self.runtime.permission_policy = Some(p);
-        self
-    }
-
-    #[must_use]
     pub fn inherited_tool_runtime(mut self, state: cersei_tools::ToolRuntimeState) -> Self {
         self.runtime.tool_runtime = state;
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn permission_scope_id(mut self, id: impl Into<String>) -> Self {
-        self.runtime.permission_scope_id = Some(id.into());
-        self
-    }
-
-    #[must_use]
-    pub fn memory(mut self, m: impl SessionStore + 'static) -> Self {
+    pub(crate) fn memory(mut self, m: impl SessionStore + 'static) -> Self {
         self.integrations.memory = Some(Arc::new(m));
         self
     }
@@ -319,36 +285,8 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn mcp_server(mut self, config: McpServerConfig) -> Self {
-        self.integrations.mcp_servers.push(config);
-        self
-    }
-
-    /// Attach an MCP manager without exposing raw MCP tools.
-    #[must_use]
-    pub fn mcp_manager(mut self, manager: Arc<cersei_mcp::McpManager>) -> Self {
-        self.integrations.mcp_manager = Some(manager);
-        self
-    }
-
-    #[must_use]
     pub fn on_event(mut self, f: impl Fn(&SessionEvent) + Send + Sync + 'static) -> Self {
         self.integrations.event_handler = Some(Box::new(f));
-        self
-    }
-
-    #[must_use]
-    pub fn enable_broadcast(mut self, capacity: usize) -> Self {
-        self.integrations.broadcast_capacity = Some(capacity);
-        self
-    }
-
-    #[must_use]
-    pub fn event_filter(
-        mut self,
-        f: impl Fn(&SessionEvent) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.integrations.event_filter = Some(Box::new(f));
         self
     }
 
@@ -408,52 +346,8 @@ impl AgentBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error when no provider is configured or when MCP connection
-    /// setup fails.
-    pub async fn build(mut self) -> cersei_types::Result<Agent> {
-        let mcp_manager = if self.integrations.mcp_servers.is_empty() {
-            self.integrations.mcp_manager.take()
-        } else {
-            if self.integrations.mcp_manager.is_some() {
-                return Err(CerseiError::Config(
-                    "configure either MCP servers or an MCP manager, not both".to_string(),
-                ));
-            }
-            let manager =
-                Arc::new(cersei_mcp::McpManager::connect(&self.integrations.mcp_servers).await?);
-            for definition in manager.tool_definitions().await {
-                self.tools.push(Box::new(McpToolAdapter::new(
-                    definition,
-                    Arc::clone(&manager),
-                )));
-            }
-            Some(manager)
-        };
-
-        self.build_with_mcp(mcp_manager)
-    }
-
-    /// Builds an agent without asynchronous integrations.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no provider is configured or when MCP servers are
-    /// configured for this synchronous path.
-    pub fn build_sync(mut self) -> cersei_types::Result<Agent> {
-        if !self.integrations.mcp_servers.is_empty() {
-            return Err(CerseiError::Config(
-                "MCP servers require AgentBuilder::build().await".to_string(),
-            ));
-        }
-
-        let mcp_manager = self.integrations.mcp_manager.take();
-        self.build_with_mcp(mcp_manager)
-    }
-
-    fn build_with_mcp(
-        self,
-        mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
-    ) -> cersei_types::Result<Agent> {
+    /// Returns an error when no provider is configured.
+    pub fn build(self) -> cersei_types::Result<Agent> {
         let provider = self
             .provider
             .ok_or_else(|| CerseiError::Config("Provider is required".into()))?;
@@ -463,20 +357,10 @@ impl AgentBuilder {
             .working_dir
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let broadcast_tx = self.integrations.broadcast_capacity.map(|cap| {
-            let (tx, _) = broadcast::channel(cap);
-            tx
-        });
-
         let session_id = self
             .conversation
             .session_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let permission_scope_id = self
-            .runtime
-            .permission_scope_id
-            .unwrap_or_else(|| session_id.clone());
-
         Ok(Agent {
             provider,
             router: self.router,
@@ -486,11 +370,6 @@ impl AgentBuilder {
             runtime: RuntimeSettings {
                 working_dir,
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
-                permission_policy: self
-                    .runtime
-                    .permission_policy
-                    .unwrap_or_else(|| Arc::new(AllowAll)),
-                permission_scope_id,
                 tool_runtime: self.runtime.tool_runtime,
 
                 image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -510,10 +389,7 @@ impl AgentBuilder {
 
                 mimir_memory: self.integrations.mimir_memory,
                 hooks: self.integrations.hooks,
-                mcp_manager,
                 event_handler: self.integrations.event_handler,
-                broadcast_tx,
-                event_filter: self.integrations.event_filter,
             },
             conversation: ConversationState {
                 session_id: Some(session_id),
@@ -523,65 +399,5 @@ impl AgentBuilder {
                 cumulative_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
             },
         })
-    }
-
-    /// Build + run in one shot.
-    ///
-    /// # Errors
-    ///
-    /// Returns any build or run error produced by the configured agent.
-    pub async fn run_with(self, input: RunInput) -> cersei_types::Result<AgentOutput> {
-        self.build().await?.run(input).await
-    }
-}
-
-struct McpToolAdapter {
-    definition: ToolDefinition,
-    manager: Arc<cersei_mcp::McpManager>,
-}
-
-impl McpToolAdapter {
-    fn new(definition: ToolDefinition, manager: Arc<cersei_mcp::McpManager>) -> Self {
-        Self {
-            definition,
-            manager,
-        }
-    }
-}
-
-#[async_trait]
-impl Tool for McpToolAdapter {
-    fn name(&self) -> &str {
-        &self.definition.name
-    }
-
-    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-        cersei_tools::ToolDisplayKind::Generic
-    }
-
-    fn description(&self) -> &str {
-        &self.definition.description
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        self.definition.input_schema.clone()
-    }
-
-    fn permission_level(&self) -> cersei_tools::PermissionLevel {
-        cersei_tools::PermissionLevel::Dangerous
-    }
-
-    fn category(&self) -> cersei_tools::ToolCategory {
-        cersei_tools::ToolCategory::Mcp
-    }
-
-    async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        match self.manager.call_tool(self.name(), Some(input)).await {
-            Ok(output) => ToolResult::success(output).with_metadata(serde_json::json!({
-                "source": "mcp",
-                "tool": self.name(),
-            })),
-            Err(error) => ToolResult::error(format!("MCP tool failed: {error}")),
-        }
     }
 }

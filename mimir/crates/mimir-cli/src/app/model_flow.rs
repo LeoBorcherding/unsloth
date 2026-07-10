@@ -9,7 +9,7 @@ use crate::oauth::chatgpt::DeviceCodeInfo;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{App, ChatGptOAuthRequest};
+use super::{App, CatalogRefreshTask, ChatGptOAuthRequest};
 
 const CHATGPT_PROVIDER_ID: &str = "chatgpt";
 // Refresh before expiry so a provider is not built with a token that expires mid-request.
@@ -49,6 +49,80 @@ fn open_browser(target: &str) -> bool {
 }
 
 impl App {
+    pub(crate) fn schedule_models_dev_refresh(&mut self) {
+        if self.catalog_refresh.is_some() {
+            return;
+        }
+        let cancellation = CancellationToken::new();
+        let task_cancellation = cancellation.clone();
+        let store = self.config_store.clone();
+        let sender = self.events.sender();
+        let handle = tokio::spawn(async move {
+            let result = store.refresh_models_dev_catalog(&task_cancellation).await;
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ModelsDevCatalogRefreshed { result },
+            ));
+        });
+        self.catalog_refresh = Some(CatalogRefreshTask {
+            cancellation,
+            handle,
+        });
+    }
+
+    pub(super) async fn handle_models_dev_catalog_refreshed(
+        &mut self,
+        result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
+    ) {
+        if let Some(task) = self.catalog_refresh.take() {
+            let _ = task.handle.await;
+        }
+        let snapshot = match result {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return,
+            Err(error) => {
+                if !error.contains("cancelled") {
+                    self.state
+                        .set_status(format!("Model catalog refresh failed: {error}"));
+                }
+                return;
+            }
+        };
+
+        let selected = self
+            .session_config
+            .default_provider
+            .clone()
+            .zip(self.session_config.default_model.clone());
+        let (settings, warnings) = self.config_store.load_settings_with_snapshot(
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+            &snapshot,
+        );
+        self.session_config.apply_settings(settings);
+        if let Some((provider_id, model)) = selected
+            && connection::connection_for_saved_model(
+                &provider_id,
+                &model,
+                &self.session_config,
+                &self.provider_credentials,
+            )
+            .is_ok()
+        {
+            self.session_config.default_provider = Some(provider_id);
+            self.session_config.default_model = Some(model);
+        }
+
+        let choices = self.selectable_model_choices();
+        if let Overlay::Model(overlay) = &mut self.state.view.overlay {
+            overlay.replace_choices(choices, self.session_config.hidden_models.clone());
+        }
+        if let Some(warning) = warnings.first() {
+            self.state
+                .set_status(format!("Model catalog warning: {warning}"));
+        }
+        self.state.request_redraw();
+    }
+
     pub(crate) async fn attach_saved_default_model(&mut self) {
         let saved =
             connection::saved_default_connection(&self.session_config, &self.provider_credentials);
@@ -74,7 +148,7 @@ impl App {
             }
         };
 
-        match self.attach_connection(connection.clone()).await {
+        match self.attach_connection(connection.clone()) {
             Ok(()) => {
                 self.state
                     .set_status(format!("Connected · {}", connection.display_label()));
@@ -236,7 +310,7 @@ impl App {
             }
         };
 
-        if let Err(error) = self.attach_connection(connection.clone()).await {
+        if let Err(error) = self.attach_connection(connection.clone()) {
             self.show_model_connection_error(error.to_string());
             return Ok(());
         }

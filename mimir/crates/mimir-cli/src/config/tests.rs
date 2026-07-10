@@ -449,6 +449,8 @@ fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
                 "name": "Acme",
                 "env": ["ACME_API_KEY"],
                 "api": "https://api.acme.test/v1",
+
+                "npm": "@ai-sdk/openai-compatible",
                 "models": {
                     "reasoning-only": {
                         "name": "Reasoning Only",
@@ -485,6 +487,8 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
                 "name": "Sarvam",
                 "env": ["SARVAM_API_KEY"],
                 "api": "https://api.sarvam.test/v1",
+
+                "npm": "@ai-sdk/openai-compatible",
                 "models": {
                     "sarvam-105b": {
                         "name": "Sarvam 105B",
@@ -536,6 +540,8 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
                 "models": {
                     "gpt-5.5": {
                         "name": "GPT 5.5",
+
+                        "provider": { "npm": "@ai-sdk/anthropic" },
                         "reasoning": true,
                         "reasoning_options": [{ "type": "effort", "values": ["minimal", "low", "medium", "high"] }],
                         "tool_call": true,
@@ -624,6 +630,8 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
     );
     assert_eq!(openai.models[0].max_output_tokens, Some(8_192));
     assert!(openai.models[0].supports_image_input());
+
+    assert!(openai.models[0].api_format.is_none());
     assert!(openai.models[0].capabilities.thinking);
 
     assert!(
@@ -659,6 +667,30 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
 }
 
 #[test]
+fn models_dev_unknown_transport_provider_is_skipped() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "future-provider": {
+                "name": "Future Provider",
+                "api": "https://future.example/v1",
+                "npm": "@future/unknown-transport",
+                "models": { "future-model": {} }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(!settings.custom_providers.contains_key("future-provider"));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("unsupported models.dev npm family"));
+}
+
+#[test]
 fn models_dev_catalog_projects_experimental_modes_as_models() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -669,6 +701,8 @@ fn models_dev_catalog_projects_experimental_modes_as_models() {
                 "name": "Acme",
                 "env": ["ACME_API_KEY"],
                 "api": "https://api.acme.test/v1",
+
+                "npm": "@ai-sdk/openai-compatible",
                 "models": {
                     "gpt-5.4": {
                         "name": "GPT 5.4",
@@ -812,8 +846,8 @@ fn custom_provider_model_inherits_dominant_exact_catalog_metadata() {
         ConfigStore::from_env().models_dev_cache_path(),
         r#"{
             "openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":"https://api.openai.com/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
-            "zhipuai":{"id":"zhipuai","name":"Zhipu AI","env":["ZHIPUAI_API_KEY"],"api":"https://open.bigmodel.cn/api/paas/v4","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
-            "scaleway":{"id":"scaleway","name":"Scaleway","env":["SCALEWAY_API_KEY"],"api":"https://api.scaleway.ai/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":256000,"output":16384}}}}
+            "zhipuai":{"id":"zhipuai","name":"Zhipu AI","env":["ZHIPUAI_API_KEY"],"api":"https://open.bigmodel.cn/api/paas/v4","npm":"@ai-sdk/openai-compatible","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "scaleway":{"id":"scaleway","name":"Scaleway","env":["SCALEWAY_API_KEY"],"api":"https://api.scaleway.ai/v1","npm":"@ai-sdk/openai-compatible","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":256000,"output":16384}}}}
         }"#,
     )
     .expect("models.dev cache should be written");
@@ -859,8 +893,8 @@ fn custom_provider_model_does_not_inherit_tied_catalog_metadata() {
     fs::write(
         ConfigStore::from_env().models_dev_cache_path(),
         r#"{
-            "alpha":{"id":"alpha","name":"Alpha","env":["ALPHA_API_KEY"],"api":"https://alpha.example/v1","models":{"shared-model":{"name":"Shared","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
-            "beta":{"id":"beta","name":"Beta","env":["BETA_API_KEY"],"api":"https://beta.example/v1","models":{"shared-model":{"name":"Shared","reasoning":false,"reasoning_options":[],"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}
+            "alpha":{"id":"alpha","name":"Alpha","env":["ALPHA_API_KEY"],"api":"https://alpha.example/v1","npm":"@ai-sdk/openai-compatible","models":{"shared-model":{"name":"Shared","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "beta":{"id":"beta","name":"Beta","env":["BETA_API_KEY"],"api":"https://beta.example/v1","npm":"@ai-sdk/openai-compatible","models":{"shared-model":{"name":"Shared","reasoning":false,"reasoning_options":[],"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}
         }"#,
     )
     .expect("models.dev cache should be written");
@@ -950,85 +984,189 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
 }
 
 #[test]
-fn models_dev_cache_reads_fresh_disk_without_fetching() {
+fn models_dev_local_load_accepts_valid_stale_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cache_path = tempdir.path().join("models.dev.json");
     fs::write(&cache_path, r#"{"openai":{"name":"cached"}}"#).expect("cache should be written");
-    let options = super::models_dev::ModelsDevOptions::for_test(cache_path);
+    let options =
+        super::models_dev::ModelsDevOptions::for_test(cache_path).with_ttl(Duration::ZERO);
     let mut warnings = Vec::new();
 
-    let value =
-        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
-            panic!("fresh cache should not fetch")
-        })
-        .expect("fresh cache should load");
+    let value = super::models_dev::load_local_catalog(&options, &mut warnings)
+        .expect("valid stale cache should load synchronously");
 
     assert!(warnings.is_empty());
     assert_eq!(value["openai"]["name"], "cached");
 }
 
 #[test]
-fn models_dev_cache_refreshes_stale_disk_successfully() {
+fn models_dev_local_load_rejects_malformed_and_absent_cache() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let malformed_path = tempdir.path().join("malformed.json");
+    fs::write(&malformed_path, "[not-an-object]").expect("cache should be written");
+    let mut malformed_warnings = Vec::new();
+
+    let malformed = super::models_dev::load_local_catalog(
+        &super::models_dev::ModelsDevOptions::for_test(malformed_path),
+        &mut malformed_warnings,
+    );
+    let absent = super::models_dev::load_local_catalog(
+        &super::models_dev::ModelsDevOptions::for_test(tempdir.path().join("absent.json")),
+        &mut Vec::new(),
+    );
+
+    assert!(malformed.is_none());
+    assert_eq!(malformed_warnings.len(), 1);
+    assert!(absent.is_none());
+}
+
+#[tokio::test]
+async fn models_dev_refresh_atomically_replaces_stale_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cache_path = tempdir.path().join("models.dev.json");
     fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
     let options = super::models_dev::ModelsDevOptions::for_test(cache_path.clone())
         .with_url("https://models.example.test/api.json")
         .with_ttl(Duration::ZERO);
-    let mut warnings = Vec::new();
+    let cancellation = tokio_util::sync::CancellationToken::new();
 
-    let value =
-        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |url| {
+    let snapshot =
+        super::models_dev::refresh_models_dev_catalog_with_fetch(&options, &cancellation, |url| {
             assert_eq!(url, "https://models.example.test/api.json");
-            Ok(r#"{"openai":{"name":"fresh"}}"#.to_string())
+            async { Ok(r#"{"openai":{"name":"fresh"}}"#.to_string()) }
         })
-        .expect("refreshed cache should load");
+        .await
+        .expect("refresh should succeed");
 
-    assert!(warnings.is_empty());
-    assert_eq!(value["openai"]["name"], "fresh");
-    assert!(
-        fs::read_to_string(cache_path)
-            .expect("cache should read")
-            .contains("fresh")
-    );
+    assert!(snapshot.is_some());
+    assert!(fs::read_to_string(&cache_path).unwrap().contains("fresh"));
+    assert!(fs::read_dir(tempdir.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")
+    }));
 }
 
 #[test]
-fn models_dev_cache_uses_stale_disk_when_refresh_fails() {
+fn models_dev_post_commit_sync_failure_reports_warning_and_keeps_new_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cache_path = tempdir.path().join("models.dev.json");
     fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
-    let options =
-        super::models_dev::ModelsDevOptions::for_test(cache_path).with_ttl(Duration::ZERO);
-    let mut warnings = Vec::new();
+    let value = serde_json::json!({"openai": {"name": "fresh"}});
 
-    let value =
-        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
-            Err("network down".to_string())
+    let warning =
+        super::models_dev::atomic_write_cache_with_parent_sync(&cache_path, &value, |_| {
+            Err(std::io::Error::other("injected directory sync failure"))
         })
-        .expect("stale cache should load");
+        .expect("committed replacement should still succeed")
+        .expect("directory sync failure should be reported");
 
-    assert_eq!(value["openai"]["name"], "stale");
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("network down"));
+    assert!(warning.contains("injected directory sync failure"));
+    assert!(fs::read_to_string(&cache_path).unwrap().contains("fresh"));
 }
 
 #[test]
-fn models_dev_fetch_disabled_uses_only_disk_cache() {
+fn failed_atomic_replacement_preserves_existing_cache() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    let missing_source = tempdir.path().join("missing.tmp");
+    let stale = r#"{"openai":{"name":"stale"}}"#;
+    fs::write(&cache_path, stale).expect("cache should be written");
+
+    let result = super::models_dev::atomic_replace(&missing_source, &cache_path);
+
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(cache_path).unwrap(), stale);
+}
+
+#[tokio::test]
+async fn models_dev_refresh_cancels_while_waiting_for_cache_lock() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    let lock_path = cache_path.with_extension("json.lock");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .expect("lock file should open");
+    lock.lock().expect("test should hold cache lock");
+    let options =
+        super::models_dev::ModelsDevOptions::for_test(cache_path).with_ttl(Duration::ZERO);
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let cancellation_trigger = cancellation.clone();
+    let cancel_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        cancellation_trigger.cancel();
+    });
+
+    let result = super::models_dev::refresh_models_dev_catalog_with_fetch(
+        &options,
+        &cancellation,
+        |_| async { panic!("refresh must not fetch while another process holds the lock") },
+    )
+    .await;
+    cancel_task
+        .await
+        .expect("cancellation task should complete");
+
+    assert_eq!(result.unwrap_err(), "models.dev refresh cancelled");
+}
+
+#[tokio::test]
+async fn failed_and_timed_out_refreshes_preserve_stale_cache() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cache_path = tempdir.path().join("models.dev.json");
+    let stale = r#"{"openai":{"name":"stale"}}"#;
+    fs::write(&cache_path, stale).expect("cache should be written");
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let failed_options =
+        super::models_dev::ModelsDevOptions::for_test(cache_path.clone()).with_ttl(Duration::ZERO);
+
+    let failed = super::models_dev::refresh_models_dev_catalog_with_fetch(
+        &failed_options,
+        &cancellation,
+        |_| async { Err("network down".to_string()) },
+    )
+    .await;
+    assert_eq!(failed.unwrap_err(), "network down");
+    assert_eq!(fs::read_to_string(&cache_path).unwrap(), stale);
+
+    let timeout_options = failed_options.with_timeout(Duration::from_millis(5));
+    let timed_out = super::models_dev::refresh_models_dev_catalog_with_fetch(
+        &timeout_options,
+        &cancellation,
+        |_| async {
+            std::future::pending::<()>().await;
+            Ok(String::new())
+        },
+    )
+    .await;
+    assert!(timed_out.unwrap_err().contains("timed out"));
+    assert_eq!(fs::read_to_string(cache_path).unwrap(), stale);
+}
+
+#[tokio::test]
+async fn models_dev_fetch_disabled_never_calls_fetcher() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let options = super::models_dev::ModelsDevOptions::for_test(
         tempdir.path().join("missing-models.dev.json"),
     )
     .with_disable_fetch(true);
-    let mut warnings = Vec::new();
+    let cancellation = tokio_util::sync::CancellationToken::new();
 
-    let value =
-        super::models_dev::load_models_dev_catalog_with_fetch(&options, &mut warnings, |_| {
-            panic!("disabled fetch should not fetch")
-        });
+    let value = super::models_dev::refresh_models_dev_catalog_with_fetch(
+        &options,
+        &cancellation,
+        |_| async { panic!("disabled fetch should not fetch") },
+    )
+    .await
+    .expect("disabled refresh should succeed");
 
     assert!(value.is_none());
-    assert!(warnings.is_empty());
 }
 
 #[test]

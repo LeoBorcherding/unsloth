@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 
 use crate::llm::connection::Connection;
 use crate::oauth::chatgpt::DeviceCodeInfo;
-use crate::session::SessionListItem;
+use crate::session::{SessionListItem, SessionListResult};
 use crate::ui::clipboard::ClipboardImage;
 
 use crate::state::SubmittedPrompt;
@@ -47,7 +47,7 @@ pub enum AppEvent {
     },
     SessionsLoaded {
         request_id: u64,
-        result: Result<Vec<SessionListItem>, String>,
+        result: Result<SessionListResult, String>,
     },
     FollowUpPromptPersisted {
         request_id: u64,
@@ -74,6 +74,10 @@ pub enum AppEvent {
     ProviderModelsRefreshed {
         request_id: u64,
         results: Vec<(String, Result<Vec<String>, String>)>,
+    },
+
+    ModelsDevCatalogRefreshed {
+        result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     },
 
     ChatGptOAuthDeviceCodeStarted {

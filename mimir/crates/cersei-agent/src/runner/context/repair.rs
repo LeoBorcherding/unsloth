@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use cersei_types::Message;
-
-use super::tool_round::assistant_tool_calls;
+use cersei_types::{ContentBlock, Message};
 
 pub(super) struct RepairOutcome {
     pub(super) repaired: bool,
@@ -59,4 +57,20 @@ pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -
 
     *messages = repaired_messages;
     RepairOutcome { repaired }
+}
+fn assistant_tool_calls(message: &Message) -> Vec<(String, String)> {
+    message
+        .get_tool_call_blocks()
+        .into_iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolCall { id, name, .. } => Some((id.clone(), name.clone())),
+            ContentBlock::Text { .. }
+            | ContentBlock::DisplayText { .. }
+            | ContentBlock::ModelContext { .. }
+            | ContentBlock::Image { .. }
+            | ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. }
+            | ContentBlock::Unknown { .. } => None,
+        })
+        .collect()
 }

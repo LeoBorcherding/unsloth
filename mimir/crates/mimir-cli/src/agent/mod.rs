@@ -1,6 +1,5 @@
 mod memory_tools;
 
-mod provider;
 pub(crate) mod tools;
 
 #[cfg(test)]
@@ -22,10 +21,8 @@ use cersei_agent::{
 };
 use cersei_memory::{InMemorySessionStore, MimirMemory, SessionStore};
 use cersei_provider::ProviderCapabilities;
-use cersei_tools::permissions::AllowAll;
 use std::{path::Path, sync::Arc};
 
-use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
 
 #[derive(Clone)]
@@ -59,7 +56,7 @@ impl MimirAgentBuilder {
         self.mimir_memory.clone()
     }
 
-    pub(crate) async fn build_parent(
+    pub(crate) fn build_parent(
         &self,
         request: ParentAgentBuild<'_>,
     ) -> color_eyre::Result<cersei_agent::Agent> {
@@ -77,10 +74,9 @@ impl MimirAgentBuilder {
             thinking_effort: None,
             session_id: self.session.id.clone(),
         })
-        .await
     }
 
-    pub(crate) async fn build_subagent(
+    pub(crate) fn build_subagent(
         &self,
         launch: SubagentLaunch,
     ) -> color_eyre::Result<cersei_agent::Agent> {
@@ -104,7 +100,6 @@ impl MimirAgentBuilder {
             thinking_effort,
             session_id: format!("subagent-{}", cersei_memory::new_session_id()),
         })
-        .await
     }
 }
 
@@ -134,7 +129,7 @@ struct AgentBuild<'a> {
 }
 
 impl MimirAgentBuilder {
-    async fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<cersei_agent::Agent> {
+    fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<cersei_agent::Agent> {
         let AgentBuild {
             connection,
             classifier_connection,
@@ -150,10 +145,12 @@ impl MimirAgentBuilder {
             session_id,
         } = request;
         let session = &self.session;
-        let provider = provider_for_session(connection)?;
+        let provider = connection.build_provider()?;
         let classifier_router = classifier_connection
             .map(|connection| {
-                provider_for_session(connection).map(|provider| (connection, provider))
+                connection
+                    .build_provider()
+                    .map(|provider| (connection, provider))
             })
             .transpose()?;
         let model = connection.model();
@@ -177,7 +174,6 @@ impl MimirAgentBuilder {
             .model(model)
             .tools(toolset.tools)
             .system_prompt(guideline_context)
-            .permission_policy(AllowAll)
             .working_dir(session.cwd.clone())
             .shared_memory(session_memory)
             .mimir_memory(self.mimir_memory.clone())
@@ -233,7 +229,7 @@ impl MimirAgentBuilder {
             &available_tools,
         );
 
-        Ok(builder.build().await?)
+        Ok(builder.build()?)
     }
 }
 

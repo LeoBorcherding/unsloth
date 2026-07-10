@@ -32,7 +32,10 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
 ) -> Vec<Line<'static>> {
     let title = match status {
         ToolStatus::Preparing | ToolStatus::Running => "Running",
-        ToolStatus::Done | ToolStatus::Error => "Ran",
+        ToolStatus::Done
+        | ToolStatus::Error
+        | ToolStatus::Interrupted
+        | ToolStatus::MetadataUnavailable => "Ran",
     };
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {

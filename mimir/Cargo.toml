@@ -1,34 +1,21 @@
 [workspace]
 resolver = "2"
-exclude = ["examples/benchmark"]
 default-members = [
-    "crates/cersei",
     "crates/cersei-types",
     "crates/cersei-provider",
     "crates/cersei-tools",
-    "crates/cersei-tools-derive",
     "crates/cersei-agent",
     "crates/cersei-memory",
     "crates/cersei-hooks",
-    "crates/cersei-jsonrpc",
-    "crates/cersei-mcp",
-    "crates/cersei-lsp",
-    "crates/cersei-embeddings",
     "crates/mimir-cli",
 ]
 members = [
-    "crates/cersei",
     "crates/cersei-types",
     "crates/cersei-provider",
     "crates/cersei-tools",
-    "crates/cersei-tools-derive",
     "crates/cersei-agent",
     "crates/cersei-memory",
     "crates/cersei-hooks",
-    "crates/cersei-jsonrpc",
-    "crates/cersei-mcp",
-    "crates/cersei-lsp",
-    "crates/cersei-embeddings",
     "crates/mimir-cli",
 ]
 
@@ -107,27 +94,14 @@ html2text = "0.17"
 # Process execution
 nix = { version = "0.31", features = ["process", "signal", "user"] }
 
-# JSON Schema
-schemars = { version = "1.2", features = ["derive"] }
-
-# Proc macro
-syn = { version = "2", features = ["full"] }
-quote = "1"
-proc-macro2 = "1"
 
 # Workspace crates
-cersei = { path = "crates/cersei", version = "0.1.12" }
 cersei-types = { path = "crates/cersei-types", version = "0.1.12" }
 cersei-provider = { path = "crates/cersei-provider", version = "0.1.12" }
 cersei-tools = { path = "crates/cersei-tools", version = "0.1.12" }
-cersei-tools-derive = { path = "crates/cersei-tools-derive", version = "0.1.12" }
 cersei-agent = { path = "crates/cersei-agent", version = "0.1.12" }
 cersei-memory = { path = "crates/cersei-memory", version = "0.1.12" }
 cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.12" }
-cersei-jsonrpc = { path = "crates/cersei-jsonrpc", version = "0.1.12" }
-cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.12" }
-cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.12" }
-cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.12" }
 
 [profile.release]
 strip = true

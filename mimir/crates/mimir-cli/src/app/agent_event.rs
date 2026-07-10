@@ -132,11 +132,8 @@ impl App {
                 self.state.complete_context_compaction(outcome.clone());
             }
             EventOutcome::ContextProjection(projection) => {
-                if let Err(error) = self.apply_session_projection(projection) {
-                    self.state.fail_stream(error.to_string());
-                } else {
-                    self.state.set_status("Context compacted");
-                }
+                self.apply_session_projection(projection);
+                self.state.set_status("Context compacted");
             }
             EventOutcome::TreeNavigationFinished(outcome) => {
                 self.handle_tree_navigation_finished(outcome);
@@ -248,10 +245,7 @@ impl App {
                 projection,
                 editor_text,
             } => {
-                if let Err(error) = self.apply_session_projection(projection) {
-                    self.state.fail_stream(error.to_string());
-                    return;
-                }
+                self.apply_session_projection(projection);
                 if let Some(editor_text) =
                     editor_text.as_deref().or(stream_rewind_prompt.as_deref())
                 {

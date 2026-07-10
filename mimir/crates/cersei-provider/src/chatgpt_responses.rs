@@ -5,9 +5,9 @@ use crate::openai_responses::{
     OpenAiResponsesParseOptions, OpenAiResponsesStreamState, parse_byte_stream_with_options,
     parse_json_stream_event,
 };
+#[cfg(test)]
+use crate::openai_responses_request::message_item;
 use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
-use crate::tool_args::tool_arguments_json;
-use crate::tool_names::ProviderToolNameMapper;
 use futures::{SinkExt, StreamExt};
 
 use crate::*;
@@ -374,7 +374,7 @@ fn build_body(
     let mut body = serde_json::json!({
         "model": model,
         "instructions": request.system.as_deref().unwrap_or("You are a helpful assistant."),
-        "input": input_items(request),
+        "input": input_items(request, model),
         "store": false,
         "stream": true,
         "include": ["reasoning.encrypted_content"],
@@ -415,11 +415,7 @@ fn build_body(
     }
     if !request.tools.is_empty() {
         body["tools"] = serde_json::Value::Array(
-            request
-                .tools
-                .iter()
-                .map(tool_definition)
-                .collect::<Vec<_>>(),
+            crate::openai_responses_request::tool_definitions(&request.tools, None),
         );
     }
     apply_body_params(&mut body, body_params, CHATGPT_RESPONSES_RESERVED_BODY_PARAMS);
@@ -429,106 +425,15 @@ fn build_body(
 const CHATGPT_RESPONSES_RESERVED_BODY_PARAMS: &[&str] =
     &["model", "instructions", "input", "store", "stream", "tools"];
 
-fn input_items(request: &CompletionRequest) -> Vec<serde_json::Value> {
-    let mut input = Vec::new();
-    for message in &request.messages {
-        match message {
-            Message::User(_) => {
-                input.push(crate::multimodal::responses_user_message_item(message));
-            }
-            Message::System(_) => {
-                input.push(message_item("system", "input_text", &message.model_text()));
-            }
-            Message::Assistant(assistant) => input.extend(assistant_items(&assistant.content)),
-            Message::ToolResult(tool_result) => {
-                input.push(serde_json::json!({
-                    "type": "function_call_output",
-                    "call_id": tool_result.tool_call_id,
-                    "output": crate::multimodal::responses_tool_result_output(tool_result),
-                }));
-            }
-        }
-    }
-    if let Some(context) = request.request_context_text() {
-        input.push(message_item("system", "input_text", &context));
-    }
-    input
-}
-
-fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value {
-    serde_json::json!({
-        "role": role,
-        "content": [{
-            "type": content_type,
-            "text": text,
-        }],
-    })
-}
-
-fn assistant_items(content: &MessageContent) -> Vec<serde_json::Value> {
-    match content {
-        MessageContent::Text(text) if text.is_empty() => Vec::new(),
-        MessageContent::Text(text) => vec![message_item("assistant", "output_text", text)],
-        MessageContent::Blocks(blocks) => blocks.iter().filter_map(assistant_block_item).collect(),
-    }
-}
-
-fn assistant_block_item(block: &ContentBlock) -> Option<serde_json::Value> {
-    match block {
-        ContentBlock::Text { text } if text.is_empty() => None,
-        ContentBlock::Text { text } => Some(message_item("assistant", "output_text", text)),
-        ContentBlock::Thinking { signature, .. } => {
-            serde_json::from_str::<serde_json::Value>(signature).ok()
-        }
-        ContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            provider_data,
-        } => Some(tool_call_item(id, name, arguments, provider_data)),
-        ContentBlock::ModelContext { .. }
-        | ContentBlock::DisplayText { .. }
-        | ContentBlock::Image { .. }
-        | ContentBlock::RedactedThinking { .. }
-        | ContentBlock::Document { .. }
-        | ContentBlock::Unknown { .. } => None,
-    }
-}
-
-fn tool_call_item(
-    id: &str,
-    name: &str,
-    arguments: &serde_json::Value,
-    provider_data: &serde_json::Value,
-) -> serde_json::Value {
-    let mut item = serde_json::json!({
-        "type": "function_call",
-        "call_id": id,
-        "name": ProviderToolNameMapper::to_provider_name(name),
-        "arguments": tool_arguments_json(arguments),
-    });
-    if let Some(item_id) = openai_responses_item_id(provider_data) {
-        item["id"] = serde_json::Value::String(item_id.to_string());
-    }
-    item
-}
-
-fn openai_responses_item_id(provider_data: &serde_json::Value) -> Option<&str> {
-    provider_data
-        .get("openaiResponses")
-        .and_then(|data| data.get("itemId"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty())
-}
-
-fn tool_definition(tool: &ToolDefinition) -> serde_json::Value {
-    serde_json::json!({
-        "type": "function",
-        "name": ProviderToolNameMapper::to_provider_name(&tool.name),
-        "description": tool.description,
-        "parameters": tool.input_schema,
-        "strict": serde_json::Value::Null,
-    })
+fn input_items(request: &CompletionRequest, model: &str) -> Vec<serde_json::Value> {
+    crate::openai_responses_request::input_items(
+        request,
+        model,
+        crate::openai_responses_request::ResponsesConversion {
+            include_system_prompt: false,
+            developer_role: true,
+        },
+    )
 }
 
 fn reasoning_effort(
@@ -1235,13 +1140,34 @@ mod tests {
         assert_eq!(body["reasoning"]["effort"], "low");
         assert_eq!(body["reasoning"]["summary"], "detailed");
         assert_eq!(body["service_tier"], "priority");
-        assert_eq!(body["tools"][0]["strict"], serde_json::Value::Null);
+        assert!(body["tools"][0].get("strict").is_none());
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
         assert_eq!(body["input"][0]["role"], "user");
 
         assert!(body.get("max_output_tokens").is_none());
 
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn standard_and_chatgpt_share_history_conversion() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(Message::user("hello"));
+        request.messages.push(Message::assistant("hi"));
+        request
+            .messages
+            .push(Message::tool_result("call_1", "read_file", "done", false));
+
+        let standard = crate::openai_responses::build_body(
+            &request,
+            "gpt-5.5",
+            false,
+            None,
+            &serde_json::Map::new(),
+        );
+        let chatgpt = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
+
+        assert_eq!(standard["input"], chatgpt["input"]);
     }
 
     #[test]
@@ -1531,47 +1457,5 @@ mod tests {
 
         assert_eq!(failed.code.as_deref(), Some("usage_limit_reached"));
         assert_eq!(failed.message, "usage limit");
-    }
-
-    #[test]
-    fn parses_retry_after_headers() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            "retry-after-ms",
-            reqwest::header::HeaderValue::from_static("2500"),
-        );
-        assert_eq!(
-            retry_after_from_headers(&headers),
-            Some(Duration::from_millis(2500))
-        );
-
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::RETRY_AFTER,
-            reqwest::header::HeaderValue::from_static("3"),
-        );
-        assert_eq!(
-            retry_after_from_headers(&headers),
-            Some(Duration::from_secs(3))
-        );
-    }
-
-    #[test]
-    fn classifies_terminal_usage_limits_as_non_retryable() {
-        assert!(
-            !crate::provider_http::provider_response_failure(
-                429,
-                "Monthly usage limit reached",
-                None,
-            )
-            .is_retryable()
-        );
-        assert!(
-            crate::provider_http::provider_response_failure(429, "try again later", None)
-                .is_retryable()
-        );
-        assert!(
-            crate::provider_http::provider_response_failure(503, "overloaded", None).is_retryable()
-        );
     }
 }

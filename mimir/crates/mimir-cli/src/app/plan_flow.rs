@@ -3,7 +3,7 @@ use std::path::Path;
 use cersei_types::PlanArtifactRef;
 use cersei_types::PlanProposal;
 
-use crate::plan::{PlanArtifactSnapshot, PlanStatus};
+use crate::plan::PlanArtifactSnapshot;
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
 use super::{App, PLAN_FORMAT_STATUS};
@@ -38,9 +38,7 @@ impl App {
             return;
         };
 
-        let Some(document) = self.mark_current_plan_accepted_on_disk(&current_document) else {
-            return;
-        };
+        let document = current_document;
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
@@ -54,7 +52,6 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
-        self.state.plan.mark_accepted();
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
@@ -68,7 +65,6 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
-        self.state.plan.mark_implementing();
         self.set_input_mode(InputMode::Chat);
         self.state.request_redraw();
         self.start_agent_input(cersei_agent::RunInput::accepted_plan_artifact(
@@ -96,14 +92,21 @@ impl App {
                 }
             }
             Ok(None) => {
+                self.state.push_system(format!(
+                    "Plan unavailable · {} · file is missing",
+                    artifact.path().display()
+                ));
                 self.clear_current_plan();
-                self.state.set_status("No submitted plan yet");
+                self.state.set_status("Plan unavailable · file missing");
                 false
             }
             Err(error) => {
-                self.state
-                    .push_system(format!("Error loading plan: {error}"));
-                self.state.set_status("Plan reload failed");
+                self.state.push_system(format!(
+                    "Plan unavailable · {} · {error}",
+                    artifact.path().display()
+                ));
+                self.clear_current_plan();
+                self.state.set_status("Plan unavailable · file unreadable");
                 false
             }
         }
@@ -161,7 +164,6 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
-        self.state.plan.mark_completed();
         self.state.plan.finish_planning();
         self.clear_current_plan();
     }
@@ -209,10 +211,7 @@ impl App {
     async fn save_submitted_plan(&mut self, tool_id: &str, plan: &PlanProposal) {
         let current_document = self.state.plan.document().cloned();
         let saved = if let Some(document) = current_document.as_ref().filter(|document| {
-            document.session_id == self.session_config.id
-                && document.path.exists()
-                && document.status != PlanStatus::Completed
-                && document.status != PlanStatus::Abandoned
+            document.session_id == self.session_config.id && document.path.exists()
         }) {
             self.plan_store.save_submitted_document(document, plan)
         } else {
@@ -228,14 +227,18 @@ impl App {
                 if self.state.view.is_streaming {
                     self.state.commit_assistant();
                 }
-                if let Some(document) = self.state.plan.document() {
-                    self.persist_plan_workflow_for_document(document, Some(tool_id))
-                        .await
-                        .unwrap_or_else(|error| {
-                            self.state
-                                .push_system(format!("Error saving plan lifecycle: {error}"));
-                            self.state.set_status("Plan lifecycle save failed");
-                        });
+                if let Some(document) = self.state.plan.document().cloned() {
+                    self.persist_plan_lifecycle_for_document(
+                        &document,
+                        cersei_memory::PlanLifecycleStatus::ReviewPending,
+                        Some(tool_id),
+                    )
+                    .await
+                    .unwrap_or_else(|error| {
+                        self.state
+                            .push_system(format!("Error saving plan lifecycle: {error}"));
+                        self.state.set_status("Plan lifecycle save failed");
+                    });
                 }
                 self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
@@ -257,27 +260,45 @@ impl App {
     pub(super) fn restore_plan_for_session(
         &mut self,
         lifecycle: Option<cersei_memory::SessionPlanLifecycle>,
-    ) -> color_eyre::Result<()> {
+    ) {
         let Some(lifecycle) = lifecycle else {
             self.clear_current_plan();
-            return Ok(());
+            return;
         };
 
         let snapshot =
             PlanArtifactSnapshot::from_artifact_ref(&self.session_config.id, &lifecycle.artifact);
-        let Some(document) = crate::plan::PlanStore::load_artifact(&snapshot)? else {
-            self.clear_current_plan();
-            self.state.set_status("Saved plan file missing");
-            return Ok(());
+        let document = match crate::plan::PlanStore::load_artifact(&snapshot) {
+            Ok(Some(document)) => document,
+            Ok(None) => {
+                self.clear_current_plan();
+                self.state.push_system(format!(
+                    "Plan unavailable · {} · file is missing",
+                    lifecycle.artifact.display_name
+                ));
+                self.state.set_status("Plan unavailable · file missing");
+                return;
+            }
+            Err(error) => {
+                self.clear_current_plan();
+                self.state.push_system(format!(
+                    "Plan unavailable · {} · {error}",
+                    lifecycle.artifact.display_name
+                ));
+                self.state.set_status("Plan unavailable · file unreadable");
+                return;
+            }
         };
         if !self.state.plan.set_document(document) {
             self.clear_current_plan();
-            self.state.set_status("Plan session mismatch");
-            return Ok(());
+            self.state
+                .push_system("Plan unavailable · session identity mismatch");
+            self.state.set_status("Plan unavailable · session mismatch");
+            return;
         }
         self.state.plan.close_view();
         self.state.request_redraw();
-        self.state.plan.restore_lifecycle(lifecycle.status);
+        self.state.plan.restore_lifecycle(lifecycle.clone());
         if matches!(
             lifecycle.status,
             cersei_memory::PlanLifecycleStatus::Completed
@@ -287,7 +308,6 @@ impl App {
         }
         self.sync_runtime_plan_artifact();
         self.sync_plan_artifact_watch();
-        Ok(())
     }
 
     fn save_current_plan(&mut self) -> Option<String> {
@@ -298,7 +318,7 @@ impl App {
 
         match self
             .plan_store
-            .save_stopped(&self.session_config.id, &plan.slug, &plan.markdown)
+            .save(&self.session_config.id, &plan.slug, &plan.markdown)
         {
             Ok(document) => {
                 let path = document.path.display().to_string();
@@ -330,37 +350,18 @@ impl App {
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
         self.state.set_status(format!("Plan saved · {path}"));
-        if let Some(document) = self.state.plan.document() {
-            self.persist_plan_workflow_for_document(document, None)
-                .await
-                .unwrap_or_else(|error| {
-                    self.state
-                        .push_system(format!("Error saving plan lifecycle: {error}"));
-                    self.state.set_status("Plan lifecycle save failed");
-                });
-        }
-    }
-
-    fn mark_current_plan_accepted_on_disk(
-        &mut self,
-        document: &crate::plan::PlanDocument,
-    ) -> Option<crate::plan::PlanDocument> {
-        match self.plan_store.accept(document) {
-            Ok(document) => {
-                if self.state.plan.set_document(document.clone()) {
-                    self.sync_plan_artifact_watch();
-                    Some(document)
-                } else {
-                    self.state.set_status("Plan session mismatch");
-                    None
-                }
-            }
-            Err(error) => {
+        if let Some(document) = self.state.plan.document().cloned() {
+            self.persist_plan_lifecycle_for_document(
+                &document,
+                cersei_memory::PlanLifecycleStatus::SavedStopped,
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| {
                 self.state
-                    .push_system(format!("Error marking plan accepted: {error}"));
-                self.state.set_status("Plan accept save failed");
-                None
-            }
+                    .push_system(format!("Error saving plan lifecycle: {error}"));
+                self.state.set_status("Plan lifecycle save failed");
+            });
         }
     }
 
@@ -395,28 +396,12 @@ impl App {
             ));
     }
 
-    async fn persist_plan_workflow_for_document(
-        &self,
-        document: &crate::plan::PlanDocument,
-        source_tool_id: Option<&str>,
-    ) -> color_eyre::Result<()> {
-        self.persist_plan_lifecycle_for_document(
-            document,
-            self.state.plan.workflow().lifecycle_status(),
-            source_tool_id,
-        )
-        .await
-    }
-
     async fn persist_plan_lifecycle_for_document(
-        &self,
+        &mut self,
         document: &crate::plan::PlanDocument,
         status: cersei_memory::PlanLifecycleStatus,
         source_tool_id: Option<&str>,
     ) -> color_eyre::Result<()> {
-        if !self.session.has_agent() {
-            return Ok(());
-        }
         let lifecycle = cersei_memory::SessionPlanLifecycle {
             artifact: PlanArtifactRef::new(
                 document.slug.clone(),
@@ -427,7 +412,12 @@ impl App {
             status,
             source_tool_id: source_tool_id.map(ToString::to_string),
         };
-        self.session.append_plan_lifecycle(lifecycle).await?;
+        if self.session.has_agent() {
+            self.session
+                .append_plan_lifecycle(lifecycle.clone())
+                .await?;
+        }
+        self.state.plan.set_lifecycle(lifecycle);
         Ok(())
     }
 }

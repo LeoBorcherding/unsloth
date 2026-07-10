@@ -109,7 +109,11 @@ impl ActiveRequests {
         if !self.ids.has_seen(id) || self.ids.is_completed(id) {
             return false;
         }
+        let Some(index) = self.requests.iter().position(|request| request.id() == id) else {
+            return false;
+        };
 
+        self.requests.remove(index);
         self.ids.complete(id);
         true
     }

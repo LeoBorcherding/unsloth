@@ -1,9 +1,6 @@
-use cersei_mcp::McpManager;
+use crate::runtime_state::ToolRuntimeState;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-use crate::permissions;
-use crate::runtime_state::ToolRuntimeState;
 
 // ─── Tool context ────────────────────────────────────────────────────────────
 
@@ -11,13 +8,10 @@ use crate::runtime_state::ToolRuntimeState;
 pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
-    pub permission_scope_id: String,
     pub cancel_token: tokio_util::sync::CancellationToken,
-    pub permissions: Arc<dyn permissions::PermissionPolicy>,
     /// Parent model tool-call identifier for this specific invocation.
     pub tool_call_id: Option<String>,
     pub tool_runtime: ToolRuntimeState,
-    pub mcp_manager: Option<Arc<McpManager>>,
     pub extensions: Extensions,
 }
 

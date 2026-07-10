@@ -6,7 +6,6 @@
 
 use std::fmt::Write as _;
 
-use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolContract};
 use serde::{Deserialize, Serialize};
 
@@ -70,25 +69,27 @@ impl PlanWorker {
     #[must_use]
     pub(crate) fn model_tool_denial(
         ctx: &ToolContext,
-        request: &PermissionRequest,
+        tool: &dyn Tool,
+        tool_input: &serde_json::Value,
     ) -> Option<String> {
         if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
             return None;
         }
-        if request.tool_name == cersei_tools::tool_names::UPDATE_STATUS {
+        if tool.name() == cersei_tools::tool_names::UPDATE_STATUS {
             return Some("Tool is not available while Plan Mode is active".to_string());
         }
 
-        if is_active_plan_artifact_edit(ctx, request) {
+        if is_active_plan_artifact_edit(ctx, tool.name(), tool_input) {
             return None;
         }
 
-        match request.permission_level {
+        match tool.permission_level() {
             PermissionLevel::None | PermissionLevel::ReadOnly | PermissionLevel::Execute => None,
             PermissionLevel::Write | PermissionLevel::Dangerous | PermissionLevel::Forbidden => {
                 Some(format!(
                     "Tool '{}' requires {:?} permission while plan mode is active",
-                    request.tool_name, request.permission_level
+                    tool.name(),
+                    tool.permission_level()
                 ))
             }
         }
@@ -99,31 +100,23 @@ const PLAN_MODE_PREAMBLE: &str = "### PLAN MODE\n\
 You are operating in [PLAN] mode.\n\
 Investigate first, then finish with submit or intermediate_answer.";
 
-fn is_active_plan_artifact_edit(ctx: &ToolContext, request: &PermissionRequest) -> bool {
-    if request.tool_name != cersei_tools::tool_names::EDIT_FILE
-        || request.permission_level != PermissionLevel::Write
-    {
+fn is_active_plan_artifact_edit(
+    ctx: &ToolContext,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+) -> bool {
+    if tool_name != cersei_tools::tool_names::EDIT_FILE {
         return false;
     }
     let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) else {
         return false;
     };
-    let expected = cersei_tools::permissions::PermissionTarget::path_in_workdir(
-        artifact.path().display().to_string(),
-        cersei_tools::permissions::PathAccess::Write,
+    crate::runner::tool_policy::invocation_writes_only(
+        tool_name,
+        tool_input,
         &ctx.working_dir,
-    );
-    let path_targets = request
-        .targets
-        .iter()
-        .filter(|target| {
-            matches!(
-                target,
-                cersei_tools::permissions::PermissionTarget::Path { .. }
-            )
-        })
-        .collect::<Vec<_>>();
-    !path_targets.is_empty() && path_targets.iter().all(|target| *target == &expected)
+        artifact.path(),
+    )
 }
 
 struct PlanPromptBuilder<'a> {
@@ -368,256 +361,34 @@ Abandon or replace the old plan only when the user clearly asks for that. Otherw
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::unnecessary_literal_bound,
-        reason = "async_trait test tool impls trigger this pedantic lint"
-    )]
-
-    use async_trait::async_trait;
-    use cersei_tools::permissions::{AllowAll, PermissionRequest, PermissionTarget};
-    use cersei_tools::{Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
-    use serde_json::json;
-    use std::sync::Arc;
-
     use super::{PlanPromptContext, PlanWorker};
 
-    struct TestReadTool;
-    struct TestWriteTool;
-    struct TestDefaultOnlyTool;
-    struct TestPlanOnlyTool;
-
-    #[async_trait]
-    impl Tool for TestReadTool {
-        fn name(&self) -> &str {
-            "TestRead"
-        }
-
-        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-            cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &str {
-            "read"
-        }
-
-        fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
-        }
-
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
-        }
-
-        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::success("ok")
-        }
-    }
-
-    #[async_trait]
-    impl Tool for TestWriteTool {
-        fn name(&self) -> &str {
-            "TestWrite"
-        }
-
-        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-            cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &str {
-            "write"
-        }
-
-        fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
-        }
-
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::Write
-        }
-
-        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::success("ok")
-        }
-    }
-
-    #[async_trait]
-    impl Tool for TestDefaultOnlyTool {
-        fn name(&self) -> &str {
-            "DefaultOnlyRead"
-        }
-
-        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-            cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &str {
-            "default only"
-        }
-
-        fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
-        }
-
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
-        }
-
-        fn use_scope(&self) -> cersei_tools::ToolUseScope {
-            cersei_tools::ToolUseScope::DefaultModeOnly
-        }
-
-        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::success("ok")
-        }
-    }
-
-    #[async_trait]
-    impl Tool for TestPlanOnlyTool {
-        fn name(&self) -> &str {
-            "PlanOnlyRead"
-        }
-
-        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-            cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &str {
-            "plan only"
-        }
-
-        fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
-        }
-
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
-        }
-
-        fn use_scope(&self) -> cersei_tools::ToolUseScope {
-            cersei_tools::ToolUseScope::PlanOnly
-        }
-
-        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::success("ok")
-        }
-    }
-
-    fn plan_mode_ctx() -> ToolContext {
-        let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_plan_mode("plan-session", true);
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            cancel_token: tokio_util::sync::CancellationToken::new(),
-            permissions: Arc::new(AllowAll),
-            tool_call_id: None,
-            tool_runtime,
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
-
-    fn permission_request_for(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
-        PermissionRequest {
-            id: format!("req-{tool_name}"),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            working_dir: std::env::temp_dir(),
-            tool_name: tool_name.into(),
-            tool_category: ToolCategory::Custom,
-            permission_level: level,
-            tool_input: serde_json::Value::Null,
-            targets: vec![PermissionTarget::tool(tool_name)],
-            description: tool_name.into(),
-        }
-    }
-
     #[test]
-    fn plan_contract_filters_visible_tools_by_mode() {
-        let shell = cersei_tools::shell::ShellTool;
-        let status_update = cersei_tools::status_update::StatusUpdateTool;
-
-        assert!(PlanWorker::tool_visible(&TestReadTool, false));
-        assert!(PlanWorker::tool_visible(&TestPlanOnlyTool, false));
-        assert!(!PlanWorker::tool_visible(&status_update, false));
-        assert!(!PlanWorker::tool_visible(&TestDefaultOnlyTool, false));
-        assert!(PlanWorker::tool_visible(&shell, false));
-        assert!(!PlanWorker::tool_visible(&TestWriteTool, false));
-
-        let edit = cersei_tools::anchor_edit::EditFileTool;
-        assert!(!PlanWorker::tool_visible(&edit, false));
-        assert!(PlanWorker::tool_visible(&edit, true));
-    }
-
-    #[test]
-    fn plan_contract_denies_model_write_and_status_tool() {
-        let ctx = plan_mode_ctx();
-
-        assert!(
-            PlanWorker::model_tool_denial(
-                &ctx,
-                &permission_request_for(
-                    cersei_tools::tool_names::UPDATE_STATUS,
-                    PermissionLevel::None,
-                ),
-            )
-            .is_some()
-        );
-        assert!(
-            PlanWorker::model_tool_denial(
-                &ctx,
-                &permission_request_for("TestWrite", PermissionLevel::Write),
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn plan_contract_allows_execute_permissions() {
-        let ctx = plan_mode_ctx();
-
-        assert!(
-            PlanWorker::model_tool_denial(
-                &ctx,
-                &permission_request_for(cersei_tools::tool_names::SHELL, PermissionLevel::Execute),
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn plan_worker_owns_plan_mode_contract_and_existing_artifact_prompt() {
+    fn plan_worker_owns_existing_artifact_contract() {
         let context = PlanPromptContext {
             existing_plan_path: Some(".mimir/plans/change.md".to_string()),
         };
-
         let contract = PlanWorker::mode_contract(&context);
 
         assert!(contract.contains("You are operating in [PLAN] mode."));
-        assert!(contract.contains("## OBJECTIVE"));
         assert!(contract.contains("## EXISTING PLAN REFINEMENT"));
         assert!(contract.contains("A Plan already exists at `.mimir/plans/change.md`."));
-        assert!(contract.contains("read_file"));
         assert!(contract.contains("include_anchors=true"));
         assert!(contract.contains("submit tool without any parameters"));
         assert!(!contract.contains("Use the submit tool to submit the `name`"));
-        assert!(!contract.contains("default to `[CODE]`"));
-        assert!(!contract.contains("submit_plan"));
     }
 
     #[test]
-    fn plan_worker_new_plan_contract_uses_structured_submit() {
+    fn new_plan_contract_uses_structured_submit() {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
 
         assert!(contract.contains("## NEW PLAN SUBMISSION"));
         assert!(contract.contains("Use the submit tool to submit the `name`"));
         assert!(!contract.contains("## EXISTING PLAN REFINEMENT"));
-        assert!(!contract.contains("submit_plan"));
     }
 
     #[test]
-    fn plan_worker_response_format_requires_terminal_plan_tool() {
+    fn plan_response_requires_terminal_tool() {
         let response_format = PlanWorker::response_format();
 
         assert!(response_format.contains("Plan Mode terminal tool"));

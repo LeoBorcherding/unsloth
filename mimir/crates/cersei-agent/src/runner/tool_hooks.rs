@@ -149,13 +149,12 @@ fn warn_ignored_control(surface: &str, event: HookEvent, outcome: &HookOutcome) 
 
 pub(super) struct PreToolHookOutcome {
     pub(super) tool_input: serde_json::Value,
-    pub(super) permission_preapproved: bool,
     pub(super) context: Vec<String>,
 }
 
 pub(super) async fn run_pre_tool_hooks(
     agent: &Agent,
-    request: &ToolRunRequest,
+    request: &ToolRunRequest<'_>,
 ) -> std::result::Result<PreToolHookOutcome, ToolResult> {
     let mut hook_ctx = HookContext::new(
         HookEvent::PreToolUse,
@@ -164,6 +163,8 @@ pub(super) async fn run_pre_tool_hooks(
         request.message_count,
     );
     add_agent_context(agent, &mut hook_ctx);
+
+    hook_ctx.tool_id = Some(request.tool_id.clone());
     hook_ctx.tool_name = Some(request.tool_name.clone());
     hook_ctx.tool_input = Some(request.tool_input.clone());
 
@@ -175,14 +176,12 @@ pub(super) async fn run_pre_tool_hooks(
             outcome.context,
         )),
         HookDecision::Allow | HookDecision::NoOpinion => {
-            let permission_preapproved = matches!(outcome.decision, HookDecision::Allow);
             let tool_input = outcome.updated_input.map_or_else(
                 || request.tool_input.clone(),
                 |update| apply_input_update(&request.tool_input, update),
             );
             Ok(PreToolHookOutcome {
                 tool_input,
-                permission_preapproved,
                 context: outcome.context,
             })
         }
@@ -191,7 +190,7 @@ pub(super) async fn run_pre_tool_hooks(
 
 pub(super) async fn run_post_tool_hooks(
     agent: &Agent,
-    request: &ToolRunRequest,
+    request: &ToolRunRequest<'_>,
     executed_input: &serde_json::Value,
     result: &ToolResult,
 ) -> Vec<String> {
@@ -202,6 +201,8 @@ pub(super) async fn run_post_tool_hooks(
         request.message_count,
     );
     add_agent_context(agent, &mut hook_ctx);
+
+    hook_ctx.tool_id = Some(request.tool_id.clone());
     hook_ctx.tool_name = Some(request.tool_name.clone());
     hook_ctx.tool_input = Some(executed_input.clone());
     hook_ctx.tool_result = Some(result.content.clone());

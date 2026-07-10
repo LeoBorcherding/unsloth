@@ -5,7 +5,9 @@ use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
 use cersei_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
-use crate::session::{QueuedFollowUp, SessionListItem, ThinkingEffort, load_sessions};
+use crate::session::{
+    QueuedFollowUp, SessionListItem, SessionListResult, ThinkingEffort, load_sessions,
+};
 use crate::ui::theme;
 
 use crate::state::{
@@ -46,7 +48,7 @@ impl App {
     pub(super) fn handle_sessions_loaded(
         &mut self,
         request_id: u64,
-        result: Result<Vec<SessionListItem>, String>,
+        result: Result<SessionListResult, String>,
     ) {
         if self.pending_sessions_request != Some(request_id) {
             return;
@@ -55,11 +57,37 @@ impl App {
         let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
             return;
         };
-        let updated = match result {
-            Ok(items) => sessions.finish_loading(request_id, items),
-            Err(error) => sessions.fail_loading(request_id, error),
+        let (updated, diagnostics) = match result {
+            Ok(listing) => {
+                let diagnostics = listing.diagnostics;
+                (
+                    sessions.finish_loading(request_id, listing.sessions),
+                    diagnostics,
+                )
+            }
+            Err(error) => (sessions.fail_loading(request_id, error), Vec::new()),
         };
         if updated {
+            if !diagnostics.is_empty() {
+                let count = diagnostics.len();
+                let details = diagnostics
+                    .iter()
+                    .map(|diagnostic| {
+                        let name = diagnostic
+                            .path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("<session>");
+                        format!("{name}: {}", diagnostic.message)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.state.push_system(format!(
+                    "Skipped {count} malformed session file(s): {details}"
+                ));
+                self.state
+                    .set_status(format!("Sessions · {count} malformed skipped"));
+            }
             self.state.request_redraw();
         }
     }
@@ -332,7 +360,6 @@ impl App {
                     session_memory: Arc::new(memory),
                     subagents: Some(subagents),
                 })
-                .await
                 .map(|agent| RebuiltAgent {
                     agent: Arc::new(agent),
                     connection,
@@ -408,12 +435,12 @@ impl App {
         self.connected_model_supports_thinking = rebuilt.supports_thinking;
     }
 
-    async fn attach_agent_for_projection(
+    fn attach_agent_for_projection(
         &mut self,
         provider: &Connection,
         projection: &SessionProjectionSnapshot,
     ) -> color_eyre::Result<()> {
-        let agent = self.build_agent_for_connection(provider).await?;
+        let agent = self.build_agent_for_connection(provider)?;
         agent.restore_status_state(&projection.model_messages);
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
@@ -579,20 +606,17 @@ impl App {
         };
 
         let connection = self.refreshed_connection_for_attach(connection).await?;
-        self.attach_connection(connection.clone()).await?;
+        self.attach_connection(connection.clone())?;
         self.state.view.overlay = Overlay::None;
         self.set_default_connection(&connection, custom_provider_id.as_deref());
         self.start_next_follow_up_if_idle();
         Ok(())
     }
 
-    pub(super) async fn attach_connection(
-        &mut self,
-        connection: Connection,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn attach_connection(&mut self, connection: Connection) -> color_eyre::Result<()> {
         self.cancel_pending_agent_rebuild();
         let supports_thinking = connection.model_supports_thinking();
-        let agent = self.build_agent_for_connection(&connection).await?;
+        let agent = self.build_agent_for_connection(&connection)?;
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
         self.sync_runtime_plan_artifact();
@@ -674,10 +698,10 @@ impl App {
         Ok(())
     }
 
-    pub(super) async fn handle_session_resumed(
+    pub(super) fn handle_session_resumed(
         &mut self,
         request_id: u64,
-        session: SessionListItem,
+        session: &SessionListItem,
         result: Result<Arc<SessionProjectionSnapshot>, String>,
     ) -> color_eyre::Result<()> {
         if !matches!(
@@ -705,11 +729,10 @@ impl App {
         self.subagents.reset(self.session_config.id.clone());
         self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
-        self.apply_session_projection(&projection)?;
+        self.apply_session_projection(&projection);
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.attach_agent_for_projection(&provider, &projection)
-                .await?;
+            self.attach_agent_for_projection(&provider, &projection)?;
             "Session resumed"
         } else {
             "Session selected · connect a model"
@@ -809,7 +832,12 @@ impl App {
         let target_leaf = resolved.target_leaf.clone();
         let editor_text = resolved.editor_text;
         self.memory
-            .create_branched_session(&source_session_id, &target_session_id, target_leaf.clone())
+            .fork(
+                &source_session_id,
+                &selection.selected_entry_id,
+                &target_session_id,
+                target_leaf.clone(),
+            )
             .await?;
 
         self.session_config.id = target_session_id;
@@ -820,11 +848,10 @@ impl App {
             .memory
             .project_session(&self.session_config.id, SessionLeafTarget::Default)
             .await?;
-        self.apply_session_projection(&projection)?;
+        self.apply_session_projection(&projection);
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.attach_agent_for_projection(&provider, &projection)
-                .await?;
+            self.attach_agent_for_projection(&provider, &projection)?;
             "Forked session"
         } else {
             self.session.detach_agent();
@@ -839,16 +866,13 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn apply_session_projection(
-        &mut self,
-        projection: &SessionProjectionSnapshot,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn apply_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
         if projection.session_id != self.session_config.id {
-            return Ok(());
+            return;
         }
         self.state.replace_history_projection(projection);
         self.session_active_leaf = projection.active_leaf.clone();
-        self.restore_plan_for_session(projection.plan_lifecycle.clone())?;
+        self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         let session_mode = projection
             .mode_selection
@@ -861,7 +885,6 @@ impl App {
             agent.restore_session_messages(&projection.model_messages);
         }
         self.sync_runtime_plan_artifact();
-        Ok(())
     }
 
     pub(super) fn refresh_status_from_session(&mut self) {

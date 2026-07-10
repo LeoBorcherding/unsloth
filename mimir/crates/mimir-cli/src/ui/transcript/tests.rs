@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use ratatui::text::Line;
 
 use cersei_types::{
-    PromptCommandSubagentCompletion, SubagentRunPresentation, SubagentRunStatus, ThinkingKind,
+    ImageSource, PromptCommandSubagentCompletion, SubagentRunPresentation, SubagentRunStatus,
+    ThinkingKind,
 };
 
 use cersei_agent::{
@@ -11,7 +12,7 @@ use cersei_agent::{
     events::{ContextCompactionOutcome, StreamEvent},
 };
 use cersei_tools::{
-    FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, ToolDisplayKind,
+    FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind,
     ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
 };
 
@@ -25,10 +26,13 @@ use crate::{
 
 use super::{
     TranscriptRenderCache,
-    cell::ThinkingState,
+    cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     prepare_transcript_viewport,
     tool::ToolOutputMode,
-    turn::{render_parts, turn_lines, turn_lines_with_mode},
+    turn::{
+        LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
+        turn_lines_with_mode,
+    },
 };
 
 fn all_viewport_lines(
@@ -52,6 +56,21 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+fn streaming_assistant_lines(
+    content: &str,
+    width: u16,
+    cache: &mut StreamingAssistantMessageCache,
+) -> Vec<Line<'static>> {
+    TranscriptCell::Assistant {
+        content,
+        show_marker: true,
+    }
+    .display_line_segments_streaming(width, cache)
+    .into_iter()
+    .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+    .collect()
 }
 
 fn stream_text(app: &mut App, index: usize, text: &str) {
@@ -119,7 +138,7 @@ fn image_view_tool(id: &str, path: &str) -> ToolCall {
         &serde_json::json!({ "path": path }),
         "Attached image for model viewing.",
         ToolPresentation::new(ToolDisplayKind::ImageView)
-            .with_labels(ToolDisplayLabels::new().success("Viewed image")),
+            .with_labels(ToolDisplayLabels::new().success("Viewed Image")),
         ToolOutputProfile::Generic,
     )
 }
@@ -419,6 +438,74 @@ async fn transcript_cache_invalidates_on_width_or_generation_change() {
 }
 
 #[tokio::test]
+async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_session() {
+    theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
+
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.push_user("stable prompt");
+    app.state.push_system("first reply");
+
+    let initial = all_viewport_lines(&app, 72, &mut cache);
+    assert!(rendered_text(&initial).contains("first reply"));
+    assert_eq!(cache.segment_count(), 5);
+
+    let _ = all_viewport_lines(&app, 72, &mut cache);
+    assert_eq!(cache.segment_count(), 5);
+
+    let narrow = all_viewport_lines(&app, 48, &mut cache);
+    assert!(rendered_text(&narrow).contains("first reply"));
+    assert_eq!(
+        cache.segment_count(),
+        5,
+        "width change should clear stale segments"
+    );
+
+    theme::set_active_theme("catppuccin-mocha").expect("builtin theme should load");
+    let themed = all_viewport_lines(&app, 48, &mut cache);
+    assert!(rendered_text(&themed).contains("first reply"));
+    assert_eq!(
+        cache.segment_count(),
+        5,
+        "theme change should clear stale segments"
+    );
+
+    app.state.open_latest_assistant_transcript();
+    let latest = all_viewport_lines(&app, 48, &mut cache);
+    assert!(rendered_text(&latest).contains("first reply"));
+    assert_eq!(
+        cache.segment_count(),
+        8,
+        "latest view adds only its header and full turn"
+    );
+
+    app.state.show_full_session_transcript();
+    let full = all_viewport_lines(&app, 48, &mut cache);
+    assert!(rendered_text(&full).contains("stable prompt"));
+    assert_eq!(
+        cache.segment_count(),
+        10,
+        "full view retains preview entries by design"
+    );
+
+    app.state.replace_history(&[
+        cersei_types::Message::user("stable prompt"),
+        cersei_types::Message::assistant("second reply"),
+    ]);
+    let mutated = all_viewport_lines(&app, 48, &mut cache);
+    let rendered = rendered_text(&mutated);
+    assert!(rendered.contains("second reply"));
+    assert!(!rendered.contains("first reply"));
+    assert_eq!(
+        cache.segment_count(),
+        8,
+        "mutation should retain no stale turn segments"
+    );
+
+    theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
+}
+
+#[tokio::test]
 async fn transcript_cache_invalidates_styled_turn_lines_on_theme_change() {
     theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
     let mut app = App::new();
@@ -654,6 +741,134 @@ fn live_turn_lines_expand_trailing_active_summary_thinking() {
             .any(|line| line.contains("I might need a Cargo workspace."))
     );
 }
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single cache parity regression fixture compares markdown finalization and interleaved tool layout"
+)]
+fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
+    let markdown_fixtures = [
+        (
+            "wrapped markdown",
+            "**Wrapped heading**\n\nA paragraph that wraps across several terminal columns.",
+            24,
+            true,
+        ),
+        (
+            "fenced code",
+            "Before the fence.\n\n```rust\nlet answer = 42;\nprintln!(\"{answer}\");\n```",
+            28,
+            true,
+        ),
+        (
+            "list",
+            "- First item\n- Second item with a longer description\n- Third item",
+            30,
+            false,
+        ),
+    ];
+
+    for (name, content, width, finalization_can_add_spacing) in markdown_fixtures {
+        let split = content
+            .find("\n\n")
+            .map_or(content.len() / 2, |index| index.saturating_add(2));
+        let mut cache = StreamingAssistantMessageCache::default();
+        let _ = streaming_assistant_lines(&content[..split], width, &mut cache);
+        let live = streaming_assistant_lines(content, width, &mut cache);
+        let committed = TranscriptCell::Assistant {
+            content,
+            show_marker: true,
+        }
+        .display_lines(width);
+
+        if finalization_can_add_spacing {
+            let live_text = live.iter().map(line_text).collect::<Vec<_>>();
+            let committed_text = committed.iter().map(line_text).collect::<Vec<_>>();
+            assert_eq!(
+                live_text
+                    .iter()
+                    .filter(|line| line.trim() != "│")
+                    .collect::<Vec<_>>(),
+                committed_text
+                    .iter()
+                    .filter(|line| line.trim() != "│")
+                    .collect::<Vec<_>>(),
+                "finalized {name} should preserve streaming content and ordering"
+            );
+            assert_eq!(committed_text.len(), live_text.len() + 1);
+            assert_eq!(committed_text[1].trim(), "│");
+        } else {
+            assert_eq!(
+                live, committed,
+                "finalized {name} should match its live streaming render"
+            );
+        }
+    }
+
+    let initial_parts = vec![
+        TurnPart::Text("Before the tool.".to_string()),
+        TurnPart::Tool(finished_tool(
+            "shell-1",
+            "shell",
+            &serde_json::json!({ "command": "echo ok" }),
+            "ok",
+        )),
+        TurnPart::Text("After **stream".to_string()),
+    ];
+    let final_parts = vec![
+        TurnPart::Text("Before the tool.".to_string()),
+        TurnPart::Tool(finished_tool(
+            "shell-1",
+            "shell",
+            &serde_json::json!({ "command": "echo ok" }),
+            "ok",
+        )),
+        TurnPart::Text("After **streamed** text.".to_string()),
+    ];
+    let mut cache = LivePartsRenderCache::default();
+    let _ = render_live_parts_segments_with_cache(
+        &initial_parts,
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    let live = render_live_parts_segments_with_cache(
+        &final_parts,
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+        &mut cache,
+    )
+    .into_iter()
+    .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+    .collect::<Vec<_>>();
+    let committed = render_parts(
+        &final_parts,
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Complete,
+    );
+    assert_eq!(live, committed);
+
+    let lines = live.iter().map(line_text).collect::<Vec<_>>();
+    let before = lines
+        .iter()
+        .position(|line| line.contains("Before the tool"))
+        .expect("leading text should render");
+    let tool = lines
+        .iter()
+        .position(|line| line.contains("echo ok"))
+        .expect("tool should render between text parts");
+    let after = lines
+        .iter()
+        .position(|line| line.contains("After streamed text"))
+        .expect("trailing streamed text should render");
+    assert!(before < tool && tool < after);
+    assert_eq!(lines[before + 1], "│");
+    assert_eq!(lines[tool - 1], "│");
+    assert_eq!(lines[tool + 2], "│");
+}
 
 #[test]
 fn turn_lines_preserves_text_tool_text_order() {
@@ -766,7 +981,7 @@ fn adjacent_exploration_tools_group_into_one_cell() {
 }
 
 #[test]
-fn image_view_groups_with_other_exploration_tools() {
+fn image_view_stays_a_distinct_transcript_activity() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -791,10 +1006,74 @@ fn image_view_groups_with_other_exploration_tools() {
 
     assert_eq!(rendered[0], "● Explored");
     assert_eq!(rendered[1], "│ └ Read src/render.rs:1-2");
-    assert_eq!(rendered[2], "│   View artifacts/screenshots/image.webp");
-    assert_eq!(
-        rendered.iter().filter(|line| line.starts_with('●')).count(),
-        1
+    assert_eq!(rendered[2], "│");
+    assert_eq!(rendered[3], "● Viewed Image image.webp");
+}
+
+#[tokio::test]
+async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the_transcript() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    let placeholder = app
+        .state
+        .insert_image(ImageSource::base64("image/png", "aW1hZ2U=", None));
+    let submitted = app
+        .state
+        .submit_input()
+        .expect("pasted image should submit as an attachment");
+    assert_eq!(placeholder, "[Image #1]");
+    assert_eq!(submitted.images().len(), 1);
+
+    let input = submitted.into_agent_input();
+    assert_eq!(input.images().len(), 1);
+    app.state.push_user(input.visible_text());
+
+    let path = "/repo/artifacts/screenshots/pasted.png";
+    let arguments = serde_json::json!({ "path": path });
+    let presentation = cersei_tools::view_image::ViewImageTool.presentation(&arguments);
+    app.state.start_tool(started(
+        "image-1",
+        "view_image",
+        &arguments,
+        presentation.clone(),
+    ));
+    let running = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        running
+            .iter()
+            .any(|line| line == "● Viewing Image pasted.png")
+    );
+
+    app.state.finish_tool(&finished(
+        "image-1",
+        "view_image",
+        "Attached image for model viewing.",
+        false,
+        presentation,
+    ));
+    app.state.commit_assistant();
+    let committed = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    let user = committed
+        .iter()
+        .position(|line| line == "> [Image #1]")
+        .expect("pasted attachment should remain a user-side transcript entry");
+    let image_view = committed
+        .iter()
+        .position(|line| line == "● Viewed Image pasted.png")
+        .expect("image view should use the semantic completed label");
+    assert!(user < image_view);
+    assert!(!committed.iter().any(|line| line.contains("view_image")));
+    assert!(
+        !committed
+            .iter()
+            .any(|line| line == "● Viewing Image pasted.png")
     );
 }
 

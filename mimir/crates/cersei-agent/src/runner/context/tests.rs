@@ -2,12 +2,19 @@ use super::visibility::sha256_hex;
 use super::*;
 use crate::Agent;
 use async_trait::async_trait;
-use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_provider::{
+    CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
+};
 use cersei_tools::{FileChangeFile, FileChangeStatus, FileReadProfile};
 use cersei_tools::{
     FileChangeProfile, FileReadEntry, RetrievalAnchor, RetrievalProfile, ToolOutputProfile,
 };
 use cersei_types::{ContentBlock, Message, ToolResultContent};
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 struct NoopProvider {
     context_window: u64,
@@ -32,15 +39,43 @@ impl Provider for NoopProvider {
     }
 }
 
+struct CountingProvider {
+    cache_policy_calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for CountingProvider {
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        self.cache_policy_calls.fetch_add(1, Ordering::Relaxed);
+        ProviderCacheHintPolicy::disabled()
+    }
+
+    async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        unreachable!("context tests never call the provider")
+    }
+}
+
 fn agent(context_window: u64) -> Agent {
     Agent::builder()
         .provider(NoopProvider { context_window })
-        .build_sync()
+        .build()
         .expect("agent should build")
 }
 
 fn frame(messages: Vec<Message>) -> (Vec<Message>, ContextFrameOutcome) {
-    ContextManager::frame_messages(messages)
+    ContextManager::frame_messages(messages, std::path::Path::new("."))
 }
 
 fn source_lines(line_count: u64) -> String {
@@ -140,12 +175,34 @@ fn grep_message(tool_call_id: &str, path: &str, content: String) -> Message {
     )
 }
 
+fn file_change_message(tool_call_id: &str, path: &str, content: String) -> Message {
+    let mut details = serde_json::Value::Null;
+    ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+        path: path.to_string(),
+        status: FileChangeStatus::Updated,
+        additions: 1,
+        deletions: 1,
+        replacements: Some(1),
+        hunks: Vec::new(),
+    }))
+    .write_to_details(&mut details);
+    Message::tool_result_with_details(
+        tool_call_id,
+        cersei_tools::tool_names::EDIT_FILE,
+        ToolResultContent::Text(content),
+        false,
+        details,
+    )
+}
+
 fn tool_call_message(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: id.to_string(),
         name: name.to_string(),
         arguments: serde_json::json!({}),
         provider_data: serde_json::Value::Null,
+
+        provider_metadata: cersei_types::ProviderMetadata::default(),
     }])
 }
 
@@ -230,7 +287,7 @@ fn ranged_reads_up_to_500_lines_remain_visible() {
 
     let result = find_tool_result(&framed, "read-1");
     assert_eq!(result.display_content_text(), content);
-    assert_eq!(outcome.visible_anchored_reads.len(), 1);
+    assert_eq!(outcome.ledger.visible_anchored_reads.len(), 1);
 }
 
 #[test]
@@ -243,8 +300,8 @@ fn full_file_reads_are_visible_for_anchor_tracking() {
 
     let (_framed, outcome) = frame(messages);
 
-    assert_eq!(outcome.visible_anchored_reads.len(), 1);
-    assert_eq!(outcome.visible_anchored_reads[0].path, "src/lib.rs");
+    assert_eq!(outcome.ledger.visible_anchored_reads.len(), 1);
+    assert_eq!(outcome.ledger.visible_anchored_reads[0].path, "src/lib.rs");
 }
 
 #[test]
@@ -257,7 +314,8 @@ fn framing_does_not_rewrite_persisted_tool_messages() {
     ];
     *agent.conversation.messages.lock() = messages.clone();
 
-    let (framed, _outcome) = ContextManager::frame_messages(messages.clone());
+    let (framed, _outcome) =
+        ContextManager::frame_messages(messages.clone(), &agent.runtime.working_dir);
 
     let framed_result = find_tool_result(&framed, "read-1");
     assert_eq!(framed_result.display_content_text(), content);
@@ -278,9 +336,9 @@ fn visible_source_exposes_anchor_words() {
         read_message("read-1", "src/lib.rs", 1, 10, true, content),
     ]);
 
-    assert_eq!(outcome.visible_anchored_reads.len(), 1);
+    assert_eq!(outcome.ledger.visible_anchored_reads.len(), 1);
     assert!(
-        outcome.visible_anchored_reads[0]
+        outcome.ledger.visible_anchored_reads[0]
             .anchor_words
             .contains("Anchor")
     );
@@ -295,10 +353,10 @@ fn anchored_grep_retrievals_are_visible_for_anchor_tracking() {
         grep_message("grep-1", "src/lib.rs", content),
     ]);
 
-    assert_eq!(outcome.visible_anchored_reads.len(), 1);
-    assert_eq!(outcome.visible_anchored_reads[0].path, "src/lib.rs");
+    assert_eq!(outcome.ledger.visible_anchored_reads.len(), 1);
+    assert_eq!(outcome.ledger.visible_anchored_reads[0].path, "src/lib.rs");
     assert!(
-        outcome.visible_anchored_reads[0]
+        outcome.ledger.visible_anchored_reads[0]
             .anchor_words
             .contains("Anchor")
     );
@@ -321,6 +379,164 @@ fn corrupt_history_is_repaired_before_provider_request() {
     );
     let repaired = find_tool_result(&framed, "missing");
     assert!(repaired.is_error);
+}
+
+#[test]
+fn request_is_constructed_once_after_context_framing() {
+    let cache_policy_calls = Arc::new(AtomicUsize::new(0));
+    let agent = Agent::builder()
+        .provider(CountingProvider {
+            cache_policy_calls: Arc::clone(&cache_policy_calls),
+        })
+        .build()
+        .expect("agent should build");
+    let selection = crate::turn_mode::default_selection_for_session_mode(agent.mode());
+
+    ContextManager::new(&agent)
+        .build_request(&[], &selection, None)
+        .expect("request should build");
+
+    assert_eq!(cache_policy_calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn retained_raw_result_restores_anchor_authority_but_summary_alone_does_not() {
+    let content = source_lines(3);
+    let raw_result = full_read_message("read-1", "src/lib.rs", true, content);
+    let retained = vec![
+        Message::system("compaction summary"),
+        tool_call_message("read-1", cersei_tools::tool_names::READ_FILE),
+        raw_result,
+        Message::user("continue editing"),
+    ];
+
+    let (_framed, retained_outcome) = frame(retained);
+    assert!(
+        retained_outcome
+            .ledger
+            .allowed_anchor_words("src/lib.rs", std::path::Path::new("."))
+            .is_some_and(|words| words.contains("Anchor"))
+    );
+
+    let (_framed, dropped_outcome) = frame(vec![
+        Message::system("compaction summary without raw tool results"),
+        Message::user("continue editing"),
+    ]);
+    assert!(
+        dropped_outcome
+            .ledger
+            .allowed_anchor_words("src/lib.rs", std::path::Path::new("."))
+            .is_none()
+    );
+}
+#[test]
+fn reframe_replaces_anchor_authority_without_stale_union() {
+    let working_dir = std::path::Path::new(".");
+    let mut ledger = ContextLedger::from_messages(
+        &[
+            tool_call_message("read-old", cersei_tools::tool_names::READ_FILE),
+            full_read_message("read-old", "src/old.rs", true, "Old§old".to_string()),
+        ],
+        working_dir,
+    );
+    assert!(
+        ledger
+            .allowed_anchor_words("src/old.rs", working_dir)
+            .is_some()
+    );
+
+    ledger.replace_from_messages(
+        &[
+            tool_call_message("read-new", cersei_tools::tool_names::READ_FILE),
+            full_read_message("read-new", "src/new.rs", true, "New§new".to_string()),
+        ],
+        working_dir,
+    );
+
+    assert!(
+        ledger
+            .allowed_anchor_words("src/old.rs", working_dir)
+            .is_none()
+    );
+    assert!(
+        ledger
+            .allowed_anchor_words("src/new.rs", working_dir)
+            .is_some_and(|words| words.contains("New"))
+    );
+}
+#[test]
+fn same_round_file_change_blocks_stale_read_authority_in_either_model_order() {
+    let working_dir = std::path::Path::new(".");
+    let mut read = full_read_message("read-1", "src/lib.rs", true, "Stale§before".to_string());
+    let mut edit = file_change_message(
+        "edit-1",
+        "src/lib.rs",
+        "Applied 1/1 edit(s) successfully (+1, -1 lines). NOTE the UPDATED anchors below.\n\nsrc/lib.rs\n```text\nFresh§after\n```".to_string(),
+    );
+    for message in [&mut read, &mut edit] {
+        if let Message::ToolResult(result) = message {
+            write_canonical_tool_metadata(&mut result.details, 0, "round-1");
+        }
+    }
+
+    for results in [
+        vec![read.clone(), edit.clone()],
+        vec![edit.clone(), read.clone()],
+    ] {
+        let mut ledger = ContextLedger::default();
+        ledger.ingest_visible_tool_result_round(&results, working_dir);
+
+        let allowed = ledger
+            .allowed_anchor_words("src/lib.rs", working_dir)
+            .expect("the successful edit should authorize its visible anchors");
+        assert_eq!(
+            allowed,
+            &std::collections::HashSet::from(["Fresh".to_string()])
+        );
+        assert!(!allowed.contains("Stale"));
+        assert_eq!(ledger.visible_anchored_reads.len(), 1);
+        assert_eq!(ledger.visible_anchored_reads[0].tool_call_id, "edit-1");
+
+        let restored = ContextLedger::from_messages(&results, working_dir);
+        let restored_allowed = restored
+            .allowed_anchor_words("src/lib.rs", working_dir)
+            .expect("rehydration should retain the successful edit's visible anchors");
+        assert_eq!(
+            restored_allowed,
+            &std::collections::HashSet::from(["Fresh".to_string()])
+        );
+        assert!(!restored_allowed.contains("Stale"));
+    }
+}
+
+#[test]
+fn newest_result_wins_for_normalized_path_aliases() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let src = temp.path().join("src");
+    std::fs::create_dir(&src).expect("src dir should be created");
+    let file = src.join("lib.rs");
+    std::fs::write(&file, "new\n").expect("fixture should be written");
+    let messages = vec![
+        tool_call_message("read-old", cersei_tools::tool_names::READ_FILE),
+        full_read_message(
+            "read-old",
+            file.to_string_lossy().as_ref(),
+            true,
+            "Old§old".to_string(),
+        ),
+        tool_call_message("read-new", cersei_tools::tool_names::READ_FILE),
+        full_read_message("read-new", "src/lib.rs", true, "New§new".to_string()),
+    ];
+
+    let ledger = ContextLedger::from_messages(&messages, temp.path());
+    let allowed = ledger
+        .allowed_anchor_words(file.to_string_lossy().as_ref(), temp.path())
+        .expect("newest path alias should have authority");
+    assert_eq!(
+        allowed,
+        &std::collections::HashSet::from(["New".to_string()])
+    );
+    assert_eq!(ledger.visible_anchored_reads.len(), 1);
 }
 
 fn find_tool_result<'a>(

@@ -28,6 +28,7 @@ use super::{
 
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRenderCache {
+    epoch: Option<TranscriptCacheEpoch>,
     progressing_preview: Option<CachedTranscriptSegments>,
     progressing_full: Option<CachedTranscriptSegments>,
     normal_layout: Option<CachedTranscriptLayout>,
@@ -44,6 +45,15 @@ pub(crate) struct TranscriptRenderCache {
     committed_preview_render_count: usize,
     #[cfg(test)]
     committed_full_render_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TranscriptCacheEpoch {
+    session_scope: u64,
+    width: u16,
+    transcript_generation: u64,
+    progressing_generation: u64,
+    theme_revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -192,11 +202,131 @@ impl TranscriptRenderCache {
     }
 
     fn layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
+        self.sync_epoch(app, width);
         match app.state.transcript_expansion() {
             TranscriptExpansion::None => self.normal_layout(app, width),
             TranscriptExpansion::LatestAssistant => self.latest_assistant_layout(app, width),
             TranscriptExpansion::FullSession => self.full_session_layout(app, width),
         }
+    }
+
+    fn sync_epoch(&mut self, app: &App, width: u16) {
+        let next = TranscriptCacheEpoch {
+            session_scope: transcript_session_scope(app),
+            width,
+            transcript_generation: app.state.transcript_generation(),
+            progressing_generation: app.state.progressing_generation(),
+            theme_revision: theme::theme_revision(),
+        };
+        let Some(current) = self.epoch else {
+            self.epoch = Some(next);
+            return;
+        };
+
+        if current.session_scope != next.session_scope
+            || current.width != next.width
+            || current.theme_revision != next.theme_revision
+        {
+            self.clear_rendered_entries();
+        } else if current.transcript_generation != next.transcript_generation {
+            self.retain_current_transcript_segments(app, next);
+        }
+        if current.progressing_generation != next.progressing_generation {
+            self.progressing_preview = None;
+            self.progressing_full = None;
+        }
+        self.epoch = Some(next);
+    }
+
+    fn clear_rendered_entries(&mut self) {
+        self.progressing_preview = None;
+        self.progressing_full = None;
+        self.normal_layout = None;
+        self.latest_assistant_layout = None;
+        self.full_session_layout = None;
+        self.segments.clear();
+        self.live_preview = LivePartsRenderCache::default();
+        self.live_full = LivePartsRenderCache::default();
+    }
+
+    fn retain_current_transcript_segments(&mut self, app: &App, epoch: TranscriptCacheEpoch) {
+        let turns = &app.state.transcript.turns;
+        let optimistic = app.state.transcript.optimistic_user_turns();
+        self.segments.retain(|key, _| match key {
+            TranscriptSegmentKey::Turn {
+                session_scope,
+                index,
+                version,
+                width,
+                theme_revision,
+                ..
+            } => {
+                *session_scope == epoch.session_scope
+                    && *width == epoch.width
+                    && *theme_revision == epoch.theme_revision
+                    && turns.get(*index).is_some()
+                    && *version == app.state.transcript.turn_render_version(*index)
+            }
+            TranscriptSegmentKey::Separator {
+                session_scope,
+                index,
+                current_version,
+                next_version,
+                theme_revision,
+            } => {
+                *session_scope == epoch.session_scope
+                    && *theme_revision == epoch.theme_revision
+                    && turns.get(*index).is_some()
+                    && turns.get(index.saturating_add(1)).is_some()
+                    && *current_version == app.state.transcript.turn_render_version(*index)
+                    && *next_version
+                        == app
+                            .state
+                            .transcript
+                            .turn_render_version(index.saturating_add(1))
+            }
+            TranscriptSegmentKey::LiveSeparator {
+                session_scope,
+                transcript_generation,
+                theme_revision,
+            } => {
+                *session_scope == epoch.session_scope
+                    && *transcript_generation == epoch.transcript_generation
+                    && *theme_revision == epoch.theme_revision
+            }
+            TranscriptSegmentKey::OptimisticTurn {
+                session_scope,
+                command_id,
+                width,
+                theme_revision,
+                ..
+            } => {
+                *session_scope == epoch.session_scope
+                    && *width == epoch.width
+                    && *theme_revision == epoch.theme_revision
+                    && optimistic
+                        .iter()
+                        .any(|turn| turn.command_id() == command_id)
+            }
+            TranscriptSegmentKey::StartupSplash {
+                width,
+                theme_revision,
+                ..
+            }
+            | TranscriptSegmentKey::Header {
+                width,
+                theme_revision,
+                ..
+            }
+            | TranscriptSegmentKey::NoResponse {
+                width,
+                theme_revision,
+            } => *width == epoch.width && *theme_revision == epoch.theme_revision,
+            TranscriptSegmentKey::Blank { .. } => true,
+        });
+        self.normal_layout = None;
+        self.latest_assistant_layout = None;
+        self.full_session_layout = None;
     }
 
     fn normal_layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
@@ -620,6 +750,10 @@ impl TranscriptRenderCache {
             ToolOutputMode::Full => self.progressing_full = Some(cached),
         }
         segments
+    }
+    #[cfg(test)]
+    pub(super) fn segment_count(&self) -> usize {
+        self.segments.len()
     }
 
     #[cfg(test)]

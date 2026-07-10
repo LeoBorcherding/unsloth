@@ -2,11 +2,33 @@
 //!
 //! Read, create, and diff files. All async via `tokio::fs`.
 
-use super::diff;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use tokio::io::AsyncWriteExt;
+
+/// Resolves a path against a working directory without filesystem I/O.
+#[must_use]
+pub fn resolve_path(path: impl AsRef<Path>, working_dir: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    let mut resolved = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        working_dir.as_ref().to_path_buf()
+    };
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => resolved.push(component.as_os_str()),
+            Component::Normal(part) => resolved.push(part),
+        }
+    }
+    resolved
+}
 
 /// File content with metadata.
 #[derive(Debug, Clone)]
@@ -16,22 +38,6 @@ pub struct FileContent {
     pub total_lines: usize,
     pub offset: usize,
     pub lines_returned: usize,
-}
-
-/// File metadata.
-#[derive(Debug, Clone)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Filesystem metadata exposes independent boolean flags"
-)]
-pub struct FileMetadata {
-    pub path: String,
-    pub size_bytes: u64,
-    pub is_file: bool,
-    pub is_dir: bool,
-    pub is_symlink: bool,
-    pub modified: Option<u64>,
-    pub readonly: bool,
 }
 
 /// Read a file with optional line offset and limit.
@@ -95,59 +101,6 @@ pub async fn create_file(path: &Path, content: &str) -> Result<(), std::io::Erro
     file.write_all(content.as_bytes()).await
 }
 
-/// Produce a unified diff between the file's current content and proposed new content.
-///
-/// # Errors
-///
-/// Returns any error produced while reading the existing file.
-pub async fn diff_file(
-    path: &Path,
-    new_content: &str,
-    context_lines: usize,
-) -> Result<String, std::io::Error> {
-    let old_content = tokio::fs::read_to_string(path).await?;
-    Ok(diff::unified_diff(&old_content, new_content, context_lines))
-}
-
-/// Check if a file exists.
-pub async fn file_exists(path: &Path) -> bool {
-    tokio::fs::metadata(path).await.is_ok()
-}
-
-/// Get file size in bytes.
-///
-/// # Errors
-///
-/// Returns any error produced while reading file metadata.
-pub async fn file_size(path: &Path) -> Result<u64, std::io::Error> {
-    let meta = tokio::fs::metadata(path).await?;
-    Ok(meta.len())
-}
-
-/// Get detailed file metadata.
-///
-/// # Errors
-///
-/// Returns any error produced while reading file metadata.
-pub async fn file_metadata(path: &Path) -> Result<FileMetadata, std::io::Error> {
-    let meta = tokio::fs::metadata(path).await?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
-
-    Ok(FileMetadata {
-        path: path.display().to_string(),
-        size_bytes: meta.len(),
-        is_file: meta.is_file(),
-        is_dir: meta.is_dir(),
-        is_symlink: meta.file_type().is_symlink(),
-        modified,
-        readonly: meta.permissions().readonly(),
-    })
-}
-
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -196,38 +149,5 @@ mod tests {
         let fc = read_file(&path, 8, 3).await.unwrap();
 
         assert_eq!(fc.content, "9  line9\n10  line10\n11  line11\n");
-    }
-
-    #[tokio::test]
-    async fn test_diff_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        tokio::fs::write(&path, "hello\nworld\n").await.unwrap();
-
-        let d = diff_file(&path, "hello\nearth\n", 3).await.unwrap();
-        assert!(d.contains("-world"));
-        assert!(d.contains("+earth"));
-    }
-
-    #[tokio::test]
-    async fn test_file_metadata() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        tokio::fs::write(&path, "content").await.unwrap();
-
-        let meta = file_metadata(&path).await.unwrap();
-        assert!(meta.is_file);
-        assert!(!meta.is_dir);
-        assert_eq!(meta.size_bytes, 7);
-    }
-
-    #[tokio::test]
-    async fn test_file_exists() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(!file_exists(&tmp.path().join("nope")).await);
-
-        let path = tmp.path().join("yes.txt");
-        tokio::fs::write(&path, "").await.unwrap();
-        assert!(file_exists(&path).await);
     }
 }

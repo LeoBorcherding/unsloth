@@ -1,7 +1,6 @@
-use super::document::PlanStatus;
 use super::markdown::DEFAULT_PLAN_BODY;
 
-pub(super) fn normalize_markdown(session_id: &str, status: PlanStatus, markdown: &str) -> String {
+pub(super) fn normalize_markdown(session_id: &str, markdown: &str) -> String {
     let body = strip_frontmatter(markdown)
         .trim_start()
         .trim_end()
@@ -11,10 +10,7 @@ pub(super) fn normalize_markdown(session_id: &str, status: PlanStatus, markdown:
     } else {
         body
     };
-    format!(
-        "---\nsessionId: {session_id}\nstatus: {}\n---\n\n{body}\n",
-        status.as_str()
-    )
+    format!("---\nsessionId: {session_id}\n---\n\n{body}\n")
 }
 
 pub(crate) fn slug_for_prompt(prompt: &str) -> String {
@@ -59,22 +55,12 @@ pub(super) fn strip_frontmatter(markdown: &str) -> &str {
 }
 
 pub(super) fn frontmatter_session_id(markdown: &str) -> Option<String> {
-    frontmatter_value(markdown, "sessionId")
-}
-
-pub(super) fn frontmatter_status(markdown: &str) -> Option<PlanStatus> {
-    frontmatter_value(markdown, "status").and_then(|status| PlanStatus::parse(&status))
-}
-
-fn frontmatter_value(markdown: &str, key: &str) -> Option<String> {
     let rest = markdown.strip_prefix("---\n")?;
     let end = rest.find("\n---")?;
-    let frontmatter = &rest[..end];
-    let prefix = format!("{key}:");
-    frontmatter.lines().find_map(|line| {
-        line.strip_prefix(&prefix)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToString::to_string)
-    })
+    let mut lines = rest[..end].lines();
+    let session_id = lines.next()?.strip_prefix("sessionId:")?.trim().to_string();
+    if session_id.is_empty() || lines.next().is_some() {
+        return None;
+    }
+    Some(session_id)
 }

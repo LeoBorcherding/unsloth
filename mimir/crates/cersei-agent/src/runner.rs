@@ -21,13 +21,15 @@ mod tool_invocation;
 mod tool_output;
 mod tool_pipeline;
 mod tool_plan_events;
-mod tool_policy;
+pub(crate) mod tool_policy;
 mod tool_result_guards;
 mod tool_results;
 #[cfg(test)]
 mod tool_runtime_tests;
 mod tool_state;
 mod tree_navigation;
+
+use std::future::Future;
 
 use cersei_types::Result;
 
@@ -38,17 +40,20 @@ pub use run_loop::{run_agent, run_agent_streaming};
 pub(crate) use manual_compaction::compact_context_streaming;
 pub(crate) use tree_navigation::navigate_tree_streaming;
 
-pub(crate) async fn execute_tool_once(
+pub(crate) fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
     tool_input: serde_json::Value,
-) -> Result<ToolCallRecord> {
-    let run_cancel = cancel::install_active_run_cancel(agent)?;
-    let _active_run = cancel::ActiveRunGuard::new(agent);
-    let tool_cancel = cancel::combined_cancellation(
-        agent.runtime.cancel_token.clone(),
-        run_cancel,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    Ok(tool_pipeline::execute_tool_once(agent, tool_name, tool_input, tool_cancel).await)
+) -> impl Future<Output = Result<ToolCallRecord>> + '_ {
+    let reservation = cancel::install_active_run_cancel(agent)
+        .map(|run_cancel| (run_cancel, cancel::ActiveRunGuard::new(agent)));
+    async move {
+        let (run_cancel, _active_run) = reservation?;
+        let tool_cancel = cancel::combined_cancellation(
+            agent.runtime.cancel_token.clone(),
+            run_cancel,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        Ok(tool_pipeline::execute_tool_once(agent, tool_name, tool_input, tool_cancel).await)
+    }
 }

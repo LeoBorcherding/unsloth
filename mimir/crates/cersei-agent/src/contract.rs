@@ -7,12 +7,10 @@ use cersei_types::{SessionMode, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-use crate::turn_mode::BuildSubmode;
 use crate::{
     plan_worker::{PlanPromptContext, PlanWorker},
     turn_mode::{
-        ModeSelection, TurnMode,
+        BuildSubmode, ModeSelection, TurnMode,
         prompts::{self as turn_mode_prompts, BuildPromptContext},
     },
 };
@@ -165,7 +163,6 @@ pub struct AgentContractOptions {
 
     pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
-    pub mcp_instructions: Vec<ContractBlock>,
 
     pub runtime_awareness: Option<RuntimeAwarenessSnapshot>,
     pub plan_context: PlanPromptContext,
@@ -177,7 +174,7 @@ pub struct AgentContractOptions {
 impl Default for AgentContractOptions {
     fn default() -> Self {
         Self {
-            mode_selection: ModeSelection::code_task(),
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             provider: None,
             model: None,
             working_directory: None,
@@ -187,7 +184,6 @@ impl Default for AgentContractOptions {
 
             memory_context: None,
             git_status: None,
-            mcp_instructions: Vec::new(),
 
             runtime_awareness: None,
             plan_context: PlanPromptContext::default(),
@@ -532,26 +528,15 @@ fn build_environment_block(opts: &AgentContractOptions, selection: &ModeSelectio
         let _ = write!(text, "\n- Working directory: {cwd}");
     }
     let _ = write!(text, "\n- Mode: {:?}", selection.session_mode());
-    let _ = write!(
-        text,
-        "\n- Selected-mode set: {}",
-        mode_set_for_environment(selection)
-    );
+    if let Some(mode) = selection.single_mode() {
+        let _ = write!(text, "\n- Active mode: [{}]", mode.mode_id());
+    }
     text
-}
-
-fn mode_set_for_environment(selection: &ModeSelection) -> String {
-    selection
-        .modes()
-        .iter()
-        .map(|mode| format!("[{}]", mode.mode_id()))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn primary_objective_block() -> &'static str {
     "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
-     - Choose the correct mode and strictly follow its rules.\n\
+     - Follow the runtime-selected active mode and strictly enforce its rules.\n\
      - Only modify the codebase when it is truly required, and only in edit-enabled modes (`[CODE]` or `[FAST_CODE]`); `[BRAINSTORM]` may create/update only its Spec file; in all other modes, do not modify the project.\n\
      - Keep the User appropriately informed per mode rules."
 }
@@ -594,12 +579,8 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
         let _ = writeln!(text, "- Working directory: {cwd}");
     }
     let _ = writeln!(text, "- Mode: {:?}", selection.session_mode());
-    if selection.session_mode() == SessionMode::Build {
-        let _ = writeln!(
-            text,
-            "- Selected-mode set: {}",
-            selection.mode_labels().join(", ")
-        );
+    if let Some(mode) = selection.single_mode() {
+        let _ = writeln!(text, "- Active mode: [{}]", mode.mode_id());
     }
     text
 }
@@ -666,7 +647,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
         .any(|tool| tool.name == cersei_tools::tool_names::SHELL)
     {
         text.push_str(
-            "\n- shell follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.\n- Do not combine special tool work or MCP operations inside terminal commands.",
+            "\n- shell follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.",
         );
     }
     text
@@ -783,29 +764,13 @@ fn response_format_block(selection: &ModeSelection) -> String {
     match selection.session_mode() {
         SessionMode::Build => {
             let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
-            let formats = selection
-                .modes()
-                .iter()
-                .filter_map(|mode| match mode {
-                    TurnMode::Build(submode) => Some(format!(
-                        "- [{}]: {}",
-                        submode.mode_id(),
-                        turn_mode_prompts::build_response_format(*submode)
-                    )),
-                    TurnMode::Plan => None,
-                })
-                .collect::<Vec<_>>();
-            let outcome = if formats.len() == 1 {
-                formats
-                    .first()
-                    .and_then(|format| format.split_once(": "))
-                    .map_or_else(String::new, |(_, text)| text.to_string())
-            } else {
-                format!(
-                    "Use the final response format for the selected mode contract you choose:\n{}",
-                    formats.join("\n")
-                )
-            };
+            let outcome = selection
+                .single_mode()
+                .and_then(TurnMode::build_submode)
+                .map_or(
+                    "The runtime did not resolve an active mode; do not invoke tools.",
+                    turn_mode_prompts::build_response_format,
+                );
             format!(
                 "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response.\n{outcome}"
             )
@@ -939,9 +904,6 @@ fn request_context_block(opts: &AgentContractOptions) -> Option<String> {
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
-    for block in &opts.mcp_instructions {
-        push_source_block(&mut text, &format!("mcp: {}", block.name), &block.content);
-    }
     for block in &opts.dynamic_context {
         push_source_block(&mut text, &block.name, &block.content);
     }
@@ -1007,24 +969,24 @@ mod tests {
         assert!(contract.system_prompt.contains("## ENVIRONMENT"));
         assert!(contract.system_prompt.contains("### PRIMARY OBJECTIVE"));
         assert!(contract.system_prompt.contains("### TASK INTERPRETATION"));
-        assert!(contract.system_prompt.contains("### MODE SELECTION PRIMER"));
+        assert!(contract.system_prompt.contains("### ACTIVE MODE"));
         assert!(
             contract
                 .system_prompt
-                .contains("### INTERACTION MODES & WORKFLOW")
+                .contains("### INTERACTION MODE & WORKFLOW")
         );
         assert!(contract.system_prompt.contains("### TOOL USAGE RULES"));
         let mode_selection = contract
             .system_prompt
-            .find("### MODE SELECTION PRIMER")
-            .expect("mode selection primer should render");
+            .find("### ACTIVE MODE")
+            .expect("active mode should render");
         let tool_rules = contract
             .system_prompt
             .find("### TOOL USAGE RULES")
             .expect("tool rules should render");
         let workflow = contract
             .system_prompt
-            .find("### INTERACTION MODES & WORKFLOW")
+            .find("### INTERACTION MODE & WORKFLOW")
             .expect("interaction workflow should render");
         let general = contract
             .system_prompt
@@ -1046,7 +1008,7 @@ mod tests {
         assert!(contract.system_prompt.contains("Define Test Strategy"));
         assert!(contract.system_prompt.contains("private working outline"));
         assert!(contract.system_prompt.contains("[CODE]"));
-        assert!(contract.system_prompt.contains("Selected-mode set: [CODE]"));
+        assert!(contract.system_prompt.contains("Active mode: [CODE]"));
         assert!(contract.system_prompt.contains("<real_time_follow_up>"));
         assert!(contract.system_prompt.contains("Provider tool schemas"));
         assert!(!contract.system_prompt.contains("<COMMAND>"));
@@ -1175,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_mode_contract_uses_selected_mode_set_and_tool_owned_status_contract() {
+    fn unresolved_multi_mode_contract_does_not_union_workflows() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::new(vec![
                 TurnMode::Build(BuildSubmode::Chat),
@@ -1199,16 +1161,17 @@ mod tests {
                 .contains("complete current work-status snapshot")
         }));
         assert!(
-            contract.system_prompt.contains(
-                "Use the final response format for the selected mode contract you choose"
-            )
-        );
-        assert!(contract.system_prompt.contains("- [CHAT]: Answer directly"));
-        assert!(
             contract
                 .system_prompt
-                .contains("- [CODE]: Final responses should be concise")
+                .contains("runtime did not resolve an active mode")
         );
+        assert!(
+            !contract
+                .system_prompt
+                .contains("selected mode contract you choose")
+        );
+        assert!(!contract.system_prompt.contains("[CHAT] - Chat Mode"));
+        assert!(!contract.system_prompt.contains("[CODE] - Code Mode"));
     }
 
     #[test]

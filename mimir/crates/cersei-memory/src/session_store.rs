@@ -7,6 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use cersei_types::{CerseiError, Message, Result, SessionInfo};
+use std::path::PathBuf;
 
 use crate::{
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionBranchSummary,
@@ -83,11 +84,22 @@ pub trait SessionStore: Send + Sync {
         to_target: SessionLeafTarget,
     ) -> Result<Vec<Message>>;
 
-    /// List available sessions.
-    async fn sessions(&self) -> Result<Vec<SessionInfo>>;
+    /// List available sessions and isolate malformed session files.
+    async fn sessions(&self) -> Result<SessionListing>;
+}
 
-    /// Delete a session.
-    async fn delete(&self, session_id: &str) -> Result<()>;
+/// Valid session summaries plus per-file parse diagnostics.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionListing {
+    pub sessions: Vec<SessionInfo>,
+    pub diagnostics: Vec<SessionFileDiagnostic>,
+}
+
+/// Concise diagnostic for one valid-named malformed session file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFileDiagnostic {
+    pub path: PathBuf,
+    pub message: String,
 }
 
 /// Result returned by a session checkpoint.

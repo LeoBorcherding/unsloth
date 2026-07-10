@@ -66,7 +66,7 @@ pub enum PromptIntent {
     Fresh,
     /// Answer in chat modes.
     Ask,
-    /// Continue the active task with the persisted selected-mode set.
+    /// Continue the active task with its persisted runtime-selected mode.
     Continue,
     /// Real-time follow-up submitted while another run was active.
     RealtimeFollowUp,
@@ -354,7 +354,7 @@ const fn is_false(value: &bool) -> bool {
 pub enum TaskIntent {
     /// Let the runtime route the task.
     AutoRoute,
-    /// Use a specific selected mode set.
+    /// Restrict runtime routing to specific candidate modes.
     Mode { selection: ModeSelection },
     /// Draft a plan in Plan Mode.
     PlanDraft,

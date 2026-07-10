@@ -136,88 +136,10 @@ fn render_parts_without_live_cache(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let mut rendered_part = false;
-    let mut index = 0usize;
-    while let Some(part) = parts.get(index) {
-        if let Some((tools, next_index)) = subagent_wait_group_at(parts, index) {
-            let part_lines = grouped_subagent_wait_lines(&tools, width, output_mode);
-            if !part_lines.is_empty() {
-                if rendered_part {
-                    push_rail_gap_if_needed(&mut lines);
-                }
-                lines.extend(part_lines);
-                rendered_part = true;
-            }
-            index = next_index;
-            continue;
-        }
-        if let Some((tools, next_index)) = exploration_group_at(parts, index) {
-            let part_lines = grouped_exploration_lines(&tools, width, output_mode);
-            if !part_lines.is_empty() {
-                if rendered_part {
-                    push_rail_gap_if_needed(&mut lines);
-                }
-                lines.extend(part_lines);
-                rendered_part = true;
-            }
-            index = next_index;
-            continue;
-        }
-
-        let render_active_text = matches!(thinking_state, ThinkingState::Streaming)
-            && matches!(part, TurnPart::Text(_))
-            && index + 1 == parts.len();
-        let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
-            && matches!(part, TurnPart::Thinking(_))
-            && index + 1 == parts.len();
-        let part_lines = match part {
-            TurnPart::Text(content) if render_active_text => TranscriptCell::Assistant {
-                content,
-                show_marker: true,
-            }
-            .display_lines(width),
-            TurnPart::Text(content) => TranscriptCell::Assistant {
-                content,
-                show_marker: true,
-            }
-            .display_lines(width),
-            TurnPart::Thinking(thinking)
-                if render_active_thinking || thinking.kind == ThinkingKind::Summary =>
-            {
-                TranscriptCell::Thinking {
-                    content: &thinking.content,
-                    state: thinking_state,
-                    expanded: thinking.kind == ThinkingKind::Summary,
-                    kind: thinking.kind,
-                }
-                .display_lines(width)
-            }
-            TurnPart::Tool(tool) => TranscriptCell::Tool { tool, output_mode }.display_lines(width),
-            TurnPart::PlanReady(preview) => {
-                TranscriptCell::PlanReady { preview }.display_lines(width)
-            }
-            TurnPart::WorkDuration(duration) => work_duration_lines(*duration, width),
-            TurnPart::Thinking(_)
-            | TurnPart::SubagentCompletion(_)
-            | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
-            | TurnPart::BranchSummary(_) => Vec::new(),
-        };
-        let rendered_active_thinking = render_active_thinking && !part_lines.is_empty();
-        if !part_lines.is_empty() {
-            if rendered_part {
-                push_rail_gap_if_needed(&mut lines);
-            }
-            lines.extend(part_lines);
-            rendered_part = true;
-        }
-        if rendered_active_thinking {
-            push_rail_gap_if_needed(&mut lines);
-        }
-        index = index.saturating_add(1);
-    }
-    lines
+    render_part_segments(parts, width, output_mode, thinking_state, None)
+        .into_iter()
+        .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+        .collect()
 }
 
 pub(super) fn render_live_parts_segments_with_cache(
@@ -227,48 +149,58 @@ pub(super) fn render_live_parts_segments_with_cache(
     thinking_state: ThinkingState,
     live_cache: &mut LivePartsRenderCache,
 ) -> Vec<Arc<[Line<'static>]>> {
+    render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
+}
+
+fn render_part_segments(
+    parts: &[TurnPart],
+    width: u16,
+    output_mode: ToolOutputMode,
+    thinking_state: ThinkingState,
+    mut live_cache: Option<&mut LivePartsRenderCache>,
+) -> Vec<Arc<[Line<'static>]>> {
     let mut segments = Vec::new();
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
         if let Some((tools, next_index)) = subagent_wait_group_at(parts, index) {
-            let part_lines = grouped_subagent_wait_lines(&tools, width, output_mode);
-            if !part_lines.is_empty() {
-                push_part_segments(
-                    &mut segments,
-                    &mut rendered_part,
-                    vec![shared_lines(part_lines)],
-                );
-            }
+            push_rendered_part(
+                &mut segments,
+                &mut rendered_part,
+                grouped_subagent_wait_lines(&tools, width, output_mode),
+            );
             index = next_index;
             continue;
         }
         if let Some((tools, next_index)) = exploration_group_at(parts, index) {
-            let part_lines = grouped_exploration_lines(&tools, width, output_mode);
-            if !part_lines.is_empty() {
-                push_part_segments(
-                    &mut segments,
-                    &mut rendered_part,
-                    vec![shared_lines(part_lines)],
-                );
-            }
+            push_rendered_part(
+                &mut segments,
+                &mut rendered_part,
+                grouped_exploration_lines(&tools, width, output_mode),
+            );
             index = next_index;
             continue;
         }
 
+        let is_final_part = index + 1 == parts.len();
         let render_active_text = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Text(_))
-            && index + 1 == parts.len();
+            && is_final_part;
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(_))
-            && index + 1 == parts.len();
+            && is_final_part;
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
                 let cell = TranscriptCell::Assistant {
                     content,
                     show_marker: true,
                 };
-                cell.display_line_segments_streaming(width, &mut live_cache.assistant_markdown)
+                match live_cache.as_deref_mut() {
+                    Some(cache) => {
+                        cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
+                    }
+                    None => vec![shared_lines(cell.display_lines(width))],
+                }
             }
             TurnPart::Text(content) => vec![shared_lines(
                 TranscriptCell::Assistant {
@@ -293,11 +225,9 @@ pub(super) fn render_live_parts_segments_with_cache(
             TurnPart::Tool(tool) => vec![shared_lines(
                 TranscriptCell::Tool { tool, output_mode }.display_lines(width),
             )],
-            TurnPart::PlanReady(preview) => {
-                vec![shared_lines(
-                    TranscriptCell::PlanReady { preview }.display_lines(width),
-                )]
-            }
+            TurnPart::PlanReady(preview) => vec![shared_lines(
+                TranscriptCell::PlanReady { preview }.display_lines(width),
+            )],
             TurnPart::WorkDuration(duration) => {
                 vec![shared_lines(work_duration_lines(*duration, width))]
             }
@@ -318,6 +248,16 @@ pub(super) fn render_live_parts_segments_with_cache(
         index = index.saturating_add(1);
     }
     segments
+}
+
+fn push_rendered_part(
+    segments: &mut Vec<Arc<[Line<'static>]>>,
+    rendered_part: &mut bool,
+    lines: Vec<Line<'static>>,
+) {
+    if !lines.is_empty() {
+        push_part_segments(segments, rendered_part, vec![shared_lines(lines)]);
+    }
 }
 
 fn push_part_segments(
@@ -357,12 +297,6 @@ fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
 fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
     if lines.last().is_some_and(|line| !line.spans.is_empty()) {
         lines.push(Line::default());
-    }
-}
-
-fn push_rail_gap_if_needed(lines: &mut Vec<Line<'static>>) {
-    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
-        lines.push(rail_gap_line());
     }
 }
 

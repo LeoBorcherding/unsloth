@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::leaf::SessionLeafTarget;
 
 /// Header metadata for a tree-shaped session transcript.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHeader {
     #[serde(rename = "type")]
@@ -20,6 +20,16 @@ pub struct SessionHeader {
     pub id: String,
     pub timestamp: String,
     pub cwd: String,
+    pub origin: Option<SessionForkOrigin>,
+}
+
+/// Exact source lineage for a forked session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkOrigin {
+    pub session_id: String,
+    pub entry_id: String,
 }
 
 /// A typed entry in a tree-shaped session transcript.
