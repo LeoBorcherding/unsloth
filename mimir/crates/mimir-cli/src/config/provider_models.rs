@@ -289,7 +289,10 @@ fn portable_model_metadata(model: &ModelSpec) -> ModelSpec {
     metadata
         .output_modalities
         .clone_from(&model.output_modalities);
-    metadata.capabilities = model.capabilities;
+    // Transport capabilities belong to the target provider, not the portable model identity.
+    metadata.capabilities.tool_use = model.capabilities.tool_use;
+    metadata.capabilities.vision = model.capabilities.vision;
+    metadata.capabilities.thinking = model.capabilities.thinking;
     metadata
         .thinking_level_map
         .clone_from(&model.thinking_level_map);

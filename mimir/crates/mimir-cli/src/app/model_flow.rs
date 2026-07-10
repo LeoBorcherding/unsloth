@@ -1,4 +1,4 @@
-use cersei_provider::registry::{OAuthCredential, ProviderCredential};
+use cersei_provider::registry::{AuthStore, OAuthCredential, ProviderCredential};
 use color_eyre::eyre::{Result, eyre};
 use std::process::{Command, Stdio};
 
@@ -101,6 +101,120 @@ impl App {
         }
         self.state.view.overlay = Overlay::Model(Box::new(overlay));
         self.state.set_status("Select model");
+    }
+
+    pub(super) fn refresh_custom_provider_models(&mut self) {
+        let auth = AuthStore::with_credentials(&self.provider_credentials);
+        let drafts = self
+            .session_config
+            .custom_providers
+            .values()
+            .filter(|provider| provider.id.starts_with("custom-"))
+            .filter(|provider| connection::supports_live_model_listing(provider.api_format))
+            .map(|provider| {
+                (
+                    provider.id.clone(),
+                    connection::ConnectionDraft::new(provider.clone(), auth.clone())
+                        .accept_listed_models(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if drafts.is_empty() {
+            if let Overlay::Model(overlay) = &mut self.state.view.overlay {
+                overlay.message = Some("No refreshable configured providers".to_string());
+            }
+            self.state.request_redraw();
+            return;
+        }
+
+        let request_id = self.next_background_request_id();
+        if let Overlay::Model(overlay) = &mut self.state.view.overlay {
+            overlay.begin_provider_refresh(request_id, drafts.len());
+        }
+        self.state.request_redraw();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            const MAX_CONCURRENT_REFRESHES: usize = 4;
+            let permits =
+                std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REFRESHES));
+            let mut tasks = tokio::task::JoinSet::new();
+            for (provider_id, draft) in drafts {
+                let permits = std::sync::Arc::clone(&permits);
+                tasks.spawn(async move {
+                    let result = match permits.acquire_owned().await {
+                        Ok(_permit) => connection::fetch_listed_models(draft).await,
+                        Err(error) => Err(format!("model refresh cancelled: {error}")),
+                    };
+                    (provider_id, result)
+                });
+            }
+            let mut results = Vec::new();
+            while let Some(result) = tasks.join_next().await {
+                match result {
+                    Ok(result) => results.push(result),
+                    Err(error) => results.push((
+                        "provider refresh".to_string(),
+                        Err(format!("model refresh task failed: {error}")),
+                    )),
+                }
+            }
+            results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ProviderModelsRefreshed {
+                    request_id,
+                    results,
+                },
+            ));
+        });
+    }
+
+    pub(super) fn handle_provider_models_refreshed(
+        &mut self,
+        request_id: u64,
+        results: Vec<(String, Result<Vec<String>, String>)>,
+    ) {
+        let mut added = 0;
+        let mut refreshed = 0;
+        let mut errors = Vec::new();
+        for (provider_id, result) in results {
+            match result {
+                Ok(models) => match self
+                    .config_store
+                    .merge_discovered_provider_models(&provider_id, &models)
+                {
+                    Ok(count) => {
+                        added += count;
+                        refreshed += 1;
+                    }
+                    Err(error) => errors.push(format!("{provider_id}: {error}")),
+                },
+                Err(error) => errors.push(format!("{provider_id}: {error}")),
+            }
+        }
+
+        let mut warnings = self.reload_model_config();
+        errors.append(&mut warnings);
+        let choices = self.selectable_model_choices();
+        let hidden_models = self.session_config.hidden_models.clone();
+        let message = if added == 0 {
+            format!("Provider models are up to date ({refreshed} refreshed)")
+        } else {
+            format!("Added {added} provider models ({refreshed} refreshed)")
+        };
+        let error_count = errors.len();
+        if let Overlay::Model(overlay) = &mut self.state.view.overlay
+            && overlay.accepts_provider_refresh(request_id)
+        {
+            overlay.finish_provider_refresh(choices, hidden_models, message.clone(), errors);
+        }
+        if error_count == 0 {
+            self.state.set_status(message);
+        } else {
+            self.state.set_status(format!(
+                "Provider model refresh completed with {error_count} errors"
+            ));
+        }
+        self.state.request_redraw();
     }
 
     pub(super) async fn connect_model_choice(

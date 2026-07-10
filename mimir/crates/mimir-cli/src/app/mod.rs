@@ -472,12 +472,12 @@ impl App {
 
     pub(crate) fn footer_model_label(&self) -> Option<String> {
         self.connected_provider.as_ref().map(|connection| {
-            connection
+            let model = connection
                 .model()
                 .rsplit('/')
                 .next()
-                .unwrap_or_else(|| connection.model())
-                .to_string()
+                .unwrap_or_else(|| connection.model());
+            format!("{}/{model}", connection.provider_id())
         })
     }
 
@@ -877,6 +877,12 @@ impl App {
 
             AppEvent::LoginModelsFetched { request_id, result } => {
                 self.handle_login_models_fetched(request_id, result);
+            }
+            AppEvent::ProviderModelsRefreshed {
+                request_id,
+                results,
+            } => {
+                self.handle_provider_models_refreshed(request_id, results);
             }
             AppEvent::ProviderReachabilityResolved {
                 provider_id,

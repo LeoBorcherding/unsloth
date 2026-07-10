@@ -251,12 +251,9 @@ fn no_environment_default_message(registry: &ProviderRegistry) -> String {
 }
 
 pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
-    if draft.provider.api_format == ApiFormat::OpenAiChatCompletions {
-        let provider = ProviderRegistry::build_provider_for_listing(&draft.provider, &draft.auth)
-            .map_err(|error| error.to_string())?;
-        match provider.list_models().await {
+    if supports_live_model_listing(draft.provider.api_format) {
+        match list_provider_models(&draft).await {
             Ok(models) => {
-                let models = listed_model_rows(&draft, models);
                 if !models.is_empty() {
                     return Ok(models);
                 }
@@ -277,6 +274,43 @@ pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String>
     } else {
         Ok(models)
     }
+}
+
+pub async fn fetch_listed_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
+    if !supports_live_model_listing(draft.provider.api_format) {
+        return Err(format!(
+            "{} does not expose an OpenAI-compatible model listing",
+            draft.provider.name
+        ));
+    }
+    let models = list_provider_models(&draft)
+        .await
+        .map_err(|error| error.to_string())?;
+    if models.is_empty() {
+        Err(format!(
+            "{} returned an empty model listing",
+            draft.provider.name
+        ))
+    } else {
+        Ok(models)
+    }
+}
+
+async fn list_provider_models(draft: &ConnectionDraft) -> cersei_types::Result<Vec<String>> {
+    let mut provider = draft.provider.clone();
+    provider.api_format = ApiFormat::OpenAiChatCompletions;
+    let listing = ProviderRegistry::build_provider_for_listing(&provider, &draft.auth)?;
+    listing
+        .list_models()
+        .await
+        .map(|models| listed_model_rows(draft, models))
+}
+
+pub(crate) const fn supports_live_model_listing(api_format: ApiFormat) -> bool {
+    matches!(
+        api_format,
+        ApiFormat::OpenAiChatCompletions | ApiFormat::OpenAiResponses
+    )
 }
 
 fn registry_model_rows(provider: &ProviderSpec) -> Vec<String> {
@@ -399,7 +433,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_provider_fetch_uses_live_model_listing() {
+    async fn responses_custom_provider_fetch_uses_live_model_listing() {
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
@@ -435,6 +469,7 @@ mod tests {
         provider.id = "custom-anyllm".to_string();
         provider.name = "AnyLLM".to_string();
         provider.base_url = format!("http://{addr}/v1");
+        provider.api_format = ApiFormat::OpenAiResponses;
         provider.default_model.clear();
         provider.models.clear();
         let draft =

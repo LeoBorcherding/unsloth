@@ -27,6 +27,7 @@ impl App {
             }
             OverlayEffect::OpenTree => self.open_tree(),
             OverlayEffect::OpenModel => self.open_model_settings(),
+            OverlayEffect::RefreshProviderModels => self.refresh_custom_provider_models(),
             OverlayEffect::OpenSettings => self.open_settings(),
             OverlayEffect::OpenAgents => self.open_agents(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),

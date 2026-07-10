@@ -413,7 +413,7 @@ mod tests {
         let expected_order = [
             "↑3.2k ↓137",
             "9.0%/32k",
-            "claude-sonnet-4.5",
+            "openrouter/claude-sonnet-4.5",
             "•",
             "● high",
             " main",
@@ -436,10 +436,9 @@ mod tests {
         assert_eq!(span_exact(&line, "9.0%").style.fg, Some(success_color()));
         assert_eq!(span_exact(&line, "/32k").style.fg, Some(muted_color()));
         assert_eq!(
-            span_exact(&line, "claude-sonnet-4.5").style.fg,
+            span_exact(&line, "openrouter/claude-sonnet-4.5").style.fg,
             Some(accent_color())
         );
-        assert!(!text.contains("openrouter/"));
         assert!(!text.contains("anthropic/"));
         assert!(!text.contains("t/s"));
         assert_eq!(

@@ -811,7 +811,7 @@ fn custom_provider_model_inherits_dominant_exact_catalog_metadata() {
     fs::write(
         ConfigStore::from_env().models_dev_cache_path(),
         r#"{
-            "zai":{"id":"zai","name":"Z.AI","env":["ZAI_API_KEY"],"api":"https://api.z.ai/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
+            "openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":"https://api.openai.com/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
             "zhipuai":{"id":"zhipuai","name":"Zhipu AI","env":["ZHIPUAI_API_KEY"],"api":"https://open.bigmodel.cn/api/paas/v4","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["high","max"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":131072}}}},
             "scaleway":{"id":"scaleway","name":"Scaleway","env":["SCALEWAY_API_KEY"],"api":"https://api.scaleway.ai/v1","models":{"glm-5.2":{"name":"GLM-5.2","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high"]}],"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":256000,"output":16384}}}}
         }"#,
@@ -1283,6 +1283,39 @@ fn save_custom_provider_writes_models_without_api_key() {
             .unwrap()
             .contains("apiKey")
     );
+}
+
+#[test]
+fn discovered_models_merge_without_replacing_provider_or_model_overrides() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    fs::write(
+        store.models_path(),
+        r#"{"providers":{"custom-key":{"name":"key","baseUrl":"https://example.test/v1","api":"openai-responses","auth":"required","defaultModel":"gpt-old","models":{"gpt-old":{"limit":{"context":372000}}}}}}"#,
+    )
+    .expect("models file should be written");
+
+    let added = store
+        .merge_discovered_provider_models(
+            "custom-key",
+            &[
+                "gpt-old".to_string(),
+                " gpt-new ".to_string(),
+                "gpt-new".to_string(),
+            ],
+        )
+        .expect("discovered models should merge");
+    let saved: Value = serde_json::from_str(
+        &fs::read_to_string(store.models_path()).expect("models file should be readable"),
+    )
+    .expect("models file should remain valid JSON");
+
+    assert_eq!(added, 1);
+    let provider = &saved["providers"]["custom-key"];
+    assert_eq!(provider["api"], "openai-responses");
+    assert_eq!(provider["defaultModel"], "gpt-old");
+    assert_eq!(provider["models"]["gpt-old"]["limit"]["context"], 372_000);
+    assert_eq!(provider["models"]["gpt-new"], json!({}));
 }
 
 #[test]

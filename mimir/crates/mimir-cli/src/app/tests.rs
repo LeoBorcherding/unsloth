@@ -1640,6 +1640,58 @@ async fn model_selector_uses_models_json_and_persists_default() {
     assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
 }
 
+#[test]
+fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    std::fs::create_dir_all(app.config_store.agent_dir())
+        .expect("agent config dir should be created");
+    std::fs::write(
+        app.config_store.models_path(),
+        r#"{"providers":{"gateway-test":{"name":"Gateway","baseUrl":"https://gateway.test/v1","api":"openai-responses","auth":"required","models":{"model-old":{}}}}}"#,
+    )
+    .expect("models config should be written");
+    app.config_store
+        .save_provider_api_key("gateway-test", "sk-test")
+        .expect("provider key should be saved");
+    app.open_model_settings();
+    let request_id = 42;
+    let Overlay::Model(overlay) = &mut app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    overlay.begin_provider_refresh(request_id, 1);
+
+    app.handle_provider_models_refreshed(
+        request_id,
+        vec![(
+            "gateway-test".to_string(),
+            Ok(vec!["model-old".to_string(), "model-new".to_string()]),
+        )],
+    );
+
+    let Overlay::Model(overlay) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(
+        overlay
+            .choices
+            .iter()
+            .any(|choice| { choice.provider_id == "gateway-test" && choice.model == "model-new" })
+    );
+    assert_eq!(
+        overlay.message.as_deref(),
+        Some("Added 1 provider models (1 refreshed)")
+    );
+    let saved: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(app.config_store.models_path())
+            .expect("models file should be readable"),
+    )
+    .expect("models file should remain valid JSON");
+    assert_eq!(
+        saved["providers"]["gateway-test"]["models"]["model-new"],
+        serde_json::json!({})
+    );
+}
+
 #[tokio::test]
 async fn custom_provider_selection_persists_split_config() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

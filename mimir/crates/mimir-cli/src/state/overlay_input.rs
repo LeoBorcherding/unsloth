@@ -30,6 +30,7 @@ pub(crate) enum OverlayEffect {
     OpenSettings,
     OpenTree,
     OpenModel,
+    RefreshProviderModels,
     OpenProviderConnector,
     OpenAgents,
     ConnectModelChoice(ModelChoice),
@@ -339,6 +340,7 @@ fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> Ove
         OverlayInputAction::Activate => match model.selected_action() {
             ModelOverlayAction::ConnectProvider => OverlayEffect::OpenProviderConnector,
             ModelOverlayAction::SelectModel(choice) => OverlayEffect::ConnectModelChoice(choice),
+            ModelOverlayAction::RefreshProviderModels => OverlayEffect::RefreshProviderModels,
             ModelOverlayAction::ManageModels => {
                 model.show_manage();
                 OverlayEffect::None

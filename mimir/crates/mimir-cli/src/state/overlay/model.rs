@@ -14,6 +14,7 @@ pub struct ModelOverlay {
     pub default_model: Option<String>,
     pub errors: Vec<String>,
     pub message: Option<String>,
+    pub(crate) refresh_request_id: Option<u64>,
 }
 
 impl ModelOverlay {
@@ -48,6 +49,7 @@ impl ModelOverlay {
             default_model: selected_model.map(str::to_string),
             errors: Vec::new(),
             message: None,
+            refresh_request_id: None,
         }
     }
 
@@ -69,7 +71,14 @@ impl ModelOverlay {
                     return ModelOverlayAction::None;
                 }
                 let choices = self.visible_choices();
-                if self.selected == choices.len().saturating_add(1) {
+                let refresh = choices.len().saturating_add(1);
+                if self.selected == refresh {
+                    if self.refresh_request_id.is_some() {
+                        ModelOverlayAction::None
+                    } else {
+                        ModelOverlayAction::RefreshProviderModels
+                    }
+                } else if self.selected == refresh.saturating_add(1) {
                     ModelOverlayAction::ManageModels
                 } else {
                     choices
@@ -89,7 +98,7 @@ impl ModelOverlay {
     pub fn selectable_count(&self) -> usize {
         match self.mode {
             ModelOverlayMode::Select if self.choices.is_empty() => 1,
-            ModelOverlayMode::Select => self.visible_choices().len().saturating_add(2),
+            ModelOverlayMode::Select => self.visible_choices().len().saturating_add(3),
             ModelOverlayMode::Manage => self.managed_choices().len(),
         }
     }
@@ -167,6 +176,32 @@ impl ModelOverlay {
         self.errors.push(error);
     }
 
+    pub(crate) fn begin_provider_refresh(&mut self, request_id: u64, provider_count: usize) {
+        self.refresh_request_id = Some(request_id);
+        self.message = Some(format!(
+            "Refreshing {provider_count} configured providers..."
+        ));
+    }
+
+    pub(crate) fn accepts_provider_refresh(&self, request_id: u64) -> bool {
+        self.refresh_request_id == Some(request_id)
+    }
+
+    pub(crate) fn finish_provider_refresh(
+        &mut self,
+        choices: Vec<ModelChoice>,
+        hidden_models: HashMap<String, Vec<String>>,
+        message: String,
+        errors: Vec<String>,
+    ) {
+        self.refresh_request_id = None;
+        self.choices = choices;
+        self.hidden_models = hidden_models;
+        self.message = Some(message);
+        self.errors.extend(errors);
+        self.clamp_selection();
+    }
+
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {
         self.filter.insert_str(text);
         self.clamp_selection();
@@ -185,6 +220,7 @@ pub enum ModelOverlayAction {
     None,
     ConnectProvider,
     SelectModel(ModelChoice),
+    RefreshProviderModels,
     ManageModels,
     ToggleModel(ModelChoice),
 }

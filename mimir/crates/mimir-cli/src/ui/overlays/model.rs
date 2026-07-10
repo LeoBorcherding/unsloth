@@ -172,6 +172,7 @@ fn selector_lines(model: &ModelOverlay, row_width: u16) -> (Vec<Line<'static>>, 
         lines.push(empty_list_line("No configured models", row_width));
     } else if choices.is_empty() {
         lines.push(empty_list_line("No visible models", row_width));
+        selected = refresh_line(&mut lines, model, choices.len(), row_width).or(selected);
         selected = manage_line(&mut lines, model.selected, choices.len(), row_width).or(selected);
     } else {
         append_grouped_choice_lines(
@@ -183,9 +184,26 @@ fn selector_lines(model: &ModelOverlay, row_width: u16) -> (Vec<Line<'static>>, 
             &mut selected,
             &mut lines,
         );
+        selected = refresh_line(&mut lines, model, choices.len(), row_width).or(selected);
         selected = manage_line(&mut lines, model.selected, choices.len(), row_width).or(selected);
     }
     (lines, selected)
+}
+
+fn refresh_line(
+    lines: &mut Vec<Line<'static>>,
+    model: &ModelOverlay,
+    visible_choices: usize,
+    row_width: u16,
+) -> Option<usize> {
+    let line_index = lines.len();
+    let label = if model.refresh_request_id.is_some() {
+        "↻ Refreshing provider models..."
+    } else {
+        "↻ Refresh provider models"
+    };
+    lines.push(text_line(label, row_width, text_color()));
+    (model.selected == visible_choices.saturating_add(1)).then_some(line_index)
 }
 
 fn manage_line(
@@ -196,7 +214,7 @@ fn manage_line(
 ) -> Option<usize> {
     let line_index = lines.len();
     lines.push(text_line("Manage models", row_width, text_color()));
-    (selected == visible_choices.saturating_add(1)).then_some(line_index)
+    (selected == visible_choices.saturating_add(2)).then_some(line_index)
 }
 
 fn manage_lines(model: &ModelOverlay, row_width: u16) -> (Vec<Line<'static>>, Option<usize>) {
@@ -325,6 +343,7 @@ mod tests {
         assert!(text.contains("Search"));
         assert!(text.contains("OpenRouter"));
         assert!(text.contains("anthropic/claude-sonnet-4.5"));
+        assert!(text.contains("Refresh provider models"));
         assert!(text.contains("Manage models"));
     }
 

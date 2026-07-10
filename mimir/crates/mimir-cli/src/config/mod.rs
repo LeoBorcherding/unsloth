@@ -390,6 +390,55 @@ impl ConfigStore {
         write_json(&path, &Value::Object(root))
     }
 
+    pub fn merge_discovered_provider_models(
+        &self,
+        provider_id: &str,
+        models: &[String],
+    ) -> io::Result<usize> {
+        let path = self.models_path();
+        let mut root = read_json_object_for_update(&path)?;
+        let provider = root
+            .get_mut("providers")
+            .and_then(Value::as_object_mut)
+            .and_then(|providers| providers.get_mut(provider_id))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("provider '{provider_id}' is not configured"),
+                )
+            })?;
+        let model_specs = provider
+            .entry("models")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("provider '{provider_id}' models must be an object"),
+                )
+            })?;
+        let mut discovered = models
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .collect::<Vec<_>>();
+        discovered.sort_unstable();
+        discovered.dedup();
+        let mut added = 0;
+        for model in discovered {
+            if !model_specs.contains_key(model) {
+                model_specs.insert(model.to_string(), Value::Object(Map::new()));
+                added += 1;
+            }
+        }
+        if added > 0 {
+            write_json(&path, &Value::Object(root))?;
+        }
+        Ok(added)
+    }
+
     fn update_global_settings(
         &self,
         update: impl FnOnce(&mut Map<String, Value>),

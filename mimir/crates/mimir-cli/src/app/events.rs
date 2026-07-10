@@ -71,6 +71,10 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<Vec<String>, String>,
     },
+    ProviderModelsRefreshed {
+        request_id: u64,
+        results: Vec<(String, Result<Vec<String>, String>)>,
+    },
 
     ChatGptOAuthDeviceCodeStarted {
         request_id: u64,
