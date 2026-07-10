@@ -283,6 +283,7 @@ fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
         "medium" => info_color(),
         "high" => info_highlight_color(),
         "xhigh" => error_color(),
+        "max" => warning_color(),
         _ => muted_color(),
     }
 }

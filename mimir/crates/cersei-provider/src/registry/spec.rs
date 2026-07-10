@@ -160,16 +160,19 @@ pub enum ReasoningEffort {
     High,
     /// Maximum effort reasoning.
     XHigh,
+    /// Provider-native maximum reasoning above extra high.
+    Max,
 }
 
 impl ReasoningEffort {
-    const VALUES: [Self; 6] = [
+    const VALUES: [Self; 7] = [
         Self::Off,
         Self::Minimal,
         Self::Low,
         Self::Medium,
         Self::High,
         Self::XHigh,
+        Self::Max,
     ];
 
     /// Converts a legacy token budget into a canonical effort.
@@ -228,6 +231,8 @@ pub struct ThinkingLevelMap {
     pub high: Option<ThinkingLevelValue>,
     /// Provider label for maximum effort, when supported.
     pub xhigh: Option<ThinkingLevelValue>,
+    /// Provider label for native maximum effort, when supported.
+    pub max: Option<ThinkingLevelValue>,
 }
 
 impl ThinkingLevelMap {
@@ -240,6 +245,7 @@ impl ThinkingLevelMap {
         medium: Option<ThinkingLevelValue>,
         high: Option<ThinkingLevelValue>,
         xhigh: Option<ThinkingLevelValue>,
+        max: Option<ThinkingLevelValue>,
     ) -> Self {
         Self {
             off,
@@ -248,6 +254,7 @@ impl ThinkingLevelMap {
             medium,
             high,
             xhigh,
+            max,
         }
     }
 
@@ -261,13 +268,14 @@ impl ThinkingLevelMap {
             Some(ThinkingLevelValue::label("medium")),
             Some(ThinkingLevelValue::label("high")),
             Some(ThinkingLevelValue::label("xhigh")),
+            None,
         )
     }
 
     /// Creates a map that follows the original default reasoning-level semantics.
     #[must_use]
     pub fn provider_default() -> Self {
-        Self::new(None, None, None, None, None, None)
+        Self::new(None, None, None, None, None, None, None)
     }
 
     /// Creates a map from provider effort labels.
@@ -284,7 +292,8 @@ impl ThinkingLevelMap {
             Some(effort_value(&values, &["low"])),
             Some(effort_value(&values, &["medium"])),
             Some(effort_value(&values, &["high"])),
-            Some(effort_value(&values, &["xhigh", "max"])),
+            Some(effort_value(&values, &["xhigh"])),
+            Some(effort_value(&values, &["max"])),
         )
     }
 
@@ -306,7 +315,7 @@ impl ThinkingLevelMap {
         match self.configured_value(effort) {
             Some(ThinkingLevelValue::Label(_)) => true,
             Some(ThinkingLevelValue::Disabled) => false,
-            None => effort != ReasoningEffort::XHigh,
+            None => !matches!(effort, ReasoningEffort::XHigh | ReasoningEffort::Max),
         }
     }
 
@@ -318,6 +327,7 @@ impl ThinkingLevelMap {
             ReasoningEffort::Medium => self.medium.as_ref(),
             ReasoningEffort::High => self.high.as_ref(),
             ReasoningEffort::XHigh => self.xhigh.as_ref(),
+            ReasoningEffort::Max => self.max.as_ref(),
         }
     }
 
@@ -348,7 +358,7 @@ fn effort_value(values: &[&str], candidates: &[&str]) -> ThinkingLevelValue {
 
 fn default_reasoning_label(effort: ReasoningEffort) -> Option<&'static str> {
     match effort {
-        ReasoningEffort::Off | ReasoningEffort::XHigh => None,
+        ReasoningEffort::Off | ReasoningEffort::XHigh | ReasoningEffort::Max => None,
         ReasoningEffort::Minimal => Some("minimal"),
         ReasoningEffort::Low => Some("low"),
         ReasoningEffort::Medium => Some("medium"),

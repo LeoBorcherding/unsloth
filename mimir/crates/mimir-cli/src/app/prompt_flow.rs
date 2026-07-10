@@ -652,7 +652,8 @@ impl App {
         }
 
         let Some(requested) = ThinkingEffort::parse(effort) else {
-            let message = "Unknown thinking effort. Use off, minimal, low, medium, high, or max.";
+            let message =
+                "Unknown thinking effort. Use off, minimal, low, medium, high, xhigh, or max.";
             self.state.push_system(message);
             self.state.set_status(message);
             return;

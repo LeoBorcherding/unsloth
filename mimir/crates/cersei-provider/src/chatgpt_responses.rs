@@ -1245,6 +1245,22 @@ mod tests {
     }
 
     #[test]
+    fn gpt_5_6_chatgpt_supports_native_max_reasoning() {
+        let mut request = CompletionRequest::new("gpt-5.6-terra");
+        request.options.reasoning_effort = Some(ReasoningEffort::Max);
+        let map = ThinkingLevelMap::from_effort_values(["low", "medium", "high", "xhigh", "max"]);
+
+        let body = build_body(
+            &request,
+            "gpt-5.6-terra",
+            Some(&map),
+            &serde_json::Map::new(),
+        );
+
+        assert_eq!(body["reasoning"]["effort"], "max");
+    }
+
+    #[test]
     fn chatgpt_user_image_blocks_are_sent_as_input_images() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.messages.push(Message::user_blocks(vec![

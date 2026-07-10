@@ -280,7 +280,7 @@ impl CatalogRuntime {
                         .map(|effort| effort.as_str().to_string())
                         .ok_or_else(|| {
                             format!(
-                                "Unknown reasoning level '{value}'; expected off, minimal, low, medium, high, or xhigh"
+                                "Unknown reasoning level '{value}'; expected off, minimal, low, medium, high, xhigh, or max"
                             )
                         })
                 })

@@ -63,6 +63,9 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
             model.input_modalities = vec![ModelModality::Text, ModelModality::Image];
             model.capabilities.vision = true;
             model.capabilities.thinking = true;
+            let max = id
+                .starts_with("gpt-5.6-")
+                .then(|| ThinkingLevelValue::label("max"));
             model.thinking_level_map = Some(ThinkingLevelMap::new(
                 None,
                 Some(ThinkingLevelValue::label("low")),
@@ -70,6 +73,7 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
                 None,
                 None,
                 Some(ThinkingLevelValue::label("xhigh")),
+                max,
             ));
             model
         })

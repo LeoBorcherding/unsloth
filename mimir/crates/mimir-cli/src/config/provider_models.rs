@@ -1038,7 +1038,7 @@ fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLeve
         .ok_or_else(|| "thinkingLevelMap must be an object".to_string())?;
     reject_unknown_fields(
         map,
-        &["off", "minimal", "low", "medium", "high", "xhigh"],
+        &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "thinkingLevelMap",
     )?;
     Ok(Some(ThinkingLevelMap::new(
@@ -1048,6 +1048,7 @@ fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLeve
         parse_thinking_level_value(map.get("medium"), "thinkingLevelMap.medium")?,
         parse_thinking_level_value(map.get("high"), "thinkingLevelMap.high")?,
         parse_thinking_level_value(map.get("xhigh"), "thinkingLevelMap.xhigh")?,
+        parse_thinking_level_value(map.get("max"), "thinkingLevelMap.max")?,
     )))
 }
 

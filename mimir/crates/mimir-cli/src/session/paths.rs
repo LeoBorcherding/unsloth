@@ -22,16 +22,18 @@ pub enum ThinkingEffort {
     Medium,
     #[default]
     High,
+    XHigh,
     Max,
 }
 
 impl ThinkingEffort {
-    const VALUES: [Self; 6] = [
+    const VALUES: [Self; 7] = [
         Self::Off,
         Self::Minimal,
         Self::Low,
         Self::Medium,
         Self::High,
+        Self::XHigh,
         Self::Max,
     ];
 
@@ -42,7 +44,8 @@ impl ThinkingEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
-            Self::Max => "xhigh",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 
@@ -61,7 +64,8 @@ impl ThinkingEffort {
             "low" => Some(Self::Low),
             "medium" | "med" => Some(Self::Medium),
             "high" => Some(Self::High),
-            "xhigh" | "max" | "maximum" => Some(Self::Max),
+            "xhigh" | "extra-high" | "extra_high" => Some(Self::XHigh),
+            "max" | "maximum" => Some(Self::Max),
             _ => None,
         }
     }
@@ -72,7 +76,7 @@ impl ThinkingEffort {
             Self::Minimal | Self::Low => cersei_agent::EffortLevel::Low,
             Self::Medium => cersei_agent::EffortLevel::Medium,
             Self::High => cersei_agent::EffortLevel::High,
-            Self::Max => cersei_agent::EffortLevel::Max,
+            Self::XHigh | Self::Max => cersei_agent::EffortLevel::Max,
         };
         Some(effort.thinking_budget_tokens())
     }
@@ -87,9 +91,8 @@ impl ThinkingEffort {
         Self::VALUES
             .into_iter()
             .filter(|effort| {
-                thinking_level_map.map_or(*effort != Self::Max, |map| {
-                    map.supports_effort(effort.reasoning_effort())
-                })
+                thinking_level_map.is_some_and(|map| map.supports_effort(effort.reasoning_effort()))
+                    || (thinking_level_map.is_none() && !matches!(effort, Self::XHigh | Self::Max))
             })
             .collect()
     }
@@ -142,7 +145,8 @@ impl ThinkingEffort {
             Self::Low => cersei_provider::registry::ReasoningEffort::Low,
             Self::Medium => cersei_provider::registry::ReasoningEffort::Medium,
             Self::High => cersei_provider::registry::ReasoningEffort::High,
-            Self::Max => cersei_provider::registry::ReasoningEffort::XHigh,
+            Self::XHigh => cersei_provider::registry::ReasoningEffort::XHigh,
+            Self::Max => cersei_provider::registry::ReasoningEffort::Max,
         }
     }
 }
@@ -389,9 +393,10 @@ mod tests {
             Some(ThinkingEffort::Medium)
         );
         assert_eq!(ThinkingEffort::parse("high"), Some(ThinkingEffort::High));
-        assert_eq!(ThinkingEffort::parse("xhigh"), Some(ThinkingEffort::Max));
+        assert_eq!(ThinkingEffort::parse("xhigh"), Some(ThinkingEffort::XHigh));
         assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
-        assert_eq!(ThinkingEffort::Max.as_str(), "xhigh");
+        assert_eq!(ThinkingEffort::XHigh.as_str(), "xhigh");
+        assert_eq!(ThinkingEffort::Max.as_str(), "max");
         assert_eq!(ThinkingEffort::parse("HIGH"), Some(ThinkingEffort::High));
     }
 
@@ -414,6 +419,37 @@ mod tests {
         assert_eq!(
             ThinkingEffort::High.clamp_for_model(false, Some(&map)),
             ThinkingEffort::Off
+        );
+    }
+
+    #[test]
+    fn gpt_5_6_exposes_native_reasoning_levels() {
+        let registry = cersei_provider::registry::ProviderRegistry::builtin();
+        let map = registry
+            .provider("chatgpt")
+            .and_then(|provider| provider.model("gpt-5.6-terra"))
+            .and_then(|model| model.thinking_level_map.as_ref())
+            .expect("GPT-5.6 Terra should define thinking levels");
+
+        assert_eq!(
+            ThinkingEffort::supported_for_model(true, Some(map)),
+            vec![
+                ThinkingEffort::Off,
+                ThinkingEffort::Minimal,
+                ThinkingEffort::Low,
+                ThinkingEffort::Medium,
+                ThinkingEffort::High,
+                ThinkingEffort::XHigh,
+                ThinkingEffort::Max,
+            ]
+        );
+        assert_eq!(
+            map.map(ThinkingEffort::XHigh.reasoning_effort()).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            map.map(ThinkingEffort::Max.reasoning_effort()).as_deref(),
+            Some("max")
         );
     }
 }

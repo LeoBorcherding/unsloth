@@ -1080,7 +1080,7 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
 
     assert_eq!(
         app.session_config.thinking_effort,
-        crate::session::ThinkingEffort::Max
+        crate::session::ThinkingEffort::XHigh
     );
     assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
     assert!(app.state.transcript.turns.iter().any(|turn| {
@@ -1102,7 +1102,7 @@ async fn slash_effort_sets_explicit_thinking_effort() {
         app.session_config.thinking_effort,
         crate::session::ThinkingEffort::Max
     );
-    assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
+    assert_eq!(app.state.view.status, "Thinking effort switched to max");
 }
 
 #[tokio::test]

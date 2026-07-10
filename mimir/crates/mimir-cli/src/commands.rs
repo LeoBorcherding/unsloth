@@ -80,7 +80,7 @@ const COMMANDS: &[CommandItem] = &[
     CommandItem {
         id: CommandId::Effort,
         name: "/effort",
-        description: "[off|minimal|low|medium|high|max] Set thinking effort",
+        description: "[off|minimal|low|medium|high|xhigh|max] Set thinking effort",
     },
     CommandItem {
         id: CommandId::Quit,
@@ -367,7 +367,7 @@ mod tests {
         assert!(
             commands[0]
                 .description
-                .contains("[off|minimal|low|medium|high|max]")
+                .contains("[off|minimal|low|medium|high|xhigh|max]")
         );
     }
 

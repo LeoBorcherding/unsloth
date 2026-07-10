@@ -161,7 +161,7 @@ pub(super) fn parse_definition(
         .map(|value| {
             ThinkingEffort::parse(&value).ok_or_else(|| {
                 format!(
-                    "unknown reasoningLevel '{value}'; expected off, minimal, low, medium, high, or xhigh"
+                    "unknown reasoningLevel '{value}'; expected off, minimal, low, medium, high, xhigh, or max"
                 )
             })
         })

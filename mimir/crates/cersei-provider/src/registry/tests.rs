@@ -78,11 +78,13 @@ fn thinking_level_map_reports_selectable_efforts() {
     assert!(map.supports_effort(ReasoningEffort::Off));
     assert!(!map.supports_effort(ReasoningEffort::Low));
     assert!(map.supports_effort(ReasoningEffort::High));
-    assert!(map.supports_effort(ReasoningEffort::XHigh));
+    assert!(!map.supports_effort(ReasoningEffort::XHigh));
+    assert!(map.supports_effort(ReasoningEffort::Max));
 
     let default_map = ThinkingLevelMap::provider_default();
     assert!(default_map.supports_effort(ReasoningEffort::High));
     assert!(!default_map.supports_effort(ReasoningEffort::XHigh));
+    assert!(!default_map.supports_effort(ReasoningEffort::Max));
 }
 
 #[test]

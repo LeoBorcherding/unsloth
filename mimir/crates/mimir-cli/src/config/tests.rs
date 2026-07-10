@@ -652,7 +652,7 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
         Some("high")
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+        map.map(cersei_provider::registry::ReasoningEffort::Max)
             .as_deref(),
         Some("max")
     );
@@ -922,7 +922,7 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_path(),
-        r#"{"providers":{"zai":{"name":"Z.ai","baseUrl":"https://api.z.ai/v1","api":"openai-chat-completions","auth":"required","models":{"glm-5.2":{"reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"high","medium":"high","high":"high","xhigh":"max"}}}}}}"#,
+        r#"{"providers":{"zai":{"name":"Z.ai","baseUrl":"https://api.z.ai/v1","api":"openai-chat-completions","auth":"required","models":{"glm-5.2":{"reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"high","medium":"high","high":"high","max":"max"}}}}}}"#,
     )
     .expect("models should be written");
 
@@ -943,7 +943,7 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
         Some("high")
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+        map.map(cersei_provider::registry::ReasoningEffort::Max)
             .as_deref(),
         Some("max")
     );
@@ -1136,7 +1136,7 @@ fn xhigh_thinking_effort_loads_from_settings() {
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
     assert!(warnings.is_empty());
-    assert_eq!(settings.thinking_effort, ThinkingEffort::Max);
+    assert_eq!(settings.thinking_effort, ThinkingEffort::XHigh);
 }
 
 #[test]
