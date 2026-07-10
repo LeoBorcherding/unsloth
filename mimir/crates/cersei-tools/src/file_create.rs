@@ -25,7 +25,7 @@ impl Tool for CreateFileTool {
         ToolDisplayKind::FileChange
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind())
             .with_labels(
                 ToolDisplayLabels::new()
@@ -112,7 +112,7 @@ impl Tool for CreateFileTool {
                 ctx.working_dir.display()
             ))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
-            .with_presentation(self.presentation());
+            .with_presentation(self.presentation(&Value::Null));
         }
 
         let content = line_anchors::strip_anchor_prefixes(&input.content);
@@ -128,7 +128,7 @@ impl Tool for CreateFileTool {
                     FileContextSource::MimirEdited,
                 );
                 ToolResult::success(format!("File created successfully at: {}", path.display()))
-                    .with_presentation(self.presentation())
+                    .with_presentation(self.presentation(&Value::Null))
                     .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
                             &input.path,
@@ -147,7 +147,7 @@ impl Tool for CreateFileTool {
                 ctx.working_dir.display()
             ))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
-            .with_presentation(self.presentation()),
+            .with_presentation(self.presentation(&Value::Null)),
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
                 "Failed to create file",
                 &e,
@@ -156,7 +156,7 @@ impl Tool for CreateFileTool {
                 &path,
                 &ctx.working_dir,
             ))
-            .with_presentation(self.presentation()),
+            .with_presentation(self.presentation(&Value::Null)),
         }
     }
 }

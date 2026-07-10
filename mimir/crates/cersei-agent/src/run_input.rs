@@ -4,8 +4,7 @@ use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptComman
 use cersei_types::{
     AcceptedPlanContext, ImageDetail, ImageSource, ModeSelection, PlanArtifactRef,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
-    SubagentCompletionStatus, TaskIntent,
+    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent, TaskIntent,
 };
 
 /// Input for one agent run.
@@ -15,7 +14,7 @@ pub struct RunInput {
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
     subagent_mentions: Vec<RunSubagentMention>,
-    subagent_completions: Vec<RunSubagentCompletion>,
+    subagent_completions: Vec<PromptCommandSubagentCompletion>,
     images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
@@ -46,19 +45,6 @@ pub struct RunSubagentMention {
     visible_text: String,
     name: String,
     description: String,
-}
-
-/// A completed background subagent supplied as model-only context.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunSubagentCompletion {
-    agent_id: String,
-    agent: String,
-    description: String,
-    status: SubagentCompletionStatus,
-    changed_files: Vec<String>,
-    omitted_changed_files: usize,
-    result_preview: String,
-    result_truncated: bool,
 }
 
 /// An image attachment selected in the prompt.
@@ -158,7 +144,7 @@ impl RunInput {
     /// Creates a hidden follow-up containing completed background subagents.
     #[must_use]
     pub fn subagent_completion_follow_up(
-        completions: impl IntoIterator<Item = RunSubagentCompletion>,
+        completions: impl IntoIterator<Item = PromptCommandSubagentCompletion>,
     ) -> Self {
         let mut input = Self::continue_task("");
         input.subagent_completions.extend(completions);
@@ -318,7 +304,7 @@ impl RunInput {
 
     /// Returns background subagent completions supplied to the model.
     #[must_use]
-    pub fn subagent_completions(&self) -> &[RunSubagentCompletion] {
+    pub fn subagent_completions(&self) -> &[PromptCommandSubagentCompletion] {
         &self.subagent_completions
     }
 
@@ -386,11 +372,7 @@ impl RunInput {
                 .iter()
                 .map(PromptCommandSubagentMention::from)
                 .collect(),
-            subagent_completions: self
-                .subagent_completions()
-                .iter()
-                .map(PromptCommandSubagentCompletion::from)
-                .collect(),
+            subagent_completions: self.subagent_completions().to_vec(),
             images: self.images().iter().map(PromptCommandImage::from).collect(),
             prompt_intent: self.prompt_intent(),
             task_intent: self.task_intent().clone(),
@@ -420,10 +402,7 @@ impl RunInput {
                 .into_iter()
                 .map(RunSubagentMention::from)
                 .collect(),
-            subagent_completions: subagent_completions
-                .into_iter()
-                .map(RunSubagentCompletion::from)
-                .collect(),
+            subagent_completions,
             images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
@@ -598,96 +577,6 @@ impl RunSubagentMention {
     }
 }
 
-impl RunSubagentCompletion {
-    /// Creates model-only context for one terminal background subagent.
-    #[must_use]
-    pub fn new(
-        agent_id: impl Into<String>,
-        agent: impl Into<String>,
-        description: impl Into<String>,
-        status: SubagentCompletionStatus,
-        result_preview: impl Into<String>,
-    ) -> Self {
-        Self {
-            agent_id: agent_id.into(),
-            agent: agent.into(),
-            description: description.into(),
-            status,
-            changed_files: Vec::new(),
-            omitted_changed_files: 0,
-            result_preview: result_preview.into(),
-            result_truncated: false,
-        }
-    }
-
-    /// Adds the bounded changed-file list and omitted-file count.
-    #[must_use]
-    pub fn with_changed_files(
-        mut self,
-        changed_files: impl IntoIterator<Item = String>,
-        omitted_changed_files: usize,
-    ) -> Self {
-        self.changed_files.extend(changed_files);
-        self.omitted_changed_files = omitted_changed_files;
-        self
-    }
-
-    /// Records whether the retained result is longer than its preview.
-    #[must_use]
-    pub const fn with_result_truncated(mut self, result_truncated: bool) -> Self {
-        self.result_truncated = result_truncated;
-        self
-    }
-
-    /// Returns the opaque subagent run identifier.
-    #[must_use]
-    pub fn agent_id(&self) -> &str {
-        &self.agent_id
-    }
-
-    /// Returns the selected subagent type.
-    #[must_use]
-    pub fn agent(&self) -> &str {
-        &self.agent
-    }
-
-    /// Returns the short delegated task description.
-    #[must_use]
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-
-    /// Returns the terminal status.
-    #[must_use]
-    pub const fn status(&self) -> SubagentCompletionStatus {
-        self.status
-    }
-
-    /// Returns the bounded list of changed files.
-    #[must_use]
-    pub fn changed_files(&self) -> &[String] {
-        &self.changed_files
-    }
-
-    /// Returns the number of changed files omitted from model context.
-    #[must_use]
-    pub const fn omitted_changed_files(&self) -> usize {
-        self.omitted_changed_files
-    }
-
-    /// Returns the bounded terminal result preview.
-    #[must_use]
-    pub fn result_preview(&self) -> &str {
-        &self.result_preview
-    }
-
-    /// Returns whether the preview omits part of the retained result.
-    #[must_use]
-    pub const fn result_truncated(&self) -> bool {
-        self.result_truncated
-    }
-}
-
 impl LineRange {
     /// Creates a one-based inclusive line range.
     #[must_use]
@@ -797,36 +686,6 @@ impl From<&RunSubagentMention> for PromptCommandSubagentMention {
 impl From<PromptCommandSubagentMention> for RunSubagentMention {
     fn from(mention: PromptCommandSubagentMention) -> Self {
         Self::new(mention.visible_text, mention.name, mention.description)
-    }
-}
-
-impl From<&RunSubagentCompletion> for PromptCommandSubagentCompletion {
-    fn from(completion: &RunSubagentCompletion) -> Self {
-        Self {
-            agent_id: completion.agent_id().to_string(),
-            agent: completion.agent().to_string(),
-            description: completion.description().to_string(),
-            status: completion.status(),
-            changed_files: completion.changed_files().to_vec(),
-            omitted_changed_files: completion.omitted_changed_files(),
-            result_preview: completion.result_preview().to_string(),
-            result_truncated: completion.result_truncated(),
-        }
-    }
-}
-
-impl From<PromptCommandSubagentCompletion> for RunSubagentCompletion {
-    fn from(completion: PromptCommandSubagentCompletion) -> Self {
-        Self {
-            agent_id: completion.agent_id,
-            agent: completion.agent,
-            description: completion.description,
-            status: completion.status,
-            changed_files: completion.changed_files,
-            omitted_changed_files: completion.omitted_changed_files,
-            result_preview: completion.result_preview,
-            result_truncated: completion.result_truncated,
-        }
     }
 }
 
@@ -1114,11 +973,11 @@ mod tests {
 
     #[test]
     fn prompt_command_round_trips_hidden_subagent_completions() {
-        let completion = RunSubagentCompletion::new(
+        let completion = PromptCommandSubagentCompletion::new(
             "agent-42",
             "explore",
             "Trace auth callers",
-            SubagentCompletionStatus::Completed,
+            cersei_types::SubagentRunStatus::Completed,
             "Found the call graph",
         )
         .with_changed_files(["src/auth.rs".to_string()], 2)

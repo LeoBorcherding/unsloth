@@ -22,13 +22,14 @@ pub mod turn_mode;
 
 // Re-export runner utilities
 pub use cersei_types::{
-    AcceptedPlanContext, PlanArtifactRef, PromptIntent, SubagentCompletionStatus, TaskIntent,
+    AcceptedPlanContext, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent,
+    SubagentRunStatus, TaskIntent,
 };
 pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
     LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
-    RunSubagentCompletion, RunSubagentMention,
+    RunSubagentMention,
 };
 #[doc(inline)]
 pub use turn_limit::TurnLimit;

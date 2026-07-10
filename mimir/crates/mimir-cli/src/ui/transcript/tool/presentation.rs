@@ -3,6 +3,9 @@ use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
+use crate::ui::subagents::{
+    display_agent_name, presentation_identity, presentation_label, presentation_metric_candidates,
+};
 
 use super::ToolOutputMode;
 use super::activity::{ToolActivity, activity_from_tool};
@@ -152,32 +155,91 @@ pub(super) fn tool_transcript_view(
 }
 
 fn agent_heading(tool: &ToolCall) -> ToolHeading {
+    let run = tool.presentation.subagent.as_ref();
     match tool.input.subagent.as_ref() {
-        Some(SubagentToolInput::Launch { description }) => {
-            ToolHeading::plain(lifecycle_title(tool, "Agent"))
-                .with_colon_summary(description.clone())
+        Some(SubagentToolInput::Launch { agent, description }) => {
+            if let Some(run) = run {
+                let title = if tool.status == ToolStatus::Error {
+                    format!("{} failed", presentation_identity(run))
+                } else if run.status.is_terminal() {
+                    format!("{} {}", presentation_identity(run), run.status.as_str())
+                } else if run.background && tool.status == ToolStatus::Done {
+                    format!("{} started in background", presentation_identity(run))
+                } else {
+                    presentation_label(run)
+                };
+                return ToolHeading::plain(title).with_colon_summary(agent_run_summary(run, true));
+            }
+            let title = agent
+                .as_deref()
+                .map_or_else(|| lifecycle_title(tool, "Agent"), display_agent_name);
+            ToolHeading::plain(title).with_colon_summary(description.clone())
         }
         Some(SubagentToolInput::Result { wait }) => {
-            let title = match tool.status {
-                ToolStatus::Preparing | ToolStatus::Running if *wait => "Waiting for agent result",
-                ToolStatus::Preparing | ToolStatus::Running => "Checking agent result",
-                ToolStatus::Done | ToolStatus::Error => {
-                    lifecycle_label(tool).unwrap_or("Agent result")
+            let title = match (tool.status, run) {
+                (ToolStatus::Preparing | ToolStatus::Running, Some(run)) if *wait => {
+                    format!("Waiting for {}", presentation_identity(run))
+                }
+                (ToolStatus::Preparing | ToolStatus::Running, Some(run)) => {
+                    format!("Checking {}", presentation_identity(run))
+                }
+                (ToolStatus::Done | ToolStatus::Error, Some(run)) if run.status.is_terminal() => {
+                    format!("{} {}", presentation_identity(run), run.status.as_str())
+                }
+                (ToolStatus::Done | ToolStatus::Error, Some(run)) => {
+                    format!("{} is {}", presentation_identity(run), run.status.as_str())
+                }
+                (ToolStatus::Preparing | ToolStatus::Running, None) if *wait => {
+                    "Waiting for agent".to_string()
+                }
+                (ToolStatus::Preparing | ToolStatus::Running, None) => "Checking agent".to_string(),
+                (ToolStatus::Done | ToolStatus::Error, None) => {
+                    lifecycle_label(tool).unwrap_or("Agent result").to_string()
                 }
             };
             ToolHeading::plain(title).with_colon_summary(
-                tool.presentation
-                    .summary
-                    .as_deref()
-                    .filter(|summary| !summary.is_empty())
-                    .map(ToOwned::to_owned),
+                run.and_then(|run| agent_run_summary(run, run.status.is_terminal()))
+                    .or_else(|| non_empty_presentation_summary(tool)),
             )
         }
         Some(SubagentToolInput::Message) => {
-            ToolHeading::plain(lifecycle_title(tool, "Steering agent"))
+            let title = run.map_or_else(
+                || lifecycle_title(tool, "Steering agent"),
+                |run| format!("Steering {}", presentation_identity(run)),
+            );
+            ToolHeading::plain(title).with_colon_summary(
+                run.and_then(|run| agent_run_summary(run, false))
+                    .or_else(|| non_empty_presentation_summary(tool)),
+            )
         }
         None => ToolHeading::plain(lifecycle_title(tool, "Agent")),
     }
+}
+
+fn agent_run_summary(
+    run: &cersei_types::SubagentRunPresentation,
+    include_metrics: bool,
+) -> Option<String> {
+    let description = run
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let metrics = include_metrics.then(|| presentation_metric_candidates(run)[0].clone());
+    match (description.is_empty(), metrics) {
+        (true, None) => None,
+        (true, Some(metrics)) => Some(metrics),
+        (false, None) => Some(description),
+        (false, Some(metrics)) => Some(format!("{description} · {metrics}")),
+    }
+}
+
+fn non_empty_presentation_summary(tool: &ToolCall) -> Option<String> {
+    tool.presentation
+        .summary
+        .as_deref()
+        .filter(|summary| !summary.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(super) fn tool_activities(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<ToolActivity> {

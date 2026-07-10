@@ -90,6 +90,7 @@ pub(crate) struct AgentDefinition {
     pub(crate) reasoning_level: Option<ThinkingEffort>,
     pub(crate) max_turns: Option<NonZeroU32>,
     pub(crate) skills: Vec<String>,
+    pub(crate) nickname_candidates: Vec<String>,
     pub(crate) origin: AgentOrigin,
 }
 
@@ -121,6 +122,8 @@ struct DiskFrontmatter {
     max_turns: Option<u32>,
     #[serde(default)]
     skills: Vec<String>,
+    #[serde(default)]
+    nickname_candidates: Option<Vec<String>>,
 }
 
 pub(super) struct DefinitionValidation<'a> {
@@ -187,6 +190,7 @@ pub(super) fn parse_definition(
     if !missing_skills.is_empty() {
         return Err(format!("unknown skills: {}", missing_skills.join(", ")));
     }
+    let nickname_candidates = validate_nickname_candidates(frontmatter.nickname_candidates)?;
 
     let tools = match allowed {
         Some(allowed) => ToolPolicy::only(allowed, denied),
@@ -202,6 +206,7 @@ pub(super) fn parse_definition(
         reasoning_level,
         max_turns,
         skills: skills.into_iter().collect(),
+        nickname_candidates,
         origin,
     })
 }
@@ -216,6 +221,7 @@ fn builtin_agent() -> AgentDefinition {
         reasoning_level: None,
         max_turns: None,
         skills: Vec::new(),
+        nickname_candidates: Vec::new(),
         origin: AgentOrigin::BuiltIn,
     }
 }
@@ -244,6 +250,7 @@ fn builtin_explore() -> AgentDefinition {
         reasoning_level: None,
         max_turns: None,
         skills: Vec::new(),
+        nickname_candidates: Vec::new(),
         origin: AgentOrigin::BuiltIn,
     }
 }
@@ -328,6 +335,39 @@ fn normalize_names(
                 .collect::<Result<BTreeSet<_>, _>>()
         })
         .transpose()
+}
+
+fn validate_nickname_candidates(values: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let Some(values) = values else {
+        return Ok(Vec::new());
+    };
+    if values.is_empty() {
+        return Err("nicknameCandidates must contain at least one name".to_string());
+    }
+
+    let mut unique = BTreeSet::new();
+    let mut nicknames = Vec::with_capacity(values.len());
+    for value in values {
+        let nickname = normalized_required(&value, "nicknameCandidates")?;
+        if nickname.chars().count() > 24 {
+            return Err(format!(
+                "nickname '{nickname}' must be at most 24 characters"
+            ));
+        }
+        if !nickname
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-' | b'_'))
+        {
+            return Err(format!(
+                "nickname '{nickname}' may use only ASCII letters, digits, spaces, hyphens, and underscores"
+            ));
+        }
+        if !unique.insert(nickname.to_ascii_lowercase()) {
+            return Err(format!("nickname '{nickname}' is duplicated"));
+        }
+        nicknames.push(nickname);
+    }
+    Ok(nicknames)
 }
 
 fn normalized_required(value: &str, field: &str) -> Result<String, String> {

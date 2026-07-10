@@ -23,13 +23,21 @@ fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
 }
 
 #[test]
-fn builtin_registry_keeps_transport_profiles_without_model_metadata() {
+fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     let registry = ProviderRegistry::builtin();
 
     assert!(registry.provider("openai").unwrap().models.is_empty());
     assert!(registry.provider("anthropic").unwrap().models.is_empty());
     assert!(registry.provider("google").unwrap().models.is_empty());
-    assert!(registry.provider("chatgpt").unwrap().models.is_empty());
+    let chatgpt = registry.provider("chatgpt").unwrap();
+    assert_eq!(chatgpt.default_model, "gpt-5.5");
+    assert_eq!(chatgpt.models.len(), 4);
+    assert_eq!(
+        chatgpt
+            .model("gpt-5.6-sol")
+            .and_then(|model| model.name.as_deref()),
+        Some("GPT-5.6 Sol")
+    );
 }
 
 #[test]
@@ -222,6 +230,28 @@ fn chatgpt_provider_requires_oauth_credentials() {
     auth.insert_provider_key("chatgpt", "sk-platform-key");
     let api_key = registry.resolve_model("chatgpt", "gpt-5.5", &auth);
     assert!(api_key.unwrap_err().to_string().contains("OAuth"));
+}
+
+#[test]
+fn builtin_chatgpt_fallback_model_resolves_with_oauth() {
+    let registry = ProviderRegistry::builtin();
+    let mut auth = AuthStore::no_credentials();
+    auth.insert_provider_credential(
+        "chatgpt",
+        ProviderCredential::oauth(
+            "access-token",
+            "refresh-token",
+            1_900_000_000_000,
+            Some("account-123".to_string()),
+        ),
+    );
+
+    let resolved = registry
+        .resolve_model("chatgpt", "gpt-5.6-sol", &auth)
+        .expect("a fallback ChatGPT model should resolve offline");
+
+    assert_eq!(resolved.api_format, ApiFormat::ChatGptResponses);
+    assert_eq!(resolved.model.name.as_deref(), Some("GPT-5.6 Sol"));
 }
 
 #[test]

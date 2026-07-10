@@ -9,7 +9,10 @@ use super::{
     super::theme,
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     compaction::compaction_lines,
-    tool::{ToolOutputMode, grouped_exploration_lines, tool_is_groupable_exploration},
+    tool::{
+        ToolOutputMode, grouped_exploration_lines, grouped_subagent_wait_lines,
+        tool_is_groupable_exploration, tool_is_waiting_for_subagent,
+    },
 };
 
 #[derive(Debug, Default, Clone)]
@@ -91,8 +94,13 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
                 lines.extend(TranscriptCell::System { content }.display_lines(width));
             }
             TurnPart::SubagentCompletion(completion) => {
-                lines
-                    .extend(TranscriptCell::SubagentCompletion { completion }.display_lines(width));
+                lines.extend(
+                    TranscriptCell::SubagentCompletion {
+                        completion,
+                        output_mode,
+                    }
+                    .display_lines(width),
+                );
             }
             TurnPart::Compaction(result) => {
                 lines.extend(compaction_lines(result, width, output_mode));
@@ -132,6 +140,18 @@ fn render_parts_without_live_cache(
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
+        if let Some((tools, next_index)) = subagent_wait_group_at(parts, index) {
+            let part_lines = grouped_subagent_wait_lines(&tools, width, output_mode);
+            if !part_lines.is_empty() {
+                if rendered_part {
+                    push_rail_gap_if_needed(&mut lines);
+                }
+                lines.extend(part_lines);
+                rendered_part = true;
+            }
+            index = next_index;
+            continue;
+        }
         if let Some((tools, next_index)) = exploration_group_at(parts, index) {
             let part_lines = grouped_exploration_lines(&tools, width, output_mode);
             if !part_lines.is_empty() {
@@ -211,6 +231,18 @@ pub(super) fn render_live_parts_segments_with_cache(
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
+        if let Some((tools, next_index)) = subagent_wait_group_at(parts, index) {
+            let part_lines = grouped_subagent_wait_lines(&tools, width, output_mode);
+            if !part_lines.is_empty() {
+                push_part_segments(
+                    &mut segments,
+                    &mut rendered_part,
+                    vec![shared_lines(part_lines)],
+                );
+            }
+            index = next_index;
+            continue;
+        }
         if let Some((tools, next_index)) = exploration_group_at(parts, index) {
             let part_lines = grouped_exploration_lines(&tools, width, output_mode);
             if !part_lines.is_empty() {
@@ -342,6 +374,23 @@ fn exploration_group_at(
     parts: &[TurnPart],
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
+    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_exploration);
+    (!tools.is_empty()).then_some((tools, index))
+}
+
+fn subagent_wait_group_at(
+    parts: &[TurnPart],
+    start: usize,
+) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
+    let (tools, index) = contiguous_tool_group(parts, start, tool_is_waiting_for_subagent);
+    (tools.len() >= 2).then_some((tools, index))
+}
+
+fn contiguous_tool_group(
+    parts: &[TurnPart],
+    start: usize,
+    predicate: fn(&crate::state::ToolCall) -> bool,
+) -> (Vec<&crate::state::ToolCall>, usize) {
     let mut tools = Vec::new();
     let mut index = start;
     let group_id = match parts.get(start) {
@@ -349,7 +398,7 @@ fn exploration_group_at(
         _ => None,
     };
     while let Some(TurnPart::Tool(tool)) = parts.get(index) {
-        if !tool_is_groupable_exploration(tool) {
+        if !predicate(tool) {
             break;
         }
         match group_id {
@@ -366,8 +415,7 @@ fn exploration_group_at(
         tools.push(tool);
         index = index.saturating_add(1);
     }
-
-    (!tools.is_empty()).then_some((tools, index))
+    (tools, index)
 }
 
 fn work_duration_lines(duration: Duration, width: u16) -> Vec<Line<'static>> {

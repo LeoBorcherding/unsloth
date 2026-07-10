@@ -414,6 +414,7 @@ mod tests {
             reasoning_level: None,
             max_turns: None,
             skills: Vec::new(),
+            nickname_candidates: Vec::new(),
             origin: AgentOrigin::User("reviewer.md".into()),
         };
 

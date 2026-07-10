@@ -45,6 +45,7 @@ pub(super) enum TranscriptCell<'a> {
     },
     SubagentCompletion {
         completion: &'a cersei_types::PromptCommandSubagentCompletion,
+        output_mode: ToolOutputMode,
     },
     BranchSummary {
         content: &'a str,
@@ -93,7 +94,10 @@ impl TranscriptCell<'_> {
                 show_marker,
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
-            Self::SubagentCompletion { completion } => subagent_completion_lines(completion, width),
+            Self::SubagentCompletion {
+                completion,
+                output_mode,
+            } => subagent_completion_lines(completion, width, *output_mode),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
@@ -403,6 +407,7 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
 fn subagent_completion_lines(
     completion: &cersei_types::PromptCommandSubagentCompletion,
     width: u16,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let Some(heading_width) = usable_content_width(width, 2) else {
         return vec![Line::from(Span::styled("●", theme::system_marker_style()))];
@@ -420,6 +425,14 @@ fn subagent_completion_lines(
     })
     .collect::<Vec<_>>();
 
+    let show_preview = output_mode == ToolOutputMode::Full
+        || matches!(
+            completion.status(),
+            cersei_types::SubagentRunStatus::Failed | cersei_types::SubagentRunStatus::Stopped
+        );
+    if !show_preview {
+        return lines;
+    }
     let preview = crate::subagents::notice::completion_preview(completion);
     let Some(preview_width) = usable_content_width(width, 4) else {
         return lines;

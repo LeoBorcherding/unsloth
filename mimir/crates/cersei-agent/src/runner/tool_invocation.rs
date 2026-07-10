@@ -39,7 +39,7 @@ pub(super) async fn run_tools_parallel(
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
-                presentation: tool_presentation(agent, tool_name),
+                presentation: tool_presentation(agent, tool_name, tool_input),
                 tool_ctx,
                 turn: metadata.turn,
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
@@ -164,10 +164,14 @@ fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn cersei_t
         .map(std::convert::AsRef::as_ref)
 }
 
-pub(super) fn tool_presentation(agent: &Agent, tool_name: &str) -> ToolPresentation {
+pub(super) fn tool_presentation(
+    agent: &Agent,
+    tool_name: &str,
+    input: &serde_json::Value,
+) -> ToolPresentation {
     lookup_tool(agent, tool_name).map_or_else(
         || ToolPresentation::new(ToolDisplayKind::Generic),
-        cersei_tools::Tool::presentation,
+        |tool| tool.presentation(input),
     )
 }
 

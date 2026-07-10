@@ -4,6 +4,7 @@ use cersei_tools::{
     RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
+use cersei_types::{SubagentRunPresentation, SubagentRunStatus};
 use ratatui::text::Line;
 use serde_json::json;
 
@@ -1685,7 +1686,7 @@ fn web_tools_get_specific_titles() {
     let web_search = cersei_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
-        web_search.presentation(),
+        web_search.presentation(&json!({ "query": "rust tui" })),
         json!({ "query": "rust tui" }),
         Some(search_output),
     );
@@ -1744,7 +1745,7 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
     let skill_tool = cersei_tools::skill_tool::SkillTool::new();
     let tool = tool_with_input_presentation(
         skill_tool.name(),
-        skill_tool.presentation(),
+        skill_tool.presentation(&json!({ "name": "find-docs" })),
         json!({ "name": "find-docs" }),
         Some("# Documentation Lookup\n\nLong skill body"),
     );
@@ -1770,7 +1771,7 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
     let web_search = cersei_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
-        web_search.presentation(),
+        web_search.presentation(&json!({ "query": "unlikely query" })),
         json!({ "query": "unlikely query" }),
         Some("No results found"),
     );
@@ -1851,7 +1852,7 @@ fn running_agent_renders_semantic_inline_progress() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].contains("Agent"));
+    assert!(rendered[0].contains("Explore"));
     assert!(rendered[0].contains("Find auth files"));
     assert!(rendered.iter().any(|line| line.contains("↻3≤30")));
     assert!(rendered.iter().any(|line| line.contains("searching…")));
@@ -1876,7 +1877,7 @@ fn running_agent_renders_compact_activity_when_widget_has_details() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].contains("Agent"));
+    assert!(rendered[0].contains("Explore"));
     assert!(rendered[0].contains("Find auth files"));
     assert!(rendered.iter().any(|line| line.contains("searching…")));
     assert!(!rendered.iter().any(|line| line.contains('↻')));
@@ -1910,12 +1911,46 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Agent started: Map runtime contracts"]);
+    assert_eq!(rendered, ["● Explore: Map runtime contracts"]);
     assert!(
         !rendered
             .iter()
             .any(|line| line.contains("agent-2026-opaque"))
     );
+}
+
+#[test]
+fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
+    let mut run = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Running,
+    );
+    run.nickname = "Atlas".to_string();
+    run.background = true;
+    run.max_turns = 30;
+    let tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(run),
+        json!({
+            "agent": "explore",
+            "task": "Map the runtime contract surface",
+            "description": "Map runtime contracts",
+            "run_in_background": true
+        }),
+        Some("Background subagent is running with ID agent-2026-opaque."),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered[0].starts_with("● Atlas started in background: Map runtime contracts"));
+    assert!(!rendered.join("\n").contains("agent-2026-opaque"));
 }
 
 #[test]
@@ -1947,8 +1982,8 @@ fn agent_result_wait_input_controls_running_heading_without_showing_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(waiting, ["● Waiting for agent result"]);
-    assert_eq!(checking, ["● Checking agent result"]);
+    assert_eq!(waiting, ["● Waiting for agent"]);
+    assert_eq!(checking, ["● Checking agent"]);
     assert!(!waiting[0].contains("agent-2026-opaque"));
     assert!(!checking[0].contains("agent-2026-opaque"));
 }

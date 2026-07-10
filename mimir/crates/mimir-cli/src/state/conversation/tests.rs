@@ -390,16 +390,14 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
 
 #[test]
 fn typed_subagent_completion_renders_as_a_human_notice() {
-    let completion = cersei_types::PromptCommandSubagentCompletion {
-        agent_id: "agent-private-id".to_string(),
-        agent: "explore".to_string(),
-        description: "Trace auth callers".to_string(),
-        status: cersei_types::SubagentCompletionStatus::Completed,
-        changed_files: vec!["src/auth.rs".to_string()],
-        omitted_changed_files: 0,
-        result_preview: "Found the call graph".to_string(),
-        result_truncated: false,
-    };
+    let completion = cersei_types::PromptCommandSubagentCompletion::new(
+        "agent-private-id",
+        "explore",
+        "Trace auth callers",
+        cersei_types::SubagentRunStatus::Completed,
+        "Found the call graph",
+    )
+    .with_changed_files(["src/auth.rs".to_string()], 0);
 
     let turns = turns_from_display_items(
         "session-a",

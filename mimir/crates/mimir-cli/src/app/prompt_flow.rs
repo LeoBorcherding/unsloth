@@ -406,7 +406,7 @@ impl App {
         ) else {
             return;
         };
-        let persisted_completion = cersei_types::PromptCommandSubagentCompletion::from(&completion);
+        let persisted_completion = completion.clone();
         self.state.push_subagent_completion(persisted_completion);
         self.pending_subagent_completions.push(run_id.to_string());
         self.events.send(AppEvent::StartSubagentFollowUp);

@@ -1386,11 +1386,11 @@ fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
         .auto_compact(false)
         .build_sync()
         .expect("agent should build");
-    let completion = crate::RunSubagentCompletion::new(
+    let completion = crate::PromptCommandSubagentCompletion::new(
         "agent-42",
         "explore",
         "Trace auth callers",
-        crate::SubagentCompletionStatus::Completed,
+        crate::SubagentRunStatus::Completed,
         "Found the call graph",
     );
 
@@ -1419,11 +1419,11 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
             .build_sync()
             .expect("agent should build"),
     );
-    let completion = crate::RunSubagentCompletion::new(
+    let completion = crate::PromptCommandSubagentCompletion::new(
         "agent-42",
         "explore",
         "Trace auth callers",
-        crate::SubagentCompletionStatus::Completed,
+        crate::SubagentRunStatus::Completed,
         "Found the call graph",
     );
 

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use cersei_types::SubagentRunPresentation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,6 +18,8 @@ pub struct ToolPresentation {
     pub labels: ToolDisplayLabels,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentRunPresentation>,
 }
 
 impl ToolPresentation {
@@ -31,6 +34,7 @@ impl ToolPresentation {
             preview: ToolPreviewPolicy::Auto,
             labels: ToolDisplayLabels::EMPTY,
             summary: None,
+            subagent: None,
         }
     }
 
@@ -43,6 +47,7 @@ impl ToolPresentation {
             preview: ToolPreviewPolicy::Auto,
             labels: ToolDisplayLabels::EMPTY,
             summary: None,
+            subagent: None,
         }
     }
 
@@ -57,6 +62,13 @@ impl ToolPresentation {
     #[must_use]
     pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
+        self
+    }
+
+    /// Stores semantic identity and progress for a subagent run.
+    #[must_use]
+    pub fn with_subagent(mut self, subagent: SubagentRunPresentation) -> Self {
+        self.subagent = Some(subagent);
         self
     }
 
@@ -97,6 +109,9 @@ impl ToolPresentation {
         self.labels = self.labels.merge_defaults(defaults.labels);
         if self.summary.is_none() {
             self.summary = defaults.summary;
+        }
+        if self.subagent.is_none() {
+            self.subagent = defaults.subagent;
         }
         self
     }

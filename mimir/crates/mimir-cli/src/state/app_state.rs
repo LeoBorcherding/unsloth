@@ -99,8 +99,15 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub(crate) fn update_running_agent(&mut self, tool_call_id: &str, output: String) -> bool {
-        let changed = self.transcript.update_running_agent(tool_call_id, output);
+    pub(crate) fn update_running_agent(
+        &mut self,
+        tool_call_id: &str,
+        output: String,
+        presentation: cersei_tools::ToolPresentation,
+    ) -> bool {
+        let changed = self
+            .transcript
+            .update_running_agent(tool_call_id, output, presentation);
         if changed {
             self.view.dirty = true;
         }

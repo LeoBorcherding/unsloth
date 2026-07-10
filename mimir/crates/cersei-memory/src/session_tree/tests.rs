@@ -1,7 +1,7 @@
 use super::*;
 use cersei_types::{
     Message, ModeSelection, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role,
-    SubagentCompletionStatus, TaskIntent,
+    SubagentRunStatus, TaskIntent,
 };
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
@@ -110,7 +110,7 @@ fn prompt_command_round_trips_subagent_completion_context() {
 
     assert!(command.text.is_empty());
     assert_eq!(command.subagent_completions.len(), 1);
-    assert_eq!(command.subagent_completions[0].agent_id, "agent-42");
+    assert_eq!(command.subagent_completions[0].agent_id(), "agent-42");
     validate_prompt_command("entry-1", &command)
         .expect("typed completion should allow empty visible prompt text");
     let mut empty_without_context = command.clone();
@@ -124,16 +124,13 @@ fn prompt_command_round_trips_subagent_completion_context() {
 
 #[test]
 fn started_subagent_completion_projects_one_typed_display_notice() {
-    let completion = PromptCommandSubagentCompletion {
-        agent_id: "agent-42".to_string(),
-        agent: "explore".to_string(),
-        description: "Trace auth callers".to_string(),
-        status: SubagentCompletionStatus::Completed,
-        changed_files: Vec::new(),
-        omitted_changed_files: 0,
-        result_preview: "Found the call graph".to_string(),
-        result_truncated: false,
-    };
+    let completion = PromptCommandSubagentCompletion::new(
+        "agent-42",
+        "explore",
+        "Trace auth callers",
+        SubagentRunStatus::Completed,
+        "Found the call graph",
+    );
     let command = |status| SessionPromptCommand {
         command_id: "prompt-completion".to_string(),
         status,

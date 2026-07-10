@@ -386,6 +386,7 @@ mod tests {
     fn running_agent() -> SubagentSnapshot {
         SubagentSnapshot {
             id: "agent-123".to_string(),
+            nickname: "Atlas".to_string(),
             agent: "agent".to_string(),
             description: "Refactor auth module".to_string(),
             status: SubagentStatus::Running,

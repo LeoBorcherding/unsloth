@@ -38,7 +38,7 @@ pub use plan::{
     AcceptedPlanContext, PlanArtifactRef, PlanDeliveryStage, PlanProposal, PlanTab,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
-    SubagentCompletionStatus, TaskIntent,
+    SubagentRunPresentation, SubagentRunStatus, TaskIntent,
 };
 #[doc(inline)]
 pub use session::{MemoryEntry, SessionInfo};

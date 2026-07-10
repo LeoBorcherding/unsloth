@@ -151,8 +151,13 @@ pub struct ToolInput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubagentToolInput {
-    Launch { description: Option<String> },
-    Result { wait: bool },
+    Launch {
+        agent: Option<String>,
+        description: Option<String>,
+    },
+    Result {
+        wait: bool,
+    },
     Message,
 }
 

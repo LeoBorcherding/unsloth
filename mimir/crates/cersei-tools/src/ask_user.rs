@@ -45,7 +45,7 @@ impl Tool for AskUserQuestionTool {
         ToolDisplayKind::UserRequest
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::UserRequest)
             .with_labels(
                 ToolDisplayLabels::new()
@@ -131,7 +131,9 @@ impl Tool for AskUserQuestionTool {
             .begin_ask_user(&ctx.session_id, input.questions.clone())
         {
             Ok(response_rx) => response_rx,
-            Err(error) => return ToolResult::error(error).with_presentation(self.presentation()),
+            Err(error) => {
+                return ToolResult::error(error).with_presentation(self.presentation(&Value::Null));
+            }
         };
         let _guard = AskUserRequestGuard {
             runtime: ctx.tool_runtime.clone(),
@@ -144,10 +146,10 @@ impl Tool for AskUserQuestionTool {
                     "questions": input.questions,
                     "response": response,
                 }))
-                .with_presentation(self.presentation()),
+                .with_presentation(self.presentation(&Value::Null)),
             Err(_) => ToolResult::error("ask_user was cancelled before the user replied")
                 .with_metadata(serde_json::json!({ "questions": input.questions }))
-                .with_presentation(self.presentation()),
+                .with_presentation(self.presentation(&Value::Null)),
         }
     }
 }

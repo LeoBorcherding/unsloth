@@ -120,10 +120,14 @@ pub struct PromptCommandSubagentMention {
     pub description: String,
 }
 
-/// Terminal state attached to a background subagent completion.
+/// Lifecycle state for a Mimir subagent run.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SubagentCompletionStatus {
+pub enum SubagentRunStatus {
+    /// The run is waiting for a concurrency slot.
+    Queued,
+    /// The child agent is actively working.
+    Running,
     /// The subagent returned a result.
     Completed,
     /// The subagent failed before returning a result.
@@ -132,14 +136,77 @@ pub enum SubagentCompletionStatus {
     Stopped,
 }
 
-impl SubagentCompletionStatus {
+impl SubagentRunStatus {
     /// Returns the stable model-facing status label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Stopped => "stopped",
+        }
+    }
+
+    /// Returns whether the run has reached a terminal state.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Stopped)
+    }
+}
+
+/// Semantic identity and progress for one subagent run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRunPresentation {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nickname: String,
+    pub agent: String,
+    pub description: String,
+    pub status: SubagentRunStatus,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub background: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub turns: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub max_turns: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub tool_uses: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub compactions: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub elapsed_ms: u64,
+}
+
+impl SubagentRunPresentation {
+    /// Creates display state for a run before progress metrics are available.
+    #[must_use]
+    pub fn new(
+        agent_id: impl Into<String>,
+        agent: impl Into<String>,
+        description: impl Into<String>,
+        status: SubagentRunStatus,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            nickname: String::new(),
+            agent: agent.into(),
+            description: description.into(),
+            status,
+            background: false,
+            turns: 0,
+            max_turns: 0,
+            tool_uses: 0,
+            tokens: 0,
+            context_percent: None,
+            compactions: 0,
+            elapsed_ms: 0,
         }
     }
 }
@@ -149,14 +216,133 @@ impl SubagentCompletionStatus {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptCommandSubagentCompletion {
-    pub agent_id: String,
-    pub agent: String,
-    pub description: String,
-    pub status: SubagentCompletionStatus,
+    #[serde(flatten)]
+    pub run: SubagentRunPresentation,
     pub changed_files: Vec<String>,
     pub omitted_changed_files: usize,
     pub result_preview: String,
     pub result_truncated: bool,
+}
+
+impl PromptCommandSubagentCompletion {
+    /// Creates model-only context for one terminal background subagent.
+    #[must_use]
+    pub fn new(
+        agent_id: impl Into<String>,
+        agent: impl Into<String>,
+        description: impl Into<String>,
+        status: SubagentRunStatus,
+        result_preview: impl Into<String>,
+    ) -> Self {
+        Self::from_run(
+            SubagentRunPresentation::new(agent_id, agent, description, status),
+            result_preview,
+        )
+    }
+
+    /// Creates completion context from canonical run presentation data.
+    #[must_use]
+    pub fn from_run(run: SubagentRunPresentation, result_preview: impl Into<String>) -> Self {
+        debug_assert!(run.status.is_terminal());
+        Self {
+            run,
+            changed_files: Vec::new(),
+            omitted_changed_files: 0,
+            result_preview: result_preview.into(),
+            result_truncated: false,
+        }
+    }
+
+    /// Adds the bounded changed-file list and omitted-file count.
+    #[must_use]
+    pub fn with_changed_files(
+        mut self,
+        changed_files: impl IntoIterator<Item = String>,
+        omitted_changed_files: usize,
+    ) -> Self {
+        self.changed_files.extend(changed_files);
+        self.omitted_changed_files = omitted_changed_files;
+        self
+    }
+
+    /// Records whether the retained result is longer than its preview.
+    #[must_use]
+    pub const fn with_result_truncated(mut self, result_truncated: bool) -> Self {
+        self.result_truncated = result_truncated;
+        self
+    }
+
+    /// Returns the opaque run identifier.
+    #[must_use]
+    pub fn agent_id(&self) -> &str {
+        &self.run.agent_id
+    }
+
+    /// Returns the selected agent definition.
+    #[must_use]
+    pub fn agent(&self) -> &str {
+        &self.run.agent
+    }
+
+    /// Returns the delegated task description.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.run.description
+    }
+
+    /// Returns the terminal run status.
+    #[must_use]
+    pub const fn status(&self) -> SubagentRunStatus {
+        self.run.status
+    }
+
+    /// Returns the bounded changed-file list.
+    #[must_use]
+    pub fn changed_files(&self) -> &[String] {
+        &self.changed_files
+    }
+
+    /// Returns the number of omitted changed files.
+    #[must_use]
+    pub const fn omitted_changed_files(&self) -> usize {
+        self.omitted_changed_files
+    }
+
+    /// Returns the bounded terminal result preview.
+    #[must_use]
+    pub fn result_preview(&self) -> &str {
+        &self.result_preview
+    }
+
+    /// Returns whether the retained result exceeds its preview.
+    #[must_use]
+    pub const fn result_truncated(&self) -> bool {
+        self.result_truncated
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive field references"
+)]
+const fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive field references"
+)]
+const fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive field references"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Task intent attached to one run.

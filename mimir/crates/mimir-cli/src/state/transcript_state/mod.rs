@@ -81,7 +81,7 @@ struct ProgressingBlock {
 enum ProgressingBlockKind {
     Text,
     Thinking,
-    Tool(ProgressingToolBlock),
+    Tool(Box<ProgressingToolBlock>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -424,14 +424,26 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn update_running_agent(&mut self, tool_call_id: &str, output: String) -> bool {
+    pub(crate) fn update_running_agent(
+        &mut self,
+        tool_call_id: &str,
+        output: String,
+        presentation: ToolPresentation,
+    ) -> bool {
         let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id) else {
             return false;
         };
         if tool.status != ToolStatus::Running
             || tool.presentation.display_kind != ToolDisplayKind::Agent
-            || !tool.set_live_output(output)
         {
+            return false;
+        }
+        let presentation_changed = tool.presentation != presentation;
+        if presentation_changed {
+            tool.presentation = presentation;
+        }
+        let output_changed = tool.set_live_output(output);
+        if !presentation_changed && !output_changed {
             return false;
         }
         self.mark_progressing_changed();
@@ -874,7 +886,7 @@ impl ProgressingTranscript {
                 index,
                 ProgressingBlock {
                     part_index: None,
-                    kind: ProgressingBlockKind::Tool(tool_block),
+                    kind: ProgressingBlockKind::Tool(Box::new(tool_block)),
                 },
             );
         }
@@ -968,7 +980,7 @@ impl ProgressingTranscript {
             .entry(index)
             .or_insert_with(|| ProgressingBlock {
                 part_index: None,
-                kind: ProgressingBlockKind::Tool(ProgressingToolBlock::default()),
+                kind: ProgressingBlockKind::Tool(Box::default()),
             });
         let Some(block) = self.stream_blocks.get_mut(&index) else {
             return false;

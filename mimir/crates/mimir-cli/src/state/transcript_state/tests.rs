@@ -166,9 +166,14 @@ fn running_agent_tool_accepts_live_progress_by_tool_call_id() {
 
     assert!(transcript.update_running_agent(
         "agent-call",
-        "↻3≤30 · 2 tool uses\n⎿ searching…".to_string()
+        "↻3≤30 · 2 tool uses\n⎿ searching…".to_string(),
+        ToolPresentation::new(ToolDisplayKind::Agent)
     ));
-    assert!(!transcript.update_running_agent("missing-call", "ignored".to_string()));
+    assert!(!transcript.update_running_agent(
+        "missing-call",
+        "ignored".to_string(),
+        ToolPresentation::new(ToolDisplayKind::Agent)
+    ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(
         tool.output_full(),

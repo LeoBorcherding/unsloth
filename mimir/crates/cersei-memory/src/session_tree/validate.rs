@@ -218,17 +218,17 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
         }
     }
     for completion in &command.subagent_completions {
-        if completion.agent_id.trim().is_empty() {
+        if completion.agent_id().trim().is_empty() {
             return Err(CerseiError::Config(format!(
                 "Prompt command entry '{id}' has a subagent completion with an empty agentId"
             )));
         }
-        if completion.agent.trim().is_empty() {
+        if completion.agent().trim().is_empty() {
             return Err(CerseiError::Config(format!(
                 "Prompt command entry '{id}' has a subagent completion with an empty agent"
             )));
         }
-        if completion.description.trim().is_empty() {
+        if completion.description().trim().is_empty() {
             return Err(CerseiError::Config(format!(
                 "Prompt command entry '{id}' has a subagent completion with an empty description"
             )));

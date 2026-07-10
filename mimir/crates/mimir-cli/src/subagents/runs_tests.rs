@@ -245,6 +245,7 @@ fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch
         connection: test_connection(),
         effective_tools: Vec::new(),
         preloaded_skills: Vec::new(),
+        nickname_candidates: Vec::new(),
         reasoning_level: None,
         max_turns: NonZeroU32::new(max_turns).expect("test turn limits are positive"),
         run_in_background: background,
@@ -255,6 +256,7 @@ fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch
 fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     SubagentSnapshot {
         id: id.to_string(),
+        nickname: "Atlas".to_string(),
         agent: "agent".to_string(),
         description: "Lifecycle probe".to_string(),
         status: SubagentStatus::Running,
@@ -452,6 +454,47 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
     assert_eq!(
         wait_outcome(&runs, &third_id).await.snapshot.status,
         SubagentStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn nicknames_are_unique_and_custom_candidates_fall_back_to_suffixes() {
+    let (runs, _starts) = controlled_runs(1);
+    let first = runs
+        .launch(launch("first", true, 5))
+        .expect("first run should launch");
+    let second = runs
+        .launch(launch("second", true, 5))
+        .expect("second run should launch");
+    let mut custom_launch = launch("custom one", true, 5);
+    custom_launch.nickname_candidates = vec!["Scout".to_string()];
+    let custom_one = runs
+        .launch(custom_launch.clone())
+        .expect("custom run should launch");
+    custom_launch.description = "custom two".to_string();
+    let custom_two = runs
+        .launch(custom_launch)
+        .expect("second custom run should launch");
+
+    assert_eq!(
+        runs.snapshot(&first).expect("first snapshot").nickname,
+        "Atlas"
+    );
+    assert_eq!(
+        runs.snapshot(&second).expect("second snapshot").nickname,
+        "Delta"
+    );
+    assert_eq!(
+        runs.snapshot(&custom_one)
+            .expect("custom snapshot")
+            .nickname,
+        "Scout"
+    );
+    assert_eq!(
+        runs.snapshot(&custom_two)
+            .expect("custom snapshot")
+            .nickname,
+        "Scout 2"
     );
 }
 
@@ -913,7 +956,7 @@ fn file_change_events_become_typed_completion_facts() {
     assert!(completion.result_truncated());
     assert_eq!(
         completion.status(),
-        cersei_agent::SubagentCompletionStatus::Completed
+        cersei_agent::SubagentRunStatus::Completed
     );
 }
 

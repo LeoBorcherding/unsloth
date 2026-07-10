@@ -322,6 +322,7 @@ impl CatalogRuntime {
             connection,
             effective_tools,
             preloaded_skills,
+            nickname_candidates: definition.nickname_candidates.clone(),
             reasoning_level,
             max_turns,
             run_in_background: request.run_in_background,

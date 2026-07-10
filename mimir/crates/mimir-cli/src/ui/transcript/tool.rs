@@ -1,6 +1,7 @@
 use ratatui::text::Line;
 
 use crate::state::{ToolCall, ToolStatus};
+use crate::ui::subagents::{presentation_label, presentation_metric_candidates};
 
 mod activity;
 mod metadata;
@@ -120,6 +121,98 @@ pub(super) fn grouped_exploration_lines(
     }
 
     lines
+}
+
+pub(super) fn tool_is_waiting_for_subagent(tool: &ToolCall) -> bool {
+    tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
+        && matches!(
+            tool.input.subagent,
+            Some(crate::state::SubagentToolInput::Result { wait: true })
+        )
+}
+
+pub(super) fn grouped_subagent_wait_lines(
+    tools: &[&ToolCall],
+    width: u16,
+    output_mode: ToolOutputMode,
+) -> Vec<Line<'static>> {
+    let all_finished = tools
+        .iter()
+        .all(|tool| matches!(tool.status, ToolStatus::Done | ToolStatus::Error));
+    let any_error = tools.iter().any(|tool| tool.status == ToolStatus::Error);
+    let status = if !all_finished {
+        ToolStatus::Running
+    } else if any_error {
+        ToolStatus::Error
+    } else {
+        ToolStatus::Done
+    };
+    let title = if all_finished {
+        format!("Received {} agent results", tools.len())
+    } else {
+        format!("Waiting for {} agents", tools.len())
+    };
+    let mut lines = tool_header_lines_for_status(status, &ToolHeading::plain(title), width);
+
+    for (index, tool) in tools.iter().enumerate() {
+        let connector = if index + 1 == tools.len() {
+            "└─"
+        } else {
+            "├─"
+        };
+        let row = tool.presentation.subagent.as_ref().map_or_else(
+            || {
+                format!(
+                    "{connector} {} Agent",
+                    fallback_subagent_status_icon(tool.status)
+                )
+            },
+            |run| {
+                let description = run
+                    .description
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let metrics = presentation_metric_candidates(run)[2].clone();
+                let description = if description.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {description}")
+                };
+                format!(
+                    "{connector} {} {}{description} · {metrics}",
+                    subagent_status_icon(run.status),
+                    presentation_label(run),
+                )
+            },
+        );
+        lines.extend(tool_lead_lines(&row, width));
+    }
+
+    if output_mode == ToolOutputMode::Full {
+        for tool in tools {
+            append_tool_detail_lines(&mut lines, tool, width, output_mode);
+        }
+    }
+    lines
+}
+
+const fn subagent_status_icon(status: cersei_types::SubagentRunStatus) -> char {
+    match status {
+        cersei_types::SubagentRunStatus::Queued => '◌',
+        cersei_types::SubagentRunStatus::Running => '⠹',
+        cersei_types::SubagentRunStatus::Completed => '✓',
+        cersei_types::SubagentRunStatus::Failed => '✗',
+        cersei_types::SubagentRunStatus::Stopped => '■',
+    }
+}
+
+const fn fallback_subagent_status_icon(status: ToolStatus) -> char {
+    match status {
+        ToolStatus::Preparing | ToolStatus::Running => '⠹',
+        ToolStatus::Done => '✓',
+        ToolStatus::Error => '✗',
+    }
 }
 
 fn append_tool_detail_lines(

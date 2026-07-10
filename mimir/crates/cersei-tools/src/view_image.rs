@@ -53,7 +53,7 @@ impl Tool for ViewImageTool {
         ToolDisplayKind::ImageView
     }
 
-    fn presentation(&self) -> crate::ToolPresentation {
+    fn presentation(&self, _input: &Value) -> crate::ToolPresentation {
         crate::ToolPresentation::new(ToolDisplayKind::ImageView)
             .with_labels(
                 crate::ToolDisplayLabels::new()

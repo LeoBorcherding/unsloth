@@ -1,6 +1,7 @@
 //! Compact active-subagent widget rendered above the prompt.
 // Rust guideline compliant 2026-02-21
 
+use cersei_types::SubagentRunPresentation;
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
@@ -25,6 +26,7 @@ const MIN_TERMINAL_HEIGHT: u16 = 12;
 // Preserve room for the transcript, composer, and status line on short terminals.
 const RESERVED_NON_WIDGET_HEIGHT: u16 = 8;
 const MIN_AGENT_LABEL_WIDTH: usize = 6;
+const COMFORTABLE_AGENT_LABEL_WIDTH: usize = 32;
 const MIN_TRUNCATED_METRICS_WIDTH: usize = 12;
 // Less space would show only truncation dots instead of a recognizable description.
 const MIN_DESCRIPTION_WIDTH: usize = 4;
@@ -195,10 +197,15 @@ fn metrics_for_width(
     prefix_width: usize,
     separator_width: usize,
 ) -> Option<String> {
+    let label_width = if total_width >= 64 {
+        COMFORTABLE_AGENT_LABEL_WIDTH
+    } else {
+        MIN_AGENT_LABEL_WIDTH
+    };
     let candidates = metric_candidates(snapshot);
     if let Some(candidate) = candidates.into_iter().find(|candidate| {
         prefix_width
-            .saturating_add(MIN_AGENT_LABEL_WIDTH)
+            .saturating_add(label_width)
             .saturating_add(separator_width)
             .saturating_add(usize::from(candidate.as_str().cell_width()))
             <= total_width
@@ -208,7 +215,7 @@ fn metrics_for_width(
 
     let available = total_width
         .saturating_sub(prefix_width)
-        .saturating_sub(MIN_AGENT_LABEL_WIDTH)
+        .saturating_sub(label_width)
         .saturating_sub(separator_width);
     if available < MIN_TRUNCATED_METRICS_WIDTH {
         return None;
@@ -220,35 +227,40 @@ fn metrics_for_width(
 }
 
 fn metric_candidates(snapshot: &SubagentSnapshot) -> [String; 3] {
-    let progress = turn_progress_label(snapshot.turns, snapshot.max_turns);
-    let compactions = if snapshot.compactions == 0 {
-        String::new()
-    } else {
-        format!(" · ⇊{}", snapshot.compactions)
-    };
-    let context = context_percent(snapshot.context_percent);
-    let full = format!(
-        "{progress} · {} · {} token ({context:.0}%{compactions}) · {}",
-        tool_use_label(snapshot.tool_uses),
-        compact_count(snapshot.tokens),
-        duration(snapshot.elapsed)
-    );
-    let compact = format!(
-        "{progress} · {} tools · {} · {context:.0}%{compactions} · {}",
-        snapshot.tool_uses,
-        compact_count(snapshot.tokens),
-        duration(snapshot.elapsed)
-    );
-    [full, compact, minimal_metrics(snapshot)]
+    presentation_metric_candidates(&snapshot.presentation())
 }
 
 fn minimal_metrics(snapshot: &SubagentSnapshot) -> String {
-    format!(
-        "{} · {} · {}",
-        turn_progress_label(snapshot.turns, snapshot.max_turns),
-        compact_count(snapshot.tokens),
-        duration(snapshot.elapsed)
-    )
+    presentation_metric_candidates(&snapshot.presentation())[2].clone()
+}
+
+pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [String; 3] {
+    let progress = turn_progress_label(run.turns, run.max_turns);
+    let compactions = if run.compactions == 0 {
+        String::new()
+    } else {
+        format!(" · ⇊{}", run.compactions)
+    };
+    let context = run.context_percent.unwrap_or_default();
+    let elapsed = std::time::Duration::from_millis(run.elapsed_ms);
+    let full = format!(
+        "{progress} · {} · {} token ({context}%{compactions}) · {}",
+        tool_use_label(run.tool_uses),
+        compact_count(run.tokens),
+        duration(elapsed)
+    );
+    let compact = format!(
+        "{progress} · {} tools · {} · {context}%{compactions} · {}",
+        run.tool_uses,
+        compact_count(run.tokens),
+        duration(elapsed)
+    );
+    let minimal = format!(
+        "{progress} · {} · {}",
+        compact_count(run.tokens),
+        duration(elapsed)
+    );
+    [full, compact, minimal]
 }
 
 pub(crate) fn turn_progress_label(turns: u32, soft_limit: u32) -> String {
@@ -274,7 +286,11 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
     if width == 0 {
         return Vec::new();
     }
-    let name = display_name(&snapshot.agent);
+    let name = format!(
+        "{} · {}",
+        snapshot.nickname,
+        display_agent_name(&snapshot.agent)
+    );
     let name_width = usize::from(name.as_str().cell_width());
     if name_width >= width {
         return vec![Span::styled(
@@ -344,25 +360,35 @@ pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool
     }
 }
 
-fn context_percent(value: f64) -> f64 {
-    if value.is_finite() {
-        value.clamp(0.0, 100.0)
-    } else {
-        0.0
-    }
-}
-
 fn single_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn display_name(name: &str) -> String {
+pub(crate) fn display_agent_name(name: &str) -> String {
     let normalized = single_line(name);
     let mut characters = normalized.chars();
     characters.next().map_or_else(
         || "Agent".to_string(),
         |first| first.to_uppercase().chain(characters).collect(),
     )
+}
+
+pub(crate) fn presentation_identity(run: &SubagentRunPresentation) -> String {
+    if run.nickname.trim().is_empty() {
+        display_agent_name(&run.agent)
+    } else {
+        single_line(&run.nickname)
+    }
+}
+
+pub(crate) fn presentation_label(run: &SubagentRunPresentation) -> String {
+    let identity = presentation_identity(run);
+    let definition = display_agent_name(&run.agent);
+    if identity.eq_ignore_ascii_case(&definition) {
+        identity
+    } else {
+        format!("{identity} · {definition}")
+    }
 }
 
 fn compact_count(value: u64) -> String {
@@ -436,6 +462,7 @@ mod tests {
     ) -> SubagentSnapshot {
         SubagentSnapshot {
             id: id.to_string(),
+            nickname: "Atlas".to_string(),
             agent: "explore".to_string(),
             description: description.to_string(),
             status,
@@ -509,7 +536,7 @@ mod tests {
 
         assert_eq!(
             rendered,
-            "● Agents\n└─ ⠹ Explore  Find auth files · ↻3≤30 · 5 tool uses · 12.4k token (8% · ⇊2) · 4.2s\n     ⎿  searching…"
+            "● Agents\n└─ ⠹ Atlas · Explore  Find auth files · ↻3≤30 · 5 tool uses · 12.4k token (8% · ⇊2) · 4.2s\n     ⎿  searching…"
         );
     }
 

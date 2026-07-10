@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use cersei_types::ThinkingKind;
+use cersei_types::{
+    PromptCommandSubagentCompletion, SubagentRunPresentation, SubagentRunStatus, ThinkingKind,
+};
 
 use cersei_agent::{
     ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
@@ -26,7 +28,7 @@ use super::{
     cell::ThinkingState,
     prepare_transcript_viewport,
     tool::ToolOutputMode,
-    turn::{render_parts, turn_lines},
+    turn::{render_parts, turn_lines, turn_lines_with_mode},
 };
 
 fn all_viewport_lines(
@@ -171,6 +173,105 @@ fn search_tool(id: &str, query: &str, path: &str) -> ToolCall {
 fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
     tool.transcript_group_id = Some(group_id.to_string());
     tool
+}
+
+fn subagent_wait_tool(
+    id: &str,
+    nickname: &str,
+    description: &str,
+    status: SubagentRunStatus,
+) -> ToolCall {
+    let mut run = SubagentRunPresentation::new(id, "explore", description, status);
+    run.nickname = nickname.to_string();
+    run.turns = 3;
+    run.max_turns = 30;
+    run.tokens = 12_400;
+    run.elapsed_ms = 4_100;
+    let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
+        .with_preview(cersei_tools::ToolPreviewPolicy::Compact)
+        .with_subagent(run);
+    let input = serde_json::json!({"agent_id": id, "wait": true});
+    let mut tool = ToolCall::running(id, "get_subagent_result", &input, presentation);
+    if status.is_terminal() {
+        tool.status = if status == SubagentRunStatus::Failed {
+            crate::state::ToolStatus::Error
+        } else {
+            crate::state::ToolStatus::Done
+        };
+        tool.output_full = Some(format!("retained result for {id}"));
+    }
+    with_transcript_group_id(tool, "parallel-wait")
+}
+
+#[test]
+fn adjacent_subagent_waits_render_as_one_named_group() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(subagent_wait_tool(
+                "agent-private-a",
+                "Atlas",
+                "Map runtime",
+                SubagentRunStatus::Running,
+            )),
+            TurnPart::Tool(subagent_wait_tool(
+                "agent-private-b",
+                "Delta",
+                "Inspect TUI",
+                SubagentRunStatus::Completed,
+            )),
+        ],
+    };
+
+    let preview = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(preview[0], "● Waiting for 2 agents");
+    assert!(preview.iter().any(|line| line.contains("Atlas · Explore")));
+    assert!(preview.iter().any(|line| line.contains("Delta · Explore")));
+    assert!(!preview.join("\n").contains("agent-private"));
+    assert!(!preview.join("\n").contains("retained result"));
+
+    let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        full.join("\n")
+            .contains("retained result for agent-private-b")
+    );
+}
+
+#[test]
+fn successful_subagent_notice_is_status_only_until_transcript_expands() {
+    let mut completion = PromptCommandSubagentCompletion::new(
+        "agent-private",
+        "explore",
+        "Map runtime",
+        SubagentRunStatus::Completed,
+        "Detailed retained result",
+    );
+    completion.run.nickname = "Atlas".to_string();
+    let turn = Turn {
+        role: TurnRole::System,
+        parts: vec![TurnPart::SubagentCompletion(completion)],
+    };
+
+    let preview = turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(preview, ["● Atlas completed: Map runtime"]);
+
+    let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        full.iter()
+            .any(|line| line.contains("Detailed retained result"))
+    );
 }
 
 fn standalone_request_tool(id: &str) -> ToolCall {

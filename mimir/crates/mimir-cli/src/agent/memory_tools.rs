@@ -109,7 +109,7 @@ impl Tool for MemoryWriteTool {
         ToolDisplayKind::Generic
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
                 .success("Wrote memory")
@@ -281,7 +281,7 @@ impl Tool for MemoryReadTool {
         ToolDisplayKind::Generic
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
                 .success("Read memory")

@@ -1,6 +1,13 @@
 use crate::ProviderCacheHintPolicy;
 
-use super::spec::{ApiFormat, AuthRequirement, CredentialKind, ProviderSpec};
+use super::spec::{ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec};
+
+const CHATGPT_FALLBACK_MODELS: &[(&str, &str)] = &[
+    ("gpt-5.5", "GPT-5.5"),
+    ("gpt-5.6-luna", "GPT-5.6 Luna"),
+    ("gpt-5.6-sol", "GPT-5.6 Sol"),
+    ("gpt-5.6-terra", "GPT-5.6 Terra"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProviderProfile {
@@ -16,6 +23,11 @@ pub(super) struct ProviderProfile {
 
 impl ProviderProfile {
     pub(super) fn base_spec(self) -> ProviderSpec {
+        let models = fallback_models(self.id);
+        let default_model = models
+            .first()
+            .map(|model| model.id.clone())
+            .unwrap_or_default();
         ProviderSpec {
             id: self.id.to_string(),
             name: self.name.to_string(),
@@ -27,10 +39,24 @@ impl ProviderProfile {
             headers: Vec::new(),
             cache_hints: self.cache_hints,
             cache_hints_configured: false,
-            default_model: String::new(),
-            models: Vec::new(),
+            default_model,
+            models,
         }
     }
+}
+
+fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
+    if provider_id != "chatgpt" {
+        return Vec::new();
+    }
+    CHATGPT_FALLBACK_MODELS
+        .iter()
+        .map(|(id, name)| {
+            let mut model = ModelSpec::new(*id);
+            model.name = Some((*name).to_string());
+            model
+        })
+        .collect()
 }
 
 const PROFILES: &[ProviderProfile] = &[

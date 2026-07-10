@@ -6,12 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_types::{CerseiError, ContentBlock, Message, Result};
+use cersei_types::{CerseiError, ContentBlock, Message, PromptCommandSubagentCompletion, Result};
 
-use crate::{
-    LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentCompletion,
-    RunSubagentMention,
-};
+use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
 
 // Keep prompt references smaller than an unconstrained `read_file`.
 const MAX_REFERENCE_LINES: usize = 100;
@@ -95,7 +92,7 @@ fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<Strin
     Ok(blocks.join("\n"))
 }
 
-fn resolve_subagent_completions(completions: &[RunSubagentCompletion]) -> String {
+fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion]) -> String {
     let mut rendered = String::new();
     let mut seen = HashSet::new();
 
@@ -719,11 +716,11 @@ mod tests {
     fn subagent_completions_are_model_only_structured_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
-        let completion = RunSubagentCompletion::new(
+        let completion = PromptCommandSubagentCompletion::new(
             "agent-42",
             "explore",
             "Trace <auth> callers",
-            crate::SubagentCompletionStatus::Completed,
+            crate::SubagentRunStatus::Completed,
             "Found auth & session callers",
         )
         .with_changed_files(["src/auth.rs".to_string()], 1)
@@ -754,11 +751,11 @@ mod tests {
     fn complete_subagent_preview_does_not_recommend_result_retrieval() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
-        let completion = RunSubagentCompletion::new(
+        let completion = PromptCommandSubagentCompletion::new(
             "agent-42",
             "explore",
             "Trace auth callers",
-            crate::SubagentCompletionStatus::Completed,
+            crate::SubagentRunStatus::Completed,
             "Found all callers",
         );
         let input = RunInput::subagent_completion_follow_up([completion]);

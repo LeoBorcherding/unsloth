@@ -659,6 +659,77 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
 }
 
 #[test]
+fn models_dev_catalog_projects_supported_openai_models_into_chatgpt() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "openai": {
+                "id": "openai",
+                "name": "OpenAI",
+                "env": ["OPENAI_API_KEY"],
+                "api": null,
+                "npm": "@ai-sdk/openai",
+                "models": {
+                    "gpt-5.6-luna": {
+                        "name": "GPT-5.6 Luna",
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 272_000, "output": 128_000 }
+                    },
+                    "gpt-5.6-sol": {
+                        "name": "GPT-5.6 Sol",
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 272_000, "output": 128_000 }
+                    },
+                    "gpt-5.6-terra": {
+                        "name": "GPT-5.6 Terra",
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text", "image"], "output": ["text"] },
+                        "limit": { "context": 272_000, "output": 128_000 }
+                    },
+                    "gpt-5.6-unsupported": {
+                        "name": "GPT-5.6 Unsupported",
+                        "reasoning": true,
+                        "tool_call": true,
+                        "modalities": { "input": ["text"], "output": ["text"] },
+                        "limit": { "context": 272_000, "output": 128_000 }
+                    }
+                }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let chatgpt = &settings.custom_providers["chatgpt"];
+    assert_eq!(
+        chatgpt.api_format,
+        cersei_provider::registry::ApiFormat::ChatGptResponses
+    );
+    assert_eq!(chatgpt.default_model, "gpt-5.5");
+    assert_eq!(chatgpt.models.len(), 4);
+    assert_eq!(
+        chatgpt
+            .model("gpt-5.6-sol")
+            .and_then(|model| model.name.as_deref()),
+        Some("GPT-5.6 Sol")
+    );
+    assert!(
+        chatgpt
+            .model("gpt-5.6-sol")
+            .is_some_and(|model| model.api_format.is_none())
+    );
+    assert!(chatgpt.model("gpt-5.6-unsupported").is_none());
+}
+
+#[test]
 fn models_dev_catalog_projects_experimental_modes_as_models() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();

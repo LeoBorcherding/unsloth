@@ -68,12 +68,9 @@ impl AgentTool {
                 .success("Agent completed")
                 .error("Agent failed")
         };
-        let presentation = ToolPresentation::new(ToolDisplayKind::Agent).with_labels(labels);
-        if background {
-            presentation.with_preview(ToolPreviewPolicy::Compact)
-        } else {
-            presentation
-        }
+        ToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(labels)
+            .with_preview(ToolPreviewPolicy::Compact)
     }
 }
 
@@ -83,21 +80,35 @@ impl GetSubagentResultTool {
     }
 
     fn result_presentation() -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Agent).with_labels(
-            ToolDisplayLabels::new()
-                .success("Agent result")
-                .error("Agent result failed"),
-        )
+        ToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Agent result")
+                    .error("Agent result failed"),
+            )
+            .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn status_presentation(description: &str) -> ToolPresentation {
+    fn presentation_for_id(&self, agent_id: &str) -> ToolPresentation {
+        let presentation = Self::result_presentation();
+        self.runs
+            .snapshot(agent_id)
+            .map_or(presentation.clone(), |snapshot| {
+                presentation
+                    .with_summary(&snapshot.description)
+                    .with_subagent(snapshot.presentation())
+            })
+    }
+
+    fn status_presentation(snapshot: &super::runs::SubagentSnapshot) -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::Agent)
             .with_labels(
                 ToolDisplayLabels::new()
                     .success("Checking agent result")
                     .error("Agent result failed"),
             )
-            .with_summary(description)
+            .with_summary(&snapshot.description)
+            .with_subagent(snapshot.presentation())
             .with_preview(ToolPreviewPolicy::Compact)
     }
 }
@@ -116,6 +127,17 @@ impl SendSubagentMessageTool {
             )
             .with_preview(ToolPreviewPolicy::Compact)
     }
+
+    fn presentation_for_id(&self, agent_id: &str) -> ToolPresentation {
+        let presentation = Self::message_presentation();
+        self.runs
+            .snapshot(agent_id)
+            .map_or(presentation.clone(), |snapshot| {
+                presentation
+                    .with_summary(&snapshot.description)
+                    .with_subagent(snapshot.presentation())
+            })
+    }
 }
 
 #[async_trait::async_trait]
@@ -128,8 +150,13 @@ impl Tool for AgentTool {
         ToolDisplayKind::Agent
     }
 
-    fn presentation(&self) -> ToolPresentation {
-        Self::execution_presentation(false)
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        Self::execution_presentation(
+            input
+                .get("run_in_background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )
     }
 
     fn description(&self) -> &'static str {
@@ -230,6 +257,13 @@ impl Tool for AgentTool {
             Ok(run_id) => run_id,
             Err(error) => return contract_error(error).with_presentation(presentation),
         };
+        let presentation = if let Some(snapshot) = self.runs.snapshot(&run_id) {
+            presentation
+                .with_summary(&snapshot.description)
+                .with_subagent(snapshot.presentation())
+        } else {
+            presentation
+        };
         if input.run_in_background {
             let status = self
                 .runs
@@ -238,7 +272,6 @@ impl Tool for AgentTool {
             return ToolResult::success(format!(
                 "Background subagent is {status} with ID {run_id}. You will be notified when it finishes; do not poll or sleep."
             ))
-            .with_metadata(json!({"agent_id": run_id, "status": status}))
             .with_presentation(presentation);
         }
 
@@ -266,8 +299,13 @@ impl Tool for GetSubagentResultTool {
         ToolDisplayKind::Agent
     }
 
-    fn presentation(&self) -> ToolPresentation {
-        Self::result_presentation()
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        input
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .map_or_else(Self::result_presentation, |agent_id| {
+                self.presentation_for_id(agent_id)
+            })
     }
 
     fn description(&self) -> &'static str {
@@ -325,7 +363,7 @@ impl Tool for GetSubagentResultTool {
                             snapshot.turns,
                             snapshot.tool_uses
                         ))
-                        .with_presentation(Self::status_presentation(&snapshot.description)),
+                        .with_presentation(Self::status_presentation(&snapshot)),
                         None => contract_error(format!("Unknown subagent '{}'", input.agent_id))
                             .with_presentation(Self::result_presentation()),
                     }
@@ -338,11 +376,11 @@ impl Tool for GetSubagentResultTool {
                 if result.is_ok() {
                     self.runs.claim_completion(&input.agent_id);
                 }
-                outcome_result(result, &input.agent_id, Self::result_presentation())
+                outcome_result(result, &input.agent_id, self.presentation_for_id(&input.agent_id))
             }
             () = ctx.cancel_token.cancelled() => {
                 ToolResult::error("Stopped waiting; the background subagent is still running")
-                    .with_presentation(Self::result_presentation())
+                    .with_presentation(self.presentation_for_id(&input.agent_id))
             }
         }
     }
@@ -358,8 +396,13 @@ impl Tool for SendSubagentMessageTool {
         ToolDisplayKind::Agent
     }
 
-    fn presentation(&self) -> ToolPresentation {
-        Self::message_presentation()
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        input
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .map_or_else(Self::message_presentation, |agent_id| {
+                self.presentation_for_id(agent_id)
+            })
     }
 
     fn description(&self) -> &'static str {
@@ -405,9 +448,11 @@ impl Tool for SendSubagentMessageTool {
         match self.runs.steer(&input.agent_id, input.message) {
             Ok(()) => {
                 ToolResult::success(format!("Guidance queued for subagent {}.", input.agent_id))
-                    .with_presentation(Self::message_presentation())
+                    .with_presentation(self.presentation_for_id(&input.agent_id))
             }
-            Err(error) => contract_error(error).with_presentation(Self::message_presentation()),
+            Err(error) => {
+                contract_error(error).with_presentation(self.presentation_for_id(&input.agent_id))
+            }
         }
     }
 }
@@ -419,43 +464,26 @@ fn outcome_result(
 ) -> ToolResult {
     match outcome {
         Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
-            let metadata = outcome_metadata(&outcome, run_id);
-            let presentation = presentation.with_summary(&outcome.snapshot.description);
+            let presentation = presentation
+                .with_summary(&outcome.snapshot.description)
+                .with_subagent(outcome.snapshot.presentation());
             let result = outcome.result.unwrap_or_default();
             ToolResult::success(format!("Subagent {run_id} completed.\n\nResult:\n{result}"))
-                .with_metadata(metadata)
                 .with_presentation(presentation)
         }
         Ok(outcome) => {
-            let metadata = outcome_metadata(&outcome, run_id);
-            let presentation = presentation.with_summary(&outcome.snapshot.description);
+            let presentation = presentation
+                .with_summary(&outcome.snapshot.description)
+                .with_subagent(outcome.snapshot.presentation());
             let status = outcome.snapshot.status.label();
             let error = outcome
                 .error
                 .unwrap_or_else(|| "No additional error detail was returned.".to_string());
             ToolResult::error(format!("Subagent {run_id} {status}.\n\nError:\n{error}"))
-                .with_metadata(metadata)
                 .with_presentation(presentation)
         }
         Err(error) => contract_error(error).with_presentation(presentation),
     }
-}
-
-fn outcome_metadata(outcome: &super::runs::SubagentOutcome, run_id: &str) -> Value {
-    json!({
-        "agent_id": run_id,
-        "agent": outcome.snapshot.agent,
-        "description": outcome.snapshot.description,
-        "status": outcome.snapshot.status.label(),
-        "turns": outcome.snapshot.turns,
-        "max_turns": outcome.snapshot.max_turns,
-        "tool_uses": outcome.snapshot.tool_uses,
-        "tokens": outcome.snapshot.tokens,
-        "context_percent": outcome.snapshot.context_percent,
-        "compactions": outcome.snapshot.compactions,
-        "changed_files": &outcome.changed_files,
-        "elapsed_ms": u64::try_from(outcome.snapshot.elapsed.as_millis()).unwrap_or(u64::MAX),
-    })
 }
 
 fn contract_error(message: impl Into<String>) -> ToolResult {
@@ -612,6 +640,7 @@ mod tests {
         super::super::runs::SubagentOutcome {
             snapshot: super::super::runs::SubagentSnapshot {
                 id: "agent-opaque".to_string(),
+                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
                 description: "Map runtime contracts".to_string(),
                 status,

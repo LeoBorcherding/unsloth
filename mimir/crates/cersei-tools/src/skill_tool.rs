@@ -42,7 +42,7 @@ impl Tool for SkillTool {
         ToolDisplayKind::Generic
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind())
             .with_labels(
                 ToolDisplayLabels::new()
@@ -261,9 +261,12 @@ mod tests {
             "name"
         );
         assert_eq!(tool.name(), crate::tool_names::SKILL);
-        assert_eq!(tool.presentation().preview, ToolPreviewPolicy::Compact);
         assert_eq!(
-            tool.presentation().labels.success.as_deref(),
+            tool.presentation(&Value::Null).preview,
+            ToolPreviewPolicy::Compact
+        );
+        assert_eq!(
+            tool.presentation(&Value::Null).labels.success.as_deref(),
             Some("Read skill")
         );
     }

@@ -535,6 +535,7 @@ mod tests {
         app.subagents
             .insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: "agent-ui-test".to_string(),
+                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
                 description: description.to_string(),
                 status: crate::subagents::runs::SubagentStatus::Running,
@@ -862,7 +863,7 @@ mod tests {
         assert!(prepared.areas.work_status.is_none());
         let text = buffer_text(&buffer);
         assert!(text.contains("● Agents"));
-        assert!(text.contains("Find auth files"));
+        assert!(text.contains("Find auth"), "{text}");
         assert!(!text.contains("● Work Status"));
         assert!(!text.contains("Map repository"));
     }

@@ -2607,7 +2607,9 @@ mod tests {
             SessionDisplayItem::Message(message) => message.display_text().len(),
             SessionDisplayItem::SubagentCompletions(completions) => completions
                 .iter()
-                .map(|completion| completion.description.len() + completion.result_preview.len())
+                .map(|completion| {
+                    completion.description().len() + completion.result_preview().len()
+                })
                 .sum(),
             SessionDisplayItem::PlanLifecycle(_) => 0,
             SessionDisplayItem::Compaction(compaction) => compaction.summary.len(),

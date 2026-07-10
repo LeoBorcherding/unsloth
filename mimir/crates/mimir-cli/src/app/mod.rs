@@ -1037,6 +1037,8 @@ impl App {
                     &snapshot,
                     active_widget && widget_mode.shows(snapshot.background),
                 ),
+                cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent)
+                    .with_subagent(snapshot.presentation()),
             );
         }
         if active_widget {

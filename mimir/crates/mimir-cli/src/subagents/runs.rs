@@ -10,10 +10,12 @@ use std::{
 };
 
 use cersei_agent::{
-    Agent, RunEvent, RunInput, RunSkill, RunSubagentCompletion, SessionEvent,
-    SubagentCompletionStatus, TurnLimit,
+    Agent, PromptCommandSubagentCompletion, RunEvent, RunInput, RunSkill, SessionEvent,
+    SubagentRunStatus, TurnLimit,
 };
-use cersei_types::{ContextCompactionStatus, ModeSelection, StopReason, TaskIntent};
+use cersei_types::{
+    ContextCompactionStatus, ModeSelection, StopReason, SubagentRunPresentation, TaskIntent,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -38,6 +40,10 @@ pub(crate) const COMPLETION_FOLLOW_UP_MAX_ITEMS: usize = 4;
 const CHANGED_FILE_LIMIT: usize = 32;
 const COMPLETION_CHANGED_FILE_LIMIT: usize = 8;
 const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
+const DEFAULT_NICKNAMES: [&str; 12] = [
+    "Atlas", "Delta", "Echo", "Juno", "Kepler", "Lumen", "Nova", "Orion", "Quartz", "Relay",
+    "Vega", "Zenith",
+];
 
 pub(crate) const fn subagent_turn_limit(soft_limit: NonZeroU32) -> TurnLimit {
     TurnLimit::new(soft_limit, SUBAGENT_GRACE_TURNS)
@@ -73,6 +79,7 @@ pub(crate) struct SubagentLaunch {
     pub connection: Connection,
     pub effective_tools: Vec<String>,
     pub preloaded_skills: Vec<RunSkill>,
+    pub nickname_candidates: Vec<String>,
     pub reasoning_level: Option<String>,
     pub max_turns: NonZeroU32,
     pub run_in_background: bool,
@@ -109,6 +116,7 @@ impl SubagentStatus {
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentSnapshot {
     pub id: String,
+    pub nickname: String,
     pub agent: String,
     pub description: String,
     pub status: SubagentStatus,
@@ -122,6 +130,32 @@ pub(crate) struct SubagentSnapshot {
     pub compactions: u32,
     pub elapsed: Duration,
     pub activity: String,
+}
+
+impl SubagentSnapshot {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the finite context percentage is rounded and clamped to the u8 range"
+    )]
+    pub(crate) fn presentation(&self) -> SubagentRunPresentation {
+        SubagentRunPresentation {
+            agent_id: self.id.clone(),
+            nickname: self.nickname.clone(),
+            agent: self.agent.clone(),
+            description: self.description.clone(),
+            status: self.status.into(),
+            background: self.background,
+            turns: self.turns,
+            max_turns: self.max_turns,
+            tool_uses: self.tool_uses,
+            tokens: self.tokens,
+            context_percent: (self.tokens > 0)
+                .then(|| self.context_percent.round().clamp(0.0, 100.0) as u8),
+            compactions: self.compactions,
+            elapsed_ms: u64::try_from(self.elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
 }
 
 /// Terminal output retained for the lifetime of the parent session.
@@ -184,6 +218,7 @@ struct RunsState {
     running: usize,
     queued: VecDeque<String>,
     pending_completions: BTreeSet<String>,
+    used_nicknames: BTreeSet<String>,
     records: HashMap<String, RunRecord>,
 }
 
@@ -201,6 +236,7 @@ struct RunRecord {
 struct StoredSnapshot {
     ordinal: u64,
     id: String,
+    nickname: String,
     agent: String,
     description: String,
     status: SubagentStatus,
@@ -254,6 +290,7 @@ impl SubagentRuns {
                     running: 0,
                     queued: VecDeque::new(),
                     pending_completions: BTreeSet::new(),
+                    used_nicknames: BTreeSet::new(),
                     records: HashMap::new(),
                 }),
                 builder: RwLock::new(None),
@@ -359,6 +396,7 @@ impl SubagentRuns {
         state.records.clear();
         state.queued.clear();
         state.pending_completions.clear();
+        state.used_nicknames.clear();
         state.running = 0;
         state.next_ordinal = 0;
         state.session_id = session_id.into();
@@ -409,12 +447,14 @@ impl SubagentRuns {
             let generation = state.generation;
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
+            let nickname = state.allocate_nickname(&launch.nickname_candidates);
             state.records.insert(
                 run_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
                         ordinal,
                         id: run_id.clone(),
+                        nickname,
                         agent: launch.agent.clone(),
                         description: launch.description.clone(),
                         status: SubagentStatus::Queued,
@@ -645,6 +685,7 @@ impl SubagentRuns {
                 snapshot: StoredSnapshot {
                     ordinal,
                     id: snapshot.id,
+                    nickname: snapshot.nickname,
                     agent: snapshot.agent,
                     description: snapshot.description,
                     status: snapshot.status,
@@ -1010,6 +1051,33 @@ impl SubagentRuns {
 }
 
 impl RunsState {
+    fn allocate_nickname(&mut self, configured: &[String]) -> String {
+        let candidates = if configured.is_empty() {
+            DEFAULT_NICKNAMES
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>()
+        } else {
+            configured.to_vec()
+        };
+        for candidate in &candidates {
+            if self.used_nicknames.insert(candidate.to_ascii_lowercase()) {
+                return candidate.clone();
+            }
+        }
+
+        let base = candidates
+            .first()
+            .expect("nickname candidates always have a default");
+        for suffix in 2_u64.. {
+            let candidate = format!("{base} {suffix}");
+            if self.used_nicknames.insert(candidate.to_ascii_lowercase()) {
+                return candidate;
+            }
+        }
+        unreachable!("an unbounded nickname suffix must eventually be unique")
+    }
+
     fn admit_queued(&mut self) {
         while self.running < self.max_concurrent {
             let Some(run_id) = self.queued.pop_front() else {
@@ -1044,13 +1112,11 @@ const fn status_rank(status: SubagentStatus) -> u8 {
 pub(crate) fn completion_context(
     outcome: &SubagentOutcome,
     preview_chars: usize,
-) -> Option<RunSubagentCompletion> {
-    let status = match outcome.snapshot.status {
-        SubagentStatus::Completed => SubagentCompletionStatus::Completed,
-        SubagentStatus::Failed => SubagentCompletionStatus::Failed,
-        SubagentStatus::Stopped => SubagentCompletionStatus::Stopped,
+) -> Option<PromptCommandSubagentCompletion> {
+    match outcome.snapshot.status {
+        SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped => {}
         SubagentStatus::Queued | SubagentStatus::Running => return None,
-    };
+    }
     let full = outcome
         .result
         .as_deref()
@@ -1070,15 +1136,9 @@ pub(crate) fn completion_context(
         .saturating_sub(changed_files.len());
 
     Some(
-        RunSubagentCompletion::new(
-            &outcome.snapshot.id,
-            &outcome.snapshot.agent,
-            &outcome.snapshot.description,
-            status,
-            preview,
-        )
-        .with_changed_files(changed_files, omitted_changed_files)
-        .with_result_truncated(truncated),
+        PromptCommandSubagentCompletion::from_run(outcome.snapshot.presentation(), preview)
+            .with_changed_files(changed_files, omitted_changed_files)
+            .with_result_truncated(truncated),
     )
 }
 
@@ -1100,6 +1160,7 @@ impl StoredSnapshot {
             .unwrap_or_else(|| self.started_at.unwrap_or(self.queued_at).elapsed());
         SubagentSnapshot {
             id: self.id.clone(),
+            nickname: self.nickname.clone(),
             agent: self.agent.clone(),
             description: self.description.clone(),
             status: self.status,
@@ -1113,6 +1174,18 @@ impl StoredSnapshot {
             compactions: self.compactions,
             elapsed,
             activity: self.activity.clone(),
+        }
+    }
+}
+
+impl From<SubagentStatus> for SubagentRunStatus {
+    fn from(status: SubagentStatus) -> Self {
+        match status {
+            SubagentStatus::Queued => Self::Queued,
+            SubagentStatus::Running => Self::Running,
+            SubagentStatus::Completed => Self::Completed,
+            SubagentStatus::Failed => Self::Failed,
+            SubagentStatus::Stopped => Self::Stopped,
         }
     }
 }

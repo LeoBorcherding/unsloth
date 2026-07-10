@@ -41,6 +41,21 @@ fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
     .expect("openrouter catalog should be written");
 }
 
+fn seed_chatgpt_catalog(store: &crate::config::ConfigStore) {
+    let cache_path = store.models_dev_cache_path();
+    std::fs::create_dir_all(
+        cache_path
+            .parent()
+            .expect("models.dev cache should have parent"),
+    )
+    .expect("cache dir should be created");
+    std::fs::write(
+        cache_path,
+        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"npm":"@ai-sdk/openai","models":{"gpt-5.6-luna":{"name":"GPT-5.6 Luna","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}},"gpt-5.6-sol":{"name":"GPT-5.6 Sol","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}},"gpt-5.6-terra":{"name":"GPT-5.6 Terra","reasoning":true,"tool_call":true,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":272000,"output":128000}}}}}"#,
+    )
+    .expect("ChatGPT source catalog should be written");
+}
+
 fn test_image_source(data: &str) -> ImageSource {
     ImageSource::base64("image/png", data, None)
 }
@@ -446,6 +461,7 @@ fn completed_subagent_snapshot(
 ) -> crate::subagents::runs::SubagentSnapshot {
     crate::subagents::runs::SubagentSnapshot {
         id: id.to_string(),
+        nickname: "Atlas".to_string(),
         agent: "explore".to_string(),
         description: description.to_string(),
         status: crate::subagents::runs::SubagentStatus::Completed,
@@ -1781,6 +1797,83 @@ fn stale_chatgpt_oauth_completion_is_ignored() {
     };
     assert_eq!(login.stage, crate::state::LoginStage::OAuthDeviceCode);
     assert!(!app.provider_credentials.contains_key("chatgpt"));
+}
+
+#[tokio::test]
+async fn chatgpt_oauth_completion_lists_and_resolves_projected_models() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    seed_chatgpt_catalog(&app.config_store);
+    let (settings, warnings) = app
+        .config_store
+        .load_settings_with_project(&app.session_config.cwd, app.session_config.project_trusted);
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    app.session_config.apply_settings(settings);
+    app.open_provider_connector();
+
+    let oauth_request_id = app.next_background_request_id();
+    let Overlay::Login(login) = &mut app.state.view.overlay else {
+        panic!("provider connector should be open");
+    };
+    login.selected_provider = login
+        .providers()
+        .iter()
+        .position(|provider| provider.id == "chatgpt")
+        .expect("ChatGPT should be listed");
+    login.begin_oauth_device_login(oauth_request_id);
+
+    app.handle_chatgpt_oauth_finished(
+        oauth_request_id,
+        Ok(cersei_provider::registry::ProviderCredential::oauth(
+            "access",
+            "refresh",
+            1_900_000_000_000,
+            Some("acct-1".to_string()),
+        )),
+    );
+
+    let Overlay::Login(login) = &app.state.view.overlay else {
+        panic!("provider connector should remain open");
+    };
+    assert_eq!(login.stage, crate::state::LoginStage::Validating);
+    let validation_request_id = login.request_id;
+    let draft = login
+        .pending_connection
+        .clone()
+        .expect("ChatGPT validation should have a connection draft");
+    let models = crate::llm::connection::fetch_models(draft)
+        .await
+        .expect("ChatGPT should use its projected catalog models");
+    assert_eq!(
+        models,
+        vec![
+            "gpt-5.5".to_string(),
+            "gpt-5.6-luna".to_string(),
+            "gpt-5.6-sol".to_string(),
+            "gpt-5.6-terra".to_string(),
+        ]
+    );
+    let selectable = crate::llm::connection::selectable_model_rows(
+        &app.session_config,
+        &app.provider_credentials,
+    );
+    assert!(selectable.iter().any(|row| {
+        row.provider_id == "chatgpt"
+            && row.model_id == "gpt-5.6-sol"
+            && row.model_name.as_deref() == Some("GPT-5.6 Sol")
+    }));
+
+    app.handle_login_models_fetched(validation_request_id, Ok(models));
+    let Overlay::Login(login) = &app.state.view.overlay else {
+        panic!("provider connector should remain open");
+    };
+    assert_eq!(login.stage, crate::state::LoginStage::ModelPicker);
+    let connection = login
+        .connection_for_model("gpt-5.6-sol")
+        .expect("a projected ChatGPT model should resolve");
+    assert_eq!(
+        connection.resolved().api_format,
+        cersei_provider::registry::ApiFormat::ChatGptResponses
+    );
 }
 
 #[tokio::test]
@@ -3548,7 +3641,7 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
         .iter()
         .filter(|turn| {
             turn.role == crate::state::TurnRole::System
-                && turn.text_content().starts_with("● Agent completed:")
+                && turn.text_content().contains(" completed:")
         })
         .count();
     assert_eq!(completion_notices, 6);

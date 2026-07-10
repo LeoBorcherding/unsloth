@@ -48,7 +48,7 @@ impl Tool for ShellTool {
         ToolDisplayKind::Shell
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
                 .success("Ran command")

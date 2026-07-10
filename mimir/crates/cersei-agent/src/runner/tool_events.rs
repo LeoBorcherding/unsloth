@@ -44,7 +44,7 @@ pub(super) async fn emit_tool_starts(
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
-            presentation: tool_presentation(agent, tool_name),
+            presentation: tool_presentation(agent, tool_name, tool_input),
         });
         emit_agent_event(agent, event_tx, event).await;
     }

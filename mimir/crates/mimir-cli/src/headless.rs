@@ -229,7 +229,7 @@ async fn next_subagent_follow_up(
     subagents: &crate::subagents::runs::SubagentRuns,
     completion_rx: &mut mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
     session_id: &str,
-) -> Option<Vec<cersei_agent::RunSubagentCompletion>> {
+) -> Option<Vec<cersei_agent::PromptCommandSubagentCompletion>> {
     let first = match completion_rx.try_recv() {
         Ok(completion) => completion,
         Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
@@ -914,6 +914,7 @@ mod tests {
         for id in ids {
             runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: id.to_string(),
+                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
                 description: "Inspect code".to_string(),
                 status: crate::subagents::runs::SubagentStatus::Completed,

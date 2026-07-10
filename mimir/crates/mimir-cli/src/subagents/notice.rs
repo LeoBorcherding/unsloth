@@ -14,13 +14,18 @@ pub(crate) fn completion_text(completion: &PromptCommandSubagentCompletion) -> S
 }
 
 pub(crate) fn completion_heading(completion: &PromptCommandSubagentCompletion) -> String {
-    let description = single_line(&completion.description);
+    let description = single_line(completion.description());
     let description = if description.is_empty() {
-        single_line(&completion.agent)
+        single_line(completion.agent())
     } else {
         description
     };
-    format!("Agent {}: {description}", completion.status.as_str())
+    let identity = if completion.run.nickname.trim().is_empty() {
+        "Agent"
+    } else {
+        completion.run.nickname.trim()
+    };
+    format!("{identity} {}: {description}", completion.status().as_str())
 }
 
 pub(crate) fn completion_preview(completion: &PromptCommandSubagentCompletion) -> String {
@@ -37,26 +42,25 @@ fn single_line(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cersei_types::{PromptCommandSubagentCompletion, SubagentCompletionStatus};
+    use cersei_types::{PromptCommandSubagentCompletion, SubagentRunStatus};
 
     use super::*;
 
     #[test]
     fn completion_notice_is_human_readable_and_bounded() {
-        let completion = PromptCommandSubagentCompletion {
-            agent_id: "agent-private-id".to_string(),
-            agent: "explore".to_string(),
-            description: "Trace auth\ncallers".to_string(),
-            status: SubagentCompletionStatus::Completed,
-            changed_files: Vec::new(),
-            omitted_changed_files: 0,
-            result_preview: "x".repeat(600),
-            result_truncated: true,
-        };
+        let mut completion = PromptCommandSubagentCompletion::new(
+            "agent-private-id",
+            "explore",
+            "Trace auth\ncallers",
+            SubagentRunStatus::Completed,
+            "x".repeat(600),
+        )
+        .with_result_truncated(true);
+        completion.run.nickname = "Atlas".to_string();
 
         let notice = completion_text(&completion);
 
-        assert!(notice.starts_with("● Agent completed: Trace auth callers\n  ⎿ "));
+        assert!(notice.starts_with("● Atlas completed: Trace auth callers\n  ⎿ "));
         assert!(notice.ends_with('…'));
         assert!(!notice.contains("agent-private-id"));
         assert!(!notice.contains("<subagent_completion>"));

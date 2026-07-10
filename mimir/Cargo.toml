@@ -33,7 +33,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 authors = ["Adib Mohsin"]
 license = "MIT"
@@ -116,18 +116,18 @@ quote = "1"
 proc-macro2 = "1"
 
 # Workspace crates
-cersei = { path = "crates/cersei", version = "0.1.11" }
-cersei-types = { path = "crates/cersei-types", version = "0.1.11" }
-cersei-provider = { path = "crates/cersei-provider", version = "0.1.11" }
-cersei-tools = { path = "crates/cersei-tools", version = "0.1.11" }
-cersei-tools-derive = { path = "crates/cersei-tools-derive", version = "0.1.11" }
-cersei-agent = { path = "crates/cersei-agent", version = "0.1.11" }
-cersei-memory = { path = "crates/cersei-memory", version = "0.1.11" }
-cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.11" }
-cersei-jsonrpc = { path = "crates/cersei-jsonrpc", version = "0.1.11" }
-cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.11" }
-cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.11" }
-cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.11" }
+cersei = { path = "crates/cersei", version = "0.1.12" }
+cersei-types = { path = "crates/cersei-types", version = "0.1.12" }
+cersei-provider = { path = "crates/cersei-provider", version = "0.1.12" }
+cersei-tools = { path = "crates/cersei-tools", version = "0.1.12" }
+cersei-tools-derive = { path = "crates/cersei-tools-derive", version = "0.1.12" }
+cersei-agent = { path = "crates/cersei-agent", version = "0.1.12" }
+cersei-memory = { path = "crates/cersei-memory", version = "0.1.12" }
+cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.12" }
+cersei-jsonrpc = { path = "crates/cersei-jsonrpc", version = "0.1.12" }
+cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.12" }
+cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.12" }
+cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.12" }
 
 [profile.release]
 strip = true

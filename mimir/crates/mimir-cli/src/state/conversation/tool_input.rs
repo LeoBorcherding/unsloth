@@ -99,6 +99,7 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
         || object.contains_key("run_in_background")
     {
         return Some(SubagentToolInput::Launch {
+            agent: string_argument(arguments, "agent"),
             description: string_argument(arguments, "description")
                 .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
         });

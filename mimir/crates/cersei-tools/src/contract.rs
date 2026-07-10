@@ -150,7 +150,7 @@ pub trait Tool: Send + Sync {
     fn display_kind(&self) -> ToolDisplayKind;
 
     /// Mimir-facing presentation metadata for transcript rendering.
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(self.display_kind())
     }
 

@@ -27,7 +27,7 @@ impl Tool for ReadFileTool {
         crate::ToolDisplayKind::FileRead
     }
 
-    fn presentation(&self) -> ToolPresentation {
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
         read_file_presentation()
     }
 
@@ -1145,7 +1145,7 @@ mod tests {
 
     #[test]
     fn read_file_uses_presentation_labels() {
-        let presentation = ReadFileTool.presentation();
+        let presentation = ReadFileTool.presentation(&Value::Null);
 
         assert_eq!(presentation.labels.success.as_deref(), Some("Read file"));
         assert_eq!(

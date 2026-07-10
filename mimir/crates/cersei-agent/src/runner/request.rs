@@ -369,7 +369,7 @@ async fn process_stream_event(
             let presentation = name
                 .as_deref()
                 .filter(|_| block_type == "tool_use")
-                .map(|tool_name| tool_presentation(agent, tool_name));
+                .map(|tool_name| tool_presentation(agent, tool_name, &serde_json::Value::Null));
             emit_session_stream_event(
                 agent,
                 event_tx,
