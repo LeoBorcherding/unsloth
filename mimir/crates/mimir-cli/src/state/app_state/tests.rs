@@ -591,7 +591,7 @@ fn replace_history_restores_status_snapshot() {
 }
 
 #[test]
-fn live_automatic_checkpoint_lifecycle_updates_one_transcript_notice() {
+fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
     let mut state = AppState::new();
     for phase in [
         cersei_agent::HistoryCheckpointPhase::Running,
@@ -605,17 +605,47 @@ fn live_automatic_checkpoint_lifecycle_updates_one_transcript_notice() {
         });
     }
 
-    assert_eq!(state.transcript.turns.len(), 1);
-    assert!(matches!(
-        state.transcript.turns[0].parts.as_slice(),
-        [TurnPart::Checkpoint(notice)]
-            if notice.trigger == cersei_memory::SessionCompactionTrigger::Automatic
-                && notice.phase == cersei_agent::HistoryCheckpointPhase::Skipped
-    ));
+    assert!(state.transcript.turns.is_empty());
     assert_eq!(
         state.checkpoint.latest().map(|notice| notice.phase),
         Some(cersei_agent::HistoryCheckpointPhase::Skipped)
     );
+}
+
+#[test]
+fn live_projection_resets_stale_context_meter_estimate() {
+    let mut state = AppState::new();
+    state.stats.context_token_estimate = 190_000;
+    state.stats.context_input_token_estimate = 185_000;
+    state.stats.context_output_token_estimate = 5_000;
+    state.stats.context_message_count = 99;
+    state.stats.context_window = 200_000;
+    state.stats.tool_result_chars = 500_000;
+    let transcript = SessionTranscript {
+        entries: vec![SessionEntry::new_message(
+            "message-1".to_string(),
+            None,
+            "2026-07-11T00:00:00.000Z".to_string(),
+            Message::user("projected history"),
+        )],
+        ..Default::default()
+    };
+    let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+        "session-a".to_string(),
+        1,
+        &transcript,
+        cersei_memory::SessionLeafTarget::Default,
+    )
+    .expect("projection should build");
+
+    state.apply_live_history_projection(&projection);
+
+    assert_eq!(state.stats.context_token_estimate, 0);
+    assert_eq!(state.stats.context_input_token_estimate, 0);
+    assert_eq!(state.stats.context_output_token_estimate, 0);
+    assert_eq!(state.stats.context_message_count, 0);
+    assert_eq!(state.stats.context_window, 200_000);
+    assert_eq!(state.stats.tool_result_chars, 0);
 }
 
 #[test]

@@ -3578,6 +3578,71 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
     }
 }
 
+#[test]
+fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state
+        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "parent-agent-call",
+            "agent",
+            &serde_json::json!({
+                "agent": "explore",
+                "task": "Inspect auth",
+                "description": "Find auth files",
+                "run_in_background": true
+            }),
+            ToolPresentation::new(ToolDisplayKind::Agent),
+        ));
+    app.state
+        .finish_tool(&crate::state::ToolFinishedUpdate::from_event(
+            "parent-agent-call",
+            "agent",
+            "Subagent started in background.",
+            false,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::Agent),
+            None,
+        ));
+    assert!(app.state.commit_assistant());
+
+    let mut snapshot = completed_subagent_snapshot("agent-terminal", "Find auth files");
+    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    snapshot.turns = 8;
+    snapshot.tool_uses = 5;
+    app.subagents.insert_snapshot_for_test(snapshot);
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-terminal");
+
+    let tool = app.state.transcript.turns[0]
+        .parts
+        .iter()
+        .find_map(|part| match part {
+            crate::state::TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .expect("committed launch row should remain present");
+    assert_eq!(tool.status, crate::state::ToolStatus::Done);
+    let run = tool
+        .presentation
+        .subagent
+        .as_ref()
+        .expect("terminal outcome should update launch presentation");
+    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
+    assert_eq!(run.turns, 8);
+    assert_eq!(run.tool_uses, 5);
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| matches!(
+                turn.parts.as_slice(),
+                [crate::state::TurnPart::SubagentCompletion(_)]
+            ))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn background_completion_never_interrupts_the_active_parent_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

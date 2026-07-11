@@ -211,8 +211,7 @@ pub(crate) fn tick_snapshots(
 ) -> (Vec<SubagentSnapshot>, WidgetVisibility) {
     use crate::subagents::runs::{SubagentLiveQuery, SubagentRunScope};
 
-    let mut query =
-        SubagentLiveQuery::snapshots(SubagentRunScope::Foreground, std::time::Duration::ZERO);
+    let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, std::time::Duration::ZERO);
     if let Some(scope) = terminal
         .filter(|terminal| widget_surface_available(app, *terminal))
         .and_then(|_| widget_scope(app.subagent_widget_mode()))
@@ -613,6 +612,46 @@ mod tests {
             elapsed: std::time::Duration::from_millis(4_200),
             activity: "searching".to_string(),
         }
+    }
+
+    #[test]
+    fn tick_snapshots_returns_all_active_runs_without_terminal_history() {
+        let app = app_with_mode(AgentWidgetMode::Background);
+        insert(
+            &app,
+            snapshot(
+                "background",
+                SubagentStatus::Running,
+                true,
+                "Background work",
+            ),
+        );
+        insert(
+            &app,
+            snapshot(
+                "foreground",
+                SubagentStatus::Running,
+                false,
+                "Foreground work",
+            ),
+        );
+        insert(
+            &app,
+            snapshot(
+                "completed",
+                SubagentStatus::Completed,
+                true,
+                "Finished work",
+            ),
+        );
+
+        let (snapshots, _) = tick_snapshots(&app, None);
+        let ids = snapshots
+            .iter()
+            .map(|snapshot| snapshot.id.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, ["background", "foreground"]);
     }
 
     fn insert(app: &App, snapshot: SubagentSnapshot) {

@@ -4,12 +4,13 @@ use cersei_agent::events::{StreamEvent, ToolResultCompaction};
 #[cfg(test)]
 use cersei_memory::SessionLeafTarget;
 use cersei_tools::{ToolDisplayKind, ToolPresentation};
-use cersei_types::{Message, ThinkingKind};
+use cersei_types::{Message, SubagentRunPresentation, ThinkingKind};
 
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
 use super::{
-    PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    PlanReadyPreview, ShellTranscript, SubagentToolInput, ToolCall, ToolStatus, Turn, TurnPart,
+    TurnRole,
     conversation::{
         ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
         find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
@@ -25,6 +26,24 @@ mod active_requests;
 mod tool_ids;
 
 pub use active_request::ActiveRequest;
+
+fn update_agent_launch_tool(
+    tool: &mut ToolCall,
+    output: &str,
+    run: &SubagentRunPresentation,
+) -> bool {
+    if tool.presentation.display_kind != ToolDisplayKind::Agent
+        || !matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
+    {
+        return false;
+    }
+    let presentation_changed = tool.presentation.subagent.as_ref() != Some(run);
+    if presentation_changed {
+        tool.presentation.subagent = Some(run.clone());
+    }
+    let output_changed = tool.set_live_output(output.to_string());
+    presentation_changed || output_changed
+}
 
 const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
 
@@ -422,30 +441,29 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn update_running_agent(
+    pub(crate) fn update_agent_launch(
         &mut self,
         tool_call_id: &str,
         output: String,
-        presentation: ToolPresentation,
+        run: SubagentRunPresentation,
     ) -> bool {
-        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id) else {
-            return false;
-        };
-        if tool.status != ToolStatus::Running
-            || tool.presentation.display_kind != ToolDisplayKind::Agent
+        if let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id)
+            && update_agent_launch_tool(tool, &output, &run)
         {
-            return false;
+            self.mark_progressing_changed();
+            return true;
         }
-        let presentation_changed = tool.presentation != presentation;
-        if presentation_changed {
-            tool.presentation = presentation;
+
+        for index in (0..self.turns.len()).rev() {
+            let changed = find_tool_by_id_mut(&mut self.turns[index].parts, tool_call_id)
+                .is_some_and(|tool| update_agent_launch_tool(tool, &output, &run));
+            if changed {
+                self.mark_turn_render_changed(index);
+                self.mark_transcript_changed();
+                return true;
+            }
         }
-        let output_changed = tool.set_live_output(output);
-        if !presentation_changed && !output_changed {
-            return false;
-        }
-        self.mark_progressing_changed();
-        true
+        false
     }
 
     pub(crate) fn show_plan_ready(&mut self, _event_id: &str, preview: PlanReadyPreview) {

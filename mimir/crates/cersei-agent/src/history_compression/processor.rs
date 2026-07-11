@@ -22,6 +22,9 @@ use crate::{
 };
 
 const CHECKPOINT_HEADER: &str = "History processor:";
+// Mimir marks context pressure as warning at 70%; automatic structural rewrites
+// should not happen below that boundary.
+const AUTOMATIC_CHECKPOINT_CONTEXT_PERCENT: u64 = 70;
 const SUBAGENTS: usize = 5;
 const COMMANDS: usize = 30;
 const VIEWED_FILES: usize = 10;
@@ -100,19 +103,53 @@ impl CompressionCancellation {
     }
 }
 
+fn automatic_checkpoint_has_context_pressure(
+    agent: &Agent,
+    snapshot: &SessionProjectionSnapshot,
+) -> bool {
+    let model = agent.model.model.as_deref().unwrap_or_default();
+    let context_window = agent.provider.context_window(model);
+    if context_window == 0 {
+        return false;
+    }
+
+    let estimated_tokens =
+        crate::context_analyzer::analyze_context(None, None, &snapshot.model_messages).total_tokens;
+    let observed_tokens = snapshot
+        .model_messages
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            Message::Assistant(assistant) => assistant.usage.as_ref(),
+            _ => None,
+        })
+        .map_or(0, |usage| {
+            usage
+                .observed_input_tokens()
+                .saturating_add(usage.output_tokens)
+        });
+    let active_tokens = estimated_tokens.max(observed_tokens);
+    active_tokens.saturating_mul(100)
+        >= context_window.saturating_mul(AUTOMATIC_CHECKPOINT_CONTEXT_PERCENT)
+}
+
 impl HistoryProcessor {
     pub(crate) const fn new() -> Self {
         Self
     }
 
-    /// Compresses completed work before the next task is appended.
-    pub(crate) async fn process_before_task(
+    /// Compresses completed work before a new task is appended.
+    pub(crate) async fn process_before_run(
         &self,
         agent: &Agent,
         event_tx: &mpsc::Sender<SessionEvent>,
+        run_boundary: crate::RunBoundary,
         run_cancel: &CancellationToken,
         graceful_cancel: &CancellationToken,
     ) -> Result<()> {
+        if run_boundary == crate::RunBoundary::SameTaskContinuation {
+            return Ok(());
+        }
         let cancellation =
             CompressionCancellation::new(run_cancel, graceful_cancel, &agent.runtime.cancel_token);
         if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
@@ -125,6 +162,9 @@ impl HistoryProcessor {
             return Ok(());
         };
         let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        if !automatic_checkpoint_has_context_pressure(agent, &snapshot) {
+            return Ok(());
+        }
         if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
             return Err(CerseiError::Cancelled);
         }

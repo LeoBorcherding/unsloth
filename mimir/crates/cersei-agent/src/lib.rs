@@ -34,8 +34,8 @@ pub use output::{AgentOutput, ToolCallRecord};
 pub use runner::tool_output::{OutputReduction, OutputReductionKind};
 
 pub use run_input::{
-    LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
-    RunSubagentMention,
+    LineRange, ParseLineRangeError, RunBoundary, RunImage, RunInput, RunReference,
+    RunReferenceKind, RunSkill, RunSubagentMention,
 };
 pub use runner::tool_output::{
     ArtifactCleanupOutcome, RawOutputArtifact, RestoredToolDisplay, RestoredToolDisplaySource,

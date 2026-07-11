@@ -150,7 +150,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 }
 
 #[test]
-fn running_agent_tool_accepts_live_progress_by_tool_call_id() {
+fn done_background_agent_launch_accepts_live_progress_without_changing_status() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent);
     transcript.start_tool(started(
@@ -159,26 +159,89 @@ fn running_agent_tool_accepts_live_progress_by_tool_call_id() {
         &serde_json::json!({
             "agent": "explore",
             "task": "Inspect auth",
-            "description": "Find auth files"
+            "description": "Find auth files",
+            "run_in_background": true
         }),
         presentation,
     ));
+    transcript.finish_tool(&finished(
+        "agent-call",
+        "agent",
+        "Subagent started in background.",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
 
-    assert!(transcript.update_running_agent(
+    assert!(transcript.update_agent_launch(
         "agent-call",
         "↻3≤30 · 2 tool uses\n⎿ searching…".to_string(),
-        ToolPresentation::new(ToolDisplayKind::Agent)
+        cersei_types::SubagentRunPresentation::new(
+            "agent-1",
+            "explore",
+            "Find auth files",
+            cersei_types::SubagentRunStatus::Running,
+        )
     ));
-    assert!(!transcript.update_running_agent(
+    assert!(!transcript.update_agent_launch(
         "missing-call",
         "ignored".to_string(),
-        ToolPresentation::new(ToolDisplayKind::Agent)
+        cersei_types::SubagentRunPresentation::new(
+            "agent-1",
+            "explore",
+            "Find auth files",
+            cersei_types::SubagentRunStatus::Running,
+        )
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(
         tool.output_full(),
         Some("↻3≤30 · 2 tool uses\n⎿ searching…")
     );
+}
+
+#[test]
+fn committed_agent_launch_progress_invalidates_only_its_render() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "agent-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "task": "Inspect auth",
+            "description": "Find auth files",
+            "run_in_background": true
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    transcript.finish_tool(&finished(
+        "agent-call",
+        "agent",
+        "Subagent started in background.",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    assert!(transcript.commit_assistant());
+    transcript.push_system("stable row");
+    let launch_version = transcript.turn_render_version(0);
+    let stable_version = transcript.turn_render_version(1);
+
+    assert!(transcript.update_agent_launch(
+        "agent-call",
+        "↻5≤30 · 4 tool uses\n⎿ testing…".to_string(),
+        cersei_types::SubagentRunPresentation::new(
+            "agent-1",
+            "explore",
+            "Find auth files",
+            cersei_types::SubagentRunStatus::Running,
+        )
+    ));
+
+    let tool = tool_part(&transcript.turns[0].parts[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.output_full(), Some("↻5≤30 · 4 tool uses\n⎿ testing…"));
+    assert_ne!(transcript.turn_render_version(0), launch_version);
+    assert_eq!(transcript.turn_render_version(1), stable_version);
 }
 
 #[test]

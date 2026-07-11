@@ -196,7 +196,6 @@ pub(crate) struct SubagentType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubagentRunScope {
     All,
-    Foreground,
     Background,
 }
 
@@ -204,7 +203,6 @@ impl SubagentRunScope {
     const fn includes(self, background: bool) -> bool {
         match self {
             Self::All => true,
-            Self::Foreground => !background,
             Self::Background => background,
         }
     }

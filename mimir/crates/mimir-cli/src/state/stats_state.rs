@@ -84,6 +84,14 @@ impl StatsState {
         self.tool_result_chars = snapshot.tool_result_chars;
     }
 
+    pub const fn reset_context_estimate(&mut self) {
+        self.context_token_estimate = 0;
+        self.context_input_token_estimate = 0;
+        self.context_output_token_estimate = 0;
+        self.context_message_count = 0;
+        self.tool_result_chars = 0;
+    }
+
     pub fn replace_transcript_counts(&mut self, assistant_turn_count: usize, tool_count: usize) {
         self.turn_count = bounded_count(assistant_turn_count);
         self.tool_count = bounded_count(tool_count);

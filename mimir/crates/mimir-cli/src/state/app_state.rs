@@ -104,15 +104,15 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub(crate) fn update_running_agent(
+    pub(crate) fn update_agent_launch(
         &mut self,
         tool_call_id: &str,
         output: String,
-        presentation: cersei_tools::ToolPresentation,
+        run: cersei_types::SubagentRunPresentation,
     ) -> bool {
         let changed = self
             .transcript
-            .update_running_agent(tool_call_id, output, presentation);
+            .update_agent_launch(tool_call_id, output, run);
         if changed {
             self.view.dirty = true;
         }
@@ -188,6 +188,11 @@ impl AppState {
         if !self.checkpoint.apply(event.clone()) {
             return;
         }
+        if event.trigger == cersei_memory::SessionCompactionTrigger::Automatic {
+            self.view.dirty = true;
+            return;
+        }
+
         let notice = HistoryCheckpointNotice::from_event(&event);
         self.transcript.upsert_history_checkpoint(notice.clone());
         self.scroll_to_bottom();
@@ -331,6 +336,8 @@ impl AppState {
         self.status = StatusState::from_messages(&projection.model_messages);
         let usage = cersei_agent::persisted_usage_from_messages(&projection.model_messages);
         self.stats.update_cumulative_usage_from_usage(&usage);
+
+        self.stats.reset_context_estimate();
         self.stats.replace_transcript_counts(
             projection.transcript_counts.assistant_turns,
             projection.transcript_counts.tool_results,

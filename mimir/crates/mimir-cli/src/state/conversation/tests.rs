@@ -694,6 +694,73 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
 }
 
 #[test]
+fn typed_completion_reconciles_the_earlier_agent_launch() {
+    let mut launch = cersei_types::SubagentRunPresentation::new(
+        "agent-42",
+        "explore",
+        "Trace auth callers",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    launch.background = true;
+    let mut launch_details = serde_json::Value::Null;
+    ToolPresentation::new(ToolDisplayKind::Agent)
+        .with_subagent(launch)
+        .write_to_details(&mut launch_details);
+
+    let mut completed = cersei_types::SubagentRunPresentation::new(
+        "agent-42",
+        "explore",
+        "Trace auth callers",
+        cersei_types::SubagentRunStatus::Completed,
+    );
+    completed.background = true;
+    completed.turns = 7;
+    completed.max_turns = 30;
+    completed.tool_uses = 4;
+    completed.tokens = 2_048;
+    let completion = cersei_types::PromptCommandSubagentCompletion::from_run(
+        completed.clone(),
+        "Found the call graph",
+    );
+
+    let turns = turns_from_display_items(
+        "session-a",
+        &[
+            SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "launch-call".to_string(),
+                name: "agent".to_string(),
+                arguments: serde_json::json!({
+                    "agent": "explore",
+                    "task": "Trace auth",
+                    "description": "Trace auth callers",
+                    "run_in_background": true
+                }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+            }])),
+            SessionDisplayItem::Message(Message::tool_result_with_details(
+                "launch-call",
+                "agent",
+                ToolResultContent::Text("Subagent started in background.".to_string()),
+                false,
+                launch_details,
+            )),
+            SessionDisplayItem::SubagentCompletions(vec![completion]),
+        ],
+    );
+
+    assert_eq!(turns.len(), 2, "completion notice should remain separate");
+    let launch_tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(launch_tool.status, ToolStatus::Done);
+    assert_eq!(launch_tool.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(turns[1].role, TurnRole::System);
+    assert!(matches!(
+        turns[1].parts.as_slice(),
+        [TurnPart::SubagentCompletion(_)]
+    ));
+}
+
+#[test]
 fn typed_subagent_completion_renders_as_a_human_notice() {
     let completion = cersei_types::PromptCommandSubagentCompletion::new(
         "agent-private-id",

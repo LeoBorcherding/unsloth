@@ -129,7 +129,6 @@ impl App {
             }
             EventOutcome::ContextProjection(projection) => {
                 self.apply_live_session_projection(projection);
-                self.state.set_status("Context compacted");
             }
             EventOutcome::TreeNavigationFinished(outcome) => {
                 self.handle_tree_navigation_finished(outcome);

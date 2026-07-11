@@ -1074,14 +1074,13 @@ impl App {
             let Some(tool_call_id) = snapshot.parent_tool_call_id.as_deref() else {
                 continue;
             };
-            self.state.update_running_agent(
+            self.state.update_agent_launch(
                 tool_call_id,
                 crate::ui::subagents::inline_progress(
                     &snapshot,
                     widget_visibility.has_rows && widget_mode.shows(snapshot.background),
                 ),
-                cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent)
-                    .with_subagent(snapshot.presentation()),
+                snapshot.presentation(),
             );
         }
         if widget_visibility.animation_active {

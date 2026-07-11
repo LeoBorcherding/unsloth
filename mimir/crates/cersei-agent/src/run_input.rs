@@ -18,8 +18,18 @@ pub struct RunInput {
     images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
+    run_boundary: RunBoundary,
     plan_markdown: Option<String>,
     prompt_command_id: Option<String>,
+}
+
+/// Relationship between one run and task-boundary history processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunBoundary {
+    /// A new top-level task that may checkpoint completed prior work.
+    NewTask,
+    /// Additional input that remains part of the current top-level task.
+    SameTaskContinuation,
 }
 
 /// A selected prompt reference resolved as model-only context.
@@ -91,6 +101,7 @@ impl RunInput {
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
+            run_boundary: RunBoundary::NewTask,
             plan_markdown: None,
             prompt_command_id: None,
         }
@@ -169,6 +180,7 @@ impl RunInput {
     #[must_use]
     pub fn with_prompt_intent(mut self, intent: PromptIntent) -> Self {
         self.prompt_intent = intent;
+        self.run_boundary = run_boundary_for_prompt_intent(intent);
         self
     }
 
@@ -266,9 +278,15 @@ impl RunInput {
     #[must_use]
     pub fn realtime_follow_up(mut self) -> Self {
         self.prompt_intent = PromptIntent::RealtimeFollowUp;
+        self.run_boundary = RunBoundary::SameTaskContinuation;
         self
     }
 
+    /// Returns whether this run starts a task-boundary checkpoint opportunity.
+    #[must_use]
+    pub const fn run_boundary(&self) -> RunBoundary {
+        self.run_boundary
+    }
     /// Returns the user-visible text persisted as the user turn.
     #[must_use]
     pub fn visible_text(&self) -> &str {
@@ -385,6 +403,7 @@ impl RunInput {
             task_intent,
             ..
         } = command;
+        let run_boundary = run_boundary_for_prompt_intent(prompt_intent);
         Self {
             visible_text: text,
             references: references.into_iter().map(RunReference::from).collect(),
@@ -397,6 +416,7 @@ impl RunInput {
             images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
+            run_boundary,
             plan_markdown: None,
             prompt_command_id: Some(command_id),
         }
@@ -406,6 +426,15 @@ impl RunInput {
     pub(crate) fn with_effective_visible_text(mut self, visible_text: String) -> Self {
         self.visible_text = visible_text;
         self
+    }
+}
+
+const fn run_boundary_for_prompt_intent(intent: PromptIntent) -> RunBoundary {
+    match intent {
+        PromptIntent::Fresh | PromptIntent::Ask => RunBoundary::NewTask,
+        PromptIntent::Continue | PromptIntent::RealtimeFollowUp => {
+            RunBoundary::SameTaskContinuation
+        }
     }
 }
 
@@ -757,6 +786,7 @@ mod tests {
             Some("session-plan".to_string()),
         );
 
+        assert_eq!(input.run_boundary(), RunBoundary::NewTask);
         assert_eq!(
             input.task_intent(),
             &TaskIntent::PlanImplement {
@@ -869,6 +899,8 @@ mod tests {
         assert!(input.subagent_mentions().is_empty());
         assert_eq!(input.prompt_intent(), PromptIntent::Fresh);
         assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
+
+        assert_eq!(input.run_boundary(), RunBoundary::NewTask);
         assert_eq!(
             input.model_text(),
             "<issue_description>\nexplain the diff\n</issue_description>"
@@ -905,6 +937,7 @@ mod tests {
         let input = RunInput::continue_task("");
 
         assert_eq!(input.visible_text(), "");
+        assert_eq!(input.run_boundary(), RunBoundary::SameTaskContinuation);
         assert_eq!(input.prompt_intent(), PromptIntent::Continue);
         assert_eq!(input.model_text(), "<issue_update>\n\n</issue_update>");
     }
@@ -914,6 +947,7 @@ mod tests {
         let input = RunInput::new("steer this").realtime_follow_up();
 
         assert_eq!(input.prompt_intent(), PromptIntent::RealtimeFollowUp);
+        assert_eq!(input.run_boundary(), RunBoundary::SameTaskContinuation);
         assert_eq!(input.visible_text(), "steer this");
         assert_eq!(
             input.model_text(),
@@ -976,6 +1010,7 @@ mod tests {
         let input = RunInput::subagent_completion_follow_up([completion.clone()]);
 
         assert!(input.model_text().is_empty());
+        assert_eq!(input.run_boundary(), RunBoundary::SameTaskContinuation);
         let command = input.prompt_command("prompt-1", PromptCommandStatus::Completed);
         assert!(command.text.is_empty());
         assert_eq!(command.subagent_completions.len(), 1);
@@ -984,6 +1019,7 @@ mod tests {
 
         assert!(restored.visible_text().is_empty());
         assert_eq!(restored.prompt_intent(), PromptIntent::Continue);
+        assert_eq!(restored.run_boundary(), RunBoundary::SameTaskContinuation);
         assert_eq!(restored.subagent_completions(), &[completion]);
     }
 

@@ -10,6 +10,9 @@ pub(super) fn compaction_lines(
     _width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
+    if notice.trigger == cersei_memory::SessionCompactionTrigger::Automatic {
+        return Vec::new();
+    }
     let mut lines = vec![summary_line(notice)];
     if output_mode == ToolOutputMode::Preview {
         return lines;
@@ -24,20 +27,14 @@ pub(super) fn compaction_lines(
 }
 
 fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
-    let message = match (notice.trigger, notice.phase) {
-        (
-            cersei_memory::SessionCompactionTrigger::Manual,
-            cersei_agent::HistoryCheckpointPhase::Applied,
-        ) => "The context has been compressed!".to_string(),
-        (cersei_memory::SessionCompactionTrigger::Manual, phase) => {
-            notice.reason.as_deref().map_or_else(
-                || format!("Context compression {}", phase_label(phase)),
-                |reason| format!("Context compression {}: {reason}", phase_label(phase)),
-            )
+    let message = match notice.phase {
+        cersei_agent::HistoryCheckpointPhase::Applied => {
+            "The context has been compressed!".to_string()
         }
-        (cersei_memory::SessionCompactionTrigger::Automatic, phase) => {
-            format!("Automatic context compression {}", phase_label(phase))
-        }
+        phase => notice.reason.as_deref().map_or_else(
+            || format!("Context compression {}", phase_label(phase)),
+            |reason| format!("Context compression {}: {reason}", phase_label(phase)),
+        ),
     };
     Line::from(vec![
         Span::styled("● ", theme::tool_name_style()),
@@ -89,9 +86,6 @@ mod tests {
             72,
             ToolOutputMode::Preview,
         );
-        assert_eq!(
-            line_text(&automatic[0]),
-            "● Automatic context compression applied"
-        );
+        assert!(automatic.is_empty());
     }
 }

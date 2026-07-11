@@ -402,6 +402,14 @@ impl App {
         let Ok(Some(outcome)) = self.subagents.outcome(run_id) else {
             return;
         };
+
+        if let Some(tool_call_id) = outcome.snapshot.parent_tool_call_id.as_deref() {
+            self.state.update_agent_launch(
+                tool_call_id,
+                crate::ui::subagents::inline_progress(&outcome.snapshot, false),
+                outcome.snapshot.presentation(),
+            );
+        }
         let Some(completion) = crate::subagents::runs::completion_context(
             &outcome,
             crate::subagents::runs::COMPLETION_PREVIEW_CHARS,

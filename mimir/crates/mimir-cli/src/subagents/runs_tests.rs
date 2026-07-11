@@ -459,7 +459,7 @@ fn live_queries_do_not_materialize_completed_history() {
     runs.insert_snapshot_for_test(active);
 
     let tick_result = runs.query_live(
-        SubagentLiveQuery::snapshots(SubagentRunScope::Foreground, Duration::ZERO).with_presence(
+        SubagentLiveQuery::snapshots(SubagentRunScope::All, Duration::ZERO).with_presence(
             SubagentRunScope::All,
             Duration::from_secs(2),
             Duration::from_millis(2_032),
