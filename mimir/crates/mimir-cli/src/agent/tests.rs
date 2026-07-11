@@ -1,13 +1,20 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
 use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_memory::MimirMemory;
-use cersei_provider::ProviderCapabilities;
-use cersei_tools::{PermissionLevel, ToolUseScope};
-use std::collections::{HashMap, HashSet};
-
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderCredential,
     ProviderSpec,
 };
+use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_tools::{PermissionLevel, ToolUseScope};
+use cersei_types::{StopReason, StreamEvent, Usage};
+
+use tokio::sync::mpsc;
 
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
@@ -24,6 +31,17 @@ fn custom_provider(
     base_url: &str,
     model_id: &str,
     context_window: u64,
+) -> ProviderSpec {
+    custom_provider_with_cap(id, name, base_url, model_id, context_window, None)
+}
+
+fn custom_provider_with_cap(
+    id: &str,
+    name: &str,
+    base_url: &str,
+    model_id: &str,
+    context_window: u64,
+    max_output_tokens: Option<u32>,
 ) -> ProviderSpec {
     ProviderSpec {
         id: id.to_string(),
@@ -43,7 +61,7 @@ fn custom_provider(
             api_model_id: None,
             api_format: None,
             context_window: Some(context_window),
-            max_output_tokens: None,
+            max_output_tokens,
             input_modalities: vec![ModelModality::Text, ModelModality::Image],
             output_modalities: vec![ModelModality::Text],
             capabilities: ProviderCapabilities {
@@ -136,7 +154,7 @@ fn thinking_effort_sets_budget_only_when_supported() {
 }
 
 #[tokio::test]
-async fn built_mimir_agent_records_tools_and_artifact_dir() {
+async fn built_mimir_agent_records_tools() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.dir = temp.path().join("sessions");
@@ -159,7 +177,7 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
         .expect("trace should be enabled");
 
     let builder = MimirAgentBuilder::new(session.clone(), test_mimir_memory());
-    let agent = builder
+    let _agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
@@ -174,11 +192,6 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
         })
         .expect("agent should build");
 
-    assert_eq!(
-        agent.tool_output_artifact_dir(),
-        Some(session.dir.as_path())
-    );
-
     let trace =
         std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");
     let rebuilt = trace
@@ -187,6 +200,292 @@ async fn built_mimir_agent_records_tools_and_artifact_dir() {
         .find(|record| record["event"] == "agent_rebuilt")
         .expect("agent_rebuilt trace should be recorded");
     assert!(rebuilt["payload"]["active_tools"].is_array());
+}
+
+fn summary_integration_fixture(
+    summary_model: Option<crate::session::SummaryModelSettings>,
+) -> (
+    tempfile::TempDir,
+    SessionConfig,
+    crate::llm::connection::Connection,
+    crate::llm::connection::Connection,
+    MimirAgentBuilder,
+    Option<String>,
+) {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let mut session = SessionConfig::with_id(temp.path(), "summary-session");
+    session.dir = temp.path().join("sessions");
+    for provider in [
+        custom_provider_with_cap(
+            "parent-provider",
+            "Parent Provider",
+            "http://127.0.0.1:9/parent",
+            "parent-model",
+            100_000,
+            Some(111),
+        ),
+        custom_provider_with_cap(
+            "child-provider",
+            "Child Provider",
+            "http://127.0.0.1:9/child",
+            "child-model",
+            200_000,
+            Some(222),
+        ),
+        custom_provider_with_cap(
+            "summary-provider",
+            "Summary Provider",
+            "http://127.0.0.1:9/summary",
+            "summary-model",
+            300_000,
+            Some(333),
+        ),
+    ] {
+        session
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+    }
+    session.summary_model = summary_model;
+    let credentials = HashMap::<String, ProviderCredential>::new();
+    let parent =
+        connection_for_saved_model("parent-provider", "parent-model", &session, &credentials)
+            .expect("parent connection should resolve");
+    let child = connection_for_saved_model("child-provider", "child-model", &session, &credentials)
+        .expect("child connection should resolve");
+    let (builder, warning) =
+        MimirAgentBuilder::for_session(session.clone(), test_mimir_memory(), &credentials);
+    (temp, session, parent, child, builder, warning)
+}
+
+fn build_summary_parent_and_child(
+    session: &SessionConfig,
+    parent_connection: &crate::llm::connection::Connection,
+    child_connection: crate::llm::connection::Connection,
+    builder: &MimirAgentBuilder,
+) -> (cersei_agent::Agent, cersei_agent::Agent) {
+    let parent = builder
+        .build_parent(ParentAgentBuild {
+            connection: parent_connection,
+            classifier_connection: None,
+            mode: cersei_agent::SessionMode::Build,
+            trace_recorder: None,
+            interactive: false,
+            session_memory: std::sync::Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+                session.dir.clone(),
+                &session.cwd,
+            )),
+            subagents: None,
+        })
+        .expect("parent agent should build");
+    let child = builder
+        .build_subagent(crate::subagents::runs::SubagentBuildRequest {
+            run_id: "child-run".to_string(),
+            launch: crate::subagents::runs::SubagentLaunch {
+                agent: "general".to_string(),
+                task: "Inspect summary selection".to_string(),
+                description: "summary selection".to_string(),
+                role_prompt: "Inspect only.".to_string(),
+                mode_selection: cersei_agent::turn_mode::code_task_selection(),
+                connection: child_connection,
+                effective_tools: Vec::new(),
+                preloaded_skills: Vec::new(),
+                nickname_candidates: vec!["Child".to_string()],
+                reasoning_level: None,
+                max_turns: std::num::NonZeroU32::new(1).expect("one is nonzero"),
+                run_in_background: false,
+                parent_tool_call_id: None,
+            },
+        })
+        .expect("child agent should build");
+    (parent, child)
+}
+
+#[derive(Clone, Default)]
+struct SummaryCaptureProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+}
+
+impl SummaryCaptureProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("summary request lock poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Provider for SummaryCaptureProvider {
+    fn name(&self) -> &str {
+        "summary-capture"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        300_000
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("summary request lock poisoned")
+            .push(request);
+        let (tx, rx) = mpsc::channel(8);
+        let events = [
+            StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "captured-model".to_string(),
+            },
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "text".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::TextDelta {
+                index: 0,
+                text: "### Decisions\n- Captured request.\n### Lessons Learned\n- None.\n### Notes\n- None.\n### Follow-ups\n- None.".to_string(),
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: Some(Usage::default()),
+            },
+            StreamEvent::MessageStop,
+        ];
+        tokio::spawn(async move {
+            for event in events {
+                if tx.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(CompletionStream::new(rx))
+    }
+}
+
+async fn exercise_main_and_summary(agent: &cersei_agent::Agent) {
+    agent
+        .run(cersei_agent::RunInput::new(
+            "Capture the configured main request.",
+        ))
+        .await
+        .expect("main request should complete");
+    cersei_agent::session_memory::generate_and_append_exit_summary(
+        agent,
+        cersei_agent::session_memory::ExitSummaryReason::SessionEnd,
+    )
+    .await
+    .expect("summary request should complete");
+}
+
+fn assert_main_and_summary_requests(
+    provider: &SummaryCaptureProvider,
+    model: &str,
+    max_tokens: u32,
+) {
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].model, model);
+    assert_eq!(requests[0].max_tokens, max_tokens);
+    assert_eq!(requests[1].model, model);
+    assert_eq!(requests[1].max_tokens, max_tokens);
+}
+
+#[tokio::test]
+async fn absent_summary_model_uses_each_built_agents_active_connection() {
+    let (_temp, session, parent_connection, child_connection, builder, warning) =
+        summary_integration_fixture(None);
+    assert!(warning.is_none());
+    let parent_provider = SummaryCaptureProvider::default();
+    let child_provider = SummaryCaptureProvider::default();
+    let builder = builder
+        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
+        .with_provider_override("child-provider", Arc::new(child_provider.clone()));
+    let (parent, child) =
+        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
+
+    exercise_main_and_summary(&parent).await;
+    exercise_main_and_summary(&child).await;
+
+    assert_main_and_summary_requests(&parent_provider, "parent-model", 111);
+    assert_main_and_summary_requests(&child_provider, "child-model", 222);
+}
+
+#[tokio::test]
+async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
+    let invalid = crate::session::SummaryModelSettings {
+        provider: "missing-provider".to_string(),
+        model: "missing-model".to_string(),
+    };
+    let (_temp, session, parent_connection, child_connection, builder, warning) =
+        summary_integration_fixture(Some(invalid));
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "summary model missing-provider/missing-model unavailable; using active model: Configuration error: Unknown provider: 'missing-provider'"
+        )
+    );
+    let parent_provider = SummaryCaptureProvider::default();
+    let child_provider = SummaryCaptureProvider::default();
+    let builder = builder
+        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
+        .with_provider_override("child-provider", Arc::new(child_provider.clone()));
+    let (parent, child) =
+        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
+
+    exercise_main_and_summary(&parent).await;
+    exercise_main_and_summary(&child).await;
+
+    assert_main_and_summary_requests(&parent_provider, "parent-model", 111);
+    assert_main_and_summary_requests(&child_provider, "child-model", 222);
+}
+
+#[tokio::test]
+async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_distinct() {
+    let explicit = crate::session::SummaryModelSettings {
+        provider: "summary-provider".to_string(),
+        model: "summary-model".to_string(),
+    };
+    let (_temp, session, parent_connection, child_connection, builder, warning) =
+        summary_integration_fixture(Some(explicit));
+    assert!(warning.is_none());
+    let parent_provider = SummaryCaptureProvider::default();
+    let child_provider = SummaryCaptureProvider::default();
+    let summary_provider = SummaryCaptureProvider::default();
+    let builder = builder
+        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
+        .with_provider_override("child-provider", Arc::new(child_provider.clone()))
+        .with_provider_override("summary-provider", Arc::new(summary_provider.clone()));
+    let (parent, child) =
+        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
+
+    exercise_main_and_summary(&parent).await;
+    exercise_main_and_summary(&child).await;
+
+    let parent_requests = parent_provider.requests();
+    let child_requests = child_provider.requests();
+    let summary_requests = summary_provider.requests();
+    assert_eq!(parent_requests.len(), 1);
+    assert_eq!(parent_requests[0].model, "parent-model");
+    assert_eq!(parent_requests[0].max_tokens, 111);
+    assert_eq!(child_requests.len(), 1);
+    assert_eq!(child_requests[0].model, "child-model");
+    assert_eq!(child_requests[0].max_tokens, 222);
+    assert_eq!(summary_requests.len(), 2);
+    assert!(
+        summary_requests
+            .iter()
+            .all(|request| { request.model == "summary-model" && request.max_tokens == 333 })
+    );
 }
 
 #[test]
@@ -349,8 +648,10 @@ fn child_role_outcomes_match_read_only_and_write_capable_modes() {
     assert!(read_only.contains("Do not modify files"));
     assert!(!read_only.contains("changed files"));
 
-    let write_capable =
-        super::subagent_role_prompt("Refactor authentication.", &ModeSelection::code_task());
+    let write_capable = super::subagent_role_prompt(
+        "Refactor authentication.",
+        &cersei_agent::turn_mode::code_task_selection(),
+    );
     assert!(write_capable.contains("changed files"));
     assert!(write_capable.contains("verification performed"));
     assert!(write_capable.contains("remaining concerns"));

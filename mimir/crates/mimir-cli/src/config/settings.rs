@@ -4,7 +4,7 @@ use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value};
 
 use crate::{
-    session::{ClassifierSettings, ThinkingEffort},
+    session::{ClassifierSettings, SummaryModelSettings, ThinkingEffort},
     trust::DefaultProjectTrust,
 };
 
@@ -47,6 +47,10 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     }
     if let Some(classifier) = value.get("classifier") {
         settings.classifier = parse_classifier_settings(classifier, warnings);
+    }
+
+    if let Some(summary_model) = value.get("summaryModel") {
+        settings.summary_model = parse_summary_model_settings(summary_model, warnings);
     }
     if let Some(enabled) = value.get("brainstormModeEnabled").and_then(Value::as_bool) {
         settings.brainstorm_mode_enabled = enabled;
@@ -147,4 +151,24 @@ fn parse_classifier_settings(
         return None;
     };
     Some(ClassifierSettings { provider, model })
+}
+
+fn parse_summary_model_settings(
+    value: &Value,
+    warnings: &mut Vec<String>,
+) -> Option<SummaryModelSettings> {
+    let Some(object) = value.as_object() else {
+        warnings.push("Ignoring summaryModel settings: summaryModel must be an object".to_string());
+        return None;
+    };
+    let Some(provider) = object.get("provider").and_then(non_empty_string) else {
+        warnings
+            .push("Ignoring summaryModel settings: summaryModel.provider is required".to_string());
+        return None;
+    };
+    let Some(model) = object.get("model").and_then(non_empty_string) else {
+        warnings.push("Ignoring summaryModel settings: summaryModel.model is required".to_string());
+        return None;
+    };
+    Some(SummaryModelSettings { provider, model })
 }

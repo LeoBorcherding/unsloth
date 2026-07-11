@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use cersei_agent::PlanArtifactRef;
+use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
 use cersei_types::PlanProposal;
 
 use super::frontmatter::slug_for_prompt;
@@ -60,6 +62,23 @@ impl PlanDocument {
             markdown,
             proposal: Some(proposal),
             sections,
+        }
+    }
+
+    pub fn lifecycle(
+        &self,
+        status: PlanLifecycleStatus,
+        source_tool_id: Option<String>,
+    ) -> SessionPlanLifecycle {
+        SessionPlanLifecycle {
+            artifact: PlanArtifactRef::new(
+                self.slug.clone(),
+                self.path.clone(),
+                self.slug.clone(),
+                self.display_name(),
+            ),
+            status,
+            source_tool_id,
         }
     }
 

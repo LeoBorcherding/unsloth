@@ -171,6 +171,30 @@ pub fn classifier_connection<S: BuildHasher>(
         .map(Some)
 }
 
+pub fn configured_summary_connection<S: BuildHasher>(
+    session_config: &crate::session::SessionConfig,
+    credentials: &HashMap<String, ProviderCredential, S>,
+) -> (Option<Connection>, Option<String>) {
+    let Some(summary_model) = &session_config.summary_model else {
+        return (None, None);
+    };
+    match connection_for_saved_model(
+        &summary_model.provider,
+        &summary_model.model,
+        session_config,
+        credentials,
+    ) {
+        Ok(connection) => (Some(connection), None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "summary model {}/{} unavailable; using active model: {error}",
+                summary_model.provider, summary_model.model
+            )),
+        ),
+    }
+}
+
 pub fn first_available_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
@@ -585,6 +609,75 @@ mod tests {
             .expect("classifier should default to the main connection");
 
         assert_eq!(classifier, main);
+    }
+    #[test]
+    fn absent_summary_connection_preserves_active_model_fallback() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let auth = HashMap::<String, ProviderCredential>::new();
+
+        let (summary, warning) = configured_summary_connection(&config, &auth);
+
+        assert!(summary.is_none());
+        assert!(warning.is_none());
+    }
+
+    #[test]
+    fn explicit_summary_connection_uses_configured_saved_model() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let main_provider = openai_proxy_provider();
+        let mut summary_provider = openai_proxy_provider();
+        summary_provider.id = "summary-provider".to_string();
+        summary_provider.name = "Summary Provider".to_string();
+        summary_provider.default_model = "summary-model".to_string();
+        let mut summary_model = ModelSpec::new("summary-model");
+        summary_model.max_output_tokens = Some(128);
+        summary_provider.models = vec![summary_model];
+        config
+            .custom_providers
+            .insert(main_provider.id.clone(), main_provider);
+        config
+            .custom_providers
+            .insert(summary_provider.id.clone(), summary_provider);
+        config.summary_model = Some(crate::session::SummaryModelSettings {
+            provider: "summary-provider".to_string(),
+            model: "summary-model".to_string(),
+        });
+        let auth = HashMap::<String, ProviderCredential>::new();
+        let main = connection_for_saved_model("openai", "custom-default", &config, &auth)
+            .expect("main connection should resolve");
+
+        let (summary, warning) = configured_summary_connection(&config, &auth);
+        let summary = summary.expect("explicit summary model should resolve");
+
+        assert_eq!(summary.provider_id(), "summary-provider");
+        assert_eq!(summary.model(), "summary-model");
+        assert_eq!(summary.max_output_tokens(), Some(128));
+        assert!(warning.is_none());
+        assert_eq!(main.provider_id(), "openai");
+        assert_eq!(main.model(), "custom-default");
+    }
+
+    #[test]
+    fn invalid_explicit_summary_connection_warns_and_preserves_active_model_fallback() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        config.summary_model = Some(crate::session::SummaryModelSettings {
+            provider: "missing-provider".to_string(),
+            model: "missing-model".to_string(),
+        });
+        let auth = HashMap::<String, ProviderCredential>::new();
+
+        let (summary, warning) = configured_summary_connection(&config, &auth);
+
+        assert!(summary.is_none());
+        assert_eq!(
+            warning.as_deref(),
+            Some(
+                "summary model missing-provider/missing-model unavailable; using active model: Configuration error: Unknown provider: 'missing-provider'"
+            )
+        );
     }
 
     #[test]

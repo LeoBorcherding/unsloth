@@ -5,10 +5,8 @@ use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, T
 use crate::{Agent, turn_mode::ModeSelection};
 
 use super::{
-    context::ContextLedger,
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
     tool_policy::{self, ToolInvocationOrigin},
-    tool_result_guards::guard_model_visible_edit_anchors,
 };
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
@@ -26,7 +24,6 @@ pub(super) struct ToolBatchMetadata {
 pub(super) async fn run_tools_parallel(
     agent: &Agent,
     tool_ctx: &ToolContext,
-    context_ledger: &ContextLedger,
     tool_use_blocks: &[ToolUseBlock],
     metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
@@ -42,7 +39,6 @@ pub(super) async fn run_tools_parallel(
                 presentation: tool_presentation(agent, tool_name, tool_input),
                 tool_ctx,
 
-                context_ledger,
                 turn: metadata.turn,
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,
@@ -57,13 +53,12 @@ pub(super) async fn run_tools_parallel(
     futures::future::join_all(futures).await
 }
 
-pub(super) struct ToolRunRequest<'a> {
+pub(super) struct ToolRunRequest {
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
     presentation: ToolPresentation,
     pub(super) tool_ctx: ToolContext,
-    context_ledger: &'a ContextLedger,
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
@@ -71,7 +66,7 @@ pub(super) struct ToolRunRequest<'a> {
     pub(super) mode_selection: ModeSelection,
 }
 
-async fn run_single_tool(agent: &Agent, request: ToolRunRequest<'_>) -> ToolExecutionResult {
+async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
     let start = Instant::now();
     let mut executed_input = request.tool_input.clone();
     let Some(tool) = lookup_tool(agent, &request.tool_name) else {
@@ -140,16 +135,6 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest<'_>) -> ToolExec
         Err(result) => return finish_tool_execution(request, executed_input, result, start),
     };
     executed_input = pre_hook_outcome.tool_input.clone();
-    if request.origin == ToolInvocationOrigin::Model
-        && request.tool_name == cersei_tools::tool_names::EDIT_FILE
-        && let Some(result) = guard_model_visible_edit_anchors(
-            request.context_ledger,
-            &pre_hook_outcome.tool_input,
-            &request.tool_ctx.working_dir,
-        )
-    {
-        return finish_tool_execution(request, executed_input, result, start);
-    }
 
     let mut result = invoke_tool(agent, &request, tool, pre_hook_outcome.tool_input).await;
     let mut hook_context = pre_hook_outcome.context;
@@ -179,7 +164,7 @@ pub(super) fn tool_presentation(
 
 async fn invoke_tool(
     agent: &Agent,
-    request: &ToolRunRequest<'_>,
+    request: &ToolRunRequest,
     tool: &dyn cersei_tools::Tool,
     final_input: serde_json::Value,
 ) -> ToolResult {
@@ -199,7 +184,7 @@ async fn invoke_tool(
 }
 
 fn finish_tool_execution(
-    request: ToolRunRequest<'_>,
+    request: ToolRunRequest,
     executed_input: serde_json::Value,
     result: ToolResult,
     start: Instant,

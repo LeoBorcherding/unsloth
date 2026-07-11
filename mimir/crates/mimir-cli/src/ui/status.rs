@@ -71,8 +71,30 @@ fn footer_line(app: &App, width: u16) -> Line<'static> {
 fn working_line(app: &App) -> Line<'static> {
     let elapsed = app.state.stream_elapsed().unwrap_or_default();
     let seconds = elapsed.as_secs().max(1);
-    let message = if app.state.view.compacting_context {
-        "Compacting context... (Esc to cancel)".to_string()
+    let message = if let Some(checkpoint) = app.state.checkpoint.active() {
+        match checkpoint.phase {
+            cersei_agent::HistoryCheckpointPhase::Queued => {
+                "Context compression queued for the next task".to_string()
+            }
+            cersei_agent::HistoryCheckpointPhase::Synchronizing => {
+                "Synchronizing context before task... (Esc to cancel)".to_string()
+            }
+            cersei_agent::HistoryCheckpointPhase::Preparing => {
+                "Preparing context compression... (Esc to cancel)".to_string()
+            }
+            cersei_agent::HistoryCheckpointPhase::Waiting => {
+                "Waiting for context compression... (Esc to cancel)".to_string()
+            }
+            cersei_agent::HistoryCheckpointPhase::Running => {
+                "Compressing context before task... (Esc to cancel)".to_string()
+            }
+            cersei_agent::HistoryCheckpointPhase::Applied
+            | cersei_agent::HistoryCheckpointPhase::Skipped
+            | cersei_agent::HistoryCheckpointPhase::Failed
+            | cersei_agent::HistoryCheckpointPhase::Cancelled => {
+                format!("Working ({seconds}s - esc to interrupt)")
+            }
+        }
     } else if let Some(retry) = &app.state.view.model_retry {
         let remaining = retry.remaining_delay(std::time::Instant::now());
         format!(
@@ -247,7 +269,7 @@ fn active_context_meter(app: &App) -> Option<ContextMeter> {
     if window == 0 {
         return None;
     }
-    let used = app.state.stats.context_token_estimate;
+    let used = app.state.stats.context_input_token_estimate;
     let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
     let severity = context_severity(tenths);
     let whole = tenths / 10;
@@ -260,10 +282,10 @@ fn active_context_meter(app: &App) -> Option<ContextMeter> {
 }
 
 fn context_severity(tenths: u128) -> ContextSeverity {
-    if tenths > 800 {
+    if tenths >= 900 {
         return ContextSeverity::Critical;
     }
-    if tenths > 500 {
+    if tenths >= 700 {
         return ContextSeverity::Warning;
     }
     ContextSeverity::Normal
@@ -413,7 +435,7 @@ mod tests {
 
         let expected_order = [
             "↑3.2k ↓137",
-            "9.0%/32k",
+            "8.7%/32k",
             "openrouter/claude-sonnet-4.5",
             "•",
             "● high",
@@ -434,7 +456,7 @@ mod tests {
         assert!(!text.contains("↑3.2k │ ↓137"));
         assert!(!text.contains("R97"));
         assert!(!text.contains('$'));
-        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(success_color()));
+        assert_eq!(span_exact(&line, "8.7%").style.fg, Some(success_color()));
         assert_eq!(span_exact(&line, "/32k").style.fg, Some(muted_color()));
         assert_eq!(
             span_exact(&line, "openrouter/claude-sonnet-4.5").style.fg,
@@ -499,32 +521,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn footer_context_meter_uses_thresholds() {
-        let mut safe_app = App::new();
-        safe_app.state.stats.context_token_estimate = 500;
-        safe_app.state.stats.context_window = 1_000;
+    async fn footer_context_meter_uses_provider_input_and_mimir_thresholds() {
+        let cases = [
+            (699_u64, "69.9%", success_color()),
+            (700, "70.0%", warning_color()),
+            (899, "89.9%", warning_color()),
+            (900, "90.0%", error_color()),
+        ];
+        for (input, label, color) in cases {
+            let mut app = App::new();
+            app.state.stats.context_token_estimate = 999;
+            app.state.stats.context_input_token_estimate = input;
+            app.state.stats.context_window = 1_000;
+            let line = footer_line(&app, 120);
+            assert_eq!(span_exact(&line, label).style.fg, Some(color));
+            assert_eq!(span_exact(&line, "/1k").style.fg, Some(muted_color()));
+        }
 
-        let safe_line = footer_line(&safe_app, 120);
-        let safe_span = span_exact(&safe_line, "50.0%");
-        let safe_window_span = span_exact(&safe_line, "/1k");
-        assert_eq!(safe_span.style.fg, Some(success_color()));
-        assert_eq!(safe_window_span.style.fg, Some(muted_color()));
+        let mut unknown = App::new();
+        unknown.state.stats.context_input_token_estimate = 900;
+        assert!(!line_text(&footer_line(&unknown, 120)).contains('%'));
 
-        let mut warning_app = App::new();
-        warning_app.state.stats.context_token_estimate = 501;
-        warning_app.state.stats.context_window = 1_000;
-
-        let warning_line = footer_line(&warning_app, 120);
-        let warning_span = span_exact(&warning_line, "50.1%");
-        assert_eq!(warning_span.style.fg, Some(warning_color()));
-
-        let mut critical_app = App::new();
-        critical_app.state.stats.context_token_estimate = 801;
-        critical_app.state.stats.context_window = 1_000;
-
-        let critical_line = footer_line(&critical_app, 120);
-        let critical_span = span_exact(&critical_line, "80.1%");
-        assert_eq!(critical_span.style.fg, Some(error_color()));
+        let mut zero = App::new();
+        zero.state.stats.context_window = 1_000;
+        let zero_line = footer_line(&zero, 120);
+        assert_eq!(
+            span_exact(&zero_line, "0.0%").style.fg,
+            Some(success_color())
+        );
     }
 
     #[tokio::test]
@@ -569,14 +593,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compacting_status_line_uses_compaction_copy() {
+    async fn checkpoint_status_line_uses_cancellable_synchronization_copy() {
         let mut app = App::new();
-        app.state.begin_context_compaction();
+        app.state.begin_stream();
+        app.state
+            .apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
+                origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+                phase: cersei_agent::HistoryCheckpointPhase::Synchronizing,
+
+                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+                source_run_id: None,
+                intent_id: Some("intent-1".to_string()),
+                checkpoint_id: None,
+                reason: None,
+            });
 
         let text = line_text(&working_line(&app));
 
         assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Compacting context... (Esc to cancel)"));
+        assert!(text.contains("Synchronizing context before task... (Esc to cancel)"));
     }
     #[test]
     fn spinner_advances_at_readable_cadence_with_canadian_symbols() {

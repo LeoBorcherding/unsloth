@@ -1,20 +1,22 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
-use cersei_agent::ContextCompactionStatus;
-use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei_memory::{
-    PlanLifecycleStatus, SessionCompaction, SessionDisplayItem, SessionPlanLifecycle,
-};
+use cersei_agent::events::ToolResultCompaction;
+use cersei_agent::{RestoredToolDisplaySource, ToolOutputProjection};
+use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{ContentBlock, Message, Role, ThinkingKind};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::plan::{PlanArtifactSnapshot, PlanDocument, PlanStore};
+
+use super::HistoryCheckpointNotice;
 
 mod tool_input;
 
@@ -37,7 +39,7 @@ pub enum TurnPart {
     PlanReady(PlanReadyPreview),
     WorkDuration(Duration),
     Shell(ShellTranscript),
-    Compaction(ContextCompactionOutcome),
+    Checkpoint(HistoryCheckpointNotice),
     BranchSummary(String),
 }
 
@@ -79,6 +81,65 @@ pub struct ShellTranscript {
     pub duration_ms: Option<u64>,
 }
 
+const DIRECT_SHELL_DETAILS_KEY: &str = "direct_shell";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DirectShellMessageDetails {
+    command: String,
+    is_error: bool,
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounded_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal_status: Option<String>,
+}
+
+impl DirectShellMessageDetails {
+    pub(crate) fn new(
+        command: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+        bounded_output: impl Into<String>,
+        terminal_status: Option<&str>,
+    ) -> Self {
+        Self {
+            command: command.into(),
+            is_error,
+            duration_ms,
+            bounded_output: Some(bounded_output.into()),
+            terminal_status: terminal_status.map(ToString::to_string),
+        }
+    }
+
+    pub(crate) fn write_to_details(&self, details: &mut Value) {
+        if !details.is_object() {
+            *details = serde_json::json!({});
+        }
+        if let Some(map) = details.as_object_mut()
+            && let Ok(value) = serde_json::to_value(self)
+        {
+            map.insert(DIRECT_SHELL_DETAILS_KEY.to_string(), value);
+        }
+    }
+
+    fn from_details(details: &Value) -> Option<Self> {
+        let persisted: Self =
+            serde_json::from_value(details.get(DIRECT_SHELL_DETAILS_KEY)?.clone()).ok()?;
+        (!persisted.command.trim().is_empty()).then_some(persisted)
+    }
+}
+
+pub(crate) fn shell_transcript_output(output: &str, terminal_status: Option<&str>) -> String {
+    let Some(terminal_status) = terminal_status.filter(|status| !status.trim().is_empty()) else {
+        return output.to_string();
+    };
+    if output.trim().is_empty() {
+        terminal_status.to_string()
+    } else {
+        format!("{}\n\n{}", output.trim_end(), terminal_status)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReadyPreview {
     pub name: String,
@@ -104,6 +165,9 @@ pub struct ToolCall {
     pub duration_ms: Option<u64>,
     pub transcript_group_id: Option<String>,
     pub context_visibility: Option<ToolContextVisibility>,
+
+    pub output_projection: Option<ToolOutputProjection>,
+    pub restored_display_source: Option<RestoredToolDisplaySource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +244,10 @@ pub(crate) struct ToolFinishedUpdate {
     pub(crate) duration_ms: Option<u64>,
     pub(crate) transcript_group_id: Option<String>,
     pub(crate) context_visibility: Option<ToolContextVisibility>,
+
+    pub(crate) output_projection: Option<ToolOutputProjection>,
+    pub(crate) restored_display_source: Option<RestoredToolDisplaySource>,
+    pub(crate) model_compactions: Vec<ToolResultCompaction>,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -222,7 +290,7 @@ impl Turn {
                 | TurnPart::PlanReady(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
-                | TurnPart::Compaction(_)
+                | TurnPart::Checkpoint(_)
                 | TurnPart::BranchSummary(_) => {}
             }
         }
@@ -294,6 +362,9 @@ impl ToolCall {
             duration_ms: None,
             transcript_group_id: None,
             context_visibility: None,
+
+            output_projection: None,
+            restored_display_source: None,
         }
     }
 
@@ -324,6 +395,9 @@ impl ToolCall {
             duration_ms: None,
             transcript_group_id: None,
             context_visibility: None,
+
+            output_projection: None,
+            restored_display_source: None,
         }
     }
 
@@ -345,6 +419,12 @@ impl ToolCall {
             .clone_from(&update.transcript_group_id);
         self.context_visibility
             .clone_from(&update.context_visibility);
+
+        self.output_projection.clone_from(&update.output_projection);
+        self.restored_display_source = update.restored_display_source;
+        for compaction in &update.model_compactions {
+            self.add_model_compaction(compaction.clone());
+        }
     }
 
     pub(crate) fn update_partial_arguments(&mut self, partial_json: &str) -> bool {
@@ -422,23 +502,57 @@ impl ToolFinishedUpdate {
             duration_ms: duration.map(duration_millis),
             transcript_group_id: None,
             context_visibility: None,
+
+            output_projection: None,
+            restored_display_source: None,
+            model_compactions: Vec::new(),
         }
     }
 
-    pub(crate) fn with_persisted_details(mut self, details: &Value) -> Self {
+    pub(crate) fn with_persisted_details(
+        mut self,
+        details: &Value,
+        model_text: impl Into<String>,
+    ) -> Self {
         self.transcript_group_id = transcript_group_id_from_details(details);
         self.context_visibility = context_visibility_from_details(details);
+
+        if let Some(projection) = ToolOutputProjection::from_details(details, model_text) {
+            self.model_compactions = projection
+                .reductions
+                .iter()
+                .map(|reduction| {
+                    ToolResultCompaction::from_reduction(
+                        &self.id,
+                        &self.name,
+                        self.output_profile
+                            .as_ref()
+                            .map_or("generic", ToolOutputProfile::diagnostic_kind),
+                        reduction,
+                        projection.raw_artifact.as_ref(),
+                    )
+                })
+                .collect();
+            self.output_projection = Some(projection);
+        }
         self
     }
 }
 
 pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
+    turns_from_messages_with_artifact_root(messages, None)
+}
+
+fn turns_from_messages_with_artifact_root(
+    messages: &[Message],
+    artifact_root: Option<&Path>,
+) -> Vec<Turn> {
     let mut turns = Vec::new();
     let mut tool_locations = HashMap::new();
 
     for message in messages {
         match message.role() {
-            Role::User => push_text_message_turn(&mut turns, TurnRole::User, message),
+            Role::User => push_user_message_turn(&mut turns, message, artifact_root),
             Role::System => push_text_message_turn(&mut turns, TurnRole::System, message),
             Role::Assistant => {
                 let parts = assistant_parts_from_message(message);
@@ -457,7 +571,9 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
                     parts,
                 });
             }
-            Role::ToolResult => apply_tool_result_message(message, &mut turns, &tool_locations),
+            Role::ToolResult => {
+                apply_tool_result_message(message, &mut turns, &tool_locations, artifact_root)
+            }
         }
     }
 
@@ -483,9 +599,18 @@ pub(crate) fn turns_from_transcript_target(
         .map_or_else(String::new, |header| header.id.clone());
     let projection =
         SessionProjectionSnapshot::from_transcript(session_id, 0, transcript, target.clone())?;
-    Ok(turns_from_display_items(
+    let artifact_root = transcript
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|session_dir| {
+            crate::session::tool_output_artifact_dir(session_dir, &projection.session_id).ok()
+        })
+        .flatten();
+    Ok(turns_from_display_items_with_artifact_root(
         &projection.session_id,
         &projection.display_items,
+        artifact_root.as_deref(),
     ))
 }
 
@@ -493,11 +618,19 @@ pub(crate) fn turns_from_display_items(
     session_id: &str,
     items: &[SessionDisplayItem],
 ) -> Vec<Turn> {
+    turns_from_display_items_with_artifact_root(session_id, items, None)
+}
+
+pub(crate) fn turns_from_display_items_with_artifact_root(
+    session_id: &str,
+    items: &[SessionDisplayItem],
+    artifact_root: Option<&Path>,
+) -> Vec<Turn> {
     let items = items
         .iter()
         .filter_map(|item| transcript_item_from_display_item(session_id, item))
         .collect::<Vec<_>>();
-    turns_from_transcript_items(&items)
+    turns_from_transcript_items(&items, artifact_root)
 }
 
 #[derive(Debug, Clone)]
@@ -507,7 +640,7 @@ enum TranscriptItem {
     PlanReady(PlanReadyPreview),
 
     PlanArtifactError(String),
-    Compaction(ContextCompactionOutcome),
+    Checkpoint(HistoryCheckpointNotice),
     BranchSummary(String),
 }
 
@@ -523,9 +656,15 @@ fn transcript_item_from_display_item(
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
             plan_ready_item_from_lifecycle(session_id, lifecycle)
         }
-        SessionDisplayItem::Compaction(compaction) => Some(TranscriptItem::Compaction(
-            compaction_outcome(compaction.as_ref()),
-        )),
+        SessionDisplayItem::Compaction(compaction)
+            if compaction.origin
+                != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary =>
+        {
+            Some(TranscriptItem::Checkpoint(
+                HistoryCheckpointNotice::from_compaction(compaction),
+            ))
+        }
+        SessionDisplayItem::Compaction(_) => None,
         SessionDisplayItem::BranchSummary(summary) => {
             Some(TranscriptItem::BranchSummary(summary.clone()))
         }
@@ -560,7 +699,10 @@ fn plan_ready_item_from_lifecycle(
     Some(item)
 }
 
-fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
+fn turns_from_transcript_items(
+    items: &[TranscriptItem],
+    artifact_root: Option<&Path>,
+) -> Vec<Turn> {
     let mut turns = Vec::new();
     let mut messages = Vec::new();
 
@@ -568,7 +710,10 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
         match item {
             TranscriptItem::Message(message) => messages.push(message.clone()),
             TranscriptItem::SubagentCompletions(completions) => {
-                turns.extend(turns_from_messages(&messages));
+                turns.extend(turns_from_messages_with_artifact_root(
+                    &messages,
+                    artifact_root,
+                ));
                 messages.clear();
                 turns.extend(completions.iter().map(|completion| Turn {
                     role: TurnRole::System,
@@ -576,7 +721,10 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
                 }));
             }
             TranscriptItem::PlanReady(preview) => {
-                turns.extend(turns_from_messages(&messages));
+                turns.extend(turns_from_messages_with_artifact_root(
+                    &messages,
+                    artifact_root,
+                ));
                 messages.clear();
                 turns.push(Turn {
                     role: TurnRole::Assistant,
@@ -585,20 +733,29 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
             }
 
             TranscriptItem::PlanArtifactError(message) => {
-                turns.extend(turns_from_messages(&messages));
+                turns.extend(turns_from_messages_with_artifact_root(
+                    &messages,
+                    artifact_root,
+                ));
                 messages.clear();
                 turns.push(Turn::text(TurnRole::System, message.clone()));
             }
-            TranscriptItem::Compaction(outcome) => {
-                turns.extend(turns_from_messages(&messages));
+            TranscriptItem::Checkpoint(notice) => {
+                turns.extend(turns_from_messages_with_artifact_root(
+                    &messages,
+                    artifact_root,
+                ));
                 messages.clear();
                 turns.push(Turn {
                     role: TurnRole::System,
-                    parts: vec![TurnPart::Compaction(outcome.clone())],
+                    parts: vec![TurnPart::Checkpoint(notice.clone())],
                 });
             }
             TranscriptItem::BranchSummary(summary) => {
-                turns.extend(turns_from_messages(&messages));
+                turns.extend(turns_from_messages_with_artifact_root(
+                    &messages,
+                    artifact_root,
+                ));
                 messages.clear();
                 turns.push(Turn {
                     role: TurnRole::System,
@@ -608,58 +765,11 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
         }
     }
 
-    turns.extend(turns_from_messages(&messages));
+    turns.extend(turns_from_messages_with_artifact_root(
+        &messages,
+        artifact_root,
+    ));
     turns
-}
-
-fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcome {
-    let details = compaction.details.as_ref();
-    ContextCompactionOutcome {
-        turn: details.and_then(|details| details.turn).unwrap_or_default(),
-        tokens_before: compaction.tokens_before,
-        tokens_after: details
-            .and_then(|details| details.tokens_after)
-            .unwrap_or(compaction.tokens_before),
-        input_token_estimate: details
-            .and_then(|details| details.input_token_estimate)
-            .unwrap_or_default(),
-        output_token_estimate: details
-            .and_then(|details| details.output_token_estimate)
-            .unwrap_or_default(),
-        messages_before: details
-            .and_then(|details| details.messages_before)
-            .unwrap_or_default(),
-        messages_after: details
-            .and_then(|details| details.messages_after)
-            .unwrap_or_default(),
-        context_window: details
-            .and_then(|details| details.context_window)
-            .unwrap_or_default(),
-        kept_message_count: details
-            .and_then(|details| details.kept_message_count)
-            .unwrap_or_default(),
-        kept_token_estimate: details
-            .and_then(|details| details.kept_token_estimate)
-            .unwrap_or_default(),
-        status: details
-            .and_then(|details| details.status)
-            .unwrap_or(ContextCompactionStatus::Succeeded),
-        reason: details.and_then(|details| details.reason),
-        strategy: details.and_then(|details| details.strategy),
-
-        compact_start: 0,
-        first_kept_entry_id: compaction.first_kept_entry_id.clone(),
-        summary_only: compaction.first_kept_entry_id.is_none(),
-        previous_summary: false,
-        session_state: false,
-        before_breakdown: details
-            .and_then(|details| details.before_breakdown)
-            .unwrap_or_default(),
-        after_breakdown: details
-            .and_then(|details| details.after_breakdown)
-            .unwrap_or_default(),
-        summary: compaction.summary.clone(),
-    }
 }
 
 pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
@@ -676,7 +786,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
+            | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -702,7 +812,7 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str, kind: Th
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
+            | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -767,7 +877,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -784,7 +894,7 @@ fn find_tool_index_rev(
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -799,11 +909,52 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
+            | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_),
         )
         | None => None,
     }
+}
+
+fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_root: Option<&Path>) {
+    let Message::User(user) = message else {
+        return;
+    };
+    let Some(details) = DirectShellMessageDetails::from_details(&user.details) else {
+        push_text_message_turn(turns, TurnRole::User, message);
+        return;
+    };
+
+    let canonical_model_text = message.display_text();
+    let fallback = details
+        .bounded_output
+        .as_deref()
+        .unwrap_or(canonical_model_text.as_str());
+    let restored = ToolOutputProjection::from_details(&user.details, fallback)
+        .map(|projection| projection.restored_display_text(artifact_root));
+    let (output, needs_terminal_status) = if let Some(restored) = restored {
+        let canonical_only = details.bounded_output.is_none()
+            && restored.source == RestoredToolDisplaySource::ModelProjection;
+        (restored.text, !canonical_only)
+    } else if let Some(bounded_output) = details.bounded_output {
+        (bounded_output, true)
+    } else {
+        (canonical_model_text, false)
+    };
+    let output = if needs_terminal_status {
+        shell_transcript_output(&output, details.terminal_status.as_deref())
+    } else {
+        output
+    };
+    turns.push(Turn {
+        role: TurnRole::User,
+        parts: vec![TurnPart::Shell(ShellTranscript {
+            command: details.command,
+            output,
+            is_error: details.is_error,
+            duration_ms: details.duration_ms,
+        })],
+    });
 }
 
 fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {
@@ -855,6 +1006,8 @@ fn apply_tool_result_message(
     message: &Message,
     turns: &mut [Turn],
     tool_locations: &HashMap<String, (usize, usize)>,
+
+    artifact_root: Option<&Path>,
 ) {
     let Some(tool_result) = message.as_tool_result() else {
         return;
@@ -885,16 +1038,47 @@ fn apply_tool_result_message(
     };
     // Restored results without typed presentation metadata are explicit failures.
 
+    let output_profile = ToolOutputProfile::from_details(&tool_result.details);
+    let projection = ToolOutputProjection::from_details(
+        &tool_result.details,
+        tool_result.display_content_text(),
+    );
+    let restored = projection
+        .as_ref()
+        .map(|projection| projection.restored_display_text(artifact_root));
+    let output = restored
+        .as_ref()
+        .map_or_else(|| message.display_text(), |display| display.text.clone());
     tool.finish(&ToolFinishedUpdate {
         id: tool_result.tool_call_id.clone(),
         name: tool.name.clone(),
-        output: message.display_text(),
+        output,
         status,
-        output_profile: ToolOutputProfile::from_details(&tool_result.details),
+        output_profile: output_profile.clone(),
         presentation: presentation.unwrap_or_else(metadata_unavailable_presentation),
         duration_ms: duration_ms_from_details(&tool_result.details),
         transcript_group_id: transcript_group_id_from_details(&tool_result.details),
         context_visibility: context_visibility_from_details(&tool_result.details),
+
+        model_compactions: projection.as_ref().map_or_else(Vec::new, |projection| {
+            projection
+                .reductions
+                .iter()
+                .map(|reduction| {
+                    ToolResultCompaction::from_reduction(
+                        &tool_result.tool_call_id,
+                        &tool.name,
+                        output_profile
+                            .as_ref()
+                            .map_or("generic", ToolOutputProfile::diagnostic_kind),
+                        reduction,
+                        projection.raw_artifact.as_ref(),
+                    )
+                })
+                .collect()
+        }),
+        output_projection: projection,
+        restored_display_source: restored.map(|display| display.source),
     });
 }
 

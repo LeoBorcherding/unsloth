@@ -12,6 +12,7 @@ use crate::{
     turn_mode::{
         BuildSubmode, ModeSelection, TurnMode,
         prompts::{self as turn_mode_prompts, BuildPromptContext},
+        spec::{BUILD_MODE_SPECS, WriteBoundary},
     },
 };
 
@@ -534,11 +535,19 @@ fn build_environment_block(opts: &AgentContractOptions, selection: &ModeSelectio
     text
 }
 
-fn primary_objective_block() -> &'static str {
-    "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
-     - Follow the runtime-selected active mode and strictly enforce its rules.\n\
-     - Only modify the codebase when it is truly required, and only in edit-enabled modes (`[CODE]` or `[FAST_CODE]`); `[BRAINSTORM]` may create/update only its Spec file; in all other modes, do not modify the project.\n\
-     - Keep the User appropriately informed per mode rules."
+fn primary_objective_block() -> String {
+    let workspace_modes = BUILD_MODE_SPECS
+        .iter()
+        .filter(|spec| spec.capabilities.writes == WriteBoundary::Workspace)
+        .map(|spec| format!("[{}]", spec.mode.mode_id()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
+         - Follow the runtime-selected active mode and strictly enforce its rules.\n\
+         - Modify project files only in workspace-write modes ({workspace_modes}); [BRAINSTORM] may create or update only its Spec file. Do not modify project files in other modes.\n\
+         - Keep the User appropriately informed per mode rules."
+    )
 }
 
 fn task_interpretation_block() -> &'static str {
@@ -602,9 +611,8 @@ fn mode_contract(
 
 fn tool_use_block(tools: &[ToolContract]) -> String {
     let mut text = String::from(
-        "- Provider tool schemas and descriptions are authoritative for available tools and arguments.\n\
-         - Use specialized tools instead of general ones whenever possible.\n\
-         - Use the narrowest tool that matches the operation.\n\
+        "- Native tool schemas and descriptions are authoritative for available tools and arguments.\n\
+         - Prefer specialized tools over shell or generic alternatives, and use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
     );
     let has_create = tools
@@ -613,41 +621,43 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     let has_edit = tools
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::EDIT_FILE);
+    let has_read = tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::READ_FILE);
+    let has_plan_submit = tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::SUBMIT);
+    let has_side_answer = tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::INTERMEDIATE_ANSWER);
+
     if has_create && has_edit {
         text.push_str(
             "\n- Use create only for new files with complete final content. For existing source edits, use edit_file with visible anchors.",
         );
     }
-    if tools
-        .iter()
-        .any(|tool| tool.name == cersei_tools::tool_names::READ_FILE)
-        && tools
-            .iter()
-            .any(|tool| tool.name == cersei_tools::tool_names::EDIT_FILE)
-    {
+    if has_read && has_edit {
         text.push_str(
-            "\n- Anchored read_file output is the control plane for edit_file. Copy current full-line anchors exactly, including the anchor word and line text.\n\
-             - Anchor words are opaque runtime tokens; never invent them from symbols, filenames, or line text. If you cannot see the exact Anchor§line now, call read_file with include_anchors=true.\n\
-             - Replacement text is raw final file content; do not include anchor prefixes in replacement text.\n\
-             - Prefer one edit_file call with a files array for related independent edits. Keep same-file edits non-overlapping when practical; merge touching ranges into one replace edit.\n\
-             - Reread with include_anchors=true only when anchors are stale, missing, or not visible for the affected range.\n\n\
-             Anchored read example:\n\
-             ```json\n\
-             {\"paths\":[\"src/lib.rs\"],\"include_anchors\":true}\n\
-             ```\n\
-             The output includes anchored lines such as `Beacon§let old = true;`.\n\n\
-             edit_file replace example:\n\
-             ```json\n\
-             {\"files\":[{\"path\":\"src/lib.rs\",\"edits\":[{\"edit_type\":\"replace\",\"anchor\":\"Beacon§let old = true;\",\"end_anchor\":\"Beacon§let old = true;\",\"text\":\"let old = false;\"}]}]}\n\
-             ```",
+            "\n- Before edit_file, read the affected range with include_anchors=true unless exact current anchors for those lines are already visible.\n\
+             - Copy current full Anchor§line values exactly. Never invent anchor words or reuse stale anchors; reread when anchors are missing, stale, or no longer visible.",
         );
+    }
+    if has_plan_submit {
+        text.push_str(
+            "\n- [PLAN] is planning-only: investigate before submitting, and do not modify project files. If edit_file is exposed for an active saved plan, it may target only that exact plan path with current visible anchors.\n\
+             - End each completed [PLAN] turn with exactly one terminal tool: structured submit for a new plan, empty submit for an active saved plan, or intermediate_answer for a side question that leaves the plan unchanged.",
+        );
+        if !has_side_answer {
+            text.push_str(" The side-answer branch is unavailable in this request.");
+        }
     }
     if tools
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::SHELL)
     {
         text.push_str(
-            "\n- shell follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.",
+            "\n- shell is brave-by-default and requires no core command allowlist or confirmation round. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
+             - Treat shell terminal status as authoritative for exit, timeout, cwd/environment changes, and background processes. Do not assume success or process completion when status says otherwise.",
         );
     }
     text
@@ -970,11 +980,7 @@ mod tests {
         assert!(contract.system_prompt.contains("### PRIMARY OBJECTIVE"));
         assert!(contract.system_prompt.contains("### TASK INTERPRETATION"));
         assert!(contract.system_prompt.contains("### ACTIVE MODE"));
-        assert!(
-            contract
-                .system_prompt
-                .contains("### INTERACTION MODE & WORKFLOW")
-        );
+        assert!(contract.system_prompt.contains("### MODE WORKFLOW"));
         assert!(contract.system_prompt.contains("### TOOL USAGE RULES"));
         let mode_selection = contract
             .system_prompt
@@ -986,7 +992,7 @@ mod tests {
             .expect("tool rules should render");
         let workflow = contract
             .system_prompt
-            .find("### INTERACTION MODE & WORKFLOW")
+            .find("### MODE WORKFLOW")
             .expect("interaction workflow should render");
         let general = contract
             .system_prompt
@@ -1010,7 +1016,7 @@ mod tests {
         assert!(contract.system_prompt.contains("[CODE]"));
         assert!(contract.system_prompt.contains("Active mode: [CODE]"));
         assert!(contract.system_prompt.contains("<real_time_follow_up>"));
-        assert!(contract.system_prompt.contains("Provider tool schemas"));
+        assert!(contract.system_prompt.contains("Native tool schemas"));
         assert!(!contract.system_prompt.contains("<COMMAND>"));
         assert!(!contract.system_prompt.contains("<UPDATE>"));
         assert!(!contract.system_prompt.contains("### read_file"));
@@ -1024,6 +1030,43 @@ mod tests {
                 .description
                 .contains("Signature: `read_file(")
         );
+    }
+
+    #[test]
+    fn every_build_mode_renders_the_catalog_contract_in_section_order() {
+        for spec in BUILD_MODE_SPECS {
+            let contract = render_agent_contract(
+                &AgentContractOptions {
+                    mode_selection: ModeSelection::single(TurnMode::Build(spec.mode)),
+                    brainstorm_spec_path: Some(".mimir/specs/catalog.md".to_string()),
+                    ..Default::default()
+                },
+                Vec::new(),
+            );
+            let prompt = &contract.system_prompt;
+            let active = prompt.find("### ACTIVE MODE").expect("active mode");
+            let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
+            let response = prompt.find("## RESPONSE FORMAT").expect("response format");
+
+            assert!(active < workflow && workflow < response);
+            assert!(prompt.contains(&format!(
+                "You are operating in [{}] mode.",
+                spec.mode.mode_id()
+            )));
+            assert!(prompt.contains("remain fixed for the entire request"));
+            assert!(prompt.contains(&format!("[{}] - {}", spec.mode.mode_id(), spec.title)));
+            assert!(prompt.contains(spec.router_trigger));
+            assert!(prompt.contains(spec.response_rule));
+            assert!(!prompt.contains("switch to `["));
+            assert!(!prompt.contains("<COMMAND>"));
+            assert!(!prompt.contains("<UPDATE>"));
+            if spec.handoff_modes.is_empty() {
+                assert!(!prompt.contains("Subsequent-request hand-off:"));
+            } else {
+                assert!(prompt.contains("Subsequent-request hand-off:"));
+                assert!(prompt.contains("applies only to a later request"));
+            }
+        }
     }
 
     #[test]
@@ -1053,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn read_edit_contract_keeps_anchor_examples_compact() {
+    fn read_edit_contract_reinforces_current_anchors_without_repeating_tool_manuals() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             ..Default::default()
@@ -1067,24 +1110,25 @@ mod tests {
             ],
         );
 
-        assert!(contract.system_prompt.contains("Anchored read example"));
-        assert!(contract.system_prompt.contains("include_anchors"));
-        assert!(contract.system_prompt.contains("edit_file replace example"));
-        assert!(contract.system_prompt.contains("Beacon§let old = true;"));
+        assert!(contract.system_prompt.contains("include_anchors=true"));
+        assert!(contract.system_prompt.contains("exact current anchors"));
         assert!(
             contract
                 .system_prompt
-                .contains("Anchor words are opaque runtime tokens")
+                .contains("Copy current full Anchor§line values exactly")
         );
         assert!(
             contract
                 .system_prompt
-                .contains("do not include anchor prefixes in replacement text")
+                .contains("Never invent anchor words or reuse stale anchors")
         );
+        assert!(!contract.system_prompt.contains("Anchored read example"));
+        assert!(!contract.system_prompt.contains("edit_file replace example"));
+        assert!(!contract.system_prompt.contains("Beacon§let old = true;"));
         assert!(
-            contract
+            !contract
                 .system_prompt
-                .contains("Keep same-file edits non-overlapping when practical")
+                .contains("Keep same-file edits non-overlapping")
         );
     }
 
@@ -1177,7 +1221,7 @@ mod tests {
     #[test]
     fn tool_outcomes_render_as_request_local_guidance() {
         let opts = AgentContractOptions {
-            mode_selection: ModeSelection::code_task(),
+            mode_selection: crate::turn_mode::code_task_selection(),
             request_guidance: vec![RequestGuidance::ToolOutcome(
                 "search_contents_by_grep: broaden the pattern".to_string(),
             )],
@@ -1195,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_includes_plan_mode_preamble() {
+    fn plan_contract_renders_compact_model_agnostic_blocks() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Plan),
             ..Default::default()
@@ -1208,10 +1252,29 @@ mod tests {
                 .system_prompt
                 .contains("You are operating in [PLAN] mode.")
         );
+        assert!(contract.system_prompt.contains("## ROLE AND SCOPE"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("## EVIDENCE-LED INVESTIGATION")
+        );
+        assert!(contract.system_prompt.contains("## ADAPTIVE CLARIFICATION"));
+        assert!(contract.system_prompt.contains("## NEW PLAN PROPOSAL"));
+        assert!(contract.system_prompt.contains("## TERMINAL BEHAVIOR"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("There are no mandatory question rounds")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("`SessionPlanLifecycle` is the sole plan-status authority")
+        );
         assert!(!contract.system_prompt.contains("default to `[CODE]`"));
-        assert!(contract.system_prompt.contains("## OBJECTIVE"));
-        assert!(contract.system_prompt.contains("Use the submit tool"));
         assert!(!contract.system_prompt.contains("submit_plan"));
+        assert!(!contract.system_prompt.contains("<COMMAND>"));
+        assert!(!contract.system_prompt.contains("<UPDATE>"));
     }
 
     #[test]

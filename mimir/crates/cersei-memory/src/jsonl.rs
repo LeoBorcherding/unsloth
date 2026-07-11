@@ -1,18 +1,24 @@
 //! JSONL session store.
 
 use crate::session_tree::{
-    CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
-    SessionEntry, SessionFileContextRecord, SessionForkOrigin, SessionHeader, SessionLeafTarget,
-    SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot, SessionPromptCommand,
-    SessionSelection, SessionTranscript, SessionTreeSnapshot, TREE_SESSION_VERSION,
+    CanonicalEntryValidator, CompressionIntentStatus, ProjectedMessage, PromptCommandStatus,
+    SessionBranchSummary, SessionCompressionIntent, SessionEntry, SessionFileContextRecord,
+    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPathIndex,
+    SessionProjectionSnapshot, SessionRevision, SessionRevisionLeaf, SessionSelection,
+    SessionTranscript, SessionTreeSnapshot, TREE_SESSION_VERSION,
     branch_messages_after_common_ancestor, parse_entry_line as parse_session_entry_line,
     parse_tree, summary::parse_header_line as parse_session_header_line,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
     SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionFileDiagnostic, SessionListing, SessionStore,
-    append::{SessionAppendContext, append_error, build_append_entries},
+    SessionCompressionIntentTransitionOutcome, SessionFileDiagnostic, SessionListing,
+    SessionRevisionAppendOutcome, SessionStore,
+    append::{
+        SessionAppendContext, append_error, build_append_entries,
+        reject_unconditional_queued_intents, validate_queued_intent_revision,
+    },
+    contained_fs::ContainedDir,
     is_valid_session_id,
 };
 use async_trait::async_trait;
@@ -34,10 +40,16 @@ use tokio::{
 #[derive(Clone)]
 pub struct JsonlSessionStore {
     dir: PathBuf,
+    root: Arc<Mutex<Option<ContainedDir>>>,
     cwd: String,
     cached: Arc<Mutex<HashMap<String, CachedSession>>>,
     session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    #[cfg(test)]
+    fail_next_finalize: Arc<Mutex<bool>>,
 }
+
+#[cfg(test)]
+const INJECTED_FINALIZE_ERROR: &str = "injected session mutation finalize failure";
 
 impl std::fmt::Debug for JsonlSessionStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,9 +73,12 @@ impl JsonlSessionStore {
             .to_string();
         Self {
             dir: dir.into(),
+            root: Arc::new(Mutex::new(None)),
             cwd,
             cached: Arc::new(Mutex::new(HashMap::new())),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            fail_next_finalize: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -75,9 +90,12 @@ impl JsonlSessionStore {
     pub fn with_cwd(dir: impl Into<PathBuf>, cwd: impl AsRef<Path>) -> Self {
         Self {
             dir: dir.into(),
+            root: Arc::new(Mutex::new(None)),
             cwd: cwd.as_ref().display().to_string(),
             cached: Arc::new(Mutex::new(HashMap::new())),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            fail_next_finalize: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -87,14 +105,51 @@ impl JsonlSessionStore {
         self.dir.join(format!("{session_id}.jsonl"))
     }
 
-    fn checked_session_path(&self, session_id: &str) -> Result<PathBuf> {
-        if is_valid_session_id(session_id) {
-            Ok(self.session_path(session_id))
-        } else {
-            Err(CerseiError::Config(format!(
-                "Invalid session id '{session_id}'"
-            )))
+    fn session_file_name(&self, session_id: &str) -> Result<String> {
+        crate::validate_session_id(session_id)?;
+        Ok(format!("{session_id}.jsonl"))
+    }
+
+    fn session_write_lock_name(&self, session_id: &str) -> Result<String> {
+        crate::validate_session_id(session_id)?;
+        Ok(format!("{session_id}.jsonl.lock"))
+    }
+
+    #[cfg(test)]
+    fn session_write_lock_path(&self, session_id: &str) -> Result<PathBuf> {
+        Ok(self.dir.join(self.session_write_lock_name(session_id)?))
+    }
+
+    fn root(&self, create: bool) -> Result<Option<ContainedDir>> {
+        if let Some(root) = self.root.lock().as_ref() {
+            root.ensure_still_named()?;
+            return Ok(Some(root.clone()));
         }
+        let opened = ContainedDir::open(&self.dir, create)?;
+        if let Some(root) = opened.as_ref() {
+            root.ensure_still_named()?;
+            *self.root.lock() = Some(root.clone());
+        }
+        Ok(opened)
+    }
+
+    fn checked_session_path(&self, session_id: &str) -> Result<PathBuf> {
+        self.session_file_name(session_id)?;
+        Ok(self.session_path(session_id))
+    }
+
+    async fn lock_session_write(&self, session_id: &str) -> Result<SessionWriteGuard> {
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = self.session_write_lock_name(session_id)?;
+        tokio::task::spawn_blocking(move || {
+            let file = root.open_lock(name)?;
+            fs2::FileExt::lock_exclusive(&file)?;
+            Ok(SessionWriteGuard { file })
+        })
+        .await
+        .map_err(|error| CerseiError::Config(format!("Session write lock task failed: {error}")))?
     }
 
     fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
@@ -106,16 +161,66 @@ impl JsonlSessionStore {
     }
 
     fn validate_session_id(&self, session_id: &str) -> Result<()> {
-        self.checked_session_path(session_id).map(|_| ())
+        self.session_file_name(session_id).map(|_| ())
+    }
+
+    async fn open_session_read(&self, session_id: &str) -> Result<Option<tokio::fs::File>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(None);
+        };
+        let name = self.session_file_name(session_id)?;
+        let file = tokio::task::spawn_blocking(move || root.open_read(name))
+            .await
+            .map_err(|error| CerseiError::Config(format!("Session read task failed: {error}")))?;
+        match file {
+            Ok(file) => Ok(Some(tokio::fs::File::from_std(file))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn session_metadata(&self, session_id: &str) -> Result<Option<std::fs::Metadata>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(None);
+        };
+        let name = self.session_file_name(session_id)?;
+        let metadata = tokio::task::spawn_blocking(move || root.open_read(name)?.metadata())
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session metadata task failed: {error}"))
+            })?;
+        match metadata {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn read_session_summary(&self, session_id: &str) -> Result<SessionSummary> {
+        let file = self
+            .open_session_read(session_id)
+            .await?
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' does not exist")))?;
+        read_session_summary_file(file).await
+    }
+
+    async fn durable_file_stamp(&self, session_id: &str) -> Result<Option<DurableFileStamp>> {
+        Ok(self
+            .session_metadata(session_id)
+            .await?
+            .map(|metadata| DurableFileStamp {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+            }))
     }
 
     async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
         let path = self.checked_session_path(session_id)?;
-        if !tokio::fs::try_exists(&path).await? {
+        let Some(mut file) = self.open_session_read(session_id).await? else {
             return Ok(SessionTranscript::default());
-        }
-
-        let content = tokio::fs::read_to_string(&path).await?;
+        };
+        let mut content = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut file, &mut content).await?;
         let mut transcript = parse_tree(&content)?;
         validate_header_session_id(&transcript, session_id)?;
         transcript.path = Some(path);
@@ -127,13 +232,55 @@ impl JsonlSessionStore {
             return Ok(());
         }
 
+        let durable_stamp = self.durable_file_stamp(session_id).await?;
         let transcript = self.load_tree(session_id).await?;
+        let generation = u64::try_from(transcript.entries.len()).unwrap_or(u64::MAX);
         let active_leaf = transcript.active_leaf_target();
         self.cached.lock().insert(
             session_id.to_string(),
-            CachedSession::from_transcript(transcript, active_leaf, 0)?,
+            CachedSession::from_transcript(transcript, active_leaf, generation, durable_stamp)?,
         );
         Ok(())
+    }
+
+    async fn refresh_cached_from_durable(&self, session_id: &str) -> Result<()> {
+        let cached_stamp = self
+            .cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.durable_stamp.clone());
+        let Some(cached_stamp) = cached_stamp else {
+            return Ok(());
+        };
+
+        let durable_stamp = self.durable_file_stamp(session_id).await?;
+        if cached_stamp == durable_stamp {
+            return Ok(());
+        }
+        let Some(durable_stamp) = durable_stamp else {
+            self.cached.lock().remove(session_id);
+            return Ok(());
+        };
+
+        let transcript = self.load_tree(session_id).await?;
+        let generation = u64::try_from(transcript.entries.len()).unwrap_or(u64::MAX);
+        let active_leaf = transcript.active_leaf_target();
+        self.cached.lock().insert(
+            session_id.to_string(),
+            CachedSession::from_transcript(
+                transcript,
+                active_leaf,
+                generation,
+                Some(durable_stamp),
+            )?,
+        );
+        Ok(())
+    }
+
+    async fn lock_session_read(&self, session_id: &str) -> Result<SessionWriteGuard> {
+        let guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
+        Ok(guard)
     }
 
     fn cached_active_leaf(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -208,6 +355,8 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         if let Some(transcript) = self
             .cached
             .lock()
@@ -227,22 +376,33 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         self.load_active_path_locked(session_id).await
     }
 
     async fn load_active_path_locked(&self, session_id: &str) -> Result<Vec<Message>> {
         if !self.cached.lock().contains_key(session_id) {
-            let path = self.checked_session_path(session_id)?;
-            if !tokio::fs::try_exists(&path).await? {
+            if self.session_metadata(session_id).await?.is_none() {
                 return Ok(Vec::new());
             }
-            let summary = read_session_summary_file(&path).await?;
+            let summary = self.read_session_summary(session_id).await?;
             validate_summary_header_session_id(&summary.header, session_id)?;
             let active_leaf =
                 active_summary_target(&summary.entries, summary.active_leaf.as_ref())?;
-            return project_session_from_summary_file(session_id, &path, active_leaf, summary)
-                .await
-                .map(|projection| projection.model_messages.clone());
+            let hydration_file = self.open_session_read(session_id).await?.ok_or_else(|| {
+                CerseiError::Config(format!(
+                    "Session '{session_id}' disappeared during projection"
+                ))
+            })?;
+            return project_session_from_summary_file(
+                session_id,
+                hydration_file,
+                active_leaf,
+                summary,
+            )
+            .await
+            .map(|projection| projection.model_messages.clone());
         }
         self.ensure_cached(session_id).await?;
         let mut cached = self.cached.lock();
@@ -273,6 +433,8 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         self.active_leaf_target_locked(session_id).await
     }
 
@@ -285,11 +447,10 @@ impl JsonlSessionStore {
         {
             return Ok(active_leaf);
         }
-        let path = self.checked_session_path(session_id)?;
-        if !tokio::fs::try_exists(&path).await? {
+        if self.session_metadata(session_id).await?.is_none() {
             return Ok(SessionLeafTarget::Root);
         }
-        let summary = read_session_summary_file(&path).await?;
+        let summary = self.read_session_summary(session_id).await?;
         validate_summary_header_session_id(&summary.header, session_id)?;
         active_summary_target(&summary.entries, summary.active_leaf.as_ref())
     }
@@ -306,6 +467,9 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _write_guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
         self.set_active_leaf_target_locked(session_id, target).await
     }
 
@@ -358,6 +522,8 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         self.ensure_cached(session_id).await?;
         let cached = self.cached.lock();
         let session = cached
@@ -379,12 +545,13 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         if self.cached.lock().contains_key(session_id) {
             let active_leaf = self.normalize_cached_target(session_id, &active_leaf)?;
             return self.cached_projection(session_id, active_leaf);
         }
-        let path = self.checked_session_path(session_id)?;
-        if !tokio::fs::try_exists(&path).await? {
+        if self.session_metadata(session_id).await?.is_none() {
             return Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
                 session_id.to_string(),
                 0,
@@ -392,9 +559,14 @@ impl JsonlSessionStore {
                 &[],
             )?));
         }
-        let summary = read_session_summary_file(&path).await?;
+        let summary = self.read_session_summary(session_id).await?;
         validate_summary_header_session_id(&summary.header, session_id)?;
-        project_session_from_summary_file(session_id, &path, active_leaf, summary).await
+        let hydration_file = self.open_session_read(session_id).await?.ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Session '{session_id}' disappeared during projection"
+            ))
+        })?;
+        project_session_from_summary_file(session_id, hydration_file, active_leaf, summary).await
     }
 
     /// Moves the active leaf and returns the resulting live projection.
@@ -410,6 +582,9 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _write_guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
         self.ensure_cached(session_id).await?;
         self.move_active_leaf_locked(session_id, new_leaf, summary)
             .await
@@ -475,6 +650,8 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         self.ensure_cached(session_id).await?;
         let cached = self.cached.lock();
         let session = cached
@@ -496,6 +673,8 @@ impl JsonlSessionStore {
         self.validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
         self.ensure_cached(session_id).await?;
         let cached = self.cached.lock();
         let session = cached
@@ -530,16 +709,24 @@ impl JsonlSessionStore {
             None => None,
         };
 
-        let source_path = self.checked_session_path(source_session_id)?;
+        let _first_write_guard = self.lock_session_write(first_id).await?;
+        let _second_write_guard = if first_id != second_id {
+            Some(self.lock_session_write(second_id).await?)
+        } else {
+            None
+        };
+        self.refresh_cached_from_durable(source_session_id).await?;
+        if source_session_id != target_session_id {
+            self.refresh_cached_from_durable(target_session_id).await?;
+        }
+
         let target_path = self.checked_session_path(target_session_id)?;
-        if !tokio::fs::try_exists(source_path).await? {
+        if self.session_metadata(source_session_id).await?.is_none() {
             return Err(CerseiError::Config(format!(
                 "Source session '{source_session_id}' does not exist"
             )));
         }
-        if tokio::fs::try_exists(&target_path).await?
-            || self.cached.lock().contains_key(target_session_id)
-        {
+        if self.session_metadata(target_session_id).await?.is_some() {
             return Err(CerseiError::Config(format!(
                 "Target session '{target_session_id}' already exists"
             )));
@@ -574,6 +761,9 @@ impl JsonlSessionStore {
         for entry in &target_entries {
             self.append_entry(target_session_id, &entry).await?;
         }
+        let generation = u64::try_from(target_entries.len()).unwrap_or(u64::MAX);
+
+        let durable_stamp = self.durable_file_stamp(target_session_id).await?;
 
         self.cached.lock().insert(
             target_session_id.to_string(),
@@ -582,20 +772,90 @@ impl JsonlSessionStore {
                 target_entries,
                 Some(target_path),
                 active_leaf,
-                1,
+                generation,
+                durable_stamp,
             )?,
         );
         Ok(())
     }
 
+    async fn session_revision_locked(&self, session_id: &str) -> Result<SessionRevision> {
+        if let Some(session) = self.cached.lock().get(session_id) {
+            return Ok(SessionRevision::new(
+                session.generation,
+                SessionRevisionLeaf::from_normalized_target(session.active_leaf.clone()),
+            ));
+        }
+
+        if self.session_metadata(session_id).await?.is_none() {
+            return Ok(SessionRevision::new(0, SessionRevisionLeaf::Root));
+        }
+        let summary = self.read_session_summary(session_id).await?;
+        validate_summary_header_session_id(&summary.header, session_id)?;
+        let active_leaf = active_summary_target(&summary.entries, summary.active_leaf.as_ref())?;
+        Ok(SessionRevision::new(
+            summary.generation,
+            SessionRevisionLeaf::from_normalized_target(active_leaf),
+        ))
+    }
+
+    async fn rollback_conditional_append(
+        &self,
+        session_id: &str,
+        path_existed: bool,
+        original_len: u64,
+        cached: Option<CachedSession>,
+    ) -> Result<()> {
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = self.session_file_name(session_id)?;
+        if path_existed {
+            let open_root = root.clone();
+            let file = tokio::task::spawn_blocking(move || open_root.open_write(name))
+                .await
+                .map_err(|error| {
+                    CerseiError::Config(format!("Session rollback task failed: {error}"))
+                })??;
+            let file = tokio::fs::File::from_std(file);
+            file.set_len(original_len).await?;
+            file.sync_data().await?;
+            let file = file.into_std().await;
+            root.validate_mutable_file(&file)?;
+        } else {
+            let removal_root = root.clone();
+            let removal = tokio::task::spawn_blocking(move || removal_root.remove_file(name))
+                .await
+                .map_err(|error| {
+                    CerseiError::Config(format!("Session rollback task failed: {error}"))
+                })?;
+            match removal {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        root.ensure_still_named()?;
+        let mut cache = self.cached.lock();
+        if let Some(cached) = cached {
+            cache.insert(session_id.to_string(), cached);
+        } else {
+            cache.remove(session_id);
+        }
+        Ok(())
+    }
+
     async fn open_append_file(&self, session_id: &str) -> Result<tokio::fs::File> {
-        tokio::fs::create_dir_all(&self.dir).await?;
-        let path = self.checked_session_path(session_id)?;
-        Ok(tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await?)
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = self.session_file_name(session_id)?;
+        let file = tokio::task::spawn_blocking(move || root.open_append(name))
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session append task failed: {error}"))
+            })??;
+        Ok(tokio::fs::File::from_std(file))
     }
 
     async fn write_json_line<T>(file: &mut tokio::fs::File, entry: &T) -> Result<()>
@@ -608,12 +868,37 @@ impl JsonlSessionStore {
         Ok(())
     }
 
+    async fn finalize_mutation(
+        &self,
+        root: &ContainedDir,
+        mut file: tokio::fs::File,
+    ) -> Result<()> {
+        file.flush().await?;
+        file.sync_data().await?;
+        let file = file.into_std().await;
+        root.validate_mutable_file(&file)?;
+        #[cfg(test)]
+        if std::mem::take(&mut *self.fail_next_finalize.lock()) {
+            return Err(CerseiError::Config(INJECTED_FINALIZE_ERROR.to_string()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn inject_finalize_failure(&self) {
+        *self.fail_next_finalize.lock() = true;
+    }
+
     async fn append_entry<T>(&self, session_id: &str, entry: &T) -> Result<()>
     where
         T: Serialize + Sync,
     {
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
         let mut file = self.open_append_file(session_id).await?;
-        Self::write_json_line(&mut file, entry).await
+        Self::write_json_line(&mut file, entry).await?;
+        self.finalize_mutation(&root, file).await
     }
 
     async fn append_stored_active_leaf(
@@ -637,11 +922,164 @@ impl JsonlSessionStore {
         parent: SessionAppendParent,
         items: &[SessionAppendItem],
     ) -> SessionAppendResult {
+        reject_unconditional_queued_intents(items)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+
         self.validate_session_id(session_id)
             .map_err(|source| append_error(0, Vec::new(), source))?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
         self.append_entries_locked(session_id, parent, items).await
+    }
+    /// Append a batch only if the live session revision still matches.
+    ///
+    /// # Errors
+    /// Returns an error if validation, persistence, or rollback fails.
+    pub async fn append_entries_if_revision(
+        &self,
+        session_id: &str,
+        expected: &SessionRevision,
+        items: &[SessionAppendItem],
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
+        self.validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        validate_queued_intent_revision(expected, items)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let current = self
+            .session_revision_locked(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        if &current != expected {
+            return Ok(SessionRevisionAppendOutcome::Stale { current });
+        }
+
+        let metadata = self
+            .session_metadata(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let path_existed = metadata.is_some();
+        let original_len = metadata.map_or(0, |metadata| metadata.len());
+        let cached = self.cached.lock().get(session_id).cloned();
+        match self
+            .append_entries_locked(session_id, SessionAppendParent::Active, items)
+            .await
+        {
+            Ok(outcome) => Ok(SessionRevisionAppendOutcome::Appended(outcome)),
+            Err(error) => {
+                if let Err(source) = self
+                    .rollback_conditional_append(session_id, path_existed, original_len, cached)
+                    .await
+                {
+                    return Err(append_error(
+                        error.appended_entries,
+                        error.entry_ids,
+                        CerseiError::Config(format!(
+                            "Conditional session append rollback failed: {source}"
+                        )),
+                    ));
+                }
+                Err(append_error(0, Vec::new(), error.source))
+            }
+        }
+    }
+
+    /// Atomically terminalizes an exact queued intent on the current active branch.
+    ///
+    /// # Errors
+    /// Returns an error if validation or durable append fails.
+    pub async fn terminalize_compression_intent(
+        &self,
+        session_id: &str,
+        terminal: &SessionCompressionIntent,
+    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>
+    {
+        self.validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        if !terminal.status.is_terminal() {
+            return Err(append_error(
+                0,
+                Vec::new(),
+                CerseiError::Config(
+                    "Compression intent terminalization requires a terminal status".to_string(),
+                ),
+            ));
+        }
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.ensure_cached(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let status = {
+            let cached = self.cached.lock();
+            let session = cached.get(session_id).ok_or_else(|| {
+                append_error(
+                    0,
+                    Vec::new(),
+                    CerseiError::Config(format!("Session '{session_id}' is not loaded")),
+                )
+            })?;
+            session
+                .active_path_entries(&session.active_leaf)
+                .map_err(|source| append_error(0, Vec::new(), source))?
+                .into_iter()
+                .filter_map(SessionEntry::compression_intent)
+                .filter(|intent| intent.intent_id == terminal.intent_id)
+                .map(|intent| intent.status)
+                .next_back()
+        };
+        match status {
+            Some(CompressionIntentStatus::Queued) => self
+                .append_entries_locked(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::CompressionIntent(terminal.clone())],
+                )
+                .await
+                .map(SessionCompressionIntentTransitionOutcome::Appended),
+            Some(status) => Ok(SessionCompressionIntentTransitionOutcome::AlreadyResolved(
+                status,
+            )),
+            None => Ok(SessionCompressionIntentTransitionOutcome::NotActive),
+        }
+    }
+
+    /// Returns the current concrete live session revision.
+    ///
+    /// # Errors
+    /// Returns an error if the session cannot be read or parsed.
+    pub async fn session_revision(&self, session_id: &str) -> Result<SessionRevision> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.session_revision_locked(session_id).await
     }
 
     async fn append_entries_locked(
@@ -671,14 +1109,14 @@ impl JsonlSessionStore {
             .map_err(|source| append_error(0, Vec::new(), source))?;
             (session.header.is_some(), entries, true)
         } else {
-            let path = self
-                .checked_session_path(session_id)
-                .map_err(|source| append_error(0, Vec::new(), source))?;
-            if tokio::fs::try_exists(&path)
+            if self
+                .session_metadata(session_id)
                 .await
-                .map_err(|source| append_error(0, Vec::new(), CerseiError::from(source)))?
+                .map_err(|source| append_error(0, Vec::new(), source))?
+                .is_some()
             {
-                let summary = read_session_summary_file(&path)
+                let summary = self
+                    .read_session_summary(session_id)
                     .await
                     .map_err(|source| append_error(0, Vec::new(), source))?;
                 validate_summary_header_session_id(&summary.header, session_id)
@@ -727,17 +1165,29 @@ impl JsonlSessionStore {
             return Ok(SessionAppendOutcome::default());
         }
 
+        let root = self
+            .root(true)
+            .map_err(|source| append_error(0, Vec::new(), source))?
+            .ok_or_else(|| {
+                append_error(
+                    0,
+                    Vec::new(),
+                    CerseiError::Config("Session root could not be created".to_string()),
+                )
+            })?;
         let mut file = self
             .open_append_file(session_id)
             .await
             .map_err(|source| append_error(0, Vec::new(), source))?;
-        if !header_present {
+        let header = if !header_present {
             let header = self.new_header(session_id, None);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| append_error(0, Vec::new(), source))?;
-            self.cache_header(session_id, header);
-        }
+            Some(header)
+        } else {
+            None
+        };
 
         let mut entry_ids = Vec::with_capacity(entries.len());
         for entry in &entries {
@@ -745,11 +1195,19 @@ impl JsonlSessionStore {
                 return Err(append_error(entry_ids.len(), entry_ids, source));
             }
             entry_ids.push(entry.id().to_string());
-            if cache_writes {
+        }
+        self.finalize_mutation(&root, file)
+            .await
+            .map_err(|source| append_error(entry_ids.len(), entry_ids.clone(), source))?;
+
+        if let Some(header) = header {
+            self.cache_header(session_id, header);
+        }
+        if cache_writes {
+            for entry in &entries {
                 self.cache_entry(session_id, entry.clone());
             }
         }
-
         Ok(SessionAppendOutcome { entry_ids })
     }
 
@@ -767,6 +1225,14 @@ impl JsonlSessionStore {
             .map_err(|source| checkpoint_error(0, 0, source))?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| checkpoint_error(0, 0, source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| checkpoint_error(0, 0, source))?;
         self.checkpoint_locked(session_id, messages, file_contexts)
             .await
     }
@@ -813,21 +1279,34 @@ impl JsonlSessionStore {
             return Ok(SessionCheckpointOutcome::default());
         }
 
+        let root = self
+            .root(true)
+            .map_err(|source| checkpoint_error(0, 0, source))?
+            .ok_or_else(|| {
+                checkpoint_error(
+                    0,
+                    0,
+                    CerseiError::Config("Session root could not be created".to_string()),
+                )
+            })?;
         let mut file = self
             .open_append_file(session_id)
             .await
             .map_err(|source| checkpoint_error(0, 0, source))?;
-        if !header_present {
+        let header = if !header_present {
             let header = self.new_header(session_id, None);
             Self::write_json_line(&mut file, &header)
                 .await
                 .map_err(|source| checkpoint_error(0, 0, source))?;
-            self.cache_header(session_id, header);
-        }
+            Some(header)
+        } else {
+            None
+        };
 
         let mut parent_id = active_leaf_id;
         let mut appended_messages = 0usize;
         let mut appended_file_contexts = 0usize;
+        let mut entries = Vec::with_capacity(messages.len() - common_len + file_contexts.len());
 
         for message in &messages[common_len..] {
             let id = uuid::Uuid::new_v4().to_string();
@@ -845,7 +1324,7 @@ impl JsonlSessionStore {
                 ));
             }
             parent_id = Some(id);
-            self.cache_entry(session_id, entry);
+            entries.push(entry);
             appended_messages = appended_messages.saturating_add(1);
         }
 
@@ -872,8 +1351,21 @@ impl JsonlSessionStore {
                 ));
             }
             parent_id = Some(id);
-            self.cache_entry(session_id, entry);
+            entries.push(entry);
             appended_file_contexts = appended_file_contexts.saturating_add(1);
+        }
+
+        self.finalize_mutation(&root, file)
+            .await
+            .map_err(|source| {
+                checkpoint_error(appended_messages, appended_file_contexts, source)
+            })?;
+
+        if let Some(header) = header {
+            self.cache_header(session_id, header);
+        }
+        for entry in entries {
+            self.cache_entry(session_id, entry);
         }
 
         Ok(SessionCheckpointOutcome {
@@ -898,6 +1390,31 @@ impl SessionStore for JsonlSessionStore {
         self.load_active_path(session_id).await
     }
 
+    async fn session_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>> {
+        Ok(self.load_transcript(session_id).await?.entries)
+    }
+
+    async fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _write_guard = self.lock_session_write(session_id).await?;
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = self.session_file_name(session_id)?;
+        let removal = tokio::task::spawn_blocking(move || root.remove_file(name))
+            .await
+            .map_err(|error| CerseiError::Config(format!("Session delete task failed: {error}")))?;
+        match removal {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.cached.lock().remove(session_id);
+        Ok(())
+    }
+
     async fn append_entries(
         &self,
         session_id: &str,
@@ -905,6 +1422,28 @@ impl SessionStore for JsonlSessionStore {
         entries: &[SessionAppendItem],
     ) -> SessionAppendResult {
         JsonlSessionStore::append_entries(self, session_id, parent, entries).await
+    }
+
+    async fn append_entries_if_revision(
+        &self,
+        session_id: &str,
+        expected: &SessionRevision,
+        entries: &[SessionAppendItem],
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
+        JsonlSessionStore::append_entries_if_revision(self, session_id, expected, entries).await
+    }
+
+    async fn terminalize_compression_intent(
+        &self,
+        session_id: &str,
+        terminal: &SessionCompressionIntent,
+    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>
+    {
+        JsonlSessionStore::terminalize_compression_intent(self, session_id, terminal).await
+    }
+
+    async fn session_revision(&self, session_id: &str) -> Result<SessionRevision> {
+        JsonlSessionStore::session_revision(self, session_id).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -964,12 +1503,16 @@ impl SessionStore for JsonlSessionStore {
 
     async fn sessions(&self) -> Result<SessionListing> {
         let mut listing = SessionListing::default();
-        if !self.dir.exists() {
+        let Some(root) = self.root(false)? else {
             return Ok(listing);
-        }
-        let mut entries = tokio::fs::read_dir(&self.dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
+        };
+        let names = tokio::task::spawn_blocking(move || root.entry_names(""))
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session listing task failed: {error}"))
+            })??;
+        for name in names {
+            let path = PathBuf::from(&name);
             if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
                 continue;
             }
@@ -981,19 +1524,27 @@ impl SessionStore for JsonlSessionStore {
             if !is_valid_session_id(&id) {
                 continue;
             }
+            let diagnostic_path = self.dir.join(&name);
             let session_lock = self.session_lock(&id);
             let _guard = session_lock.lock().await;
+            let _read_guard = self.lock_session_read(&id).await?;
             let result = async {
-                let metadata = tokio::fs::metadata(&path).await?;
+                let metadata = self.session_metadata(&id).await?.ok_or_else(|| {
+                    CerseiError::Config(format!("Session '{id}' disappeared during listing"))
+                })?;
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
-                session_info_from_jsonl_file(&id, &path, created_at, modified_at).await
+                let file = self.open_session_read(&id).await?.ok_or_else(|| {
+                    CerseiError::Config(format!("Session '{id}' disappeared during listing"))
+                })?;
+                session_info_from_jsonl_file(&id, &diagnostic_path, file, created_at, modified_at)
+                    .await
             }
             .await;
             match result {
                 Ok(session) => listing.sessions.push(session),
                 Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
-                    path: path.clone(),
+                    path: diagnostic_path,
                     message: error.to_string(),
                 }),
             }
@@ -1006,6 +1557,23 @@ impl SessionStore for JsonlSessionStore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DurableFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[derive(Debug)]
+struct SessionWriteGuard {
+    file: std::fs::File,
+}
+
+impl Drop for SessionWriteGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedSession {
     header: Option<SessionHeader>,
@@ -1014,6 +1582,7 @@ struct CachedSession {
     path_index: SessionPathIndex,
     active_leaf: SessionLeafTarget,
     generation: u64,
+    durable_stamp: Option<DurableFileStamp>,
 }
 
 impl CachedSession {
@@ -1023,6 +1592,7 @@ impl CachedSession {
         path: Option<PathBuf>,
         active_leaf: SessionLeafTarget,
         generation: u64,
+        durable_stamp: Option<DurableFileStamp>,
     ) -> Result<Self> {
         let path_index = SessionPathIndex::new(&entries)?;
         Ok(Self {
@@ -1032,6 +1602,7 @@ impl CachedSession {
             path_index,
             active_leaf,
             generation,
+            durable_stamp,
         })
     }
 
@@ -1039,6 +1610,7 @@ impl CachedSession {
         transcript: SessionTranscript,
         active_leaf: SessionLeafTarget,
         generation: u64,
+        durable_stamp: Option<DurableFileStamp>,
     ) -> Result<Self> {
         Self::new(
             transcript.header,
@@ -1046,6 +1618,7 @@ impl CachedSession {
             transcript.path,
             active_leaf,
             generation,
+            durable_stamp,
         )
     }
 
@@ -1208,6 +1781,17 @@ impl SessionAppendContext for CachedSession {
         Self::resolved_entry_id(self, target)
     }
 
+    fn compression_intent_statuses(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<HashMap<String, CompressionIntentStatus>> {
+        Ok(Self::active_path_entries(self, target)?
+            .into_iter()
+            .filter_map(|entry| entry.compression_intent())
+            .map(|intent| (intent.intent_id.clone(), intent.status))
+            .collect())
+    }
+
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
         Ok(Self::active_path_entries(self, target)?
             .into_iter()
@@ -1252,15 +1836,17 @@ struct SessionSummary {
     header: SessionHeader,
     entries: Vec<SessionSummaryEntry>,
     active_leaf: Option<SessionSummaryActiveLeaf>,
+    generation: u64,
 }
 
 async fn session_info_from_jsonl_file(
     id: &str,
     path: &Path,
+    file: tokio::fs::File,
     file_created_at: Option<chrono::DateTime<chrono::Utc>>,
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
-    let summary = read_session_summary_file(path).await?;
+    let summary = read_session_summary_file(file).await?;
     session_info_from_summary(
         id,
         path,
@@ -1272,8 +1858,7 @@ async fn session_info_from_jsonl_file(
     )
 }
 
-async fn read_session_summary_file(path: &Path) -> Result<SessionSummary> {
-    let file = tokio::fs::File::open(path).await?;
+async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
     let mut lines = BufReader::new(file).lines();
     let mut parser = SessionSummaryParser::default();
     let mut line_number = 0usize;
@@ -1283,11 +1868,12 @@ async fn read_session_summary_file(path: &Path) -> Result<SessionSummary> {
         parser.push_line(line_number, &line)?;
     }
 
-    let (header, entries, active_leaf) = parser.finish()?;
+    let (header, entries, active_leaf, generation) = parser.finish()?;
     Ok(SessionSummary {
         header,
         entries,
         active_leaf,
+        generation,
     })
 }
 
@@ -1298,13 +1884,14 @@ struct SessionSummaryEntry {
     timestamp: String,
     kind: SessionSummaryEntryKind,
     projection: Option<SessionSummaryProjection>,
-    prompt_command: Option<SessionSummaryPromptCommand>,
+    compression_intent: Option<SessionCompressionIntent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionSummaryEntryKind {
     Message,
     Compaction,
+    CompressionIntent,
     BranchSummary,
     FileContext,
     ModeSelection,
@@ -1322,11 +1909,8 @@ struct SessionSummaryActiveLeaf {
 #[derive(Debug)]
 enum SessionSummaryProjection {
     Message(SessionSummaryMessage),
-    UserSummary(String),
-    Compaction {
-        summary: String,
-        first_kept_entry_id: Option<String>,
-    },
+    UserSummary,
+    Compaction { first_kept_entry_id: Option<String> },
 }
 
 #[derive(Debug)]
@@ -1334,12 +1918,6 @@ struct SessionSummaryMessage {
     role: Role,
     title: Option<String>,
     model: Option<String>,
-}
-
-#[derive(Debug)]
-struct SessionSummaryPromptCommand {
-    command_id: String,
-    status: PromptCommandStatus,
 }
 
 fn session_info_from_summary(
@@ -1374,7 +1952,14 @@ fn session_info_from_summary(
         .unwrap_or(created_at);
     let title = projected
         .iter()
-        .find_map(|projection| projection.title())
+        .find_map(|projection| projection.user_title())
+        .or_else(|| {
+            active_path
+                .iter()
+                .rev()
+                .filter_map(|entry| entry.projection.as_ref())
+                .find_map(SessionSummaryProjection::user_title)
+        })
         .unwrap_or_else(|| "Untitled session".to_string());
     let model = projected
         .iter()
@@ -1396,7 +1981,7 @@ fn session_info_from_summary(
 
 async fn project_session_from_summary_file(
     session_id: &str,
-    path: &Path,
+    file: tokio::fs::File,
     requested_leaf: SessionLeafTarget,
     summary: SessionSummary,
 ) -> Result<Arc<SessionProjectionSnapshot>> {
@@ -1404,9 +1989,9 @@ async fn project_session_from_summary_file(
     let active_leaf =
         SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id.as_str()));
     let needed_ids = projection_hydration_ids(&active_path)?;
-    let hydrated_entries = hydrate_summary_entries(path, &needed_ids).await?;
+    let hydrated_entries = hydrate_summary_entries(file, &needed_ids).await?;
     let hydrated_path = hydrated_entries.iter().collect::<Vec<_>>();
-    let generation = u64::try_from(summary.entries.len()).unwrap_or(u64::MAX);
+    let generation = summary.generation;
     Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
         session_id.to_string(),
         generation,
@@ -1422,6 +2007,7 @@ struct SessionSummaryParser {
     active_leaf: Option<SessionSummaryActiveLeaf>,
     validator: CanonicalEntryValidator,
     non_empty_line_count: usize,
+    generation: u64,
 }
 
 impl SessionSummaryParser {
@@ -1437,6 +2023,7 @@ impl SessionSummaryParser {
 
         let entry = parse_session_entry_line(line, line_number)?;
         self.validator.push(&entry)?;
+        self.generation = self.generation.saturating_add(1);
         self.push_entry(entry);
         Ok(())
     }
@@ -1456,7 +2043,7 @@ impl SessionSummaryParser {
                 id,
                 parent_id,
                 timestamp,
-                summary,
+                summary: _,
                 first_kept_entry_id,
                 ..
             } => self.entries.push(SessionSummaryEntry {
@@ -1465,31 +2052,49 @@ impl SessionSummaryParser {
                 timestamp,
                 kind: SessionSummaryEntryKind::Compaction,
                 projection: Some(SessionSummaryProjection::Compaction {
-                    summary,
                     first_kept_entry_id,
                 }),
-                prompt_command: None,
+                compression_intent: None,
             }),
             SessionEntry::BranchSummary {
                 id,
                 parent_id,
                 timestamp,
-                summary,
+                summary: _,
                 ..
             } => self.entries.push(SessionSummaryEntry {
                 id,
                 parent_id,
                 timestamp,
                 kind: SessionSummaryEntryKind::BranchSummary,
-                projection: Some(SessionSummaryProjection::UserSummary(summary)),
-                prompt_command: None,
+                projection: Some(SessionSummaryProjection::UserSummary),
+                compression_intent: None,
             }),
+            SessionEntry::CompressionIntent {
+                id,
+                parent_id,
+                timestamp,
+                intent,
+            } => self.entries.push(SessionSummaryEntry {
+                id,
+                parent_id,
+                timestamp,
+                kind: SessionSummaryEntryKind::CompressionIntent,
+                projection: None,
+                compression_intent: Some(intent),
+            }),
+
             SessionEntry::PromptCommand {
                 id,
                 parent_id,
                 timestamp,
-                command,
-            } => self.push_prompt_command(id, parent_id, timestamp, command),
+                ..
+            } => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::PromptCommand,
+            ),
             SessionEntry::FileContext {
                 id,
                 parent_id,
@@ -1575,27 +2180,7 @@ impl SessionSummaryParser {
                 title,
                 model,
             })),
-            prompt_command: None,
-        });
-    }
-
-    fn push_prompt_command(
-        &mut self,
-        id: String,
-        parent_id: Option<String>,
-        timestamp: String,
-        command: SessionPromptCommand,
-    ) {
-        self.entries.push(SessionSummaryEntry {
-            id,
-            parent_id,
-            timestamp,
-            kind: SessionSummaryEntryKind::PromptCommand,
-            projection: None,
-            prompt_command: Some(SessionSummaryPromptCommand {
-                command_id: command.command_id,
-                status: command.status,
-            }),
+            compression_intent: None,
         });
     }
 
@@ -1612,7 +2197,7 @@ impl SessionSummaryParser {
             timestamp,
             kind,
             projection: None,
-            prompt_command: None,
+            compression_intent: None,
         });
     }
 
@@ -1622,6 +2207,7 @@ impl SessionSummaryParser {
         SessionHeader,
         Vec<SessionSummaryEntry>,
         Option<SessionSummaryActiveLeaf>,
+        u64,
     )> {
         if self.non_empty_line_count == 0 {
             return Err(CerseiError::Config(
@@ -1631,7 +2217,7 @@ impl SessionSummaryParser {
         let header = self.header.ok_or_else(|| {
             CerseiError::Config("Session transcript entries require a session header".to_string())
         })?;
-        Ok((header, self.entries, self.active_leaf))
+        Ok((header, self.entries, self.active_leaf, self.generation))
     }
 }
 
@@ -1732,6 +2318,16 @@ impl SessionAppendContext for SessionSummaryAppendContext<'_> {
     fn default_leaf_id(&self) -> Option<String> {
         self.entries.last().map(|entry| entry.id.clone())
     }
+    fn compression_intent_statuses(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<HashMap<String, CompressionIntentStatus>> {
+        Ok(summary_path_for_target(self.entries, target)?
+            .into_iter()
+            .filter_map(|entry| entry.compression_intent.as_ref())
+            .map(|intent| (intent.intent_id.clone(), intent.status))
+            .collect())
+    }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
         match target {
@@ -1812,103 +2408,7 @@ fn active_summary_leaf_id(
 }
 
 fn projection_hydration_ids(path: &[&SessionSummaryEntry]) -> Result<HashSet<String>> {
-    let mut ids = HashSet::new();
-    let start_index = latest_summary_display_start(path)?;
-    for entry in &path[start_index..] {
-        ids.insert(entry.id.clone());
-    }
-    add_latest_summary_state_id(
-        &mut ids,
-        &path[..start_index],
-        SessionSummaryEntryKind::ModeSelection,
-    );
-    add_latest_summary_state_id(
-        &mut ids,
-        &path[..start_index],
-        SessionSummaryEntryKind::RunLifecycle,
-    );
-    add_latest_summary_state_id(
-        &mut ids,
-        &path[..start_index],
-        SessionSummaryEntryKind::PlanLifecycle,
-    );
-    add_pending_summary_prompt_command_ids(&mut ids, path);
-    Ok(ids)
-}
-
-fn add_latest_summary_state_id(
-    ids: &mut HashSet<String>,
-    entries: &[&SessionSummaryEntry],
-    kind: SessionSummaryEntryKind,
-) {
-    if let Some(entry) = entries.iter().rev().find(|entry| entry.kind == kind) {
-        ids.insert(entry.id.clone());
-    }
-}
-
-fn add_pending_summary_prompt_command_ids(
-    ids: &mut HashSet<String>,
-    path: &[&SessionSummaryEntry],
-) {
-    let mut seen = HashSet::new();
-    for entry in path.iter().rev() {
-        let Some(command) = entry.prompt_command.as_ref() else {
-            continue;
-        };
-        if seen.insert(command.command_id.clone()) && command.status == PromptCommandStatus::Queued
-        {
-            ids.insert(entry.id.clone());
-        }
-    }
-}
-
-fn latest_summary_display_start(path: &[&SessionSummaryEntry]) -> Result<usize> {
-    let Some((compaction_index, projection)) =
-        path.iter().enumerate().rev().find_map(|(index, entry)| {
-            match entry.projection.as_ref()? {
-                projection @ SessionSummaryProjection::Compaction { .. } => {
-                    Some((index, projection))
-                }
-                SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary(_) => {
-                    None
-                }
-            }
-        })
-    else {
-        return Ok(0);
-    };
-    let SessionSummaryProjection::Compaction {
-        first_kept_entry_id,
-        ..
-    } = projection
-    else {
-        return Ok(compaction_index);
-    };
-    let Some(first_kept_entry_id) = first_kept_entry_id else {
-        return Ok(compaction_index);
-    };
-    let first_kept_index = path
-        .iter()
-        .position(|entry| entry.id == *first_kept_entry_id)
-        .ok_or_else(|| {
-            CerseiError::Config(format!(
-                "Compaction references missing firstKeptEntryId '{first_kept_entry_id}'"
-            ))
-        })?;
-    if first_kept_index >= compaction_index {
-        return Err(CerseiError::Config(format!(
-            "Compaction firstKeptEntryId '{first_kept_entry_id}' is outside the compacted prefix"
-        )));
-    }
-    if !matches!(
-        path[first_kept_index].kind,
-        SessionSummaryEntryKind::Message | SessionSummaryEntryKind::BranchSummary
-    ) {
-        return Err(CerseiError::Config(format!(
-            "Compaction firstKeptEntryId '{first_kept_entry_id}' does not reference a message or branch summary entry"
-        )));
-    }
-    Ok(first_kept_index)
+    Ok(path.iter().map(|entry| entry.id.clone()).collect())
 }
 
 fn projected_summary_entries<'a>(
@@ -1920,7 +2420,7 @@ fn projected_summary_entries<'a>(
                 projection @ SessionSummaryProjection::Compaction { .. } => {
                     Some((index, projection))
                 }
-                SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary(_) => {
+                SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary => {
                     None
                 }
             }
@@ -1938,7 +2438,7 @@ fn projected_summary_entries<'a>(
             first_kept_entry_id,
             ..
         } => first_kept_entry_id.as_deref(),
-        SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary(_) => None,
+        SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary => None,
     };
     let start_index = if let Some(first_kept_entry_id) = first_kept_entry_id {
         path.iter()
@@ -1974,22 +2474,19 @@ fn projected_summary_entries<'a>(
 }
 
 impl SessionSummaryProjection {
-    fn title(&self) -> Option<String> {
+    fn user_title(&self) -> Option<String> {
         match self {
             Self::Message(message) => (message.role == Role::User)
                 .then(|| message.title.clone())
                 .flatten(),
-            Self::UserSummary(summary) | Self::Compaction { summary, .. } => {
-                let title = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-                (!title.is_empty()).then_some(title)
-            }
+            Self::UserSummary | Self::Compaction { .. } => None,
         }
     }
 
     fn model(&self) -> Option<String> {
         match self {
             Self::Message(message) => message.model.clone(),
-            Self::UserSummary(_) | Self::Compaction { .. } => None,
+            Self::UserSummary | Self::Compaction { .. } => None,
         }
     }
 }
@@ -2003,14 +2500,13 @@ struct SessionEntryEnvelope<'a> {
 }
 
 async fn hydrate_summary_entries(
-    path: &Path,
+    file: tokio::fs::File,
     needed_ids: &HashSet<String>,
 ) -> Result<Vec<SessionEntry>> {
     if needed_ids.is_empty() {
         return Ok(Vec::new());
     }
 
-    let file = tokio::fs::File::open(path).await?;
     let mut lines = BufReader::new(file).lines();
     let mut line_number = 0usize;
     let mut entries = Vec::with_capacity(needed_ids.len());
@@ -2157,7 +2653,7 @@ mod tests {
                 })
                 .sum(),
             SessionDisplayItem::PlanLifecycle(_) => 0,
-            SessionDisplayItem::Compaction(compaction) => compaction.summary.len(),
+            SessionDisplayItem::Compaction(_) => 0,
             SessionDisplayItem::BranchSummary(summary) => summary.len(),
         }
     }
@@ -2392,10 +2888,168 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_finalize_failure_does_not_promote_cache_and_noop_skips_finalize() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let initial_messages = [Message::user("hello")];
+        memory
+            .checkpoint("session-a", &initial_messages, &[])
+            .await
+            .unwrap();
+
+        memory.inject_finalize_failure();
+        let noop = memory
+            .checkpoint("session-a", &initial_messages, &[])
+            .await
+            .expect("no-op checkpoint should not finalize the file");
+        assert_eq!(noop, SessionCheckpointOutcome::default());
+
+        let error = memory
+            .checkpoint(
+                "session-a",
+                &[Message::user("hello"), Message::assistant("durable tail")],
+                &[],
+            )
+            .await
+            .expect_err("injected finalize failure should be returned");
+        assert_eq!(error.appended_messages, 1);
+        assert_eq!(error.appended_file_contexts, 0);
+        assert!(error.to_string().contains(INJECTED_FINALIZE_ERROR));
+
+        {
+            let cached = memory.cached.lock();
+            let cached = cached.get("session-a").expect("session should stay cached");
+            assert_eq!(cached.generation, 1);
+            assert_eq!(cached.entries.len(), 1);
+            assert_eq!(
+                cached
+                    .active_projection(&cached.active_leaf)
+                    .unwrap()
+                    .iter()
+                    .map(|projected| projected.message.display_text())
+                    .collect::<Vec<_>>(),
+                ["hello"]
+            );
+        }
+
+        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .load_transcript("session-a")
+            .await
+            .unwrap();
+        assert_eq!(reloaded.entries.len(), 2);
+        assert_eq!(
+            reloaded
+                .active_projection(&SessionLeafTarget::Default)
+                .unwrap()
+                .iter()
+                .map(|projected| projected.message.display_text())
+                .collect::<Vec<_>>(),
+            ["hello", "durable tail"]
+        );
+    }
+
+    #[tokio::test]
+    async fn large_anchored_read_jsonl_persists_one_canonical_copy_without_artifact() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let raw = (0..3_000)
+            .map(|line| format!("Anchor{line}§let value_{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let details = json!({
+            "tool_output_projection": {
+                "display_availability": "canonical_message",
+                "raw_artifact": null,
+                "reductions": [],
+                "retention": {
+                    "shell": null,
+                    "source_reads": [{
+                        "path": "src/lib.rs",
+                        "include_anchors": true,
+                        "start_line": 1,
+                        "end_line": 3_000,
+                        "total_lines": 3_000,
+                        "content_fingerprint": "fingerprint"
+                    }],
+                    "file_changes": [],
+                    "retrieval": null,
+                    "failure": {
+                        "is_error": false,
+                        "retry_policy": "retryable",
+                        "critical_lines": []
+                    },
+                    "summary_eligibility": "source_preserving"
+                }
+            }
+        });
+        memory
+            .checkpoint(
+                "session-a",
+                &[
+                    Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                        id: "read-1".to_string(),
+                        name: "read_file".to_string(),
+                        arguments: json!({ "paths": ["src/lib.rs"], "include_anchors": true }),
+                        provider_data: serde_json::Value::Null,
+                        provider_metadata: cersei_types::ProviderMetadata::default(),
+                    }]),
+                    Message::tool_result_with_details(
+                        "read-1",
+                        "read_file",
+                        cersei_types::ToolResultContent::Text(raw.clone()),
+                        false,
+                        details,
+                    ),
+                ],
+                &[],
+            )
+            .await
+            .unwrap();
+
+        fn exact_string_copies(value: &serde_json::Value, expected: &str) -> usize {
+            match value {
+                serde_json::Value::String(value) => usize::from(value == expected),
+                serde_json::Value::Array(values) => values
+                    .iter()
+                    .map(|value| exact_string_copies(value, expected))
+                    .sum(),
+                serde_json::Value::Object(values) => values
+                    .values()
+                    .map(|value| exact_string_copies(value, expected))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        let jsonl = tokio::fs::read_to_string(memory.session_path("session-a"))
+            .await
+            .unwrap();
+        let copies = jsonl
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|value| exact_string_copies(&value, &raw))
+            .sum::<usize>();
+        assert_eq!(copies, 1);
+
+        let restored = memory.load("session-a").await.unwrap();
+        let result = restored
+            .iter()
+            .find_map(Message::as_tool_result)
+            .expect("tool result should restore");
+        assert_eq!(result.display_content_text(), raw);
+        let projection = &result.details["tool_output_projection"];
+        assert!(projection.get("model_text").is_none());
+        assert!(projection.get("display_fallback").is_none());
+        assert!(projection["raw_artifact"].is_null());
+    }
+
+    #[tokio::test]
     async fn mode_selection_persists_on_active_branch_without_model_message() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let selection = ModeSelection::code_task();
+        let selection = ModeSelection::single(cersei_types::TurnMode::Build(
+            cersei_types::BuildSubmode::Code,
+        ));
 
         memory
             .checkpoint("session-a", &[Message::user("hello")], &[])
@@ -2564,20 +3218,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cached_append_does_not_reload_corrupted_live_file() {
+    async fn cached_append_rejects_corrupted_durable_file() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
         write_test_message_entry(&memory, "session-a", Message::user("first"), None)
             .await
             .unwrap();
-        let snapshot = memory
+        memory
             .tree_snapshot("session-a", SessionLeafTarget::Default)
             .await
             .unwrap();
-        assert_eq!(snapshot.rows.len(), 1);
 
         let path = temp.path().join("session-a.jsonl");
+        let before = tokio::fs::read(&path).await.unwrap();
         let mut file = tokio::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -2585,23 +3239,28 @@ mod tests {
             .unwrap();
         file.write_all(b"{not valid json\n").await.unwrap();
 
-        write_test_message_entry(&memory, "session-a", Message::assistant("second"), None)
-            .await
-            .expect("cached session appends should not reparse the live file");
-        let transcript = memory.load_transcript("session-a").await.unwrap();
-        let messages = transcript
-            .active_model_messages(&SessionLeafTarget::Default)
-            .unwrap();
-
-        assert_eq!(transcript.entries.len(), 2);
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].display_text(), "second");
+        let error = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("must not append"),
+            None,
+        )
+        .await
+        .expect_err("cached appends must validate the durable JSONL after locking");
+        assert!(error.to_string().contains("not valid JSON"));
+        let after = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(&after[..before.len()], before);
+        assert!(
+            !String::from_utf8(after)
+                .unwrap()
+                .contains("must not append")
+        );
     }
 
     #[tokio::test]
-    async fn live_projection_stays_bounded_after_large_outputs_and_repeated_compactions() {
+    async fn live_projection_keeps_full_display_while_model_and_tree_stay_bounded() {
         const LARGE_OUTPUT_CHARS: usize = 100_000;
-        const BOUNDED_DISPLAY_CHARS: usize = 10_000;
+        const BOUNDED_MODEL_CHARS: usize = 10_000;
         const BOUNDED_TREE_SNIPPET_CHARS: usize = 10_000;
 
         let temp = tempfile::tempdir().unwrap();
@@ -2620,7 +3279,8 @@ mod tests {
                     .unwrap();
         }
 
-        tokio::fs::write(temp.path().join("session-a.jsonl"), b"{not valid json\n")
+        memory
+            .tree_snapshot("session-a", SessionLeafTarget::Default)
             .await
             .unwrap();
 
@@ -2650,8 +3310,8 @@ mod tests {
             .sum();
         let tree_snippet_chars: usize = tree.rows.iter().map(|row| row.snippet.len()).sum();
 
-        assert!(model_chars < BOUNDED_DISPLAY_CHARS);
-        assert!(display_chars < BOUNDED_DISPLAY_CHARS);
+        assert!(model_chars < BOUNDED_MODEL_CHARS);
+        assert!(display_chars >= LARGE_OUTPUT_CHARS);
         assert!(tree_snippet_chars < BOUNDED_TREE_SNIPPET_CHARS);
         assert!(selection.editor_text.is_some());
         assert_eq!(
@@ -2667,7 +3327,6 @@ mod tests {
     #[tokio::test]
     async fn cold_resume_projection_and_append_do_not_cache_full_transcript() {
         const LARGE_OUTPUT_CHARS: usize = 100_000;
-        const BOUNDED_DISPLAY_CHARS: usize = 10_000;
 
         let temp = tempfile::tempdir().unwrap();
         let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
@@ -2690,7 +3349,7 @@ mod tests {
         let projection = cold
             .project_session("session-a", active_leaf)
             .await
-            .expect("cold projection should stream summary and hydrate only active suffix");
+            .expect("cold projection should hydrate the complete active display path");
         assert!(!cold.cached.lock().contains_key("session-a"));
 
         write_test_message_entry(&cold, "session-a", Message::user("follow up"), None)
@@ -2703,7 +3362,10 @@ mod tests {
             .iter()
             .map(display_item_text_len)
             .sum();
-        assert!(display_chars < BOUNDED_DISPLAY_CHARS);
+        assert!(display_chars >= LARGE_OUTPUT_CHARS);
+        assert!(projection.display_items.iter().any(
+            |item| matches!(item, SessionDisplayItem::Message(message) if message.display_text() == "start")
+        ));
     }
 
     #[tokio::test]
@@ -3001,7 +3663,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fork_preserves_tool_output_artifact_metadata() {
+    async fn fork_preserves_typed_tool_output_projection_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -3023,11 +3685,34 @@ mod tests {
         )
         .await
         .unwrap();
-        let artifact = json!({
-            "path": "artifacts/tool-output/ab/hash.txt",
-            "sha256": "hash",
-            "bytes": 123_456,
-            "strategy": "deterministic-fallback"
+        let projection = json!({
+            "display_fallback": "rich raw output",
+            "display_availability": "persisted",
+            "raw_artifact": {
+                "path": "artifacts/tool-output/ab/hash.txt",
+                "sha256": "hash",
+                "bytes": 123_456
+            },
+            "reductions": [{
+                "kind": "semantic_shell",
+                "strategy": "cargo_test",
+                "detail": "cargo test",
+                "original_bytes": 123_456,
+                "reduced_bytes": 128,
+                "lossy": true
+            }],
+            "retention": {
+                "shell": null,
+                "source_reads": [],
+                "file_changes": [],
+                "retrieval": null,
+                "failure": {
+                    "is_error": false,
+                    "retry_policy": "retryable",
+                    "critical_lines": []
+                },
+                "summary_eligibility": "already_semantically_reduced"
+            }
         });
         let tool_result = write_test_message_entry(
             &memory,
@@ -3037,7 +3722,7 @@ mod tests {
                 "shell",
                 cersei_types::ToolResultContent::Text("summary plus pointer".to_string()),
                 false,
-                json!({ "raw_output_artifact": artifact.clone() }),
+                json!({ "tool_output_projection": projection.clone() }),
             ),
             Some(&assistant),
         )
@@ -3055,14 +3740,14 @@ mod tests {
             .unwrap();
 
         let messages = memory.load("target").await.unwrap();
-        let stored_artifact = messages
+        let stored_projection = messages
             .iter()
             .filter_map(Message::as_tool_result)
             .find(|result| result.tool_call_id == "tool-1")
-            .map(|result| result.details["raw_output_artifact"].clone())
-            .expect("tool result artifact metadata should be present");
+            .map(|result| result.details["tool_output_projection"].clone())
+            .expect("typed tool output projection should be present");
 
-        assert_eq!(stored_artifact, artifact);
+        assert_eq!(stored_projection, projection);
     }
 
     #[tokio::test]
@@ -3410,7 +4095,7 @@ mod tests {
         let selection_id = write_test_mode_selection_entry(
             &memory,
             "session-a",
-            ModeSelection::default_for_session_mode(cersei_types::SessionMode::Plan),
+            ModeSelection::single(cersei_types::TurnMode::Plan),
         )
         .await
         .unwrap();
@@ -4368,7 +5053,7 @@ mod tests {
                 "id": "compact",
                 "parentId": "kept",
                 "timestamp": "2026-06-02T08:23:52.000Z",
-                "summary": "summary title",
+                "summary": "[CONTINUATION_CHECKPOINT] private checkpoint",
                 "firstKeptEntryId": "kept",
                 "tokensBefore": 100
             }),
@@ -4386,7 +5071,8 @@ mod tests {
 
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].message_count, 2);
-        assert_eq!(sessions[0].title, "summary title");
+        assert_eq!(sessions[0].title, "old request");
+        assert!(!sessions[0].title.contains("CONTINUATION_CHECKPOINT"));
         assert_eq!(
             sessions[0]
                 .updated_at
@@ -4699,5 +5385,765 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn conditional_append_matches_uncached_and_cached_revisions() {
+        let temp = tempfile::tempdir().unwrap();
+        let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&writer, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+
+        let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let cold_revision = cold.session_revision("session-a").await.unwrap();
+        assert!(!cold.cached.lock().contains_key("session-a"));
+        assert!(matches!(
+            cold_revision.active_leaf,
+            SessionRevisionLeaf::Entry { .. }
+        ));
+        let empty = cold
+            .append_entries_if_revision("session-a", &cold_revision, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            empty,
+            SessionRevisionAppendOutcome::Appended(SessionAppendOutcome::default())
+        );
+        assert!(!cold.cached.lock().contains_key("session-a"));
+
+        let uncached = cold
+            .append_entries_if_revision(
+                "session-a",
+                &cold_revision,
+                &[SessionAppendItem::Message(Message::assistant("uncached"))],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            uncached,
+            SessionRevisionAppendOutcome::Appended(_)
+        ));
+        assert!(!cold.cached.lock().contains_key("session-a"));
+        let after_uncached = cold.session_revision("session-a").await.unwrap();
+        assert_eq!(after_uncached.generation, cold_revision.generation + 1);
+
+        cold.tree_snapshot("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert!(cold.cached.lock().contains_key("session-a"));
+        assert_eq!(
+            cold.session_revision("session-a").await.unwrap(),
+            after_uncached
+        );
+        let cached = cold
+            .append_entries_if_revision(
+                "session-a",
+                &after_uncached,
+                &[SessionAppendItem::CompressionIntent(
+                    crate::SessionCompressionIntent::queued(
+                        "intent-a",
+                        after_uncached.clone(),
+                        after_uncached.active_leaf.clone(),
+                    ),
+                )],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(cached, SessionRevisionAppendOutcome::Appended(_)));
+        let projection = cold
+            .project_session("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert_eq!(projection.pending_compression_intents.len(), 1);
+        assert_eq!(
+            projection.revision(),
+            cold.session_revision("session-a").await.unwrap()
+        );
+
+        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let cold_projection = reloaded
+            .project_session("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert!(!reloaded.cached.lock().contains_key("session-a"));
+        assert_eq!(cold_projection.pending_compression_intents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn conditional_append_rejects_leaf_move_and_same_leaf_new_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let first = write_test_message_entry(&memory, "session-a", Message::user("first"), None)
+            .await
+            .unwrap();
+        let second = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("second"),
+            Some(&first),
+        )
+        .await
+        .unwrap();
+        let expected = memory.session_revision("session-a").await.unwrap();
+
+        memory
+            .set_active_leaf_target("session-a", SessionLeafTarget::Entry(first))
+            .await
+            .unwrap();
+        assert!(matches!(
+            memory
+                .append_entries_if_revision(
+                    "session-a",
+                    &expected,
+                    &[SessionAppendItem::Message(Message::user("stale leaf"))],
+                )
+                .await
+                .unwrap(),
+            SessionRevisionAppendOutcome::Stale { .. }
+        ));
+        memory
+            .set_active_leaf_target("session-a", SessionLeafTarget::Entry(second))
+            .await
+            .unwrap();
+        let stale = memory
+            .append_entries_if_revision(
+                "session-a",
+                &expected,
+                &[SessionAppendItem::Message(Message::user(
+                    "stale generation",
+                ))],
+            )
+            .await
+            .unwrap();
+        let SessionRevisionAppendOutcome::Stale { current } = stale else {
+            panic!("returning to the same leaf must not revive an old revision");
+        };
+        assert_eq!(current.active_leaf, expected.active_leaf);
+        assert!(current.generation > expected.generation);
+
+        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        assert_eq!(
+            reloaded.session_revision("session-a").await.unwrap(),
+            current
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_stores_concurrent_conditional_appends_have_one_winner() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&seed, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let expected = seed.session_revision("session-a").await.unwrap();
+        let left = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let right = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let left_barrier = Arc::clone(&barrier);
+        let left_expected = expected.clone();
+        let left = tokio::spawn(async move {
+            left_barrier.wait().await;
+            left.append_entries_if_revision(
+                "session-a",
+                &left_expected,
+                &[SessionAppendItem::Message(Message::assistant("left"))],
+            )
+            .await
+            .unwrap()
+        });
+        let right_barrier = Arc::clone(&barrier);
+        let right = tokio::spawn(async move {
+            right_barrier.wait().await;
+            right
+                .append_entries_if_revision(
+                    "session-a",
+                    &expected,
+                    &[SessionAppendItem::Message(Message::assistant("right"))],
+                )
+                .await
+                .unwrap()
+        });
+
+        barrier.wait().await;
+        let outcomes = [left.await.unwrap(), right.await.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, SessionRevisionAppendOutcome::Appended(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }))
+                .count(),
+            1
+        );
+        let verifier = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        assert_eq!(
+            verifier
+                .load_transcript("session-a")
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_stores_append_and_conditional_append_are_linearizable() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&seed, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let expected = seed.session_revision("session-a").await.unwrap();
+        let normal_store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let conditional_store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let normal_barrier = Arc::clone(&barrier);
+        let normal = tokio::spawn(async move {
+            normal_barrier.wait().await;
+            normal_store
+                .append_entries(
+                    "session-a",
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(Message::assistant("normal"))],
+                )
+                .await
+                .unwrap()
+        });
+        let conditional_barrier = Arc::clone(&barrier);
+        let conditional = tokio::spawn(async move {
+            conditional_barrier.wait().await;
+            conditional_store
+                .append_entries_if_revision(
+                    "session-a",
+                    &expected,
+                    &[SessionAppendItem::Message(Message::assistant(
+                        "conditional",
+                    ))],
+                )
+                .await
+                .unwrap()
+        });
+
+        barrier.wait().await;
+        normal.await.unwrap();
+        let conditional = conditional.await.unwrap();
+        let verifier = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let transcript = verifier.load_transcript("session-a").await.unwrap();
+        let expected_len = if matches!(conditional, SessionRevisionAppendOutcome::Appended(_)) {
+            3
+        } else {
+            2
+        };
+        assert_eq!(transcript.entries.len(), expected_len);
+        transcript
+            .active_path_entries(&SessionLeafTarget::Default)
+            .expect("serialized appends must retain one valid active chain");
+    }
+
+    #[tokio::test]
+    async fn independent_stores_leaf_move_and_conditional_append_are_linearizable() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&seed, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let expected = seed.session_revision("session-a").await.unwrap();
+        let append_store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let move_store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let append_barrier = Arc::clone(&barrier);
+        let append = tokio::spawn(async move {
+            append_barrier.wait().await;
+            append_store
+                .append_entries_if_revision(
+                    "session-a",
+                    &expected,
+                    &[SessionAppendItem::Message(Message::assistant(
+                        "conditional",
+                    ))],
+                )
+                .await
+                .unwrap()
+        });
+        let move_barrier = Arc::clone(&barrier);
+        let move_leaf = tokio::spawn(async move {
+            move_barrier.wait().await;
+            move_store
+                .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+                .await
+                .unwrap();
+        });
+
+        barrier.wait().await;
+        let outcome = append.await.unwrap();
+        move_leaf.await.unwrap();
+        let verifier = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let transcript = verifier.load_transcript("session-a").await.unwrap();
+        let branch_entries = transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.is_branch_entry())
+            .count();
+        let expected_count = if matches!(outcome, SessionRevisionAppendOutcome::Appended(_)) {
+            2
+        } else {
+            1
+        };
+        assert_eq!(branch_entries, expected_count);
+        assert_eq!(
+            verifier
+                .session_revision("session-a")
+                .await
+                .unwrap()
+                .active_leaf,
+            SessionRevisionLeaf::Root
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_and_cold_stores_observe_the_same_durable_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let cached = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&cached, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        cached
+            .tree_snapshot("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert!(cached.cached.lock().contains_key("session-a"));
+
+        let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        writer
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::assistant("external"))],
+            )
+            .await
+            .unwrap();
+        let cached_revision = cached.session_revision("session-a").await.unwrap();
+        let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let cold_revision = cold.session_revision("session-a").await.unwrap();
+
+        assert_eq!(cached_revision, cold_revision);
+        assert_eq!(cached_revision.generation, 2);
+        assert_eq!(
+            cached
+                .cached
+                .lock()
+                .get("session-a")
+                .map(|session| session.generation),
+            Some(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
+        let temp = tempfile::tempdir().unwrap();
+        let cached = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&cached, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        cached
+            .tree_snapshot("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+
+        let external = writer
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::assistant("external"))],
+            )
+            .await
+            .unwrap()
+            .entry_ids
+            .into_iter()
+            .next()
+            .unwrap();
+        let transcript = cached.load_transcript("session-a").await.unwrap();
+        assert_eq!(transcript.entries.len(), 2);
+
+        writer
+            .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+            .await
+            .unwrap();
+        assert_eq!(
+            cached.active_leaf_target("session-a").await.unwrap(),
+            SessionLeafTarget::Root
+        );
+
+        let external_target = SessionLeafTarget::Entry(external.clone());
+        writer
+            .set_active_leaf_target("session-a", external_target.clone())
+            .await
+            .unwrap();
+        let tree = cached
+            .tree_snapshot("session-a", external_target)
+            .await
+            .unwrap();
+        assert_eq!(tree.generation, 4);
+        assert_eq!(tree.active_leaf, SessionLeafTarget::Entry(external));
+
+        writer
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::assistant("tail"))],
+            )
+            .await
+            .unwrap();
+        let projection = cached
+            .project_session("session-a", SessionLeafTarget::Default)
+            .await
+            .unwrap();
+        assert_eq!(projection.generation, 5);
+        assert_eq!(
+            projection
+                .model_messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["root", "external", "tail"]
+        );
+
+        writer
+            .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+            .await
+            .unwrap();
+        assert!(
+            cached
+                .load_active_path("session-a")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        writer
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("new root"))],
+            )
+            .await
+            .unwrap();
+        let revision = cached.session_revision("session-a").await.unwrap();
+        assert_eq!(revision.generation, 7);
+        assert!(matches!(
+            revision.active_leaf,
+            SessionRevisionLeaf::Entry { .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cached_reads_never_observe_partial_concurrent_appends() {
+        const APPENDS: usize = 64;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cached = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&cached, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        cached.load_transcript("session-a").await.unwrap();
+
+        let write_task = tokio::spawn(async move {
+            for index in 0..APPENDS {
+                writer
+                    .append_entries(
+                        "session-a",
+                        SessionAppendParent::Active,
+                        &[SessionAppendItem::Message(Message::assistant(format!(
+                            "message-{index}"
+                        )))],
+                    )
+                    .await
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        let read_store = cached.clone();
+        let read_task = tokio::spawn(async move {
+            for _ in 0..APPENDS {
+                let transcript = read_store.load_transcript("session-a").await.unwrap();
+                transcript
+                    .active_path_entries(&SessionLeafTarget::Default)
+                    .unwrap();
+                read_store
+                    .tree_snapshot("session-a", SessionLeafTarget::Default)
+                    .await
+                    .unwrap();
+                read_store
+                    .project_session("session-a", SessionLeafTarget::Default)
+                    .await
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+
+        write_task.await.unwrap();
+        read_task.await.unwrap();
+        assert_eq!(
+            cached
+                .load_transcript("session-a")
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            APPENDS + 1
+        );
+        assert_eq!(
+            cached
+                .session_revision("session-a")
+                .await
+                .unwrap()
+                .generation,
+            u64::try_from(APPENDS + 1).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn session_write_lock_releases_and_recovers_across_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let holder = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let waiter = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let guard = holder.lock_session_write("session-a").await.unwrap();
+        let append = tokio::spawn(async move {
+            waiter
+                .append_entries(
+                    "session-a",
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(Message::user("after release"))],
+                )
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!append.is_finished());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(2), append)
+            .await
+            .expect("released advisory lock should unblock another store")
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            holder
+                .session_write_lock_path("session-a")
+                .unwrap()
+                .exists()
+        );
+        assert_eq!(
+            JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+                .load_transcript("session-a")
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_append_validation_leaves_jsonl_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&memory, "session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let revision = memory.session_revision("session-a").await.unwrap();
+        let before = tokio::fs::read(memory.session_path("session-a"))
+            .await
+            .unwrap();
+        let error = memory
+            .append_entries_if_revision(
+                "session-a",
+                &revision,
+                &[
+                    SessionAppendItem::Message(Message::assistant("must not persist")),
+                    SessionAppendItem::CompressionIntent(crate::SessionCompressionIntent::failed(
+                        "terminal-first",
+                        "failed",
+                    )),
+                ],
+            )
+            .await
+            .expect_err("invalid lifecycle must reject the whole batch");
+        assert_eq!(error.appended_entries, 0);
+        assert_eq!(
+            tokio::fs::read(memory.session_path("session-a"))
+                .await
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            memory.session_revision("session-a").await.unwrap(),
+            revision
+        );
+    }
+
+    #[tokio::test]
+    async fn terminalize_compression_intent_is_cross_process_idempotent() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let second = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        write_test_message_entry(&first, "intent-race", Message::user("root"), None)
+            .await
+            .unwrap();
+        let source = first.session_revision("intent-race").await.unwrap();
+        first
+            .append_entries_if_revision(
+                "intent-race",
+                &source,
+                &[SessionAppendItem::CompressionIntent(
+                    SessionCompressionIntent::queued(
+                        "intent-a",
+                        source.clone(),
+                        source.active_leaf.clone(),
+                    ),
+                )],
+            )
+            .await
+            .unwrap();
+        let terminal = SessionCompressionIntent::failed("intent-a", "forced failure");
+        let (left, right) = tokio::join!(
+            first.terminalize_compression_intent("intent-race", &terminal),
+            second.terminalize_compression_intent("intent-race", &terminal),
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(
+                    outcome,
+                    SessionCompressionIntentTransitionOutcome::Appended(_)
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(
+                    outcome,
+                    SessionCompressionIntentTransitionOutcome::AlreadyResolved(
+                        CompressionIntentStatus::Failed
+                    )
+                ))
+                .count(),
+            1
+        );
+        let transcript = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .load_transcript("intent-race")
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript
+                .entries
+                .iter()
+                .filter_map(SessionEntry::compression_intent)
+                .filter(|intent| intent.intent_id == "intent-a" && intent.status.is_terminal())
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn dot_header_transcript_is_neither_listed_nor_resumable() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        memory
+            .append_entries(
+                "valid",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("malicious"))],
+            )
+            .await
+            .unwrap();
+        let valid_path = memory.session_path("valid");
+        let malicious_path = temp.path().join("..jsonl");
+        let content = tokio::fs::read_to_string(&valid_path)
+            .await
+            .unwrap()
+            .replace("\"id\":\"valid\"", "\"id\":\".\"");
+        tokio::fs::write(&malicious_path, content).await.unwrap();
+        tokio::fs::remove_file(valid_path).await.unwrap();
+
+        let listing = memory.sessions().await.unwrap();
+        assert!(listing.sessions.is_empty());
+        assert!(listing.diagnostics.is_empty());
+        let error = memory
+            .load_transcript(".")
+            .await
+            .expect_err("dot session id must be rejected before path access");
+        assert!(error.to_string().contains("Invalid session id"));
+        assert!(malicious_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn hard_linked_jsonl_and_lock_targets_are_never_used_or_mutated() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(root.path(), "/workspace/app");
+        memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("initial"))],
+            )
+            .await
+            .unwrap();
+        let external_jsonl = external.path().join("external.jsonl");
+        std::fs::hard_link(memory.session_path("session-a"), &external_jsonl).unwrap();
+        let original_jsonl = std::fs::read(&external_jsonl).unwrap();
+
+        let jsonl_error = memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("do not append"))],
+            )
+            .await
+            .expect_err("multiply-linked JSONL must be rejected");
+        assert!(
+            jsonl_error
+                .source
+                .to_string()
+                .contains("multiple hard links")
+        );
+        assert_eq!(std::fs::read(&external_jsonl).unwrap(), original_jsonl);
+
+        let external_lock = external.path().join("external.lock");
+        std::fs::write(&external_lock, b"external-lock").unwrap();
+        std::fs::hard_link(
+            &external_lock,
+            memory.session_write_lock_path("session-b").unwrap(),
+        )
+        .unwrap();
+        let lock_error = memory
+            .append_entries(
+                "session-b",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("do not lock"))],
+            )
+            .await
+            .expect_err("multiply-linked lock must be rejected");
+        assert!(
+            lock_error
+                .source
+                .to_string()
+                .contains("multiple hard links")
+        );
+        assert_eq!(std::fs::read(&external_lock).unwrap(), b"external-lock");
+        assert!(!memory.session_path("session-b").exists());
     }
 }

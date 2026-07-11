@@ -5,6 +5,8 @@ use std::path::Path;
 use cersei_tools::{RuntimeObservation, RuntimeObservationKind, ToolOutputProfile};
 use cersei_types::{Message, text::truncate_middle_with_marker};
 
+use crate::branch_summary;
+
 use crate::Agent;
 use crate::TurnLimit;
 use crate::contract::{
@@ -224,7 +226,7 @@ fn observations_for_request(
 ) -> Vec<RuntimeObservation> {
     if request_messages
         .iter()
-        .any(|message| crate::compact::is_checkpoint_summary(&message.model_text()))
+        .any(|message| branch_summary::is_checkpoint_summary(&message.model_text()))
     {
         return Vec::new();
     }
@@ -420,7 +422,7 @@ mod tests {
             "changed 1 file(s), +2/-1",
         );
         let messages = vec![
-            Message::user(crate::compact::format_compact_summary(
+            Message::user(branch_summary::format_checkpoint_summary(
                 "## Commands and results\n- `cargo test` passed.",
             )),
             Message::tool_result_with_details(

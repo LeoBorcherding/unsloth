@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
+use cersei_agent::events::{HistoryCheckpointEvent, StreamEvent, ToolResultCompaction};
 use cersei_memory::SessionProjectionSnapshot;
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionTranscript};
@@ -9,10 +9,11 @@ use cersei_types::{ImageSource, Message};
 use crate::file_reference::MentionPicker;
 
 use super::{
-    InputMode, InputSurface, PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit,
-    ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, TreeActionChoice,
-    TreeActionChooser, TreeActionTarget, TreeForkSelection, TreeNavigationSelection, ViewState,
-    input_mode::InputModeState, status::StatusState,
+    HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface, PlanState,
+    PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolFinishedUpdate, ToolStartedUpdate,
+    TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser, TreeActionTarget,
+    TreeForkSelection, TreeNavigationSelection, ViewState, input_mode::InputModeState,
+    status::StatusState,
 };
 
 #[derive(Debug)]
@@ -25,6 +26,8 @@ pub struct AppState {
     tree_action: Option<TreeActionChooser>,
     tree_action_prompt_backup: Option<PromptComposer>,
     pub status: StatusState,
+
+    pub checkpoint: HistoryCheckpointState,
     pub stats: StatsState,
     pub view: ViewState,
 }
@@ -40,6 +43,8 @@ impl AppState {
             tree_action: None,
             tree_action_prompt_backup: None,
             status: StatusState::new(),
+
+            checkpoint: HistoryCheckpointState::default(),
             stats: StatsState::default(),
             view: ViewState::default(),
         }
@@ -179,25 +184,21 @@ impl AppState {
         cleared
     }
 
-    pub fn begin_context_compaction(&mut self) {
-        self.view.begin_context_compaction();
-        self.scroll_to_bottom();
-    }
-
-    pub fn complete_context_compaction(&mut self, outcome: ContextCompactionOutcome) {
-        let stream_started_at = self.view.stream_started_at;
-        let was_cancelling = self.view.is_cancelling_stream();
-        self.stats.update_context_compaction_outcome(&outcome);
-        if self.transcript.has_progressing_parts() {
-            self.commit_assistant();
+    pub fn apply_history_checkpoint(&mut self, event: HistoryCheckpointEvent) {
+        if !self.checkpoint.apply(event.clone()) {
+            return;
         }
-        self.transcript.push_context_compaction(outcome);
-        self.view
-            .resume_stream_after_context_compaction(stream_started_at);
-        if was_cancelling {
-            self.view.mark_cancelling_stream();
+        let notice = HistoryCheckpointNotice::from_event(&event);
+        if notice.origin != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary {
+            self.transcript.upsert_history_checkpoint(notice.clone());
+            self.scroll_to_bottom();
         }
-        self.scroll_to_bottom();
+        self.view.set_status(format!(
+            "{} context compression {}",
+            notice.origin_label(),
+            notice.phase_label()
+        ));
+        self.view.dirty = true;
     }
 
     pub fn commit_assistant(&mut self) -> bool {
@@ -296,6 +297,39 @@ impl AppState {
     pub fn replace_history_projection(&mut self, projection: &SessionProjectionSnapshot) {
         self.transcript
             .replace_history_display_items(&projection.session_id, &projection.display_items);
+        self.finish_projection_restore(projection);
+    }
+
+    pub fn replace_history_projection_with_artifact_root(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        artifact_root: &std::path::Path,
+    ) {
+        self.transcript
+            .replace_history_display_items_with_artifact_root(
+                &projection.session_id,
+                &projection.display_items,
+                artifact_root,
+            );
+        self.finish_projection_restore(projection);
+    }
+
+    fn finish_projection_restore(&mut self, projection: &SessionProjectionSnapshot) {
+        self.apply_projection_model_state(projection, true);
+        self.view.finish_stream("Ready");
+        self.scroll_to_bottom();
+    }
+
+    pub fn apply_live_history_projection(&mut self, projection: &SessionProjectionSnapshot) {
+        self.apply_projection_model_state(projection, false);
+        self.view.dirty = true;
+    }
+
+    fn apply_projection_model_state(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        history_replaced: bool,
+    ) {
         self.status = StatusState::from_messages(&projection.model_messages);
         let usage = cersei_agent::persisted_usage_from_messages(&projection.model_messages);
         self.stats.update_cumulative_usage_from_usage(&usage);
@@ -303,8 +337,13 @@ impl AppState {
             projection.transcript_counts.assistant_turns,
             projection.transcript_counts.tool_results,
         );
-        self.view.finish_stream("Ready");
-        self.scroll_to_bottom();
+        self.checkpoint.restore(projection);
+        if let Some(notice) = self.checkpoint.latest().cloned()
+            && notice.origin != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary
+            && (!history_replaced || notice.phase != cersei_agent::HistoryCheckpointPhase::Applied)
+        {
+            self.transcript.upsert_history_checkpoint(notice);
+        }
     }
 
     pub fn begin_tree_navigation(&mut self) {

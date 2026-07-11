@@ -175,6 +175,79 @@ pub enum FileChangeLineKind {
     Removed,
 }
 
+/// Typed execution facts emitted by the shell tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ShellExecutionMetadata {
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub background: bool,
+}
+
+impl ShellExecutionMetadata {
+    pub const DETAILS_KEY: &'static str = "shell_execution";
+
+    /// Reads typed shell facts from the shell tool's raw metadata.
+    #[must_use]
+    pub fn from_metadata(metadata: &Value) -> Option<Self> {
+        Some(Self {
+            command: metadata.get("command")?.as_str()?.to_string(),
+            exit_code: metadata
+                .get("exitCode")
+                .and_then(Value::as_i64)
+                .and_then(|value| i32::try_from(value).ok()),
+            timed_out: metadata
+                .get("timedOut")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            timeout_seconds: metadata.get("timeoutSeconds").and_then(Value::as_u64),
+            cwd: metadata
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            new_cwd: metadata
+                .get("newCwd")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            duration_ms: metadata.get("duration_ms").and_then(Value::as_u64),
+            background: metadata
+                .get("background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    /// Reads typed shell facts persisted in tool-result details.
+    #[must_use]
+    pub fn from_details(details: &Value) -> Option<Self> {
+        serde_json::from_value(details.get(Self::DETAILS_KEY)?.clone()).ok()
+    }
+
+    /// Writes typed shell facts into tool-result details.
+    pub fn write_to_details(&self, details: &mut Value) {
+        if !details.is_object() {
+            *details = serde_json::json!({});
+        }
+        if let Some(map) = details.as_object_mut()
+            && let Ok(value) = serde_json::to_value(self)
+        {
+            map.insert(Self::DETAILS_KEY.to_string(), value);
+        }
+    }
+}
+
 /// Typed output profile for a tool result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "profile", rename_all = "snake_case")]

@@ -340,9 +340,17 @@ impl App {
         let subagents = self.subagents.clone();
         let provider_credentials = self.provider_credentials.clone();
         let sender = self.events.sender();
+        let (builder, summary_warning) = crate::agent::MimirAgentBuilder::for_session(
+            session_config,
+            mimir_memory,
+            &provider_credentials,
+        );
+        if let Some(warning) = summary_warning {
+            self.state.set_status(format!("Config warning: {warning}"));
+        }
+
         tokio::spawn(async move {
             let supports_thinking = connection.model_supports_thinking();
-            let builder = crate::agent::MimirAgentBuilder::new(session_config, mimir_memory);
             let subagent_warnings = crate::subagents::runtime::configure(
                 &subagents,
                 &connection,
@@ -526,6 +534,9 @@ impl App {
 
         self.clear_stream_control();
         self.pending_session_resume = None;
+
+        self.pending_compression_queue = None;
+        self.pending_compression_cancel = None;
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
         self.subagents.reset(self.session_config.id.clone());
@@ -556,7 +567,10 @@ impl App {
     }
 
     pub(super) fn interrupt_or_quit(&mut self) {
-        if self.state.view.is_streaming || self.state.transcript.active_user_request().is_some() {
+        if self.state.view.is_streaming
+            || self.state.transcript.active_user_request().is_some()
+            || self.queued_manual_compression_intent_id().is_some()
+        {
             self.events.send(AppEvent::Cancel);
         } else {
             self.arm_quit();
@@ -725,6 +739,9 @@ impl App {
         };
 
         self.pending_session_resume = None;
+
+        self.pending_compression_queue = None;
+        self.pending_compression_cancel = None;
         self.session_config.id.clone_from(&session.id);
         self.subagents.reset(self.session_config.id.clone());
         self.pending_subagent_completions.clear();
@@ -870,7 +887,23 @@ impl App {
         if projection.session_id != self.session_config.id {
             return;
         }
-        self.state.replace_history_projection(projection);
+        let Ok(artifact_root) = self.session_config.tool_output_artifact_dir() else {
+            return;
+        };
+        self.state
+            .replace_history_projection_with_artifact_root(projection, &artifact_root);
+        self.apply_projection_runtime_state(projection);
+    }
+
+    pub(super) fn apply_live_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
+        if projection.session_id != self.session_config.id {
+            return;
+        }
+        self.state.apply_live_history_projection(projection);
+        self.apply_projection_runtime_state(projection);
+    }
+
+    fn apply_projection_runtime_state(&mut self, projection: &SessionProjectionSnapshot) {
         self.session_active_leaf = projection.active_leaf.clone();
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);

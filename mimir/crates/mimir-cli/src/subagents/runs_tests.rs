@@ -19,10 +19,11 @@ use cersei_tools::{
     ToolOutputProfile, ToolPresentation, ToolResult,
 };
 use cersei_types::{BuildSubmode, ModeSelection, Role, StopReason, StreamEvent, TurnMode, Usage};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
 use crate::{
+    agent::{MimirAgentBuilder, ParentAgentBuild},
     llm::connection::{Connection, connection_for_saved_model},
     session::SessionConfig,
 };
@@ -33,6 +34,13 @@ use cersei_provider::registry::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
+#[test]
+fn context_percent_uses_the_complete_request_frame() {
+    assert!((context_percent(214_000, 272_000) - 78.67).abs() < f64::EPSILON);
+    assert_eq!(context_percent(300_000, 272_000), 100.0);
+    assert_eq!(context_percent(1, 0), 0.0);
+}
 
 type BuildStart = (String, bool, oneshot::Sender<()>);
 
@@ -177,6 +185,77 @@ impl Tool for BoundaryTool {
     }
 }
 
+#[derive(Clone)]
+struct ReleasingCaptureProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+    release: Arc<Semaphore>,
+}
+
+impl Default for ReleasingCaptureProvider {
+    fn default() -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            release: Arc::new(Semaphore::new(0)),
+        }
+    }
+}
+
+impl ReleasingCaptureProvider {
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("provider request lock poisoned")
+            .clone()
+    }
+
+    fn release(&self, permits: usize) {
+        self.release.add_permits(permits);
+    }
+}
+
+#[async_trait]
+impl Provider for ReleasingCaptureProvider {
+    fn name(&self) -> &str {
+        "subagent-builder-capture"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("provider request lock poisoned")
+            .push(request);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.release
+            .acquire()
+            .await
+            .expect("test release semaphore should remain open")
+            .forget();
+        Ok(text_stream("captured child result", StopReason::EndTurn))
+    }
+}
+
+fn rendered_app_text(app: &crate::app::App, width: u16, height: u16) -> String {
+    crate::ui::subagents::rendered_text_for_test(app, width, height)
+}
+
 fn controlled_runs(max_concurrent: usize) -> (SubagentRuns, mpsc::UnboundedReceiver<BuildStart>) {
     controlled_runs_with_sink(max_concurrent, |_| {})
 }
@@ -187,7 +266,8 @@ fn controlled_runs_with_sink(
 ) -> (SubagentRuns, mpsc::UnboundedReceiver<BuildStart>) {
     let runs = SubagentRuns::new("session-a", max_concurrent, completion_sink);
     let (started_tx, started_rx) = mpsc::unbounded_channel();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let started_tx = started_tx.clone();
         async move {
             let (release_tx, release_rx) = oneshot::channel();
@@ -241,7 +321,7 @@ fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch
         task: format!("Complete {description}"),
         description: description.to_string(),
         role_prompt: "Return the requested test result.".to_string(),
-        mode_selection: ModeSelection::code_task(),
+        mode_selection: cersei_agent::turn_mode::code_task_selection(),
         connection: test_connection(),
         effective_tools: Vec::new(),
         preloaded_skills: Vec::new(),
@@ -282,7 +362,6 @@ fn build_test_agent(
         .provider(provider)
         .model("test-model")
         .turn_limit(subagent_turn_limit(max_turns))
-        .auto_compact(false)
         .build()
         .map(Arc::new)
         .map_err(|error| error.to_string())
@@ -360,6 +439,196 @@ fn text_stream(text: &str, stop_reason: StopReason) -> CompletionStream {
         }
     });
     CompletionStream::new(rx)
+}
+
+#[test]
+fn live_queries_do_not_materialize_completed_history() {
+    let runs = SubagentRuns::new("bounded-query", 1, |_| {});
+    for index in 0..512 {
+        let mut completed = running_snapshot(&format!("completed-{index}"), index % 2 == 0);
+        completed.status = SubagentStatus::Completed;
+        completed.activity = "completed".to_string();
+        runs.insert_snapshot_for_test(completed);
+    }
+    runs.age_terminal_snapshots_for_test(Duration::from_secs(60));
+    let mut lingering = running_snapshot("lingering", true);
+    lingering.status = SubagentStatus::Completed;
+    lingering.activity = "completed".to_string();
+    runs.insert_snapshot_for_test(lingering);
+    let active = running_snapshot("active", false);
+    runs.insert_snapshot_for_test(active);
+
+    let tick_result = runs.query_live(
+        SubagentLiveQuery::snapshots(SubagentRunScope::Foreground, Duration::ZERO).with_presence(
+            SubagentRunScope::All,
+            Duration::from_secs(2),
+            Duration::from_millis(2_032),
+        ),
+    );
+    let widget_snapshots = runs
+        .query_live(SubagentLiveQuery::snapshots(
+            SubagentRunScope::All,
+            Duration::from_secs(2),
+        ))
+        .snapshots;
+
+    assert_eq!(tick_result.snapshots.len(), 1);
+    assert_eq!(tick_result.snapshots[0].id, "active");
+    assert!(tick_result.presence.visible);
+    assert!(tick_result.presence.animating);
+    assert_eq!(widget_snapshots.len(), 2);
+    assert_eq!(widget_snapshots[0].id, "lingering");
+    assert_eq!(widget_snapshots[1].id, "active");
+    assert_eq!(runs.snapshots().len(), 514);
+    assert!(runs.snapshot("completed-0").is_some());
+    assert!(
+        runs.outcome("completed-0")
+            .expect("historical run should exist")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_widget() {
+    let temp = tempfile::tempdir().expect("temporary session root");
+    let mut session = SessionConfig::with_id(temp.path(), "parent-session");
+    session.dir = temp.path().join("sessions");
+    let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path().join("memory"))
+        .expect("test memory should open");
+    let connection = test_connection();
+    let provider = ReleasingCaptureProvider::default();
+    let builder = MimirAgentBuilder::new(session.clone(), memory.clone())
+        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let _parent = builder
+        .build_parent(ParentAgentBuild {
+            connection: &connection,
+            classifier_connection: None,
+            mode: cersei_agent::SessionMode::Build,
+            trace_recorder: None,
+            interactive: false,
+            session_memory: Arc::new(cersei_memory::InMemorySessionStore::new()),
+            subagents: None,
+        })
+        .expect("parent agent should claim its artifact root");
+    let parent_root = session
+        .tool_output_artifact_dir()
+        .expect("parent artifact root");
+    let runs = SubagentRuns::new(session.id.clone(), 2, |_| {});
+    crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
+    let first_id = runs
+        .launch(launch("first isolated child", true, 2))
+        .expect("first child should launch");
+    let second_id = runs
+        .launch(launch("second isolated child", true, 2))
+        .expect("second child should launch");
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while provider.call_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both children should reach a real provider turn");
+
+    let first_root = session
+        .subagent_tool_output_artifact_dir(&first_id)
+        .expect("first child root");
+    let second_root = session
+        .subagent_tool_output_artifact_dir(&second_id)
+        .expect("second child root");
+    let mut app = crate::app::App::new();
+    app.subagents = runs.clone();
+
+    app.set_subagent_widget_mode_for_test(crate::config::AgentWidgetMode::Background);
+    let active_snapshots = runs
+        .query_live(SubagentLiveQuery::snapshots(
+            SubagentRunScope::Background,
+            Duration::ZERO,
+        ))
+        .snapshots;
+    assert_eq!(active_snapshots.len(), 2);
+    assert!(
+        active_snapshots
+            .iter()
+            .all(|snapshot| snapshot.status == SubagentStatus::Running)
+    );
+
+    let active_widget = rendered_app_text(&app, 120, 24);
+    assert!(active_widget.contains("first isolated child"));
+    assert!(active_widget.contains("● Agents"));
+
+    provider.release(2);
+    let (first, second) = tokio::join!(
+        wait_outcome(&runs, &first_id),
+        wait_outcome(&runs, &second_id)
+    );
+    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(first.result.as_deref(), Some("captured child result"));
+    assert_eq!(second.result.as_deref(), Some("captured child result"));
+    assert_eq!(provider.requests().len(), 2);
+    assert_ne!(first_root, second_root);
+    assert_ne!(first_root, parent_root);
+    assert_ne!(second_root, parent_root);
+    assert_eq!(
+        first_root
+            .strip_prefix(&parent_root)
+            .expect("first child stays under parent root"),
+        std::path::Path::new("subagents").join(&first_id)
+    );
+    assert_eq!(
+        second_root
+            .strip_prefix(&parent_root)
+            .expect("second child stays under parent root"),
+        std::path::Path::new("subagents").join(&second_id)
+    );
+    assert_eq!(
+        std::fs::read_to_string(first_root.join(".session-id")).expect("first marker should exist"),
+        first_id
+    );
+    assert_eq!(
+        std::fs::read_to_string(second_root.join(".session-id"))
+            .expect("second marker should exist"),
+        second_id
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent_root.join(".session-id"))
+            .expect("parent marker should remain intact"),
+        session.id
+    );
+
+    let failing_provider = provider.clone();
+
+    let mut invalid_session = session;
+    invalid_session.id = "../invalid-parent".to_string();
+    let failing_builder = MimirAgentBuilder::new(invalid_session.clone(), memory)
+        .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
+    let failing_runs = SubagentRuns::new("failed-widget", 1, |_| {});
+    crate::subagents::runtime::configure(
+        &failing_runs,
+        &connection,
+        &failing_builder,
+        &HashMap::new(),
+        false,
+    );
+    let failed_id = failing_runs
+        .launch(launch("immediate builder failure", true, 2))
+        .expect("failed child should still launch into lifecycle tracking");
+    let failed = wait_outcome(&failing_runs, &failed_id).await;
+    assert_eq!(failed.snapshot.status, SubagentStatus::Failed);
+    assert!(failed.error.is_some(), "builder failure should be readable");
+    assert_eq!(
+        failing_provider.call_count(),
+        2,
+        "invalid artifact identity must fail before provider execution"
+    );
+
+    app.subagents = failing_runs.clone();
+    let lingering_widget = rendered_app_text(&app, 120, 24);
+    assert!(lingering_widget.contains("immediate builder failure"));
+    assert!(lingering_widget.contains("failed"));
+    failing_runs.age_terminal_snapshots_for_test(Duration::from_secs(3));
+    let expired_widget = rendered_app_text(&app, 120, 24);
+    assert!(!expired_widget.contains("immediate builder failure"));
 }
 
 fn tool_call_stream(tool_name: &str) -> CompletionStream {
@@ -741,7 +1010,8 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
     });
     let full_result = "0123456789".repeat(1_000);
     let result_for_builder = full_result.clone();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = RepeatingTextProvider::new(
             Arc::<str>::from(result_for_builder.clone()),
             StopReason::EndTurn,
@@ -792,7 +1062,8 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
     let runs = SubagentRuns::new("read-only-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
     let observed_provider = provider.clone();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = provider.clone();
         async move {
             Agent::builder()
@@ -801,7 +1072,6 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
                 .system_prompt("project guideline marker")
                 .role_prompt("explore role marker")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
-                .auto_compact(false)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -852,7 +1122,8 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
     let observed_provider = provider.clone();
     let working_dir = temp.path().to_path_buf();
     let allowed_skill_path = skill_path.clone();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = provider.clone();
         let working_dir = working_dir.clone();
         let skill_path = allowed_skill_path.clone();
@@ -867,7 +1138,6 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
                     path: Some(skill_path.display().to_string()),
                 }])
                 .turn_limit(subagent_turn_limit(launch.max_turns))
-                .auto_compact(false)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -935,6 +1205,8 @@ fn file_change_events_become_typed_completion_facts() {
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
             result: "updated".to_string(),
+
+            model_result: "updated".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
@@ -970,7 +1242,8 @@ async fn resolved_soft_limit_preserves_tools_through_five_grace_turns() {
     let runs = SubagentRuns::new("turn-limit-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("continue", StopReason::ToolUse);
     let observed_provider = provider.clone();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = provider.clone();
         async move {
             Agent::builder()
@@ -978,7 +1251,6 @@ async fn resolved_soft_limit_preserves_tools_through_five_grace_turns() {
                 .tool(BoundaryTool::default())
                 .model("test-model")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
-                .auto_compact(false)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -1039,7 +1311,8 @@ async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
     let runs = SubagentRuns::new("malformed-result-session", 1, |_| {});
     let raw_markup = "<TOOL_CALL><function=read_file><parameter=path>secret.rs</parameter></function></TOOL_CALL>";
     let provider = RepeatingTextProvider::new(raw_markup, StopReason::EndTurn);
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = provider.clone();
         async move { build_test_agent(provider, launch.max_turns) }
     });
@@ -1084,7 +1357,8 @@ async fn steering_remains_available_at_the_soft_boundary() {
     let observed_provider = provider.clone();
     let tool = BoundaryTool::default();
     let release = Arc::clone(&tool.release);
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
+        let launch = request.launch;
         let provider = provider.clone();
         let tool = tool.clone();
         async move {
@@ -1093,7 +1367,6 @@ async fn steering_remains_available_at_the_soft_boundary() {
                 .tool(tool)
                 .model("test-model")
                 .turn_limit(subagent_turn_limit(launch.max_turns))
-                .auto_compact(false)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

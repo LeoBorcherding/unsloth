@@ -10,7 +10,7 @@ pub enum CommandId {
     Tree,
     Init,
     Plan,
-    Compact,
+    Compress,
 
     Effort,
 
@@ -73,9 +73,9 @@ const COMMANDS: &[CommandItem] = &[
         description: "[stats|search] Inspect durable memory diagnostics",
     },
     CommandItem {
-        id: CommandId::Compact,
-        name: "/compact",
-        description: "Compact context",
+        id: CommandId::Compress,
+        name: "/compress",
+        description: "Compress context before the next task; may discard information",
     },
     CommandItem {
         id: CommandId::Effort,
@@ -203,6 +203,7 @@ const COMMAND_ALIASES: &[(CommandId, &str)] = &[
     (CommandId::Quit, "/exit"),
     (CommandId::Sessions, "/resume"),
     (CommandId::New, "/clear"),
+    (CommandId::Compress, "/compact"),
 ];
 
 fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item = &str> {
@@ -217,11 +218,7 @@ fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init
-            | CommandId::Plan
-            | CommandId::Compact
-            | CommandId::Memory
-            | CommandId::Effort
+        CommandId::Init | CommandId::Plan | CommandId::Memory | CommandId::Effort
     )
 }
 
@@ -233,7 +230,10 @@ pub fn inline_command_id(text: &str) -> Option<CommandId> {
         .filter(|command| command_is_inline(command.id))
         .find_map(|command| {
             let tail = slash_command_tail_for_id(trimmed, command.id)?;
-            if command_accepts_arguments(command.id) || tail.is_empty() {
+            if command_accepts_arguments(command.id)
+                || command.id == CommandId::Compress
+                || tail.is_empty()
+            {
                 Some(command.id)
             } else {
                 None
@@ -255,7 +255,7 @@ fn command_is_inline(command: CommandId) -> bool {
             | CommandId::Tree
             | CommandId::Init
             | CommandId::Plan
-            | CommandId::Compact
+            | CommandId::Compress
             | CommandId::Memory
             | CommandId::Quit
             | CommandId::Effort
@@ -334,11 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn includes_compact_command() {
-        let commands = filtered_commands("compact");
+    fn compress_is_canonical_and_compact_resolves_as_alias() {
+        let canonical = filtered_commands("compress");
+        let alias = filtered_commands("compact");
 
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Compact);
+        assert_eq!(canonical.len(), 1);
+        assert_eq!(canonical[0].id, CommandId::Compress);
+        assert_eq!(canonical[0].name, "/compress");
+        assert_eq!(alias, canonical);
+        assert_eq!(inline_command_id("/compress"), Some(CommandId::Compress));
+        assert_eq!(inline_command_id("/compact"), Some(CommandId::Compress));
     }
 
     #[test]
@@ -416,8 +421,11 @@ mod tests {
         assert_eq!(init_commands[0].id, CommandId::Init);
         assert_eq!(plan_commands.len(), 1);
         assert_eq!(plan_commands[0].id, CommandId::Plan);
-        assert_eq!(compact_commands.len(), 1);
-        assert_eq!(compact_commands[0].id, CommandId::Compact);
+        assert!(compact_commands.is_empty());
+        assert_eq!(
+            inline_command_id("/compress custom summary"),
+            Some(CommandId::Compress)
+        );
         assert_eq!(effort_commands.len(), 1);
         assert_eq!(effort_commands[0].id, CommandId::Effort);
     }

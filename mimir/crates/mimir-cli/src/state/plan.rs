@@ -1,13 +1,11 @@
 mod session;
 mod workflow;
 
-use cersei_agent::PlanArtifactRef;
 use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
 
 use crate::plan::PlanDocument;
 
 use self::session::PlanSessionState;
-pub(crate) use self::workflow::PlanCompactionState;
 use self::workflow::PlanWorkflow;
 pub use self::workflow::{PlanAction, PlanActionChooser};
 use crate::plan::PlanArtifactSnapshot;
@@ -102,16 +100,7 @@ impl PlanState {
             .lifecycle
             .as_ref()
             .and_then(|lifecycle| lifecycle.source_tool_id.clone());
-        self.lifecycle = Some(SessionPlanLifecycle {
-            artifact: PlanArtifactRef::new(
-                document.slug.clone(),
-                document.path.clone(),
-                document.slug.clone(),
-                document.display_name(),
-            ),
-            status,
-            source_tool_id,
-        });
+        self.lifecycle = Some(document.lifecycle(status, source_tool_id));
     }
 
     pub fn restore_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {

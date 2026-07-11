@@ -28,6 +28,8 @@ pub(super) async fn load_session_history(
     Ok(())
 }
 
+#[cfg(test)]
+
 pub(super) async fn load_session_history_silent(agent: &Agent) -> Result<()> {
     load_persisted_session_history(agent).await?;
     Ok(())
@@ -45,6 +47,15 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
     };
 
     let mut history = memory.load(session_id).await?;
+
+    if let Err(error) = agent.cleanup_tool_output_artifacts().await {
+        tracing::warn!(
+            target: "cersei_agent",
+            session_id,
+            error = %error,
+            "raw tool-output artifact cleanup failed"
+        );
+    }
     if history.is_empty() {
         restore_persisted_mode_selection(agent).await?;
         return Ok(None);
@@ -140,10 +151,32 @@ async fn append_messages_recorded(
 ) -> MessageAppendResult {
     match persist_messages_with_file_contexts(agent, &messages, persist_file_contexts).await {
         Ok(appended_messages) => {
+            let appended_messages = appended_messages.min(messages.len());
+            crate::runner::tool_output::mark_artifacts_durable(
+                agent,
+                &messages[..appended_messages],
+            )
+            .await;
+            crate::runner::tool_output::release_unpersisted_artifacts(
+                agent,
+                &messages[appended_messages..],
+            )
+            .await;
             record_message_prefix(agent, messages, appended_messages);
             Ok(appended_messages)
         }
         Err(error) => {
+            let appended_messages = error.appended_messages.min(messages.len());
+            crate::runner::tool_output::mark_artifacts_durable(
+                agent,
+                &messages[..appended_messages],
+            )
+            .await;
+            crate::runner::tool_output::release_unpersisted_artifacts(
+                agent,
+                &messages[appended_messages..],
+            )
+            .await;
             record_message_prefix(agent, messages, error.appended_messages);
             Err(error)
         }
@@ -228,7 +261,7 @@ pub(super) async fn restore_persisted_mode_selection(agent: &Agent) -> Result<()
     Ok(())
 }
 
-pub(super) async fn restore_session_projection(
+pub(crate) async fn restore_session_projection(
     agent: &Agent,
     projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
@@ -370,6 +403,17 @@ mod tests {
             self.inner.load(session_id).await
         }
 
+        async fn session_entries(
+            &self,
+            session_id: &str,
+        ) -> cersei_types::Result<Vec<cersei_memory::SessionEntry>> {
+            self.inner.session_entries(session_id).await
+        }
+
+        async fn delete_session(&self, session_id: &str) -> cersei_types::Result<()> {
+            self.inner.delete_session(session_id).await
+        }
+
         async fn append_entries(
             &self,
             session_id: &str,
@@ -402,6 +446,40 @@ mod tests {
                 entry_ids: outcome.entry_ids,
                 source: CerseiError::Config("forced append failure".to_string()),
             })
+        }
+
+        async fn append_entries_if_revision(
+            &self,
+            session_id: &str,
+            expected: &cersei_memory::SessionRevision,
+            entries: &[SessionAppendItem],
+        ) -> std::result::Result<
+            cersei_memory::SessionRevisionAppendOutcome,
+            cersei_memory::SessionAppendError,
+        > {
+            self.inner
+                .append_entries_if_revision(session_id, expected, entries)
+                .await
+        }
+
+        async fn terminalize_compression_intent(
+            &self,
+            session_id: &str,
+            terminal: &cersei_memory::SessionCompressionIntent,
+        ) -> std::result::Result<
+            cersei_memory::SessionCompressionIntentTransitionOutcome,
+            cersei_memory::SessionAppendError,
+        > {
+            self.inner
+                .terminalize_compression_intent(session_id, terminal)
+                .await
+        }
+
+        async fn session_revision(
+            &self,
+            session_id: &str,
+        ) -> cersei_types::Result<cersei_memory::SessionRevision> {
+            self.inner.session_revision(session_id).await
         }
 
         async fn active_leaf_target(
@@ -470,6 +548,41 @@ mod tests {
         async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
             self.inner.sessions().await
         }
+    }
+    #[tokio::test]
+    async fn failed_message_append_releases_projection_artifact_lock_and_file() {
+        let root = tempfile::tempdir().unwrap();
+        let memory = PartialAppendMemory::after_entries(0);
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool_output_artifact_dir(root.path())
+            .session_id("session-a")
+            .memory(memory)
+            .build()
+            .unwrap();
+        let projection = crate::runner::tool_output::project_tool_output(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "printf oversized"}),
+            &cersei_tools::ToolResult::success("oversized shell output\n".repeat(4_000)),
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let artifact = projection.raw_artifact.clone().expect("artifact expected");
+        let mut details = serde_json::Value::Null;
+        projection.write_to_details(&mut details);
+        let message = Message::user_with_details(projection.model_text, details);
+
+        agent
+            .append_message(message)
+            .await
+            .expect_err("store should reject the direct-shell context append");
+        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+        assert!(!root.path().join(artifact.path).exists());
+        let outcome = agent.cleanup_tool_output_artifacts().await.unwrap();
+        assert_eq!(outcome.deleted, 0);
+        agent.delete_session().await.unwrap();
+        assert!(!root.path().exists());
     }
 
     fn file_context(path: &str, source: SessionFileContextSource) -> SessionFileContextRecord {

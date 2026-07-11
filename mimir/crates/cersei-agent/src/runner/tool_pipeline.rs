@@ -38,7 +38,6 @@ pub(super) async fn execute_tool_calls(
     let results = run_tools_parallel(
         agent,
         &state.tool_ctx,
-        &state.context_ledger,
         &tool_use_blocks,
         ToolBatchMetadata {
             turn: run_context.turn,
@@ -85,7 +84,6 @@ pub(super) async fn execute_tool_once(
     let mut results = run_tools_parallel(
         agent,
         &state.tool_ctx,
-        &state.context_ledger,
         &blocks,
         ToolBatchMetadata {
             turn: 0,
@@ -105,6 +103,8 @@ pub(super) async fn execute_tool_once(
             id: String::new(),
             input: serde_json::Value::Null,
             result: "Tool execution did not produce a result".to_string(),
+
+            model_result: "Tool execution did not produce a result".to_string(),
             is_error: true,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
@@ -114,7 +114,11 @@ pub(super) async fn execute_tool_once(
         };
     };
 
-    let details = result.details();
+    let projection =
+        super::tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
+            .await;
+    let mut details = result.details();
+    projection.write_to_details(&mut details);
     let presentation = result
         .presentation
         .clone()
@@ -123,7 +127,8 @@ pub(super) async fn execute_tool_once(
         name: tool_name,
         id: tool_id,
         input: tool_input,
-        result: result.content,
+        result: projection.display.text,
+        model_result: projection.model_text,
         is_error: result.is_error,
         details,
         output_profile: result.output_profile,

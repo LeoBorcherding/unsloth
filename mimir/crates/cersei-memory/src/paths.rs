@@ -1,17 +1,48 @@
 //! Session path and identifier helpers.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-/// Returns whether a session id is safe as a single file stem.
+use cersei_types::{CerseiError, Result};
+
+const WIN32_RESERVED_BASENAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "CLOCK$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+    "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Validates that a session id is one safe normal path component.
+///
+/// # Errors
+///
+/// Returns a configuration error for empty, special, prefixed, or separated ids.
+pub fn validate_session_id(id: &str) -> Result<()> {
+    let mut components = Path::new(id).components();
+    let is_single_normal = matches!(components.next(), Some(Component::Normal(component)) if component == id)
+        && components.next().is_none();
+    let uses_safe_characters = id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'));
+    let win32_basename = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    let is_win32_reserved = WIN32_RESERVED_BASENAMES.contains(&win32_basename.as_str());
+    if !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.ends_with([' ', '.'])
+        && !id.contains(['/', '\\', ':'])
+        && !id.chars().any(char::is_control)
+        && !is_win32_reserved
+        && is_single_normal
+        && uses_safe_characters
+    {
+        return Ok(());
+    }
+
+    Err(CerseiError::Config(format!("Invalid session id '{id}'")))
+}
+
+/// Returns whether a session id is one safe normal path component.
 #[must_use]
 pub fn is_valid_session_id(id: &str) -> bool {
-    let trimmed = id.trim();
-    !trimmed.is_empty()
-        && trimmed == id
-        && !trimmed.contains("..")
-        && trimmed
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    validate_session_id(id).is_ok()
 }
 
 /// Creates a timestamped session identifier.
@@ -71,4 +102,46 @@ fn home_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_requires_one_safe_normal_component() {
+        for valid in ["session-a", "session_a", "session.a", "a..b", "7"] {
+            assert!(validate_session_id(valid).is_ok(), "{valid}");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            " session",
+            "session ",
+            "session.",
+            "a/b",
+            "a\\b",
+            "/absolute",
+            "C:\\absolute",
+            "C:relative",
+            "./session",
+            "session/..",
+            "session:stream",
+            "session\0control",
+            "CON",
+            "con",
+            "Con.txt",
+            "PRN.jsonl",
+            "aux.data.more",
+            "NUL",
+            "CLOCK$",
+            "COM1",
+            "com9.log",
+            "LPT1",
+            "lpt9.txt",
+        ] {
+            assert!(validate_session_id(invalid).is_err(), "{invalid}");
+            assert!(!is_valid_session_id(invalid), "{invalid}");
+        }
+    }
 }

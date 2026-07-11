@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use cersei_agent::events::{ContextCompactionOutcome, StreamEvent, ToolResultCompaction};
+use cersei_agent::events::{StreamEvent, ToolResultCompaction};
 #[cfg(test)]
 use cersei_memory::SessionLeafTarget;
 use cersei_tools::{ToolDisplayKind, ToolPresentation};
@@ -12,7 +12,8 @@ use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
-        find_tool_by_id_mut, find_tool_mut, turns_from_display_items, turns_from_messages,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
+        turns_from_display_items_with_artifact_root, turns_from_messages,
     },
     scroll::TranscriptScroll,
 };
@@ -483,8 +484,29 @@ impl TranscriptState {
         false
     }
 
-    pub(crate) fn push_context_compaction(&mut self, outcome: ContextCompactionOutcome) {
-        self.push_turn(TurnRole::System, vec![TurnPart::Compaction(outcome)]);
+    pub(crate) fn upsert_history_checkpoint(&mut self, notice: super::HistoryCheckpointNotice) {
+        if let Some((turn_index, existing)) =
+            self.turns
+                .iter_mut()
+                .enumerate()
+                .rev()
+                .find_map(|(index, turn)| {
+                    turn.parts.iter_mut().find_map(|part| match part {
+                        TurnPart::Checkpoint(existing) if existing.same_lifecycle(&notice) => {
+                            Some((index, existing))
+                        }
+                        _ => None,
+                    })
+                })
+        {
+            if *existing != notice {
+                *existing = notice;
+                self.mark_turn_render_changed(turn_index);
+                self.mark_transcript_changed();
+            }
+            return;
+        }
+        self.push_turn(TurnRole::System, vec![TurnPart::Checkpoint(notice)]);
     }
 
     pub(crate) fn commit_assistant(&mut self) -> bool {
@@ -562,6 +584,19 @@ impl TranscriptState {
         items: &[cersei_memory::SessionDisplayItem],
     ) {
         self.replace_history_turns(turns_from_display_items(session_id, items));
+    }
+
+    pub(crate) fn replace_history_display_items_with_artifact_root(
+        &mut self,
+        session_id: &str,
+        items: &[cersei_memory::SessionDisplayItem],
+        artifact_root: &std::path::Path,
+    ) {
+        self.replace_history_turns(turns_from_display_items_with_artifact_root(
+            session_id,
+            items,
+            Some(artifact_root),
+        ));
     }
 
     pub(crate) fn rewind_unpersisted_user_turn(&mut self, prompt: &str) {
@@ -720,7 +755,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         | TurnPart::SubagentCompletion(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1136,7 +1171,7 @@ impl ProgressingTranscript {
                 | TurnPart::SubagentCompletion(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
-                | TurnPart::Compaction(_)
+                | TurnPart::Checkpoint(_)
                 | TurnPart::BranchSummary(_) => true,
             })
             .collect::<Vec<_>>();

@@ -1,8 +1,9 @@
 use cersei_agent::ToolCallRecord;
 
-use cersei_types::text::truncate_end_with_marker;
 use cersei_types::{Message, TOOL_RESULT_MODEL_GUIDANCE_KEY};
 use serde_json::json;
+
+use crate::state::{DirectShellMessageDetails, shell_transcript_output};
 
 use super::events::{AppEvent, Event};
 use super::{App, PendingShellCommand};
@@ -57,10 +58,22 @@ impl App {
                 )
                 .await
                 .map_err(|error| error.to_string());
-            let _ = sender.send(Event::App(AppEvent::ShellCommandFinished {
-                request_id,
-                result: Box::new(result),
-            }));
+            let release_message = result
+                .as_ref()
+                .ok()
+                .map(|record| Message::user_with_details(String::new(), record.details.clone()));
+            if sender
+                .send(Event::App(AppEvent::ShellCommandFinished {
+                    request_id,
+                    result: Box::new(result),
+                }))
+                .is_err()
+                && let Some(message) = release_message
+            {
+                agent
+                    .release_unpersisted_artifacts(std::slice::from_ref(&message))
+                    .await;
+            }
         });
     }
 
@@ -70,13 +83,16 @@ impl App {
         result: Result<ToolCallRecord, String>,
     ) {
         let Some(pending) = self.pending_shell_command.take() else {
+            release_shell_result_artifact(&self.session, &result).await;
             return;
         };
         if pending.request_id != request_id {
+            release_shell_result_artifact(&self.session, &result).await;
             self.pending_shell_command = Some(pending);
             return;
         }
         if !self.session.finish_tool_operation(request_id) {
+            release_shell_result_artifact(&self.session, &result).await;
             return;
         }
         let command = pending.command;
@@ -89,8 +105,10 @@ impl App {
                 let terminal_status = record
                     .details
                     .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
-                    .and_then(serde_json::Value::as_str);
-                let transcript_output = shell_transcript_output(&record.result, terminal_status);
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string);
+                let transcript_output =
+                    shell_transcript_output(&record.result, terminal_status.as_deref());
                 self.state.push_shell_transcript(
                     &command,
                     transcript_output,
@@ -99,10 +117,10 @@ impl App {
                 );
                 let context = shell_context_message(
                     &command,
-                    &record.result,
+                    &record.model_result,
                     record.is_error,
                     cancelled,
-                    terminal_status,
+                    terminal_status.as_deref(),
                 );
                 let mut final_status = if record.is_error {
                     if cancelled {
@@ -113,7 +131,17 @@ impl App {
                 } else {
                     "Shell completed"
                 };
-                if let Err(error) = self.session.append_message(Message::user(context)).await {
+                let mut details = record.details;
+                DirectShellMessageDetails::new(
+                    &command,
+                    record.is_error,
+                    Some(duration_ms),
+                    record.model_result,
+                    terminal_status.as_deref(),
+                )
+                .write_to_details(&mut details);
+                let message = Message::user_with_details(context, details);
+                if let Err(error) = self.session.append_message(message).await {
                     self.state
                         .push_system(format!("Error adding Shell context: {error}"));
                     final_status = "Shell context failed";
@@ -133,6 +161,18 @@ impl App {
         }
     }
 }
+async fn release_shell_result_artifact(
+    session: &crate::session::MimirSession,
+    result: &Result<ToolCallRecord, String>,
+) {
+    let Some(record) = result.as_ref().ok() else {
+        return;
+    };
+    let message = Message::user_with_details(String::new(), record.details.clone());
+    let _ = session
+        .release_unpersisted_artifacts(std::slice::from_ref(&message))
+        .await;
+}
 
 fn shell_record_was_cancelled(record: &ToolCallRecord) -> bool {
     record
@@ -147,7 +187,6 @@ fn shell_context_message(
     cancelled: bool,
     terminal_status: Option<&str>,
 ) -> String {
-    const MAX_OUTPUT_CHARS: usize = 8_000;
     let status = if cancelled {
         "cancelled"
     } else if is_error {
@@ -155,8 +194,7 @@ fn shell_context_message(
     } else {
         "succeeded"
     };
-    let output =
-        truncate_end_with_marker(output.trim_end(), MAX_OUTPUT_CHARS, "\n[output truncated]");
+    let output = output.trim_end();
     let terminal_status = terminal_status
         .filter(|status| !status.trim().is_empty())
         .map(|status| format!("\n\n<terminal_status>\n{status}\n</terminal_status>"))
@@ -164,15 +202,4 @@ fn shell_context_message(
     format!(
         "<user_shell_command status=\"{status}\">\ncommand: {command}\n\n{output}{terminal_status}\n</user_shell_command>"
     )
-}
-
-fn shell_transcript_output(output: &str, terminal_status: Option<&str>) -> String {
-    let Some(terminal_status) = terminal_status.filter(|status| !status.trim().is_empty()) else {
-        return output.to_string();
-    };
-    if output.trim().is_empty() {
-        terminal_status.to_string()
-    } else {
-        format!("{}\n\n{}", output.trim_end(), terminal_status)
-    }
 }

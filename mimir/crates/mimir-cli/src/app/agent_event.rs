@@ -44,9 +44,6 @@ impl App {
                 self.finish_agent_turn();
                 self.mark_agent_turn_cancelled();
             }
-            ActiveStreamKind::ContextCompaction => {
-                self.state.view.finish_stream("Ready");
-            }
             ActiveStreamKind::TreeNavigation => {
                 let status = if self.take_stream_rewind_prompt().is_some() {
                     "Operation aborted"
@@ -127,12 +124,11 @@ impl App {
                 self.state.stats.update_context_snapshot(snapshot);
                 self.state.request_redraw();
             }
-            EventOutcome::ContextCompactionStarted(_) => self.state.begin_context_compaction(),
-            EventOutcome::ContextCompactionCompleted(outcome) => {
-                self.state.complete_context_compaction(outcome.clone());
+            EventOutcome::HistoryCheckpoint(checkpoint) => {
+                self.state.apply_history_checkpoint(checkpoint.clone());
             }
             EventOutcome::ContextProjection(projection) => {
-                self.apply_session_projection(projection);
+                self.apply_live_session_projection(projection);
                 self.state.set_status("Context compacted");
             }
             EventOutcome::TreeNavigationFinished(outcome) => {
@@ -193,7 +189,7 @@ impl App {
             tool.presentation.clone(),
             Some(tool.duration),
         )
-        .with_persisted_details(tool.details);
+        .with_persisted_details(tool.details, tool.model_result);
         self.state.finish_tool(&update);
         if refresh_status {
             self.refresh_status_from_session();
@@ -291,7 +287,7 @@ impl App {
                     self.clear_stream_control();
                 }
             }
-            ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+            ActiveStreamKind::TreeNavigation => {
                 if output.stop_reason == cersei_types::StopReason::Cancelled {
                     self.state.view.finish_stream("Operation aborted");
                 } else {
@@ -354,17 +350,17 @@ where
 mod tests {
     use std::time::Duration;
 
+    use cersei_agent::HistoryCheckpointPhase;
     use cersei_agent::events::{
-        ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
-        SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TurnEvent, UsageEvent,
+        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, SessionEvent, StreamEvent,
+        ToolEvent, ToolResultCompaction, TurnEvent, UsageEvent,
     };
-    use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
     use cersei_tools::{ToolOutputProfile, ToolPresentation};
     use cersei_types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
     use super::*;
-    use crate::state::{ToolCall, ToolStatus, TurnPart, TurnRole};
+    use crate::state::{ToolCall, ToolStatus, TurnPart};
 
     fn app() -> App {
         App::new_with_events(EventHandler::new_for_test())
@@ -379,7 +375,7 @@ mod tests {
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
+            | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");
             }
@@ -504,108 +500,140 @@ mod tests {
     }
 
     #[test]
-    fn compaction_events_show_activity_and_insert_notice() {
+    fn completed_turn_usage_replaces_fallback_with_normalized_provider_input() {
         let mut app = app();
-
-        app.state.apply_stream_event(&StreamEvent::TextDelta {
-            index: 0,
-            text: "answer before compaction".to_string(),
-        });
-        app.handle_agent_event(Some(SessionEvent::Context(
-            ContextEvent::CompactionStarted(ContextCompactionStart {
-                turn: 2,
-                tokens_before: 233_509,
-                messages_before: 44,
-                context_window: 200_000,
-            }),
-        )));
-
-        assert!(app.state.view.is_streaming);
-        assert!(app.state.view.compacting_context);
-        assert_eq!(app.state.view.status, "Compacting context");
-
-        app.handle_agent_event(Some(SessionEvent::Context(
-            ContextEvent::CompactionCompleted(ContextCompactionOutcome {
-                turn: 2,
-                tokens_before: 233_509,
-                tokens_after: 21_004,
-                input_token_estimate: 18_000,
-                output_token_estimate: 3_004,
-                messages_before: 44,
-                messages_after: 11,
-                context_window: 200_000,
-                kept_message_count: 2,
-                kept_token_estimate: 512,
-                status: ContextCompactionStatus::Succeeded,
-                reason: None,
-                strategy: Some(ContextCompactionStrategy::LlmSummary),
-
-                compact_start: 3,
-                first_kept_entry_id: Some("entry-10".to_string()),
-                summary_only: false,
-                previous_summary: true,
-                session_state: true,
-                before_breakdown: ContextTokenBreakdown {
-                    total_tokens: 233_509,
-                    system_prompt_tokens: 8_000,
-                    tool_definitions_tokens: 6_000,
-                    conversation_history_tokens: 200_000,
-                    tool_results_tokens: 19_509,
-                    attachments_tokens: 0,
-
-                    output_reserve_tokens: 0,
+        app.state.stats.context_window = 1_000;
+        app.state.stats.context_input_token_estimate = 999;
+        app.handle_agent_event(Some(SessionEvent::Turn(
+            cersei_agent::events::TurnEvent::Completed {
+                turn: 1,
+                stop_reason: cersei_types::StopReason::EndTurn,
+                usage: cersei_types::Usage {
+                    input_tokens: 600,
+                    provider_usage: serde_json::json!({
+                        "cache_read_tokens": 95,
+                        "cache_write_tokens": 5,
+                        "cache_prompt_tokens": 700
+                    }),
+                    ..Default::default()
                 },
-                after_breakdown: ContextTokenBreakdown {
-                    total_tokens: 21_004,
-                    system_prompt_tokens: 8_000,
-                    tool_definitions_tokens: 6_000,
-                    conversation_history_tokens: 7_004,
-                    tool_results_tokens: 0,
-                    attachments_tokens: 0,
-
-                    output_reserve_tokens: 0,
-                },
-                summary: "Kept the important context.".to_string(),
-            }),
+            },
         )));
-
-        assert!(app.state.view.is_streaming);
-        assert!(!app.state.view.compacting_context);
-        assert_eq!(app.state.transcript.turns.len(), 2);
-        assert_eq!(app.state.transcript.turns[0].role, TurnRole::Assistant);
-        assert!(matches!(
-            app.state.transcript.turns[1].parts[0],
-            TurnPart::Compaction(_)
-        ));
-        assert_eq!(app.state.stats.context_token_estimate, 21_004);
-        assert_eq!(app.state.stats.context_input_token_estimate, 18_000);
-        assert_eq!(app.state.stats.context_output_token_estimate, 3_004);
-        assert_eq!(app.state.stats.context_message_count, 11);
-        assert_eq!(app.state.stats.context_window, 200_000);
+        assert_eq!(app.state.stats.context_input_token_estimate, 700);
+        assert_eq!(app.state.stats.context_window, 1_000);
 
         app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
             ContextSnapshot {
                 turn: 2,
-                message_count: 12,
-                token_estimate: 22_000,
-
-                system_prompt_tokens: 8_000,
-                tool_definitions_tokens: 6_000,
-                conversation_history_tokens: 8_000,
-                tool_results_tokens: 0,
-                attachments_tokens: 0,
-                input_token_estimate: 19_000,
-                output_token_estimate: 3_000,
-                context_window: 200_000,
-                tool_result_chars: 0,
-                tool_results_by_tool: Vec::new(),
+                message_count: 1,
+                token_estimate: 123,
+                input_token_estimate: 120,
+                context_window: 1_000,
+                ..ContextSnapshot::default()
             },
         ))));
+        assert_eq!(app.state.stats.context_input_token_estimate, 120);
+    }
 
-        assert_eq!(app.state.stats.context_token_estimate, 22_000);
-        assert_eq!(app.state.stats.context_input_token_estimate, 19_000);
-        assert_eq!(app.state.stats.context_output_token_estimate, 3_000);
-        assert_eq!(app.state.stats.context_message_count, 12);
+    #[test]
+    fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
+        let mut app = app();
+        let event = |phase| HistoryCheckpointEvent {
+            origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+            phase,
+
+            ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+            source_run_id: Some("run-1".to_string()),
+            intent_id: Some("intent-1".to_string()),
+            checkpoint_id: None,
+            reason: None,
+        };
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+            event(HistoryCheckpointPhase::Synchronizing),
+        ))));
+        assert!(app.state.checkpoint.active().is_some());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+            event(HistoryCheckpointPhase::Applied),
+        ))));
+        assert!(app.state.checkpoint.active().is_none());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        assert!(matches!(
+            app.state.transcript.turns[0].parts[0],
+            TurnPart::Checkpoint(ref notice) if notice.phase == HistoryCheckpointPhase::Applied
+        ));
+    }
+
+    #[test]
+    fn automatic_lifecycles_stay_transient_while_overflow_notices_remain_distinct() {
+        let mut app = app();
+        for (index, (origin, run_id, terminal)) in [
+            (
+                cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
+                "run-auto-1",
+                HistoryCheckpointPhase::Applied,
+            ),
+            (
+                cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
+                "run-auto-2",
+                HistoryCheckpointPhase::Failed,
+            ),
+            (
+                cersei_memory::SessionCompactionOrigin::OverflowGuard,
+                "run-overflow-1",
+                HistoryCheckpointPhase::Applied,
+            ),
+            (
+                cersei_memory::SessionCompactionOrigin::OverflowGuard,
+                "run-overflow-2",
+                HistoryCheckpointPhase::Cancelled,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = |phase| HistoryCheckpointEvent {
+                origin,
+                phase,
+
+                ordering: cersei_agent::HistoryCheckpointOrder::live(
+                    1,
+                    u64::try_from(index).unwrap_or(u64::MAX) + 1,
+                ),
+                source_run_id: Some(run_id.to_string()),
+                intent_id: None,
+                checkpoint_id: None,
+                reason: None,
+            };
+            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+                event(HistoryCheckpointPhase::Preparing),
+            ))));
+            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+                event(terminal),
+            ))));
+            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+                event(terminal),
+            ))));
+        }
+
+        assert_eq!(app.state.transcript.turns.len(), 2);
+        assert!(app.state.transcript.turns.iter().all(|turn| {
+            matches!(
+                turn.parts.as_slice(),
+                [TurnPart::Checkpoint(notice)]
+                    if notice.origin == cersei_memory::SessionCompactionOrigin::OverflowGuard
+            )
+        }));
+        assert_eq!(
+            app.state
+                .checkpoint
+                .latest()
+                .and_then(|notice| notice.source_run_id.as_deref()),
+            Some("run-overflow-2")
+        );
+        assert!(app.state.checkpoint.active().is_none());
     }
 
     #[test]
@@ -691,6 +719,8 @@ mod tests {
             id: "tool-1".to_string(),
             name: "OtherName".to_string(),
             result: "done".to_string(),
+
+            model_result: "done".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
@@ -734,6 +764,8 @@ mod tests {
             id: "tool-1".to_string(),
             name: "read_file".to_string(),
             result: "file body".to_string(),
+
+            model_result: "file body".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
             output_profile: output_profile.clone(),
@@ -765,6 +797,8 @@ mod tests {
             id: "tool-1".to_string(),
             name: "Read".to_string(),
             result: "first".to_string(),
+
+            model_result: "first".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
@@ -775,6 +809,8 @@ mod tests {
             id: "tool-1".to_string(),
             name: "Read".to_string(),
             result: "second".to_string(),
+
+            model_result: "second".to_string(),
             is_error: true,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),

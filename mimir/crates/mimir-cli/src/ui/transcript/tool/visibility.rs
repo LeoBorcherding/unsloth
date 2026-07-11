@@ -1,4 +1,7 @@
-use cersei_agent::events::ToolResultCompaction;
+use cersei_agent::{OutputReduction, OutputReductionKind};
+use cersei_agent::{
+    RestoredToolDisplaySource, ToolDisplayAvailability, events::ToolResultCompaction,
+};
 use cersei_tools::ToolDisplayKind;
 
 use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
@@ -10,7 +13,26 @@ pub(super) fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> 
     if kind == ToolDisplayKind::FileRead && tool.status != ToolStatus::Error {
         notes.extend(file_read_visibility_notes(tool));
     }
-    notes.extend(tool.model_compactions.iter().map(compaction_note));
+    if let Some(projection) = &tool.output_projection {
+        notes.extend(projection.reductions.iter().map(reduction_note));
+        if projection.raw_artifact.is_some() {
+            notes.push("raw artifact saved".to_string());
+        }
+        if projection.display.availability == ToolDisplayAvailability::RawArtifactPreferred {
+            match tool.restored_display_source {
+                Some(RestoredToolDisplaySource::PersistedDisplay) => notes.push(
+                    "raw artifact unavailable; showing persisted display projection".to_string(),
+                ),
+                Some(RestoredToolDisplaySource::ModelProjection) => notes.push(
+                    "raw artifact and display unavailable; showing persisted model projection"
+                        .to_string(),
+                ),
+                Some(RestoredToolDisplaySource::RawArtifact) | None => {}
+            }
+        }
+    } else {
+        notes.extend(tool.model_compactions.iter().map(compaction_note));
+    }
     notes
 }
 
@@ -120,10 +142,29 @@ fn context_span_range(
     }
 }
 
+fn reduction_note(reduction: &OutputReduction) -> String {
+    let action = match reduction.kind {
+        OutputReductionKind::FormattingCleanup => "formatting cleaned for model",
+        OutputReductionKind::SemanticShell | OutputReductionKind::StructuredProfile => {
+            "reduced for model"
+        }
+        OutputReductionKind::GenericExcerpt => "excerpted for model",
+    };
+    format!(
+        "{action}: {} -> {}",
+        compact_bytes(reduction.original_bytes),
+        compact_bytes(reduction.reduced_bytes)
+    )
+}
+
 fn compaction_note(compaction: &ToolResultCompaction) -> String {
+    let action = if compaction.kind.is_excerpt() {
+        "excerpted for model"
+    } else {
+        "reduced for model"
+    };
     let base = format!(
-        "{}: {} -> {} before model",
-        "tool output capped",
+        "{action}: {} -> {}",
         compact_bytes(compaction.original_bytes),
         compact_bytes(compaction.compacted_bytes)
     );

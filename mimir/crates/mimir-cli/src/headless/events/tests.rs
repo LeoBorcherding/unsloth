@@ -1,18 +1,18 @@
 use std::time::Duration;
 
 use cersei_agent::{
-    AgentOutput, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, SessionMode,
+    AgentOutput, SessionMode,
     events::{
-        ContextCompactionOutcome, ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolEvent,
+        ContextEvent, ContextSnapshot, PlanEvent, RunEvent, SessionEvent, ToolEvent,
         ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
+use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget};
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
 };
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{Message, StopReason, Usage};
+use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
 use serde_json::{Value, json};
 
 use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig};
@@ -40,16 +40,192 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         .expect("test connection should resolve")
 }
 
-#[test]
+#[tokio::test]
+async fn plan_events_persist_review_pending_lifecycle() {
+    for updated in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let session_id = if updated {
+            "headless-plan-updated"
+        } else {
+            "headless-plan-submitted"
+        };
+        let session = SessionConfig::with_id(temp.path(), session_id);
+        let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        memory
+            .checkpoint(session_id, &[Message::user("create a plan")], &[])
+            .await
+            .expect("session should initialize");
+        let plan_store = PlanStore::for_cwd(temp.path());
+        let mut state = RunState::new();
+        let plan = PlanProposal {
+            name: "Headless lifecycle".to_string(),
+            tabs: vec![PlanTab {
+                title: "Requirements".to_string(),
+                body: "Persist the lifecycle".to_string(),
+            }],
+            delivery_steps: vec![PlanDeliveryStage {
+                title: "Persist".to_string(),
+                body: "Append ReviewPending".to_string(),
+            }],
+        };
+        let tool_id = if updated {
+            "plan-update"
+        } else {
+            "plan-submit"
+        };
+        let event = if updated {
+            SessionEvent::Plan(PlanEvent::Updated {
+                id: tool_id.to_string(),
+                session_id: session_id.to_string(),
+                plan,
+            })
+        } else {
+            SessionEvent::Plan(PlanEvent::Submitted {
+                id: tool_id.to_string(),
+                session_id: session_id.to_string(),
+                plan,
+            })
+        };
+
+        state
+            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
+            .await
+            .expect("plan event should record");
+
+        let restored_memory =
+            cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        let restored = restored_memory
+            .project_session(session_id, SessionLeafTarget::Default)
+            .await
+            .expect("session should restore from disk");
+        let lifecycle = restored
+            .plan_lifecycle
+            .as_ref()
+            .expect("headless plan should have an authoritative lifecycle");
+        assert_eq!(
+            restored
+                .display_items
+                .iter()
+                .filter(|item| matches!(item, SessionDisplayItem::PlanLifecycle(_)))
+                .count(),
+            1,
+            "each plan event should persist exactly one lifecycle"
+        );
+
+        assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
+        assert_eq!(lifecycle.source_tool_id.as_deref(), Some(tool_id));
+        assert_eq!(
+            Some(lifecycle.artifact.path.as_path()),
+            state.plan_path().map(std::path::PathBuf::as_path)
+        );
+    }
+}
+
+#[tokio::test]
+async fn plan_updates_preserve_disk_restored_artifact_identity() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session_id = "headless-existing-plan";
+    let session = SessionConfig::with_id(temp.path(), session_id);
+    let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+    memory
+        .checkpoint(session_id, &[Message::user("refine the plan")], &[])
+        .await
+        .expect("session should initialize");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let original = plan_store
+        .save_submitted(
+            session_id,
+            &PlanProposal {
+                name: "Original plan".to_string(),
+                tabs: vec![PlanTab {
+                    title: "Requirements".to_string(),
+                    body: "Keep the existing artifact".to_string(),
+                }],
+                delivery_steps: Vec::new(),
+            },
+        )
+        .expect("existing plan should save");
+    memory
+        .append_entries(
+            session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::PlanLifecycle(
+                original.lifecycle(
+                    PlanLifecycleStatus::ReviewPending,
+                    Some("initial".to_string()),
+                ),
+            )],
+        )
+        .await
+        .expect("existing lifecycle should persist");
+
+    let mut state = RunState::new();
+    for (tool_id, name) in [
+        ("plan-update-1", "First refinement"),
+        ("plan-update-2", "Second refinement"),
+    ] {
+        state
+            .record_event(
+                &SessionEvent::Plan(PlanEvent::Updated {
+                    id: tool_id.to_string(),
+                    session_id: session_id.to_string(),
+                    plan: PlanProposal {
+                        name: name.to_string(),
+                        tabs: vec![PlanTab {
+                            title: "Requirements".to_string(),
+                            body: format!("Apply {name}"),
+                        }],
+                        delivery_steps: Vec::new(),
+                    },
+                }),
+                &session,
+                &plan_store,
+                &memory,
+                SessionMode::Plan,
+            )
+            .await
+            .expect("plan update should record");
+
+        assert_eq!(state.plan_path(), Some(&original.path));
+    }
+
+    let restored_memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+    let restored = restored_memory
+        .project_session(session_id, SessionLeafTarget::Default)
+        .await
+        .expect("session should restore from disk");
+    let lifecycle = restored
+        .plan_lifecycle
+        .as_ref()
+        .expect("updated plan should remain active");
+
+    assert_eq!(lifecycle.artifact.slug, original.slug);
+    assert_eq!(lifecycle.artifact.path, original.path);
+    assert_eq!(lifecycle.source_tool_id.as_deref(), Some("plan-update-2"));
+    assert_eq!(
+        restored
+            .display_items
+            .iter()
+            .filter(|item| matches!(item, SessionDisplayItem::PlanLifecycle(_)))
+            .count(),
+        3,
+        "the initial lifecycle and each update should appear exactly once"
+    );
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "summary fixture covers many metrics in one behavior-level assertion"
 )]
-fn run_summary_exposes_behavior_metrics_from_events() {
+async fn run_summary_exposes_behavior_metrics_from_events() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
+
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut state = RunState::new();
 
     let events = vec![
@@ -92,6 +268,8 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             name: "search_contents_by_grep".to_string(),
             id: "tool-a".to_string(),
             result: "a".repeat(100),
+
+            model_result: "a".repeat(100),
             is_error: false,
             details: json!({ "anchor_count": 3 }),
             output_profile: ToolOutputProfile::default(),
@@ -102,6 +280,8 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             name: "shell".to_string(),
             id: "tool-b".to_string(),
             result: "not allowed".to_string(),
+
+            model_result: "not allowed".to_string(),
             is_error: true,
             details: Value::Null,
             output_profile: ToolOutputProfile::default(),
@@ -126,7 +306,8 @@ fn run_summary_exposes_behavior_metrics_from_events() {
 
     for event in events {
         state
-            .record_event(&event, &session, &plan_store, SessionMode::Plan)
+            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
+            .await
             .expect("event should record");
     }
 
@@ -167,11 +348,13 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     );
 }
 
-#[test]
-fn run_summary_uses_recorded_final_mode() {
+#[tokio::test]
+async fn run_summary_uses_recorded_final_mode() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "session-mode");
     let plan_store = PlanStore::for_cwd(temp.path());
+
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut state = RunState::new();
 
     state
@@ -184,8 +367,10 @@ fn run_summary_uses_recorded_final_mode() {
             }),
             &session,
             &plan_store,
+            &memory,
             SessionMode::Build,
         )
+        .await
         .expect("mode selection should record");
 
     let summary = summary_record(
@@ -270,69 +455,43 @@ fn event_records_include_mode_selection() {
 }
 
 #[test]
-fn event_records_include_compaction_outcome_fields() {
+fn event_records_include_checkpoint_lifecycle_fields() {
     let state = RunState::new();
-    let breakdown = ContextTokenBreakdown {
-        total_tokens: 11_133,
-        system_prompt_tokens: 4_000,
-        tool_definitions_tokens: 4_500,
-        conversation_history_tokens: 2_000,
-        tool_results_tokens: 633,
-        attachments_tokens: 0,
-
-        output_reserve_tokens: 0,
-    };
-
     let record = event_record(
-        &SessionEvent::Context(ContextEvent::CompactionCompleted(
-            ContextCompactionOutcome {
-                turn: 3,
-                tokens_before: 11_133,
-                tokens_after: 11_133,
-                input_token_estimate: 9_800,
-                output_token_estimate: 1_150,
-                messages_before: 12,
-                messages_after: 4,
-                context_window: 10_000,
-                kept_message_count: 1,
-                kept_token_estimate: 128,
-                status: ContextCompactionStatus::Ineffective,
-                reason: Some(ContextCompactionReason::NoTokenSavings),
-                strategy: Some(ContextCompactionStrategy::LlmSummary),
+        &SessionEvent::Context(ContextEvent::Checkpoint(
+            cersei_agent::HistoryCheckpointEvent {
+                origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+                phase: cersei_agent::HistoryCheckpointPhase::Applied,
 
-                compact_start: 2,
-                first_kept_entry_id: Some("entry-9".to_string()),
-                summary_only: false,
-                previous_summary: true,
-                session_state: true,
-                before_breakdown: breakdown,
-                after_breakdown: ContextTokenBreakdown {
-                    total_tokens: 11_133,
-                    conversation_history_tokens: 2_000,
-                    ..breakdown
-                },
-                summary: "Kept current task state.".to_string(),
+                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+                source_run_id: Some("run-3".to_string()),
+                intent_id: Some("intent-1".to_string()),
+                checkpoint_id: None,
+                reason: None,
             },
         )),
         &state,
     );
 
-    assert_eq!(record["event"], "context_compaction_completed");
-    assert_eq!(record["status"], "ineffective");
-    assert_eq!(record["reason"], "no_token_savings");
-    assert_eq!(record["strategy"], "llm_summary");
-    assert_eq!(record["input_token_estimate"], 9_800);
-    assert_eq!(record["output_token_estimate"], 1_150);
-    assert_eq!(record["before_breakdown"]["total_tokens"], 11_133);
-    assert_eq!(record["after_breakdown"]["total_tokens"], 11_133);
+    assert_eq!(record["event"], "history_checkpoint");
+    assert_eq!(record["origin"], "ManualQueued");
+    assert_eq!(record["phase"], "Applied");
+
+    assert_eq!(
+        record["ordering"],
+        "Live { coordinator_epoch: 1, lifecycle: 1 }"
+    );
+    assert_eq!(record["intent_id"], "intent-1");
 }
 
-#[test]
-fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
+#[tokio::test]
+async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
+
+    let memory = cersei_memory::InMemorySessionStore::new();
     let mut state = RunState::new();
 
     for event in [
@@ -351,6 +510,8 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             name: "Read".to_string(),
             id: "tool-a".to_string(),
             result: "abc".to_string(),
+
+            model_result: "abc".to_string(),
             is_error: false,
             details: Value::Null,
             output_profile: ToolOutputProfile::default(),
@@ -362,7 +523,8 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
         )),
     ] {
         state
-            .record_event(&event, &session, &plan_store, SessionMode::Plan)
+            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
+            .await
             .expect("event should record");
     }
 

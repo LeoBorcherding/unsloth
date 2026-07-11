@@ -4,6 +4,8 @@
 //! project memory is handled by [`MimirMemory`].
 
 mod append;
+#[doc(hidden)]
+pub mod contained_fs;
 mod in_memory;
 pub mod instructions;
 mod jsonl;
@@ -15,7 +17,7 @@ mod session_tree;
 #[doc(inline)]
 pub use append::{
     SessionAppendError, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
-    SessionAppendResult,
+    SessionAppendResult, SessionCompressionIntentTransitionOutcome, SessionRevisionAppendOutcome,
 };
 #[doc(inline)]
 pub use in_memory::InMemorySessionStore;
@@ -29,6 +31,7 @@ pub use long_term::{
 #[doc(inline)]
 pub use paths::{
     is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
+    validate_session_id,
 };
 #[doc(inline)]
 pub use session_store::{
@@ -37,14 +40,16 @@ pub use session_store::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-    PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
-    SessionDisplayItem, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
-    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
-    SessionProjectionSnapshot, SessionPromptCommand, SessionRunLifecycle, SessionSelection,
-    SessionTranscript, SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind,
-    SessionTreeSnapshot,
+    CompressionIntentStatus, PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage,
+    ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails,
+    SessionCompactionDisplay, SessionCompactionOrigin, SessionCompactionRef,
+    SessionCompressionIntent, SessionCompressionPolicyFingerprint, SessionDisplayItem,
+    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
+    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionOutputRetentionCounts,
+    SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand, SessionRevision,
+    SessionRevisionLeaf, SessionRunLifecycle, SessionSelection, SessionTranscript,
+    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot,
 };
 
 /// Strip YAML frontmatter from content.

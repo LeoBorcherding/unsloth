@@ -1,12 +1,7 @@
-use std::fmt::Write as _;
-
 use crate::app::events::AppEvent;
 use crate::commands::{CommandId, inline_command_id, slash_command_tail_for_id};
-use crate::plan::PlanDocument;
-use crate::state::{
-    InputMode, PlanAction, PlanActionChooser, PlanCompactionState, PlanControlFocus,
-    SubmittedPrompt,
-};
+use crate::state::{InputMode, SubmittedPrompt};
+use std::fmt::Write as _;
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence, ThinkingEffort};
 
@@ -50,6 +45,20 @@ Adapt or omit sections based on what the repository contains:
 
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
+        if self.pending_compression_queue.is_some() {
+            self.state.restore_prompt_text(prompt.text());
+            self.state
+                .set_status("Waiting for compression queue persistence...");
+            return;
+        }
+
+        if self.pending_compression_cancel.is_some() {
+            self.state.restore_prompt_text(prompt.text());
+            self.state
+                .set_status("Waiting for compression cancellation persistence...");
+            return;
+        }
+
         if self.pending_session_resume.is_some() {
             self.state.restore_prompt_text(prompt.text());
             self.state.set_status("Resuming session...");
@@ -335,6 +344,7 @@ impl App {
     }
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
+            || self.pending_compression_cancel.is_some()
             || self.session.is_streaming()
             || self.stream_control_blocks_idle_work()
             || !self.session.has_agent()
@@ -467,106 +477,196 @@ impl App {
         )
         .await
     }
-    pub(super) fn start_context_compaction_with_custom_instructions(
-        &mut self,
-        custom_instructions: Option<String>,
-    ) {
+    pub(super) fn queue_context_compression(&mut self) {
         if !self.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
             return;
         }
-
-        let instructions = self.context_compaction_instructions(custom_instructions);
-        if let Err(error) = self.session.compact_context_with_instructions(instructions) {
-            self.state.fail_stream(error.to_string());
+        if self.session.is_streaming() {
+            self.state
+                .push_system("Finish or cancel the active task before queuing compression.");
+            self.state.set_status("Compression not queued");
+            return;
+        }
+        if self.pending_compression_cancel.is_some() {
+            self.state
+                .set_status("Compression cancellation is already in progress");
             return;
         }
 
-        self.state.begin_context_compaction();
+        if self.pending_compression_queue.is_some() {
+            self.state
+                .set_status("Compression queue persistence is already in progress");
+            return;
+        }
+        let Some(agent) = self.session.agent() else {
+            return;
+        };
+        let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        self.pending_compression_queue = Some(super::PendingCompressionQueue {
+            request_id,
+            session_id: session_id.clone(),
+        });
+        self.state.set_status("Saving compression request...");
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = agent
+                .queue_hard_compression()
+                .await
+                .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::CompressionQueued {
+                    request_id,
+                    session_id,
+                    result,
+                },
+            ));
+        });
     }
 
-    fn context_compaction_instructions(
-        &self,
-        custom_instructions: Option<String>,
-    ) -> Option<String> {
-        let custom_instructions = custom_instructions
-            .map(|instructions| instructions.trim().to_string())
-            .filter(|instructions| !instructions.is_empty());
-        match (self.compaction_plan_mode_context(), custom_instructions) {
-            (Some(plan_context), Some(custom_instructions)) => Some(format!(
-                "{plan_context}\n\n[USER_COMPACTION_INSTRUCTIONS]\n{custom_instructions}"
-            )),
-            (Some(plan_context), None) => Some(plan_context),
-            (None, Some(custom_instructions)) => Some(custom_instructions),
-            (None, None) => None,
+    pub(super) fn queued_manual_compression_intent_id(&self) -> Option<String> {
+        self.state
+            .checkpoint
+            .active()
+            .filter(|notice| {
+                notice.origin == cersei_memory::SessionCompactionOrigin::ManualQueued
+                    && notice.phase == cersei_agent::HistoryCheckpointPhase::Queued
+            })
+            .and_then(|notice| notice.intent_id.clone())
+    }
+
+    pub(super) fn begin_queued_compression_cancel(&mut self) {
+        if self.pending_compression_cancel.is_some() || self.session.is_streaming() {
+            return;
+        }
+        let Some(intent_id) = self.queued_manual_compression_intent_id() else {
+            return;
+        };
+        let Some(agent) = self.session.agent() else {
+            return;
+        };
+        let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        self.pending_compression_cancel = Some(super::PendingCompressionCancel {
+            request_id,
+            session_id: session_id.clone(),
+            intent_id: intent_id.clone(),
+        });
+        self.state.set_status("Cancelling context compression...");
+
+        let memory = self.memory.clone();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = async {
+                let cancelled = agent.cancel_hard_compression().await?;
+                let active_leaf = memory.active_leaf_target(&session_id).await?;
+                let projection = memory.project_session(&session_id, active_leaf).await?;
+                Ok((cancelled, projection))
+            }
+            .await
+            .map_err(|error: cersei_types::CerseiError| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::CompressionCancelled {
+                    request_id,
+                    session_id,
+                    intent_id,
+                    result: Box::new(result),
+                },
+            ));
+        });
+    }
+
+    pub(super) fn handle_compression_cancelled(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        intent_id: &str,
+        result: Result<
+            (
+                bool,
+                std::sync::Arc<cersei_memory::SessionProjectionSnapshot>,
+            ),
+            String,
+        >,
+    ) {
+        if !matches!(
+            self.pending_compression_cancel.as_ref(),
+            Some(pending)
+                if pending.request_id == request_id
+                    && pending.session_id == session_id
+                    && pending.intent_id == intent_id
+        ) {
+            return;
+        }
+        self.pending_compression_cancel = None;
+        if session_id != self.session_config.id {
+            return;
+        }
+
+        match result {
+            Ok((cancelled, projection)) => {
+                self.apply_session_projection(&projection);
+                if cancelled {
+                    self.state.set_status("Context compression cancelled");
+                } else {
+                    self.state
+                        .set_status("Context compression request already resolved");
+                }
+            }
+            Err(error) => {
+                self.state
+                    .push_system(format!("Error cancelling context compression: {error}"));
+                self.state.set_status("Compression cancellation failed");
+            }
         }
     }
 
-    pub(super) fn compaction_plan_mode_context(&self) -> Option<String> {
-        let plan = self.compaction_plan_document();
-        let mut context = String::from(
-            "[CURRENT_PLAN_MODE_STATE]\n- This is state metadata for compaction, not a user request.\n",
-        );
-        let lifecycle_status = self
-            .state
-            .plan
-            .lifecycle()
-            .map(|lifecycle| lifecycle.status);
-        match self
-            .state
-            .plan
-            .workflow()
-            .compaction_state(plan.as_ref(), lifecycle_status)
-        {
-            PlanCompactionState::ReviewPending { chooser, .. } => {
-                append_review_pending_compaction_context(
-                    &mut context,
-                    chooser,
-                    self.state.plan.control_focus(),
-                );
-            }
-            PlanCompactionState::ReviewRefinementPending { chooser, .. } => {
-                append_review_refinement_compaction_context(&mut context, chooser);
-            }
-            PlanCompactionState::Accepted { document, .. } => {
-                return Some(path_only_compaction_context(
-                    context,
-                    document?,
-                    "- State: accepted plan file is present, but no plan implementation stream is active.\n",
-                    false,
-                ));
-            }
+    pub(super) fn handle_compression_queued(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        result: Result<cersei_agent::HardCompressionQueueOutcome, String>,
+    ) {
+        if !matches!(
+            self.pending_compression_queue.as_ref(),
+            Some(pending)
+                if pending.request_id == request_id && pending.session_id == session_id
+        ) {
+            return;
+        }
+        self.pending_compression_queue = None;
+        if session_id != self.session_config.id {
+            return;
+        }
+        match result {
+            Ok(outcome) => {
+                self.state
+                    .apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
+                        origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+                        phase: cersei_agent::HistoryCheckpointPhase::Queued,
+                        source_run_id: None,
+                        ordering: outcome.ordering,
 
-            PlanCompactionState::Implementing { document } => {
-                append_implementing_compaction_context(&mut context, document);
+                        intent_id: Some(outcome.intent_id),
+                        checkpoint_id: None,
+                        reason: (!outcome.newly_queued).then(|| "already queued".to_string()),
+                    });
+                let message = if outcome.newly_queued {
+                    "Context will be compressed before the next task"
+                } else {
+                    "Context compression is already queued before the next task"
+                };
+                self.state.set_status(message);
             }
-            PlanCompactionState::Drafting => {
-                context.push_str(
-                    "- State: plan mode is still drafting; no plan action has been accepted.\n",
-                );
-            }
-            PlanCompactionState::SubmitPending => {
-                context.push_str(
-                    "- State: plan submission is in progress; no plan action has been accepted.\n",
-                );
-            }
-            PlanCompactionState::Idle { document } => {
-                return Some(path_only_compaction_context(
-                    context,
-                    document?,
-                    "- State: saved plan is present, but plan mode is idle and chat is active.\n",
-                    true,
-                ));
+            Err(error) => {
+                self.state
+                    .push_system(format!("Error queuing context compression: {error}"));
+                self.state.set_status("Compression not queued");
             }
         }
-        append_current_plan_compaction_context(&mut context, plan.as_ref());
-        Some(context)
-    }
-
-    fn compaction_plan_document(&self) -> Option<PlanDocument> {
-        self.state.plan.document().cloned()
     }
 
     fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {
@@ -608,12 +708,16 @@ impl App {
             CommandId::Sessions => self.open_sessions(),
             CommandId::Agents => self.open_agents(),
             CommandId::Tree => self.events.send(AppEvent::OpenTree),
-            CommandId::Compact => {
-                let instructions =
-                    slash_command_tail_for_id(trimmed, CommandId::Compact).unwrap_or_default();
-                self.start_context_compaction_with_custom_instructions(non_empty_tail(
-                    instructions,
-                ));
+            CommandId::Compress => {
+                let arguments =
+                    slash_command_tail_for_id(trimmed, CommandId::Compress).unwrap_or_default();
+                if arguments.is_empty() {
+                    self.queue_context_compression();
+                } else {
+                    self.state
+                        .push_system("Usage: /compress (this command takes no arguments)");
+                    self.state.set_status("Compression not queued");
+                }
             }
             CommandId::Quit => self.events.send(AppEvent::Quit),
             CommandId::Init => {
@@ -837,84 +941,6 @@ async fn persist_follow_up_status_with_store(
     Ok(())
 }
 
-fn append_review_pending_compaction_context(
-    context: &mut String,
-    chooser: &PlanActionChooser,
-    focus: PlanControlFocus,
-) {
-    let selected_action = plan_action_label(chooser.selected_action());
-    let focus = match focus {
-        PlanControlFocus::Actions => "action list; Enter activates the highlighted action",
-        PlanControlFocus::Prompt => {
-            "refinement prompt; non-empty Enter submits plan feedback, empty Enter activates the highlighted action"
-        }
-    };
-    context.push_str("- State: submitted plan pending user review.\n");
-    context.push_str("- The user has not accepted this plan for implementation.\n");
-    writeln!(
-        context,
-        "- Highlighted action: {selected_action} (UI selection only; not activated by compaction)."
-    )
-    .expect("writing to String should not fail");
-    writeln!(context, "- Current focus: {focus}.").expect("writing to String should not fail");
-}
-
-fn append_review_refinement_compaction_context(context: &mut String, chooser: &PlanActionChooser) {
-    let selected_action = plan_action_label(chooser.selected_action());
-    context.push_str(
-        "- State: plan refinement is in progress for a submitted plan pending user review.\n",
-    );
-    context.push_str("- The user has not accepted this plan for implementation.\n");
-    writeln!(
-        context,
-        "- Preserved highlighted action after refinement: {selected_action}."
-    )
-    .expect("writing to String should not fail");
-}
-
-fn path_only_compaction_context(
-    mut context: String,
-    plan: &PlanDocument,
-    state_line: &str,
-    include_unaccepted_note: bool,
-) -> String {
-    context.push_str(state_line);
-    if include_unaccepted_note {
-        context.push_str("- The user has not accepted this plan for implementation.\n");
-    }
-    append_plan_identity(&mut context, plan);
-    context.push_str(
-        "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
-    );
-    context
-}
-
-fn append_implementing_compaction_context(context: &mut String, document: Option<&PlanDocument>) {
-    context.push_str("- State: plan implementation has started after user acceptance.\n");
-    if document.is_none() {
-        context.push_str("- Accepted plan file was not available for compaction context.\n");
-    }
-}
-
-fn append_current_plan_compaction_context(context: &mut String, plan: Option<&PlanDocument>) {
-    let Some(plan) = plan else {
-        return;
-    };
-    context.push_str(
-        "- Plan routing: implementation follow-ups attach the full accepted plan; refinement feedback attaches the current plan.\n",
-    );
-    append_plan_identity(context, plan);
-    context.push_str("\n[CURRENT_SESSION_PLAN]\n");
-    context.push_str(&plan.markdown);
-}
-
-fn append_plan_identity(context: &mut String, plan: &PlanDocument) {
-    writeln!(context, "- Plan name: {}", plan.display_name())
-        .expect("writing to String should not fail");
-    writeln!(context, "- Plan artifact path: {}", plan.path.display())
-        .expect("writing to String should not fail");
-}
-
 fn init_prompt_text(focus: &str) -> String {
     let focus = focus.trim();
     if focus.is_empty() {
@@ -936,19 +962,6 @@ fn thinking_effort_command_message(requested: ThinkingEffort, effective: Thinkin
         effective.as_str(),
         requested.as_str()
     )
-}
-
-fn non_empty_tail(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-const fn plan_action_label(action: PlanAction) -> &'static str {
-    match action {
-        PlanAction::Implement => "Implement",
-        PlanAction::SaveAndStop => "Save and Stop",
-        PlanAction::ViewPlan => "View Plan",
-    }
 }
 
 #[cfg(test)]

@@ -154,7 +154,7 @@ pub(super) struct PreToolHookOutcome {
 
 pub(super) async fn run_pre_tool_hooks(
     agent: &Agent,
-    request: &ToolRunRequest<'_>,
+    request: &ToolRunRequest,
 ) -> std::result::Result<PreToolHookOutcome, ToolResult> {
     let mut hook_ctx = HookContext::new(
         HookEvent::PreToolUse,
@@ -190,7 +190,7 @@ pub(super) async fn run_pre_tool_hooks(
 
 pub(super) async fn run_post_tool_hooks(
     agent: &Agent,
-    request: &ToolRunRequest<'_>,
+    request: &ToolRunRequest,
     executed_input: &serde_json::Value,
     result: &ToolResult,
 ) -> Vec<String> {

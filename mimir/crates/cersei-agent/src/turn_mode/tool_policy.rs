@@ -1,8 +1,11 @@
-use cersei_tools::{PermissionLevel, Tool, tool_names};
+use cersei_tools::Tool;
 
 use crate::{SessionMode, plan_worker::PlanWorker};
 
-use super::types::{BuildSubmode, ModeSelection, TurnMode};
+use super::{
+    spec::build_mode_spec,
+    types::{BuildSubmode, ModeSelection, TurnMode},
+};
 
 /// Returns whether the selected execution policy permits a model tool.
 #[must_use]
@@ -30,32 +33,19 @@ fn build_mode_tool_visible(submode: BuildSubmode, tool: &dyn Tool) -> bool {
         return false;
     }
 
-    let read_only = tool.permission_level() == PermissionLevel::ReadOnly;
-    match submode {
-        BuildSubmode::Chat => false,
-        BuildSubmode::AdvancedChat => read_only,
-        BuildSubmode::Brainstorm => {
-            read_only
-                || matches!(
-                    tool.name(),
-                    tool_names::ASK_USER
-                        | tool_names::UPDATE_STATUS
-                        | tool_names::CREATE
-                        | tool_names::EDIT_FILE
-                )
-        }
-        BuildSubmode::RunVerify => read_only || tool.name() == tool_names::SHELL,
-        BuildSubmode::FastCode => tool.name() != tool_names::UPDATE_STATUS,
-        BuildSubmode::Code | BuildSubmode::Setup | BuildSubmode::Niche => true,
-    }
+    build_mode_spec(submode)
+        .capabilities
+        .tools
+        .allows(tool.name(), tool.permission_level())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::turn_mode::{BuildSubmode, TurnMode};
     use async_trait::async_trait;
-    use cersei_tools::PermissionLevel;
-    use cersei_tools::{ToolContext, ToolDisplayKind, ToolResult, ToolUseScope};
+    use cersei_tools::{
+        PermissionLevel, ToolContext, ToolDisplayKind, ToolResult, ToolUseScope, tool_names,
+    };
     use serde_json::Value;
 
     use super::*;
@@ -145,5 +135,27 @@ mod tests {
             assert!(model_visible_tool(&selection, &read, false));
             assert!(model_visible_tool(&selection, &shell, false));
         }
+    }
+
+    #[test]
+    fn status_tool_visibility_comes_from_each_catalog_capability() {
+        let status = NamedTool::write(tool_names::UPDATE_STATUS);
+        let status_modes = crate::turn_mode::spec::BUILD_MODE_SPECS
+            .iter()
+            .filter_map(|spec| {
+                let selection = ModeSelection::single(TurnMode::Build(spec.mode));
+                model_visible_tool(&selection, &status, false).then_some(spec.mode)
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            status_modes,
+            vec![
+                BuildSubmode::Brainstorm,
+                BuildSubmode::Code,
+                BuildSubmode::Setup,
+                BuildSubmode::Niche,
+            ]
+        );
     }
 }

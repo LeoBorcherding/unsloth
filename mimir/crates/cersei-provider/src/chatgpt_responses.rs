@@ -1112,6 +1112,8 @@ mod tests {
         request.system = Some("system prompt".to_string());
         request.messages.push(Message::User(UserMessage {
             content: MessageContent::Text("hello".to_string()),
+
+            details: serde_json::Value::Null,
         }));
         request.options.thinking_budget = Some(2_000);
         request.options.cache_hints.cache_family = Some("cache-key".to_string());

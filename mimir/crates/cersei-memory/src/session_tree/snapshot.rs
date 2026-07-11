@@ -5,14 +5,17 @@ use std::sync::Arc;
 use cersei_types::{Message, ModeSelection, PromptCommandSubagentCompletion, Result};
 
 use super::{
-    ProjectedSessionEntry, SessionCompaction, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
-    SessionTranscript, SessionTreeRow,
+    CompressionIntentStatus, ProjectedSessionEntry, SessionCompactionOrigin,
+    SessionCompressionIntent, SessionEntry, SessionFileContextRecord, SessionLeafTarget,
+    SessionOutputRetentionCounts, SessionPlanLifecycle, SessionPromptCommand, SessionRevision,
+    SessionRevisionLeaf, SessionRunLifecycle, SessionTranscript, SessionTreeRow,
     projection::project_entries,
     reducers::{
         active_file_context_records_from_path, active_mode_selection_from_path,
-        active_plan_lifecycle_from_path, current_run_lifecycle_from_path,
-        latest_plan_lifecycle_from_path, pending_prompt_commands_from_path,
+        active_plan_lifecycle_from_path, compression_intents_from_path,
+        current_run_lifecycle_from_path, latest_compression_intent_from_path,
+        latest_plan_lifecycle_from_path, pending_compression_intents_from_path,
+        pending_prompt_commands_from_path, prompt_commands_from_path, run_lifecycles_from_path,
     },
     tree_rows::tree_rows_from_entries,
 };
@@ -40,6 +43,13 @@ pub struct SessionProjectionSnapshot {
     pub plan_lifecycle: Option<SessionPlanLifecycle>,
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
     pub pending_prompt_commands: Vec<SessionPromptCommand>,
+
+    pub prompt_commands: Vec<SessionPromptCommand>,
+    pub run_lifecycles: Vec<SessionRunLifecycle>,
+    pub compression_intents: Vec<SessionCompressionIntent>,
+
+    pub latest_compression_intent: Option<SessionCompressionIntent>,
+    pub pending_compression_intents: Vec<SessionCompressionIntent>,
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub transcript_counts: SessionTranscriptCounts,
@@ -51,8 +61,20 @@ pub enum SessionDisplayItem {
     Message(Message),
     SubagentCompletions(Vec<PromptCommandSubagentCompletion>),
     PlanLifecycle(SessionPlanLifecycle),
-    Compaction(Box<SessionCompaction>),
+    Compaction(SessionCompactionDisplay),
     BranchSummary(String),
+}
+
+/// Summary-free metadata for a visible compaction checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCompactionDisplay {
+    pub origin: SessionCompactionOrigin,
+    pub phase: CompressionIntentStatus,
+    pub source_run_id: Option<String>,
+    pub intent_id: Option<String>,
+    pub checkpoint_id: String,
+    pub tokens_before: u64,
+    pub retention: Option<SessionOutputRetentionCounts>,
 }
 
 /// Resolved tree selection for navigation and fork operations.
@@ -88,6 +110,7 @@ impl SessionTreeSnapshot {
         transcript: &SessionTranscript,
         active_leaf: SessionLeafTarget,
     ) -> Result<Self> {
+        let active_leaf = transcript.normalize_target(&active_leaf)?;
         let active_path = transcript.active_path_entries(&active_leaf)?;
         Ok(Self::from_active_path(
             session_id,
@@ -122,6 +145,17 @@ impl SessionTreeSnapshot {
     }
 }
 
+impl SessionTreeSnapshot {
+    /// Returns this snapshot's concrete optimistic-concurrency revision.
+    #[must_use]
+    pub fn revision(&self) -> SessionRevision {
+        SessionRevision::new(
+            self.generation,
+            SessionRevisionLeaf::from_normalized_target(self.active_leaf.clone()),
+        )
+    }
+}
+
 impl SessionProjectionSnapshot {
     /// Builds a projection snapshot from a transcript.
     ///
@@ -134,6 +168,7 @@ impl SessionProjectionSnapshot {
         transcript: &SessionTranscript,
         active_leaf: SessionLeafTarget,
     ) -> Result<Self> {
+        let active_leaf = transcript.normalize_target(&active_leaf)?;
         let active_path = transcript.active_path_entries(&active_leaf)?;
         Self::from_active_path(session_id, generation, active_leaf, &active_path)
     }
@@ -156,10 +191,18 @@ impl SessionProjectionSnapshot {
             .collect::<Vec<_>>();
         let transcript_counts = SessionTranscriptCounts::from_messages(&model_messages);
         let display_items = display_items_from_path(active_path)?;
+        let compression_intents = compression_intents_from_path(active_path);
+
+        let latest_compression_intent = latest_compression_intent_from_path(active_path);
+        let pending_compression_intents = pending_compression_intents_from_path(active_path);
+
         let mode_selection = active_mode_selection_from_path(active_path);
         let plan_lifecycle = active_plan_lifecycle_from_path(active_path);
         let latest_plan_lifecycle = latest_plan_lifecycle_from_path(active_path);
         let pending_prompt_commands = pending_prompt_commands_from_path(active_path);
+
+        let prompt_commands = prompt_commands_from_path(active_path);
+        let run_lifecycles = run_lifecycles_from_path(active_path);
         let run_lifecycle = current_run_lifecycle_from_path(active_path);
         let file_context_records = active_file_context_records_from_path(active_path);
         Ok(Self {
@@ -173,10 +216,27 @@ impl SessionProjectionSnapshot {
             plan_lifecycle,
             latest_plan_lifecycle,
             pending_prompt_commands,
+
+            prompt_commands,
+            run_lifecycles,
+            compression_intents,
+
+            latest_compression_intent,
+            pending_compression_intents,
+
             run_lifecycle,
             file_context_records,
             transcript_counts,
         })
+    }
+
+    /// Returns this snapshot's concrete optimistic-concurrency revision.
+    #[must_use]
+    pub fn revision(&self) -> SessionRevision {
+        SessionRevision::new(
+            self.generation,
+            SessionRevisionLeaf::from_normalized_target(self.active_leaf.clone()),
+        )
     }
 }
 
@@ -202,35 +262,55 @@ pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Result<Vec<Sess
     {
         project_entries(path)?;
     }
-    let start_index = latest_compaction_display_start(path);
-    Ok(path[start_index..]
-        .iter()
-        .filter_map(|entry| display_item_from_entry(entry))
-        .collect())
-}
 
-fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
-    let Some((
-        compaction_index,
-        SessionEntry::Compaction {
-            first_kept_entry_id,
-            ..
-        },
-    )) = path
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
-    else {
-        return 0;
-    };
-    let Some(first_kept_entry_id) = first_kept_entry_id else {
-        return compaction_index;
-    };
-
-    path.iter()
-        .position(|entry| entry.id() == first_kept_entry_id.as_str())
-        .unwrap_or(0)
+    let mut pending_intent_ids = Vec::new();
+    let mut items = Vec::new();
+    for entry in path {
+        match entry {
+            SessionEntry::CompressionIntent { intent, .. } => match intent.status {
+                CompressionIntentStatus::Queued => {
+                    if !pending_intent_ids.contains(&intent.intent_id) {
+                        pending_intent_ids.push(intent.intent_id.clone());
+                    }
+                }
+                CompressionIntentStatus::Applied
+                | CompressionIntentStatus::Skipped
+                | CompressionIntentStatus::Failed
+                | CompressionIntentStatus::Cancelled => {
+                    pending_intent_ids.retain(|intent_id| intent_id != &intent.intent_id);
+                }
+            },
+            SessionEntry::Compaction {
+                id,
+                tokens_before,
+                details,
+                ..
+            } => {
+                let details = details.as_deref();
+                let origin = details
+                    .and_then(|details| details.origin)
+                    .unwrap_or(SessionCompactionOrigin::AutomaticTaskBoundary);
+                let intent_id = (origin == SessionCompactionOrigin::ManualQueued)
+                    .then(|| pending_intent_ids.last().cloned())
+                    .flatten();
+                items.push(SessionDisplayItem::Compaction(SessionCompactionDisplay {
+                    origin,
+                    phase: CompressionIntentStatus::Applied,
+                    source_run_id: details.and_then(|details| details.source_run_id.clone()),
+                    intent_id,
+                    checkpoint_id: id.clone(),
+                    tokens_before: *tokens_before,
+                    retention: details.and_then(|details| details.output_retention),
+                }));
+            }
+            _ => {
+                if let Some(item) = display_item_from_entry(entry) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    Ok(items)
 }
 
 fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
@@ -250,21 +330,9 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
                 command.subagent_completions.clone(),
             ))
         }
-        SessionEntry::Compaction {
-            summary,
-            first_kept_entry_id,
-            tokens_before,
-            details,
-            ..
-        } => Some(SessionDisplayItem::Compaction(Box::new(
-            SessionCompaction {
-                summary: summary.clone(),
-                first_kept_entry_id: first_kept_entry_id.clone(),
-                tokens_before: *tokens_before,
-                details: details.as_deref().cloned(),
-            },
-        ))),
-        SessionEntry::FileContext { .. }
+        SessionEntry::Compaction { .. }
+        | SessionEntry::CompressionIntent { .. }
+        | SessionEntry::FileContext { .. }
         | SessionEntry::ModeSelection { .. }
         | SessionEntry::PromptCommand { .. }
         | SessionEntry::RunLifecycle { .. }

@@ -144,6 +144,8 @@ fn session_row_text(
 mod tests {
     use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
+    use cersei_types::Message;
+
     use super::super::shell::test_support::buffer_row;
     use super::*;
 
@@ -168,6 +170,62 @@ mod tests {
         assert!(row.starts_with("Build the sessions list view"));
         assert!(row.ends_with("12 minutes ago"));
         assert_eq!(row.as_str().cell_width(), 48);
+    }
+
+    #[tokio::test]
+    async fn session_row_uses_real_task_instead_of_compaction_checkpoint() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            tempdir.path().join("session-a.jsonl"),
+            [
+                serde_json::json!({
+                    "type": "session",
+                    "version": 6,
+                    "id": "session-a",
+                    "timestamp": "2026-06-08T10:00:00Z",
+                    "cwd": "/tmp",
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "id": "task",
+                    "parentId": null,
+                    "timestamp": "2026-06-08T10:00:01Z",
+                    "message": Message::user("fix the session list title"),
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "id": "answer",
+                    "parentId": "task",
+                    "timestamp": "2026-06-08T10:00:02Z",
+                    "message": Message::assistant("working"),
+                }),
+                serde_json::json!({
+                    "type": "compaction",
+                    "id": "compact",
+                    "parentId": "answer",
+                    "timestamp": "2026-06-08T10:00:03Z",
+                    "summary": "[CONTINUATION_CHECKPOINT] private checkpoint",
+                    "firstKeptEntryId": "answer",
+                    "tokensBefore": 900,
+                }),
+            ]
+            .map(|value| value.to_string())
+            .join("\n"),
+        )
+        .expect("session fixture should be written");
+        let listing = crate::session::load_sessions(tempdir.path())
+            .await
+            .expect("sessions should load");
+        let session = listing.sessions.first().expect("session should be listed");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
+            .expect("valid timestamp")
+            .with_timezone(&chrono::Utc);
+
+        let row = session_row_text(session, now, 64);
+
+        assert!(row.contains("fix the session list title"));
+        assert!(!row.contains("CONTINUATION_CHECKPOINT"));
+        assert!(!row.contains("private checkpoint"));
     }
 
     #[test]

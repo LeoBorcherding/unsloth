@@ -249,42 +249,20 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
 fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
     match event {
         ContextEvent::Snapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
-        ContextEvent::CompactionStarted(start) => (
-            "context_compaction_started",
+        ContextEvent::Checkpoint(checkpoint) => (
+            "history_checkpoint",
             json!({
-                "turn": start.turn,
-                "tokens_before": start.tokens_before,
-                "messages_before": start.messages_before,
-                "context_window": start.context_window,
-            }),
-        ),
-        ContextEvent::CompactionCompleted(outcome) => (
-            "context_compaction_completed",
-            json!({
-                "turn": outcome.turn,
-                "tokens_before": outcome.tokens_before,
-                "tokens_after": outcome.tokens_after,
-                "input_token_estimate": outcome.input_token_estimate,
-                "output_token_estimate": outcome.output_token_estimate,
-                "messages_before": outcome.messages_before,
-                "messages_after": outcome.messages_after,
-                "context_window": outcome.context_window,
-                "kept_message_count": outcome.kept_message_count,
-                "kept_token_estimate": outcome.kept_token_estimate,
-                "status": outcome.status.as_str(),
-                "reason": outcome.reason.map(cersei_agent::ContextCompactionReason::as_str),
-                "strategy": outcome.strategy.map(cersei_agent::ContextCompactionStrategy::as_str),
+                "origin": format!("{:?}", checkpoint.origin),
+                "phase": format!("{:?}", checkpoint.phase),
 
-                "compact_start": outcome.compact_start,
-                "first_kept_entry_id": &outcome.first_kept_entry_id,
-                "summary_only": outcome.summary_only,
-                "previous_summary": outcome.previous_summary,
-                "session_state": outcome.session_state,
-                "before_breakdown": outcome.before_breakdown,
-                "after_breakdown": outcome.after_breakdown,
-                "summary": text_capture(&outcome.summary),
+                "ordering": format!("{:?}", checkpoint.ordering),
+                "source_run_id": checkpoint.source_run_id,
+                "intent_id": checkpoint.intent_id,
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "reason": checkpoint.reason,
             }),
         ),
+
         ContextEvent::Projection(projection) => (
             "context_projection",
             json!({
@@ -695,7 +673,6 @@ fn warning_state(state: WarningState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use cersei_agent::ContextTokenBreakdown;
     use serde_json::json;
 
     use super::*;
@@ -741,64 +718,32 @@ mod tests {
     }
 
     #[test]
-    fn compaction_completed_payload_includes_outcome_breakdowns() {
-        let breakdown = ContextTokenBreakdown {
-            total_tokens: 11_133,
-            system_prompt_tokens: 4_000,
-            tool_definitions_tokens: 4_500,
-            conversation_history_tokens: 2_000,
-            tool_results_tokens: 633,
-            attachments_tokens: 0,
+    fn history_checkpoint_payload_preserves_typed_lifecycle_fields() {
+        let event = SessionEvent::Context(ContextEvent::Checkpoint(
+            cersei_agent::HistoryCheckpointEvent {
+                origin: cersei_memory::SessionCompactionOrigin::OverflowGuard,
+                phase: cersei_agent::HistoryCheckpointPhase::Skipped,
 
-            output_reserve_tokens: 0,
-        };
-        let event = SessionEvent::Context(ContextEvent::CompactionCompleted(
-            cersei_agent::events::ContextCompactionOutcome {
-                turn: 3,
-                tokens_before: 11_133,
-                tokens_after: 11_133,
-                input_token_estimate: 9_800,
-                output_token_estimate: 1_150,
-                messages_before: 12,
-                messages_after: 4,
-                context_window: 10_000,
-                kept_message_count: 1,
-                kept_token_estimate: 128,
-                status: cersei_agent::ContextCompactionStatus::Ineffective,
-                reason: Some(cersei_agent::ContextCompactionReason::NoTokenSavings),
-                strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
-
-                compact_start: 2,
-                first_kept_entry_id: Some("entry-9".to_string()),
-                summary_only: false,
-                previous_summary: true,
-                session_state: true,
-                before_breakdown: breakdown,
-                after_breakdown: ContextTokenBreakdown {
-                    total_tokens: 11_133,
-                    conversation_history_tokens: 2_000,
-                    ..breakdown
-                },
-                summary: "Kept current task state.".to_string(),
+                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+                source_run_id: Some("run-3".to_string()),
+                intent_id: None,
+                checkpoint_id: None,
+                reason: Some("no safe completed boundary".to_string()),
             },
         ));
 
         let (name, payload) = event_payload(&event);
 
-        assert_eq!(name, "context_compaction_completed");
-        assert_eq!(payload["status"], "ineffective");
-        assert_eq!(payload["reason"], "no_token_savings");
-        assert_eq!(payload["strategy"], "llm_summary");
-        assert_eq!(payload["input_token_estimate"], 9_800);
-        assert_eq!(payload["output_token_estimate"], 1_150);
-        assert_eq!(payload["before_breakdown"]["total_tokens"], 11_133);
-        assert_eq!(payload["after_breakdown"]["total_tokens"], 11_133);
+        assert_eq!(name, "history_checkpoint");
+        assert_eq!(payload["origin"], "OverflowGuard");
+        assert_eq!(payload["phase"], "Skipped");
 
-        assert_eq!(payload["compact_start"], 2);
-        assert_eq!(payload["first_kept_entry_id"], "entry-9");
-        assert_eq!(payload["summary_only"], false);
-        assert_eq!(payload["previous_summary"], true);
-        assert_eq!(payload["session_state"], true);
+        assert_eq!(
+            payload["ordering"],
+            "Live { coordinator_epoch: 1, lifecycle: 1 }"
+        );
+        assert_eq!(payload["source_run_id"], "run-3");
+        assert_eq!(payload["reason"], "no safe completed boundary");
     }
 
     #[test]

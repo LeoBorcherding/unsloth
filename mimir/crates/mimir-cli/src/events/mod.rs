@@ -1,17 +1,18 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use cersei_agent::{
     AgentOutput, SessionMode,
     events::{
-        ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
-        LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
-        ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
+        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, LifecycleEvent, ModelRetryScheduled,
+        PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TreeEvent,
+        TreeNavigationOutcome, TurnEvent, UsageEvent,
     },
     turn_mode::{ModeSelection, ModeSelectionOrigin},
 };
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
 
+use crate::plan::PlanDocument;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventOutcome<'a> {
     ContentBlockStart {
@@ -61,8 +62,7 @@ pub(crate) enum EventOutcome<'a> {
         model: &'a str,
     },
     ContextSnapshot(&'a ContextSnapshot),
-    ContextCompactionStarted(&'a ContextCompactionStart),
-    ContextCompactionCompleted(&'a ContextCompactionOutcome),
+    HistoryCheckpoint(&'a HistoryCheckpointEvent),
     ContextProjection(&'a cersei_memory::SessionProjectionSnapshot),
     TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
@@ -148,6 +148,8 @@ impl<'a> EventOutcome<'a> {
                 name,
                 id,
                 result,
+
+                model_result,
                 is_error,
                 details,
                 output_profile,
@@ -157,6 +159,8 @@ impl<'a> EventOutcome<'a> {
                 name,
                 id,
                 result,
+
+                model_result,
                 is_error: *is_error,
                 details,
                 output_profile,
@@ -239,8 +243,7 @@ impl<'a> EventOutcome<'a> {
     fn from_context(event: &'a ContextEvent) -> Self {
         match event {
             ContextEvent::Snapshot(snapshot) => Self::ContextSnapshot(snapshot),
-            ContextEvent::CompactionStarted(start) => Self::ContextCompactionStarted(start),
-            ContextEvent::CompactionCompleted(outcome) => Self::ContextCompactionCompleted(outcome),
+            ContextEvent::Checkpoint(checkpoint) => Self::HistoryCheckpoint(checkpoint),
             ContextEvent::Projection(projection) => Self::ContextProjection(projection),
             ContextEvent::TokenWarning { .. } => Self::TokenWarning,
         }
@@ -292,8 +295,6 @@ impl<'a> EventOutcome<'a> {
             | Self::ModelRequestStarted(ModelRequestStarted { turn, .. })
             | Self::ModelResponseStarted { turn, .. } => Some(turn),
             Self::ContextSnapshot(snapshot) => Some(snapshot.turn),
-            Self::ContextCompactionStarted(start) => Some(start.turn),
-            Self::ContextCompactionCompleted(outcome) => Some(outcome.turn),
             Self::RunComplete(output) => Some(output.turns),
             Self::ContentBlockStart { .. }
             | Self::TextDelta { .. }
@@ -306,6 +307,7 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
+            | Self::HistoryCheckpoint(_)
             | Self::ContextProjection(_)
             | Self::TreeNavigationFinished(_)
             | Self::TokenWarning
@@ -331,6 +333,8 @@ pub(crate) struct ToolFinished<'a> {
     pub(crate) name: &'a str,
     pub(crate) id: &'a str,
     pub(crate) result: &'a str,
+
+    pub(crate) model_result: &'a str,
     pub(crate) is_error: bool,
     pub(crate) details: &'a serde_json::Value,
     pub(crate) output_profile: &'a ToolOutputProfile,
@@ -459,8 +463,7 @@ impl EventRunState {
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::ModelResponseStarted { .. }
             | EventOutcome::ContextSnapshot(_)
-            | EventOutcome::ContextCompactionStarted(_)
-            | EventOutcome::ContextCompactionCompleted(_)
+            | EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::ContextProjection(_)
             | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
@@ -578,14 +581,7 @@ impl EventRunStats {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
-            EventOutcome::ContextCompactionStarted(start) => {
-                self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
-                self.record_turn(Some(start.turn));
-            }
-            EventOutcome::ContextCompactionCompleted(outcome) => {
-                self.max_token_estimate = self.max_token_estimate.max(outcome.tokens_before);
-                self.record_turn(Some(outcome.turn));
-            }
+            EventOutcome::HistoryCheckpoint(_) => {}
             EventOutcome::ContextProjection(_) | EventOutcome::TreeNavigationFinished(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
@@ -675,24 +671,29 @@ pub(crate) struct EventRunStatsSummary {
 
 #[derive(Debug, Default)]
 pub(crate) struct PlanEventState {
-    plan: Option<PlanProposal>,
-    plan_path: Option<PathBuf>,
+    document: Option<PlanDocument>,
 }
 
 impl PlanEventState {
     #[must_use]
-    pub(crate) const fn plan(&self) -> Option<&PlanProposal> {
-        self.plan.as_ref()
+    pub(crate) fn plan(&self) -> Option<&PlanProposal> {
+        self.document
+            .as_ref()
+            .and_then(|document| document.proposal.as_ref())
     }
 
     #[must_use]
-    pub(crate) const fn plan_path(&self) -> Option<&PathBuf> {
-        self.plan_path.as_ref()
+    pub(crate) fn plan_path(&self) -> Option<&std::path::PathBuf> {
+        self.document.as_ref().map(|document| &document.path)
     }
 
-    pub(crate) fn update(&mut self, plan: &PlanProposal, path: PathBuf) {
-        self.plan = Some(plan.clone());
-        self.plan_path = Some(path);
+    #[must_use]
+    pub(crate) const fn document(&self) -> Option<&PlanDocument> {
+        self.document.as_ref()
+    }
+
+    pub(crate) fn update(&mut self, document: PlanDocument) {
+        self.document = Some(document);
     }
 }
 
@@ -724,6 +725,7 @@ mod tests {
     use cersei_tools::{ToolOutputProfile, ToolPresentation};
     use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
     use serde_json::{Value, json};
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -757,6 +759,8 @@ mod tests {
                 name: "read_file".to_string(),
                 id: "tool-1".to_string(),
                 result: "content".to_string(),
+
+                model_result: "content".to_string(),
                 is_error: false,
                 details: json!({ "anchor_count": 2 }),
                 output_profile: ToolOutputProfile::default(),
@@ -800,7 +804,14 @@ mod tests {
             run_state.record_outcome(outcome, SessionMode::Plan);
             if let EventOutcome::PlanSubmitted(update) = outcome {
                 saw_plan = true;
-                plan_state.update(update.plan, PathBuf::from(".mimir/plans/cleanup.md"));
+                plan_state.update(PlanDocument::from_proposal(
+                    "session-a".to_string(),
+                    "cleanup".to_string(),
+                    PathBuf::from(".mimir/plans/cleanup.md"),
+                    None,
+                    "# Cleanup".to_string(),
+                    update.plan.clone(),
+                ));
             }
         }
 

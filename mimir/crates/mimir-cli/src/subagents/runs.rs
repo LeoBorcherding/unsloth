@@ -13,9 +13,7 @@ use cersei_agent::{
     Agent, PromptCommandSubagentCompletion, RunEvent, RunInput, RunSkill, SessionEvent,
     SubagentRunStatus, TurnLimit,
 };
-use cersei_types::{
-    ContextCompactionStatus, ModeSelection, StopReason, SubagentRunPresentation, TaskIntent,
-};
+use cersei_types::{ModeSelection, StopReason, SubagentRunPresentation, TaskIntent};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -50,7 +48,7 @@ pub(crate) const fn subagent_turn_limit(soft_limit: NonZeroU32) -> TurnLimit {
 }
 
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
-type AgentBuilder = dyn Fn(SubagentLaunch) -> AgentFuture + Send + Sync;
+type AgentBuilder = dyn Fn(SubagentBuildRequest) -> AgentFuture + Send + Sync;
 type LaunchResolver = dyn Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync;
 type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 
@@ -84,6 +82,13 @@ pub(crate) struct SubagentLaunch {
     pub max_turns: NonZeroU32,
     pub run_in_background: bool,
     pub parent_tool_call_id: Option<String>,
+}
+
+/// Stable run identity paired with the resolved child launch inputs.
+#[derive(Debug, Clone)]
+pub(crate) struct SubagentBuildRequest {
+    pub run_id: String,
+    pub launch: SubagentLaunch,
 }
 
 /// Stable lifecycle status for a subagent run.
@@ -188,6 +193,64 @@ pub(crate) struct SubagentType {
     pub effective_tools: Vec<String>,
     pub warning: Option<String>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentRunScope {
+    All,
+    Foreground,
+    Background,
+}
+
+impl SubagentRunScope {
+    const fn includes(self, background: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Foreground => !background,
+            Self::Background => background,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SubagentLiveQuery {
+    snapshot_scope: SubagentRunScope,
+    snapshot_terminal_retention: Duration,
+    presence: Option<(SubagentRunScope, Duration, Duration)>,
+}
+
+impl SubagentLiveQuery {
+    pub(crate) const fn snapshots(
+        snapshot_scope: SubagentRunScope,
+        snapshot_terminal_retention: Duration,
+    ) -> Self {
+        Self {
+            snapshot_scope,
+            snapshot_terminal_retention,
+            presence: None,
+        }
+    }
+
+    pub(crate) const fn with_presence(
+        mut self,
+        scope: SubagentRunScope,
+        terminal_retention: Duration,
+        animation_retention: Duration,
+    ) -> Self {
+        self.presence = Some((scope, terminal_retention, animation_retention));
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SubagentLivePresence {
+    pub(crate) visible: bool,
+    pub(crate) animating: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SubagentLiveSnapshots {
+    pub(crate) snapshots: Vec<SubagentSnapshot>,
+    pub(crate) presence: SubagentLivePresence,
+}
 
 /// Session-owned collection of queued, active, and completed subagents.
 #[derive(Clone)]
@@ -254,6 +317,8 @@ struct StoredSnapshot {
     queued_at: Instant,
     started_at: Option<Instant>,
     finished_after: Option<Duration>,
+
+    finished_at: Option<Instant>,
     activity: String,
 }
 
@@ -307,7 +372,7 @@ impl SubagentRuns {
 
     pub(crate) fn set_builder<F, Fut>(&self, builder: F)
     where
-        F: Fn(SubagentLaunch) -> Fut + Send + Sync + 'static,
+        F: Fn(SubagentBuildRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<Agent>, String>> + Send + 'static,
     {
         let builder = move |launch| -> AgentFuture { Box::pin(builder(launch)) };
@@ -474,6 +539,8 @@ impl SubagentRuns {
                         queued_at: Instant::now(),
                         started_at: None,
                         finished_after: None,
+
+                        finished_at: None,
                         activity: "queued".to_string(),
                     },
                     result: None,
@@ -610,6 +677,43 @@ impl SubagentRuns {
         Ok(())
     }
 
+    pub(crate) fn query_live(&self, query: SubagentLiveQuery) -> SubagentLiveSnapshots {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let now = Instant::now();
+        let mut result = SubagentLiveSnapshots::default();
+        let mut snapshots = Vec::new();
+        for record in state.records.values() {
+            let is_terminal = record.snapshot.status.is_terminal();
+            let age = record
+                .snapshot
+                .finished_at
+                .map(|finished_at| now.saturating_duration_since(finished_at));
+            if query.snapshot_scope.includes(record.snapshot.background)
+                && (!is_terminal || age.is_some_and(|age| age < query.snapshot_terminal_retention))
+            {
+                snapshots.push((record.snapshot.ordinal, record.snapshot.snapshot()));
+            }
+            if let Some((scope, terminal_retention, animation_retention)) = query.presence
+                && scope.includes(record.snapshot.background)
+            {
+                result.presence.visible |=
+                    !is_terminal || age.is_some_and(|age| age < terminal_retention);
+                result.presence.animating |=
+                    !is_terminal || age.is_some_and(|age| age < animation_retention);
+            }
+        }
+        snapshots.sort_by_key(|(ordinal, _)| *ordinal);
+        result.snapshots = snapshots
+            .into_iter()
+            .map(|(_, snapshot)| snapshot)
+            .collect();
+        result
+    }
+
     pub(crate) fn snapshots(&self) -> Vec<SubagentSnapshot> {
         let state = self
             .inner
@@ -670,6 +774,23 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
+    pub(crate) fn age_terminal_snapshots_for_test(&self, age: Duration) {
+        let now = Instant::now();
+        let finished_at = now.checked_sub(age).unwrap_or(now);
+        for record in self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .records
+            .values_mut()
+            .filter(|record| record.snapshot.status.is_terminal())
+        {
+            record.snapshot.finished_at = Some(finished_at);
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
         let (commands, _receiver) = mpsc::unbounded_channel();
         let (changes, _changes_rx) = watch::channel(());
@@ -709,6 +830,8 @@ impl SubagentRuns {
                     queued_at,
                     started_at: Some(queued_at),
                     finished_after: snapshot.status.is_terminal().then_some(snapshot.elapsed),
+
+                    finished_at: snapshot.status.is_terminal().then(Instant::now),
                     activity: snapshot.activity,
                 },
                 result: None,
@@ -746,7 +869,10 @@ impl SubagentRuns {
         }
 
         let agent = tokio::select! {
-            result = builder(launch.clone()) => result,
+            result = builder(SubagentBuildRequest {
+                run_id: run_id.clone(),
+                launch: launch.clone(),
+            }) => result,
             () = cancel.cancelled() => {
                 self.finish_stopped(
                     generation,
@@ -926,26 +1052,16 @@ impl SubagentRuns {
                     .saturating_add(*reasoning_tokens);
             }
             SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(snapshot)) => {
-                record.snapshot.context_percent = if snapshot.context_window == 0 {
-                    0.0
-                } else {
-                    let basis_points = (u128::from(snapshot.token_estimate) * 10_000
-                        / u128::from(snapshot.context_window))
-                    .min(10_000);
-                    let basis_points = u16::try_from(basis_points)
-                        .expect("clamped context basis points fit in u16");
-                    f64::from(basis_points) / 100.0
-                };
+                record.snapshot.context_percent =
+                    context_percent(snapshot.token_estimate, snapshot.context_window);
             }
-            SessionEvent::Context(cersei_agent::ContextEvent::CompactionStarted(_)) => {
-                record.snapshot.activity = "compacting context".to_string();
-            }
-            SessionEvent::Context(cersei_agent::ContextEvent::CompactionCompleted(outcome)) => {
-                if outcome.status == ContextCompactionStatus::Succeeded {
+            SessionEvent::Context(cersei_agent::ContextEvent::Checkpoint(checkpoint)) => {
+                if checkpoint.phase == cersei_agent::HistoryCheckpointPhase::Applied {
                     record.snapshot.compactions = record.snapshot.compactions.saturating_add(1);
                 }
-                record.snapshot.activity = "thinking".to_string();
+                record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
             }
+
             SessionEvent::Run(RunEvent::Status(status)) => {
                 record.snapshot.activity.clone_from(status);
             }
@@ -1036,6 +1152,8 @@ impl SubagentRuns {
             .elapsed();
         update(record);
         record.snapshot.finished_after = Some(elapsed);
+
+        record.snapshot.finished_at = Some(Instant::now());
         record.start.take();
         record.changes.send_replace(());
         if occupied_slot {
@@ -1113,6 +1231,18 @@ const fn status_rank(status: SubagentStatus) -> u8 {
         SubagentStatus::Queued => 1,
         SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped => 2,
     }
+}
+
+fn context_percent(token_estimate: u64, context_window: u64) -> f64 {
+    if context_window == 0 {
+        return 0.0;
+    }
+
+    let basis_points =
+        (u128::from(token_estimate) * 10_000 / u128::from(context_window)).min(10_000);
+    let basis_points =
+        u16::try_from(basis_points).expect("clamped context basis points fit in u16");
+    f64::from(basis_points) / 100.0
 }
 
 pub(crate) fn completion_context(

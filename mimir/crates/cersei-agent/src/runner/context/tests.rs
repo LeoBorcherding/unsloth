@@ -464,6 +464,7 @@ fn reframe_replaces_anchor_authority_without_stale_union() {
             .is_some_and(|words| words.contains("New"))
     );
 }
+
 #[test]
 fn same_round_file_change_blocks_stale_read_authority_in_either_model_order() {
     let working_dir = std::path::Path::new(".");

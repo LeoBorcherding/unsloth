@@ -16,7 +16,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }

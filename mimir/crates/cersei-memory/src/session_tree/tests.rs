@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_tree::validate::validate_canonical_transcript;
 use cersei_types::{
     Message, ModeSelection, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role,
     SubagentRunStatus, TaskIntent,
@@ -379,7 +380,9 @@ fn branch_summary_projects_as_user_message_without_compaction_entry() {
 
 #[test]
 fn mode_selection_is_branch_state_without_model_projection() {
-    let selection = cersei_types::ModeSelection::code_task();
+    let selection = cersei_types::ModeSelection::single(cersei_types::TurnMode::Build(
+        cersei_types::BuildSubmode::Code,
+    ));
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
         SessionEntry::new_mode_selection(
@@ -534,4 +537,413 @@ fn branch_summary_can_start_compaction_suffix() {
         projected[1],
         ProjectedSessionEntry::BranchSummary(_)
     ));
+}
+
+#[test]
+fn compaction_keeps_full_display_path_but_reduces_model_projection() {
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("old prompt")),
+        message_entry("02", Some("01"), Message::assistant("old answer")),
+        message_entry("03", Some("02"), Message::user("kept request")),
+        SessionEntry::new_compaction(
+            "compact-1".to_string(),
+            Some("03".to_string()),
+            "2026-06-24T12:02:00.000Z".to_string(),
+            SessionCompaction {
+                summary: "[CONTINUATION_CHECKPOINT]\nprivate model checkpoint".to_string(),
+                first_kept_entry_id: Some("03".to_string()),
+                tokens_before: 42,
+                details: Some(SessionCompactionDetails {
+                    origin: Some(SessionCompactionOrigin::OverflowGuard),
+                    source_run_id: Some("run-7".to_string()),
+                    output_retention: Some(SessionOutputRetentionCounts {
+                        tool_results: 2,
+                        ..SessionOutputRetentionCounts::default()
+                    }),
+                    ..SessionCompactionDetails::default()
+                }),
+            },
+        ),
+        message_entry("05", Some("compact-1"), Message::assistant("new answer")),
+    ]);
+
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        5,
+        &transcript,
+        SessionLeafTarget::Default,
+    )
+    .expect("projection should succeed");
+
+    assert_eq!(
+        projection
+            .model_messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>(),
+        [
+            "[CONTINUATION_CHECKPOINT]\nprivate model checkpoint",
+            "kept request",
+            "new answer",
+        ]
+    );
+    assert!(
+        projection
+            .model_messages
+            .iter()
+            .all(|message| message.display_text() != "old prompt"
+                && message.display_text() != "old answer")
+    );
+    let visible_messages = projection
+        .display_items
+        .iter()
+        .filter_map(|item| match item {
+            SessionDisplayItem::Message(message) => Some(message.display_text()),
+            SessionDisplayItem::SubagentCompletions(_)
+            | SessionDisplayItem::PlanLifecycle(_)
+            | SessionDisplayItem::Compaction(_)
+            | SessionDisplayItem::BranchSummary(_) => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible_messages,
+        ["old prompt", "old answer", "kept request", "new answer"]
+    );
+    let notices = projection
+        .display_items
+        .iter()
+        .filter_map(|item| match item {
+            SessionDisplayItem::Compaction(notice) => Some(notice),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].checkpoint_id, "compact-1");
+    assert_eq!(notices[0].origin, SessionCompactionOrigin::OverflowGuard);
+    assert_eq!(notices[0].source_run_id.as_deref(), Some("run-7"));
+    assert_eq!(notices[0].tokens_before, 42);
+    assert_eq!(
+        notices[0].retention.map(|counts| counts.tool_results),
+        Some(2)
+    );
+}
+
+#[test]
+fn compaction_display_notice_is_isolated_to_its_branch() {
+    let transcript = transcript(vec![
+        message_entry("root", None, Message::user("root prompt")),
+        message_entry(
+            "branch-a",
+            Some("root"),
+            Message::assistant("branch A answer"),
+        ),
+        message_entry(
+            "branch-b",
+            Some("root"),
+            Message::assistant("branch B answer"),
+        ),
+        SessionEntry::new_compaction(
+            "compact-b".to_string(),
+            Some("branch-b".to_string()),
+            "2026-06-24T12:02:00.000Z".to_string(),
+            SessionCompaction {
+                summary: "branch B checkpoint".to_string(),
+                first_kept_entry_id: Some("branch-b".to_string()),
+                tokens_before: 100,
+                details: None,
+            },
+        ),
+    ]);
+
+    let branch_a = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        4,
+        &transcript,
+        SessionLeafTarget::Entry("branch-a".to_string()),
+    )
+    .expect("branch A should project");
+    assert!(
+        branch_a
+            .display_items
+            .iter()
+            .all(|item| !matches!(item, SessionDisplayItem::Compaction(_)))
+    );
+    assert_eq!(
+        branch_a
+            .display_items
+            .iter()
+            .filter_map(|item| match item {
+                SessionDisplayItem::Message(message) => Some(message.display_text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["root prompt", "branch A answer"]
+    );
+
+    let branch_b = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        4,
+        &transcript,
+        SessionLeafTarget::Entry("compact-b".to_string()),
+    )
+    .expect("branch B should project");
+    assert_eq!(
+        branch_b
+            .display_items
+            .iter()
+            .filter(|item| matches!(item, SessionDisplayItem::Compaction(_)))
+            .count(),
+        1
+    );
+    assert!(branch_b.display_items.iter().any(
+        |item| matches!(item, SessionDisplayItem::Message(message) if message.display_text() == "branch B answer")
+    ));
+    assert!(branch_b.display_items.iter().all(
+        |item| !matches!(item, SessionDisplayItem::Message(message) if message.display_text() == "branch A answer")
+    ));
+}
+
+#[test]
+fn compression_intent_reducers_do_not_change_projection_or_display() {
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("root prompt")),
+        SessionEntry::new_compression_intent(
+            "02".to_string(),
+            Some("01".to_string()),
+            "2026-06-24T12:00:02.000Z".to_string(),
+            SessionCompressionIntent::queued(
+                "intent-a",
+                SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
+                SessionRevisionLeaf::entry("01"),
+            ),
+        ),
+        SessionEntry::new_compression_intent(
+            "03".to_string(),
+            Some("02".to_string()),
+            "2026-06-24T12:00:03.000Z".to_string(),
+            SessionCompressionIntent::queued(
+                "intent-a",
+                SessionRevision::new(2, SessionRevisionLeaf::entry("02")),
+                SessionRevisionLeaf::entry("02"),
+            ),
+        ),
+        SessionEntry::new_compression_intent(
+            "04".to_string(),
+            Some("03".to_string()),
+            "2026-06-24T12:00:04.000Z".to_string(),
+            SessionCompressionIntent::applied("intent-a"),
+        ),
+        SessionEntry::new_compression_intent(
+            "05".to_string(),
+            Some("04".to_string()),
+            "2026-06-24T12:00:05.000Z".to_string(),
+            SessionCompressionIntent::queued(
+                "intent-b",
+                SessionRevision::new(4, SessionRevisionLeaf::entry("04")),
+                SessionRevisionLeaf::entry("04"),
+            ),
+        ),
+    ]);
+    let target = SessionLeafTarget::Entry("05".to_string());
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        5,
+        &transcript,
+        SessionLeafTarget::Default,
+    )
+    .unwrap();
+
+    assert_eq!(
+        transcript
+            .latest_compression_intent(&target)
+            .unwrap()
+            .unwrap()
+            .intent_id,
+        "intent-b"
+    );
+    assert_eq!(
+        transcript
+            .pending_compression_intents(&target)
+            .unwrap()
+            .iter()
+            .map(|intent| intent.intent_id.as_str())
+            .collect::<Vec<_>>(),
+        ["intent-b"]
+    );
+    assert_eq!(
+        projection.revision().active_leaf,
+        SessionRevisionLeaf::entry("05")
+    );
+
+    assert_eq!(projection.model_messages.len(), 1);
+    assert_eq!(projection.display_items.len(), 1);
+    assert_eq!(projection.pending_compression_intents.len(), 1);
+    assert_eq!(
+        projection.latest_compression_intent.unwrap().intent_id,
+        "intent-b"
+    );
+    assert_eq!(transcript.tree_rows(&target).unwrap().len(), 1);
+}
+
+#[test]
+fn strict_v6_round_trips_intent_and_extended_compaction_details() {
+    let header = serde_json::json!({
+        "type": "session",
+        "version": TREE_SESSION_VERSION,
+        "id": "session-a",
+        "timestamp": "2026-06-24T12:00:00.000Z",
+        "cwd": "/workspace/app",
+        "origin": null
+    });
+    let message = serde_json::to_value(message_entry("01", None, Message::user("root"))).unwrap();
+    let queued = serde_json::to_value(SessionEntry::new_compression_intent(
+        "02".to_string(),
+        Some("01".to_string()),
+        "2026-06-24T12:00:02.000Z".to_string(),
+        SessionCompressionIntent::queued(
+            "intent-a",
+            SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
+            SessionRevisionLeaf::entry("01"),
+        ),
+    ))
+    .unwrap();
+    let details = SessionCompactionDetails {
+        origin: Some(SessionCompactionOrigin::ManualQueued),
+        source_run_id: Some("run-7".to_string()),
+        source_revision: Some(SessionRevision::new(2, SessionRevisionLeaf::entry("02"))),
+        source_boundary: Some(SessionRevisionLeaf::entry("01")),
+        policy_fingerprint: Some(SessionCompressionPolicyFingerprint {
+            provider: "openai".to_string(),
+            model: "gpt-5.6".to_string(),
+
+            summary_provider: None,
+            summary_model: None,
+            policy: "sha256:policy".to_string(),
+        }),
+        output_retention: Some(SessionOutputRetentionCounts {
+            tool_results: 3,
+            shell_commands: 2,
+            failed_commands: 1,
+            source_reads: 4,
+            changed_files: 2,
+            raw_artifacts: 1,
+        }),
+        ..Default::default()
+    };
+    let compaction = serde_json::to_value(SessionEntry::new_compaction(
+        "03".to_string(),
+        Some("02".to_string()),
+        "2026-06-24T12:00:03.000Z".to_string(),
+        SessionCompaction {
+            summary: "compressed history".to_string(),
+            first_kept_entry_id: Some("01".to_string()),
+            tokens_before: 1_000,
+            details: Some(details.clone()),
+        },
+    ))
+    .unwrap();
+    let applied = serde_json::to_value(SessionEntry::new_compression_intent(
+        "04".to_string(),
+        Some("03".to_string()),
+        "2026-06-24T12:00:04.000Z".to_string(),
+        SessionCompressionIntent::applied("intent-a"),
+    ))
+    .unwrap();
+    let content = [header, message, queued, compaction, applied]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let restored = parse_tree(&format!("{content}\n")).unwrap();
+    let restored_details = restored.entries[2]
+        .compaction()
+        .and_then(|compaction| compaction.details)
+        .unwrap();
+    assert_eq!(restored_details, &details);
+    assert_eq!(
+        restored
+            .latest_compression_intent(&SessionLeafTarget::Default)
+            .unwrap()
+            .unwrap()
+            .status,
+        CompressionIntentStatus::Applied
+    );
+    assert!(
+        restored
+            .pending_compression_intents(&SessionLeafTarget::Default)
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut unknown = serde_json::to_value(&restored.entries[1]).unwrap();
+    unknown["intent"]["unexpected"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<SessionEntry>(unknown).is_err());
+}
+#[test]
+fn strict_v6_rejects_unknown_fields_in_revision_leaf_objects() {
+    let details = SessionCompactionDetails {
+        source_revision: Some(SessionRevision::new(2, SessionRevisionLeaf::entry("02"))),
+        source_boundary: Some(SessionRevisionLeaf::entry("01")),
+        ..Default::default()
+    };
+    let entry = SessionEntry::new_compaction(
+        "03".to_string(),
+        Some("02".to_string()),
+        "2026-06-24T12:00:03.000Z".to_string(),
+        SessionCompaction {
+            summary: "compressed history".to_string(),
+            first_kept_entry_id: Some("01".to_string()),
+            tokens_before: 1_000,
+            details: Some(details),
+        },
+    );
+
+    let mut malformed_revision = serde_json::to_value(&entry).unwrap();
+    malformed_revision["details"]["sourceRevision"]["activeLeaf"]["unexpected"] =
+        serde_json::json!(true);
+    assert!(serde_json::from_value::<SessionEntry>(malformed_revision).is_err());
+
+    let mut malformed_boundary = serde_json::to_value(&entry).unwrap();
+    malformed_boundary["details"]["sourceBoundary"]["unexpected"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<SessionEntry>(malformed_boundary).is_err());
+}
+
+#[test]
+fn strict_v6_rejects_invalid_compression_intent_lifecycle() {
+    let terminal_first = SessionEntry::new_compression_intent(
+        "01".to_string(),
+        None,
+        "2026-06-24T12:00:01.000Z".to_string(),
+        SessionCompressionIntent::failed("intent-a", "summary failed"),
+    );
+    let transcript = transcript(vec![terminal_first]);
+    assert!(validate_canonical_transcript(&transcript).is_err());
+
+    let invalid_failed = SessionCompressionIntent {
+        intent_id: "intent-a".to_string(),
+        status: CompressionIntentStatus::Failed,
+        origin: None,
+        source_run_id: None,
+
+        source_revision: None,
+        source_boundary: None,
+
+        reason: None,
+        error: None,
+    };
+    assert!(validate_compression_intent("01", &invalid_failed).is_err());
+
+    let invalid_details = SessionCompactionDetails {
+        policy_fingerprint: Some(SessionCompressionPolicyFingerprint {
+            provider: String::new(),
+            model: "model".to_string(),
+
+            summary_provider: None,
+            summary_model: None,
+            policy: "policy".to_string(),
+        }),
+        ..Default::default()
+    };
+    assert!(validate_compaction_details("compact-1", &invalid_details).is_err());
 }

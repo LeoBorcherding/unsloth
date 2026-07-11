@@ -241,7 +241,9 @@ fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot};
+    use cersei_memory::{
+        SessionCompaction, SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot,
+    };
     use cersei_types::{ContentBlock, Message};
 
     use super::*;
@@ -354,6 +356,41 @@ mod tests {
 
         assert!(text.contains("[shell]: ok"));
         assert!(!text.contains("[tool]"));
+    }
+
+    #[test]
+    fn compaction_row_hides_checkpoint_summary_and_keeps_metadata() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![SessionEntry::new_compaction(
+                "compact".to_string(),
+                None,
+                "2026-06-24T12:00:00.000Z".to_string(),
+                SessionCompaction {
+                    summary: "[CONTINUATION_CHECKPOINT] private model context".to_string(),
+                    first_kept_entry_id: None,
+                    tokens_before: 12_345,
+                    details: None,
+                },
+            )],
+            path: None,
+        };
+        let tree = tree_from(
+            &transcript,
+            &SessionLeafTarget::Entry("compact".to_string()),
+        );
+
+        let text = line_text(&tree_row_line(
+            &tree,
+            tree.selected,
+            tree.selected_row().expect("compaction row should exist"),
+            72,
+        ));
+
+        assert!(text.contains("[compact]:"));
+        assert!(text.contains("12345 tokens before compaction"));
+        assert!(!text.contains("CONTINUATION_CHECKPOINT"));
+        assert!(!text.contains("private model context"));
     }
 
     #[test]

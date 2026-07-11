@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use cersei_provider::registry::{ProviderSpec, ThinkingLevelMap};
 use cersei_tools::web_search::WebSearchProvider;
@@ -7,10 +10,28 @@ use crate::config::ConfigStore;
 use crate::observability::AgentTraceSettings;
 use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustStore};
 
+pub(crate) fn tool_output_artifact_dir(
+    session_dir: &Path,
+    session_id: &str,
+) -> cersei_types::Result<PathBuf> {
+    cersei_memory::validate_session_id(session_id)?;
+    Ok(session_dir
+        .join("artifacts")
+        .join("sessions")
+        .join(session_id))
+}
+
 /// Optional lightweight classifier model settings for mode routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierSettings {
     pub provider: Option<String>,
+    pub model: String,
+}
+
+/// Optional dedicated model settings for automatic history summarization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryModelSettings {
+    pub provider: String,
     pub model: String,
 }
 
@@ -161,6 +182,8 @@ pub struct SessionConfig {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub classifier: Option<ClassifierSettings>,
+
+    pub summary_model: Option<SummaryModelSettings>,
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
@@ -248,6 +271,8 @@ impl SessionConfig {
             default_provider: None,
             default_model: None,
             classifier: None,
+
+            summary_model: None,
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
@@ -259,6 +284,26 @@ impl SessionConfig {
             project_trusted: true,
             trace: AgentTraceSettings::from_env(),
         }
+    }
+    /// Returns this session's exact raw tool-output artifact subtree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session id is not one safe path component.
+    pub fn tool_output_artifact_dir(&self) -> cersei_types::Result<PathBuf> {
+        tool_output_artifact_dir(&self.dir, &self.id)
+    }
+
+    /// Returns one child's marker-protected artifact subtree under this parent session.
+    pub(crate) fn subagent_tool_output_artifact_dir(
+        &self,
+        run_id: &str,
+    ) -> cersei_types::Result<PathBuf> {
+        cersei_memory::validate_session_id(run_id)?;
+        Ok(self
+            .tool_output_artifact_dir()?
+            .join("subagents")
+            .join(run_id))
     }
 
     /// Returns the full JSONL path for this session.
@@ -281,6 +326,8 @@ impl SessionConfig {
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
         self.classifier = settings.classifier;
+
+        self.summary_model = settings.summary_model;
         self.brainstorm_mode_enabled = settings.brainstorm_mode_enabled;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
@@ -318,6 +365,20 @@ mod tests {
         assert!(config.trace_path().ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.trace.jsonl"
         )));
+    }
+    #[test]
+    fn artifact_root_rejects_dot_session_without_targeting_shared_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("artifacts").join("sessions");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("keep"), "keep").unwrap();
+        let config = SessionConfig::with_id(temp.path(), ".");
+
+        assert!(config.tool_output_artifact_dir().is_err());
+        assert_eq!(
+            std::fs::read_to_string(shared.join("keep")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]

@@ -415,6 +415,8 @@ pub enum Message {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserMessage {
     pub content: MessageContent,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub details: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -521,6 +523,16 @@ impl Message {
     pub fn user(content: impl Into<String>) -> Self {
         Self::User(UserMessage {
             content: MessageContent::Text(content.into()),
+            details: Value::Null,
+        })
+    }
+
+    /// Creates a user message with typed runtime details.
+    #[must_use]
+    pub fn user_with_details(content: impl Into<String>, details: Value) -> Self {
+        Self::User(UserMessage {
+            content: MessageContent::Text(content.into()),
+            details,
         })
     }
 
@@ -528,6 +540,7 @@ impl Message {
     pub fn user_blocks(blocks: Vec<ContentBlock>) -> Self {
         Self::User(UserMessage {
             content: MessageContent::Blocks(blocks),
+            details: Value::Null,
         })
     }
 

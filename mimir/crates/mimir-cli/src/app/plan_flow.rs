@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use cersei_types::PlanArtifactRef;
 use cersei_types::PlanProposal;
 
 use crate::plan::PlanArtifactSnapshot;
@@ -402,16 +401,7 @@ impl App {
         status: cersei_memory::PlanLifecycleStatus,
         source_tool_id: Option<&str>,
     ) -> color_eyre::Result<()> {
-        let lifecycle = cersei_memory::SessionPlanLifecycle {
-            artifact: PlanArtifactRef::new(
-                document.slug.clone(),
-                document.path.clone(),
-                document.slug.clone(),
-                document.display_name(),
-            ),
-            status,
-            source_tool_id: source_tool_id.map(ToString::to_string),
-        };
+        let lifecycle = document.lifecycle(status, source_tool_id.map(ToString::to_string));
         if self.session.has_agent() {
             self.session
                 .append_plan_lifecycle(lifecycle.clone())

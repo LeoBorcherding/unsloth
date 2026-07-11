@@ -189,6 +189,9 @@ pub struct App {
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
 
+    pending_compression_queue: Option<PendingCompressionQueue>,
+    pending_compression_cancel: Option<PendingCompressionCancel>,
+
     pending_session_agent_attach: Option<PendingSessionAgentAttach>,
 
     pending_clipboard_paste: Option<u64>,
@@ -209,6 +212,18 @@ enum AgentRebuildState {
 struct PendingShellCommand {
     request_id: u64,
     command: String,
+}
+#[derive(Debug)]
+struct PendingCompressionQueue {
+    request_id: u64,
+    session_id: String,
+}
+
+#[derive(Debug)]
+struct PendingCompressionCancel {
+    request_id: u64,
+    session_id: String,
+    intent_id: String,
 }
 
 #[derive(Debug)]
@@ -327,6 +342,14 @@ impl App {
         Self::new_with_events(EventHandler::new_for_test())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_subagent_widget_mode_for_test(
+        &mut self,
+        mode: crate::config::AgentWidgetMode,
+    ) {
+        self.session_config.subagents.widget_mode = mode;
+    }
+
     pub(crate) fn new_with_config_store(
         events: EventHandler,
         mut session_config: SessionConfig,
@@ -426,6 +449,9 @@ impl App {
             pending_agent_rebuild: None,
             pending_session_resume: None,
             pending_shell_command: None,
+
+            pending_compression_queue: None,
+            pending_compression_cancel: None,
 
             pending_session_agent_attach: None,
 
@@ -533,8 +559,14 @@ impl App {
         } else {
             cersei_agent::SessionMode::Build
         };
-        let builder =
-            agent::MimirAgentBuilder::new(self.session_config.clone(), self.mimir_memory.clone());
+        let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
+            self.session_config.clone(),
+            self.mimir_memory.clone(),
+            &self.provider_credentials,
+        );
+        if let Some(warning) = summary_warning {
+            self.state.set_status(format!("Config warning: {warning}"));
+        }
         let warnings = crate::subagents::runtime::configure(
             &self.subagents,
             connection,
@@ -624,12 +656,15 @@ impl App {
         match std::mem::take(&mut self.stream_control) {
             StreamControl::Idle => {
                 if self.session.active_stream_kind()
-                    != Some(crate::session::ActiveStreamKind::AgentTurn)
+                    == Some(crate::session::ActiveStreamKind::AgentTurn)
                 {
+                    self.begin_agent_turn_cancel().await;
+                } else if self.queued_manual_compression_intent_id().is_some() {
+                    self.begin_queued_compression_cancel();
+                } else {
                     self.stream_control = StreamControl::Idle;
                     return Ok(());
                 }
-                self.begin_agent_turn_cancel().await;
             }
             StreamControl::Cancelling(target) | StreamControl::Cancelled(target) => {
                 self.request_stream_rewind(target).await;
@@ -863,6 +898,22 @@ impl App {
             } => {
                 self.handle_follow_up_prompt_persisted(&session_id, &command_id, agent.0, result);
             }
+            AppEvent::CompressionQueued {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_compression_queued(request_id, &session_id, result);
+            }
+            AppEvent::CompressionCancelled {
+                request_id,
+                session_id,
+                intent_id,
+                result,
+            } => {
+                self.handle_compression_cancelled(request_id, &session_id, &intent_id, *result);
+            }
+
             AppEvent::FollowUpPromptStatusPersisted {
                 request_id: _,
                 session_id,
@@ -967,6 +1018,8 @@ impl App {
             self.session.hard_cancel();
             self.active_agent_turn_interruption = AgentTurnInterruption::None;
             self.state.abort_stream();
+        } else if self.queued_manual_compression_intent_id().is_some() {
+            self.begin_queued_compression_cancel();
         } else {
             self.session.cancel();
             self.state.cancel_stream();
@@ -1024,25 +1077,9 @@ impl App {
 
     fn refresh_inline_subagents(&mut self) {
         let widget_mode = self.subagent_widget_mode();
-        let snapshots = self.subagents.snapshots();
-        let active_widget = self.state.view.root_area.is_some_and(|area| {
-            crate::ui::subagents::widget_surface_available(self, area)
-                && snapshots.iter().any(|snapshot| {
-                    matches!(
-                        snapshot.status,
-                        crate::subagents::runs::SubagentStatus::Queued
-                            | crate::subagents::runs::SubagentStatus::Running
-                    ) && widget_mode.shows(snapshot.background)
-                })
-        });
-        for snapshot in snapshots.into_iter().filter(|snapshot| {
-            !snapshot.background
-                && matches!(
-                    snapshot.status,
-                    crate::subagents::runs::SubagentStatus::Queued
-                        | crate::subagents::runs::SubagentStatus::Running
-                )
-        }) {
+        let (snapshots, widget_visibility) =
+            crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
+        for snapshot in snapshots {
             let Some(tool_call_id) = snapshot.parent_tool_call_id.as_deref() else {
                 continue;
             };
@@ -1050,13 +1087,13 @@ impl App {
                 tool_call_id,
                 crate::ui::subagents::inline_progress(
                     &snapshot,
-                    active_widget && widget_mode.shows(snapshot.background),
+                    widget_visibility.has_rows && widget_mode.shows(snapshot.background),
                 ),
                 cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent)
                     .with_subagent(snapshot.presentation()),
             );
         }
-        if active_widget {
+        if widget_visibility.animation_active {
             self.state.request_redraw();
         }
     }

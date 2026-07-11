@@ -56,6 +56,19 @@ pub enum AppEvent {
         agent: FollowUpPromptAgent,
         result: Result<String, String>,
     },
+    CompressionQueued {
+        request_id: u64,
+        session_id: String,
+        result: Result<cersei_agent::HardCompressionQueueOutcome, String>,
+    },
+
+    CompressionCancelled {
+        request_id: u64,
+        session_id: String,
+        intent_id: String,
+        result: Box<Result<(bool, Arc<cersei_memory::SessionProjectionSnapshot>), String>>,
+    },
+
     FollowUpPromptStatusPersisted {
         request_id: u64,
         session_id: String,

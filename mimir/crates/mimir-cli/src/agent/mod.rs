@@ -12,7 +12,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use crate::subagents::{
     definition::ToolPolicy,
-    runs::{SubagentLaunch, SubagentRuns, subagent_turn_limit},
+    runs::{SubagentBuildRequest, SubagentRuns, subagent_turn_limit},
 };
 
 use cersei_agent::{
@@ -28,7 +28,13 @@ use self::tools::{mimir_toolset, model_visible_tool_names};
 #[derive(Clone)]
 pub(crate) struct MimirAgentBuilder {
     session: SessionConfig,
+
+    explicit_summary_connection: Option<Connection>,
+
+    summary_provider: Arc<std::sync::OnceLock<Arc<dyn cersei_provider::Provider>>>,
     mimir_memory: MimirMemory,
+    #[cfg(test)]
+    provider_overrides: std::collections::HashMap<String, Arc<dyn cersei_provider::Provider>>,
 }
 
 impl std::fmt::Debug for MimirAgentBuilder {
@@ -42,10 +48,50 @@ impl std::fmt::Debug for MimirAgentBuilder {
 
 impl MimirAgentBuilder {
     pub(crate) fn new(session: SessionConfig, mimir_memory: MimirMemory) -> Self {
+        let artifact_sessions = session.dir.join("artifacts").join("sessions");
+        if let Err(error) =
+            cersei_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
+        {
+            tracing::warn!(
+                target: "mimir_cli",
+                error = %error,
+                "artifact tombstone startup recovery failed"
+            );
+        }
         Self {
             session,
+
+            explicit_summary_connection: None,
+
+            summary_provider: Arc::new(std::sync::OnceLock::new()),
             mimir_memory,
+            #[cfg(test)]
+            provider_overrides: std::collections::HashMap::new(),
         }
+    }
+
+    pub(crate) fn for_session(
+        session: SessionConfig,
+        mimir_memory: MimirMemory,
+        credentials: &std::collections::HashMap<
+            String,
+            cersei_provider::registry::ProviderCredential,
+        >,
+    ) -> (Self, Option<String>) {
+        let (explicit_summary_connection, warning) =
+            crate::llm::connection::configured_summary_connection(&session, credentials);
+        let mut builder = Self::new(session, mimir_memory);
+        builder.explicit_summary_connection = explicit_summary_connection;
+        (builder, warning)
+    }
+    #[cfg(test)]
+    pub(crate) fn with_provider_override(
+        mut self,
+        provider_id: impl Into<String>,
+        provider: Arc<dyn cersei_provider::Provider>,
+    ) -> Self {
+        self.provider_overrides.insert(provider_id.into(), provider);
+        self
     }
 
     pub(crate) fn session(&self) -> &SessionConfig {
@@ -72,14 +118,19 @@ impl MimirAgentBuilder {
             role_prompt: None,
             turn_limit: None,
             thinking_effort: None,
+            artifact_dir: self.session.tool_output_artifact_dir()?,
+
             session_id: self.session.id.clone(),
         })
     }
 
     pub(crate) fn build_subagent(
         &self,
-        launch: SubagentLaunch,
+        request: SubagentBuildRequest,
     ) -> color_eyre::Result<cersei_agent::Agent> {
+        let SubagentBuildRequest { run_id, launch } = request;
+        let artifact_dir = self.session.subagent_tool_output_artifact_dir(&run_id)?;
+
         let thinking_effort = launch
             .reasoning_level
             .as_deref()
@@ -98,7 +149,8 @@ impl MimirAgentBuilder {
             role_prompt: Some(&role_prompt),
             turn_limit: Some(subagent_turn_limit(launch.max_turns)),
             thinking_effort,
-            session_id: format!("subagent-{}", cersei_memory::new_session_id()),
+            artifact_dir,
+            session_id: run_id,
         })
     }
 }
@@ -125,10 +177,24 @@ struct AgentBuild<'a> {
     role_prompt: Option<&'a str>,
     turn_limit: Option<cersei_agent::TurnLimit>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
+    artifact_dir: std::path::PathBuf,
+
     session_id: String,
 }
 
 impl MimirAgentBuilder {
+    fn shared_summary_provider(
+        &self,
+        connection: &Connection,
+    ) -> cersei_types::Result<Arc<dyn cersei_provider::Provider>> {
+        if let Some(provider) = self.summary_provider.get() {
+            return Ok(Arc::clone(provider));
+        }
+        let built = Arc::from(connection.build_provider()?);
+        let _ = self.summary_provider.set(Arc::clone(&built));
+        Ok(self.summary_provider.get().map_or(built, Arc::clone))
+    }
+
     fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<cersei_agent::Agent> {
         let AgentBuild {
             connection,
@@ -142,10 +208,39 @@ impl MimirAgentBuilder {
             role_prompt,
             turn_limit,
             thinking_effort,
+            artifact_dir,
+
             session_id,
         } = request;
         let session = &self.session;
-        let provider = connection.build_provider()?;
+        #[cfg(test)]
+        let provider = self
+            .provider_overrides
+            .get(connection.provider_id())
+            .cloned()
+            .map_or_else(|| connection.build_provider().map(Arc::from), Ok)?;
+        #[cfg(not(test))]
+        let provider: Arc<dyn cersei_provider::Provider> = Arc::from(connection.build_provider()?);
+        let summary_connection = self
+            .explicit_summary_connection
+            .as_ref()
+            .unwrap_or(connection);
+        let summary_provider = if self.explicit_summary_connection.is_some() {
+            #[cfg(test)]
+            if let Some(provider) = self
+                .provider_overrides
+                .get(summary_connection.provider_id())
+            {
+                Arc::clone(provider)
+            } else {
+                self.shared_summary_provider(summary_connection)?
+            }
+            #[cfg(not(test))]
+            self.shared_summary_provider(summary_connection)?
+        } else {
+            Arc::clone(&provider)
+        };
+
         let classifier_router = classifier_connection
             .map(|connection| {
                 connection
@@ -170,7 +265,14 @@ impl MimirAgentBuilder {
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = cersei_agent::Agent::builder()
-            .provider_boxed(provider)
+            .shared_provider(provider)
+            .execution_provider_id(connection.provider_id())
+            .shared_summary_provider(
+                summary_provider,
+                summary_connection.provider_id(),
+                summary_connection.model(),
+                summary_connection.max_output_tokens(),
+            )
             .model(model)
             .tools(toolset.tools)
             .system_prompt(guideline_context)
@@ -181,13 +283,18 @@ impl MimirAgentBuilder {
             .inherited_tool_runtime(tool_runtime)
             .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
-            .tool_output_artifact_dir(session.dir.clone())
+            .tool_output_artifact_dir(artifact_dir)
             .session_id(session_id)
             .cache_environment_bit("provider_id", connection.provider_id().to_string())
             .cache_environment_bit(
                 "classifier_enabled",
                 classifier_router.is_some().to_string(),
             )
+            .cache_environment_bit(
+                "summary_provider_id",
+                summary_connection.provider_id().to_string(),
+            )
+            .cache_environment_bit("summary_model", summary_connection.model().to_string())
             .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
             .cache_environment_bit("project_trusted", session.project_trusted.to_string());
 

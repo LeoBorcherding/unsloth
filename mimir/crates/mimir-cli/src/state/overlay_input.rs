@@ -53,7 +53,6 @@ pub(crate) enum OverlayEffect {
         message: String,
     },
     RefreshSubagents,
-    CompactContext(Option<String>),
     NewSession,
     Quit,
     BeginTreeAction(TreeActionTarget),
@@ -149,8 +148,8 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     {
         return Some(OverlayEffect::SubmitModePrompt(prompt.to_string()));
     }
-    if let Some(instructions) = slash_command_tail_for_id(&text, CommandId::Compact) {
-        return Some(OverlayEffect::CompactContext(non_empty_tail(instructions)));
+    if slash_command_tail_for_id(&text, CommandId::Compress).is_some() {
+        return Some(OverlayEffect::SubmitRawPrompt(text));
     }
     if [CommandId::Memory, CommandId::Effort]
         .into_iter()
@@ -160,11 +159,6 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     }
     slash_command_tail_for_id(&text, CommandId::Init)
         .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
-}
-
-fn non_empty_tail(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
@@ -177,7 +171,7 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Tree) => OverlayEffect::OpenTree,
         Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
-        Some(CommandId::Compact) => OverlayEffect::CompactContext(None),
+        Some(CommandId::Compress) => OverlayEffect::SubmitRawPrompt("/compress".to_string()),
 
         Some(CommandId::Memory) => OverlayEffect::SubmitRawPrompt("/memory".to_string()),
         Some(CommandId::Effort) => OverlayEffect::SubmitRawPrompt("/effort".to_string()),
@@ -614,16 +608,16 @@ mod tests {
     }
 
     #[test]
-    fn command_menu_submits_compact_instructions_from_inline_filter() {
+    fn command_menu_routes_compress_arguments_for_clear_rejection() {
         let mut commands = CommandPalette::inline();
-        commands.filter.insert_str("compact preserve tool outputs");
+        commands.filter.insert_str("compress preserve tool outputs");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(
             effect,
-            OverlayEffect::CompactContext(Some("preserve tool outputs".to_string()))
+            OverlayEffect::SubmitRawPrompt("/compress preserve tool outputs".to_string())
         );
     }
 
@@ -651,14 +645,17 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_dispatches_compact_command_as_effect() {
+    fn command_palette_dispatches_compress_command_as_canonical_prompt() {
         let mut commands = CommandPalette::dialog();
         commands.filter.insert_str("compact");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
-        assert_eq!(effect, OverlayEffect::CompactContext(None));
+        assert_eq!(
+            effect,
+            OverlayEffect::SubmitRawPrompt("/compress".to_string())
+        );
     }
 
     #[test]

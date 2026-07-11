@@ -138,7 +138,9 @@ async fn handle_chunk(
                     .send(StreamEvent::MessageDelta {
                         stop_reason: Some(stop),
                         usage: Some(Usage {
-                            input_tokens: state.total_input_tokens,
+                            input_tokens: state
+                                .total_input_tokens
+                                .saturating_sub(state.cache_read_tokens),
                             output_tokens: state.total_output_tokens,
                             provider_usage: gemini_usage_metadata(state),
                             ..Default::default()
@@ -386,7 +388,8 @@ mod tests {
         else {
             panic!("usage delta should be emitted");
         };
-        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.input_tokens, 4);
+        assert_eq!(usage.observed_input_tokens(), 10);
         assert_eq!(usage.output_tokens, 4);
         assert_eq!(usage.cache_read_tokens(), 6);
         assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);

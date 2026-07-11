@@ -44,11 +44,11 @@ pub(crate) fn configure(
         interactive,
     );
     let child_builder = builder.clone();
-    runs.set_builder(move |launch| {
+    runs.set_builder(move |request| {
         let builder = child_builder.clone();
         async move {
             builder
-                .build_subagent(launch)
+                .build_subagent(request)
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
         }
@@ -334,7 +334,7 @@ fn child_mode_selection(read_only: bool) -> ModeSelection {
     if read_only {
         ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat))
     } else {
-        ModeSelection::code_task()
+        cersei_agent::turn_mode::code_task_selection()
     }
 }
 
@@ -384,6 +384,9 @@ mod tests {
             child_mode_selection(true).single_mode(),
             Some(TurnMode::Build(BuildSubmode::AdvancedChat))
         );
-        assert_eq!(child_mode_selection(false), ModeSelection::code_task());
+        assert_eq!(
+            child_mode_selection(false),
+            cersei_agent::turn_mode::code_task_selection()
+        );
     }
 }

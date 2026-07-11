@@ -6,6 +6,7 @@ use crate::{
 
 use super::super::{
     context_events::request_context_analysis, request, runtime_awareness::RuntimePromptContext,
+    tool_output,
 };
 use super::{ledger::ContextLedger, repair};
 
@@ -39,6 +40,11 @@ impl<'a> ContextManager<'a> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let (mut messages, outcome) =
             Self::frame_messages(transcript_messages, &self.agent.runtime.working_dir);
+
+        tool_output::hydrate_artifact_recovery_paths_from_filesystem(
+            &mut messages,
+            self.agent.runtime.artifact_filesystem.as_ref(),
+        );
         crate::images::prepare_message_images(self.agent, &mut messages)?;
         let request_bundle = request::build_completion_request_with_guidance(
             self.agent,

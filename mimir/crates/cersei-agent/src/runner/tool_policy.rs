@@ -1,7 +1,11 @@
 use cersei_tools::{Tool, ToolContext};
 
 use crate::plan_worker::PlanWorker;
-use crate::turn_mode::{ModeSelection, tool_policy as turn_tool_policy};
+use crate::turn_mode::{
+    ModeSelection, TurnMode,
+    spec::{WriteBoundary, build_mode_spec},
+    tool_policy as turn_tool_policy,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolInvocationOrigin {
@@ -72,10 +76,11 @@ pub(super) fn model_execution_denial(
         ));
     }
 
-    if selection.single_mode()
-        == Some(crate::turn_mode::TurnMode::Build(
-            crate::turn_mode::BuildSubmode::Brainstorm,
-        ))
+    let write_boundary = selection
+        .single_mode()
+        .and_then(TurnMode::build_submode)
+        .map(|mode| build_mode_spec(mode).capabilities.writes);
+    if write_boundary == Some(WriteBoundary::BrainstormSpec)
         && matches!(
             tool.name(),
             cersei_tools::tool_names::CREATE | cersei_tools::tool_names::EDIT_FILE

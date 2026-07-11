@@ -58,7 +58,7 @@ pub use file_context::{FileContextRecord, FileContextSource};
 pub use output::{
     FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
     FileChangeStatus, FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile,
-    ToolOutputProfile,
+    ShellExecutionMetadata, ToolOutputProfile,
 };
 pub use result::{ToolResult, ToolRetryPolicy};
 

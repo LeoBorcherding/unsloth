@@ -201,6 +201,8 @@ mod tests {
             id: "tool-1".to_string(),
             input,
             result: result.to_string(),
+
+            model_result: result.to_string(),
             is_error,
             details: serde_json::Value::Null,
             output_profile: cersei_tools::ToolOutputProfile::default(),

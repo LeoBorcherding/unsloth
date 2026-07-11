@@ -13,15 +13,15 @@ use crate::{
     contract::RequestGuidance,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
-        BuildSubmode, ModeSelection, ModeSelectionOrigin, TurnMode,
-        default_selection_for_session_mode,
+        ModeSelection, ModeSelectionOrigin, default_selection_for_session_mode,
+        spec::{candidate_fallback, default_build_selection, prompt_fallback_selection},
     },
 };
 use cersei_types::{PromptIntent, TaskIntent};
+use std::sync::Arc;
 
 use super::{
     cancel::{self, ActiveRunGuard},
-    compaction,
     context::ContextFrameOutcome,
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
@@ -37,6 +37,10 @@ use super::{
     tool_hooks, tool_pipeline,
     tool_state::ToolExecutionState,
 };
+
+// Match the original request-level output clamp: preserve a small buffer for provider-side
+// tokenization differences instead of reserving the model's full output ceiling.
+const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
@@ -78,6 +82,11 @@ pub async fn run_agent_streaming(
     mut steering_rx: mpsc::UnboundedReceiver<String>,
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
+    if super::tool_output::recover_pending_artifact_deletion(agent).await? {
+        return Err(CerseiError::Config(
+            "pending artifact deletion was recovered; rebuild the session runtime".to_string(),
+        ));
+    }
     let run_cancel = cancel::install_active_run_cancel(agent)?;
     let tool_cancel = cancel::combined_cancellation(
         agent.runtime.cancel_token.clone(),
@@ -86,7 +95,8 @@ pub async fn run_agent_streaming(
     );
     let _active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
-    let input = load_context_for_run(agent, &event_tx, input).await?;
+    let input =
+        load_context_for_run(agent, &event_tx, input, &run_cancel, &graceful_cancel).await?;
     let lifecycle = RunLifecycleScope::start(agent, &input).await?;
     let result = async {
         if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
@@ -183,7 +193,9 @@ async fn apply_pending_steering(
     emit_status(agent, event_tx, "applying guidance").await;
     history::append_messages_and_pending_file_contexts(
         agent,
-        vec![cersei_types::Message::user(messages.join("\n\n"))],
+        vec![cersei_types::Message::user(
+            crate::run_input::realtime_follow_up_text(&messages.join("\n\n")),
+        )],
     )
     .await?;
     Ok(true)
@@ -238,6 +250,23 @@ impl RunLifecycleScope {
             ],
         )
         .await?;
+
+        if status == RunLifecycleStatus::Completed
+            && let (Some(memory), Some(session_id)) = (
+                agent.integrations.memory.as_ref(),
+                agent.conversation.session_id.as_ref(),
+            )
+        {
+            agent
+                .runtime
+                .history_compression
+                .prepare_after_completed_run(
+                    Arc::clone(memory),
+                    session_id.clone(),
+                    self.run_id.clone(),
+                )
+                .await?;
+        }
         Ok(())
     }
 }
@@ -411,7 +440,7 @@ async fn select_mode_for_run(
     }
 
     let selection = if requested_mode == SessionMode::Build {
-        ModeSelection::single(TurnMode::Build(BuildSubmode::Code))
+        default_build_selection()
     } else {
         default_selection_for_session_mode(requested_mode)
     };
@@ -446,10 +475,7 @@ async fn route_fresh_build_request(
                 &format!("Mode router failed; using default mode selection: {error}"),
             )
             .await;
-            (
-                ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
-                ModeSelectionOrigin::Default,
-            )
+            (default_build_selection(), ModeSelectionOrigin::Default)
         }
     };
     activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
@@ -477,10 +503,9 @@ fn request_local_mode_selection(
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        TaskIntent::PlanImplement { .. } => Some((
-            ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
-            ModeSelectionOrigin::Requested,
-        )),
+        TaskIntent::PlanImplement { .. } => {
+            Some((default_build_selection(), ModeSelectionOrigin::Requested))
+        }
         TaskIntent::Mode { selection } => Some((selection.clone(), ModeSelectionOrigin::Requested)),
         TaskIntent::AutoRoute if requested_mode == SessionMode::Plan => Some((
             default_selection_for_session_mode(SessionMode::Plan),
@@ -489,7 +514,7 @@ fn request_local_mode_selection(
         TaskIntent::AutoRoute => match input.prompt_intent() {
             PromptIntent::Fresh | PromptIntent::RealtimeFollowUp => None,
             PromptIntent::Ask => Some((
-                ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
+                prompt_fallback_selection(PromptIntent::Ask),
                 ModeSelectionOrigin::Requested,
             )),
             PromptIntent::Continue => Some(continued_mode_selection(agent, requested_mode)),
@@ -549,27 +574,6 @@ async fn resolve_mode_candidates(
         ModeSelection::single(candidate_fallback(&candidates, input.prompt_intent())),
         ModeSelectionOrigin::Default,
     )
-}
-
-fn candidate_fallback(candidates: &ModeSelection, prompt_intent: PromptIntent) -> TurnMode {
-    let preferred = match prompt_intent {
-        PromptIntent::Ask => [
-            TurnMode::Build(BuildSubmode::AdvancedChat),
-            TurnMode::Build(BuildSubmode::Chat),
-            TurnMode::Build(BuildSubmode::RunVerify),
-            TurnMode::Build(BuildSubmode::Code),
-        ],
-        PromptIntent::Fresh | PromptIntent::Continue | PromptIntent::RealtimeFollowUp => [
-            TurnMode::Build(BuildSubmode::Code),
-            TurnMode::Build(BuildSubmode::RunVerify),
-            TurnMode::Build(BuildSubmode::AdvancedChat),
-            TurnMode::Build(BuildSubmode::Chat),
-        ],
-    };
-    preferred
-        .into_iter()
-        .find(|mode| candidates.contains(*mode))
-        .unwrap_or(candidates.modes()[0])
 }
 
 fn continued_mode_selection(
@@ -671,8 +675,15 @@ async fn load_context_for_run(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: RunInput,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<RunInput> {
     history::load_session_history(agent, event_tx).await?;
+    agent
+        .runtime
+        .history_compression
+        .synchronize_before_task(agent, event_tx, run_cancel, graceful_cancel)
+        .await?;
     let input = effective_input_for_run(agent, input);
     let user_message = reference_context::user_message_for_input(agent, &input)?;
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
@@ -793,6 +804,29 @@ fn current_cumulative_cost_usd(agent: &Agent) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn fit_request_output_budget(
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+    context_window: u64,
+) -> bool {
+    if context_window == 0 {
+        return true;
+    }
+
+    let available = context_window
+        .saturating_sub(analysis.total_tokens)
+        .saturating_sub(CONTEXT_SAFETY_TOKENS);
+    let Ok(available) = u32::try_from(available) else {
+        return true;
+    };
+    if available == 0 {
+        return false;
+    }
+
+    request_bundle.request.max_tokens = request_bundle.request.max_tokens.min(available);
+    true
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -811,6 +845,7 @@ async fn stream_model_turn(
 
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
+    let mut overflow_recovery_attempted = false;
     let request_guidance = request::merge_request_guidance(agent, guidance.drain());
     let guidance_names = guidance_trace_names(&request_guidance);
 
@@ -828,67 +863,37 @@ async fn stream_model_turn(
     if graceful_cancel.is_cancelled() {
         return Ok(request::cancelled_response(&request_bundle.model));
     }
-    if let Some(pending_compaction) = tokio::select! {
-        result = compaction::preflight_compact_if_needed(
+    let context_window = agent.provider.context_window(&request_bundle.model);
+    if !fit_request_output_budget(&mut request_bundle, &analysis, context_window) {
+        let recovered = recover_after_provider_context_overflow(
             agent,
             event_tx,
-            turn,
-            compaction::ContextCompactionRequest::new(
-                &request_bundle.model,
-                &analysis,
-                request_bundle.message_count,
-
-                request_plan_guidance,
-            ),
-        ) => result?,
-        () = graceful_cancel.cancelled() => {
-            if cancel::hard_cancelled(agent, run_cancel) {
-                return Err(CerseiError::Cancelled);
-            }
-            return Ok(request::cancelled_response(&request_bundle.model));
-        }
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    } {
-        if cancel::hard_cancelled(agent, run_cancel) {
-            compaction::abort_pending_compaction(agent, pending_compaction);
-            return Err(CerseiError::Cancelled);
-        }
-        if graceful_cancel.is_cancelled() {
-            compaction::abort_pending_compaction(agent, pending_compaction);
-            return Ok(request::cancelled_response(&request_bundle.model));
-        }
-        (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
-            agent,
-            &request_guidance,
-            selection,
-            Some(runtime_context),
-        )?;
-        let completed = compaction::complete_preflight_compaction(
-            agent,
-            event_tx,
-            pending_compaction,
-            &analysis,
             run_cancel,
             graceful_cancel,
+            turn,
+            &request_guidance,
+            selection,
+            runtime_context,
+            request_plan_guidance,
+            &mut overflow_recovery_attempted,
+            &request_bundle,
+            &analysis,
         )
-        .await;
-        let completed = match completed {
-            Ok(completed) => completed,
-            Err(CerseiError::Cancelled)
-                if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
-            {
-                return Ok(request::cancelled_response(&request_bundle.model));
-            }
-            Err(error) => return Err(error),
+        .await?;
+        let Some((next_request, next_analysis, next_context)) = recovered else {
+            return Err(CerseiError::Provider(
+                "Assembled request exceeds the model context window and no safe completed boundary is available"
+                    .to_string(),
+            ));
         };
-        if !completed {
-            (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
-                agent,
-                &request_guidance,
-                selection,
-                Some(runtime_context),
-            )?;
+        request_bundle = next_request;
+        analysis = next_analysis;
+        context_outcome = next_context;
+        if !fit_request_output_budget(&mut request_bundle, &analysis, context_window) {
+            return Err(CerseiError::Provider(
+                "Assembled request still exceeds the model context window after compression"
+                    .to_string(),
+            ));
         }
     }
     tool_state
@@ -924,7 +929,6 @@ async fn stream_model_turn(
     .await;
 
     let mut retry_count = 0u32;
-    let mut overflow_recovery_attempted = false;
     loop {
         let attempt_error = match request::open_stream(
             agent,
@@ -1118,7 +1122,18 @@ async fn handle_failed_provider_attempt(
             )
             .await?
             {
-                Some((next_request_bundle, next_analysis, next_context_outcome)) => {
+                Some((mut next_request_bundle, next_analysis, next_context_outcome)) => {
+                    let context_window = agent.provider.context_window(&next_request_bundle.model);
+                    if !fit_request_output_budget(
+                        &mut next_request_bundle,
+                        &next_analysis,
+                        context_window,
+                    ) {
+                        return Err(CerseiError::Provider(
+                            "Assembled request still exceeds the model context window after compression"
+                                .to_string(),
+                        ));
+                    }
                     *request_bundle = next_request_bundle;
                     *analysis = next_analysis;
                     *context_outcome = next_context_outcome;
@@ -1152,51 +1167,25 @@ async fn recover_after_provider_context_overflow(
     event_tx: &mpsc::Sender<SessionEvent>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
-    turn: u32,
+    _turn: u32,
     request_guidance: &[RequestGuidance],
     selection: &ModeSelection,
     runtime_context: runtime_awareness::RuntimePromptContext,
-    request_plan_guidance: Option<&str>,
+    _request_plan_guidance: Option<&str>,
     recovery_attempted: &mut bool,
-    request_bundle: &request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
+    _request_bundle: &request::CompletionRequestBundle,
+    _analysis: &ContextAnalysis,
 ) -> Result<Option<RecoveredProviderRequest>> {
-    if *recovery_attempted || !agent.runtime.auto_compact {
+    if *recovery_attempted {
         return Ok(None);
     }
     *recovery_attempted = true;
-
-    let Some(pending_compaction) = (tokio::select! {
-        result = compaction::compact_context_for_request(
-            agent,
-            event_tx,
-            turn,
-            None,
-            compaction::ContextCompactionRequest::new(
-                &request_bundle.model,
-                analysis,
-                request_bundle.message_count,
-                request_plan_guidance,
-            ),
-        ) => result?,
-        () = graceful_cancel.cancelled() => {
-            if cancel::hard_cancelled(agent, run_cancel) {
-                return Err(CerseiError::Cancelled);
-            }
-            return Ok(None);
-        }
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    }) else {
-        return Ok(None);
-    };
-
-    if cancel::hard_cancelled(agent, run_cancel) {
-        compaction::abort_pending_compaction(agent, pending_compaction);
-        return Err(CerseiError::Cancelled);
-    }
-    if graceful_cancel.is_cancelled() {
-        compaction::abort_pending_compaction(agent, pending_compaction);
+    let applied = agent
+        .runtime
+        .history_compression
+        .recover_overflow(agent, event_tx, run_cancel, graceful_cancel)
+        .await?;
+    if !applied {
         return Ok(None);
     }
 
@@ -1207,27 +1196,6 @@ async fn recover_after_provider_context_overflow(
             selection,
             Some(runtime_context),
         )?;
-    let completed = compaction::complete_preflight_compaction(
-        agent,
-        event_tx,
-        pending_compaction,
-        &next_analysis,
-        run_cancel,
-        graceful_cancel,
-    )
-    .await;
-    let completed = match completed {
-        Ok(completed) => completed,
-        Err(CerseiError::Cancelled)
-            if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    if !completed {
-        return Ok(None);
-    }
 
     Ok(Some((
         next_request_bundle,

@@ -86,7 +86,7 @@ impl Tool for ShellTool {
     }
 
     fn contract(&self) -> ToolContract {
-        let mut usage = "Capability: executes standard non-interactive terminal commands in the session shell. Shell cwd and exported environment changes persist across shell calls. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
+        let mut usage = "Capability: executes standard non-interactive terminal commands in the session shell. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across calls. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative before deciding the command or a background process completed. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
         if cfg!(windows) {
             usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
         }
@@ -98,7 +98,7 @@ impl Tool for ShellTool {
                 r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#,
             ],
-            "For long-running services, set background=true instead of shell background syntax; tracked processes are listed in terminal status and cleaned up at session end.",
+            "For long-running services, set background=true instead of shell background syntax. Tracked processes are listed in terminal status and cleaned up at session end; inspect that state rather than assuming a process exited.",
         )
     }
 
@@ -189,8 +189,8 @@ async fn execute_foreground_command(
             };
             foreground_result(&context, &output, duration_ms)
         }
-        Err(error) => {
-            ToolResult::error(format!("Failed to execute: {error}")).with_metadata(shell_metadata(
+        Err(error) => ToolResult::error(format!("Failed to execute: {error}")).with_shell_metadata(
+            shell_metadata(
                 shell,
                 input.command.as_str(),
                 timeout_seconds,
@@ -203,8 +203,8 @@ async fn execute_foreground_command(
                 BTreeMap::new(),
                 Vec::new(),
                 ctx,
-            ))
-        }
+            ),
+        ),
     }
 }
 
@@ -281,7 +281,7 @@ fn foreground_result(
             background_processes: &tracked_processes,
         });
         return ToolResult::error(format!("Command timed out after {timeout_seconds}s"))
-            .with_metadata(shell_metadata(
+            .with_shell_metadata(shell_metadata(
                 context.shell,
                 context.input.command.as_str(),
                 timeout_seconds,
@@ -345,7 +345,7 @@ fn foreground_result(
         ToolResult::error(format!("Exit code {exit_code}\n{rendered_output}"))
     };
     result
-        .with_metadata(details)
+        .with_shell_metadata(details)
         .with_model_guidance(terminal_status)
 }
 
@@ -409,7 +409,7 @@ fn start_background_command(
                 "Started background command{}",
                 pid.map_or_else(String::new, |pid| format!(" with pid {pid}"))
             ))
-            .with_metadata(serde_json::json!({
+            .with_shell_metadata(serde_json::json!({
                 "shell": shell.kind.as_str(),
                 "shellPath": shell.path_display(),
                 "command": command,
@@ -421,7 +421,7 @@ fn start_background_command(
             }))
         }
         Err(error) => ToolResult::error(format!("Failed to start background command: {error}"))
-            .with_metadata(serde_json::json!({
+            .with_shell_metadata(serde_json::json!({
                 "shell": shell.kind.as_str(),
                 "shellPath": shell.path_display(),
                 "command": command,
@@ -669,6 +669,22 @@ mod tests {
             session_id: session_id.to_string(),
             ..crate::test_support::tool_context(std::env::temp_dir())
         }
+    }
+
+    #[test]
+    fn shell_contract_states_brave_default_and_terminal_state_invariants() {
+        let contract = ShellTool.contract();
+
+        assert!(contract.usage.contains("brave-by-default"));
+        assert!(contract.usage.contains("no built-in command allowlist"));
+        assert!(contract.usage.contains("active mode's behavioral scope"));
+        assert!(contract.usage.contains("terminal status as authoritative"));
+        assert!(contract.recovery.contains("background=true"));
+        assert!(
+            contract
+                .recovery
+                .contains("rather than assuming a process exited")
+        );
     }
 
     #[tokio::test]

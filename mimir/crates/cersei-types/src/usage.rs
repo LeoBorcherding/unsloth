@@ -33,7 +33,17 @@ impl Usage {
         }
     }
 
+    /// Returns the provider-observed assembled request input.
+    ///
+    /// Provider adapters normalize `input_tokens` to exclude cache input, so
+    /// cache reads and writes are added exactly once here.
     #[must_use]
+    pub fn observed_input_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_tokens())
+            .saturating_add(self.cache_write_tokens())
+    }
+
     pub fn cache_read_tokens(&self) -> u64 {
         provider_usage_u64(&self.provider_usage, "cache_read_tokens")
     }

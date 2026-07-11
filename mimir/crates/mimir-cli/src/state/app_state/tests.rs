@@ -23,7 +23,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => panic!("expected tool part"),
     }
 }
@@ -446,6 +446,7 @@ fn replace_history_transcript_restores_compaction_entries() {
                     first_kept_entry_id: Some("kept".to_string()),
                     tokens_before: 120,
                     details: Some(SessionCompactionDetails {
+                        origin: Some(cersei_memory::SessionCompactionOrigin::ManualQueued),
                         turn: Some(7),
                         status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
                         strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
@@ -478,17 +479,19 @@ fn replace_history_transcript_restores_compaction_entries() {
             .collect::<Vec<_>>(),
         ["summary", "kept answer"]
     );
-    assert_eq!(state.transcript.turns.len(), 2);
-    assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
-    assert_eq!(state.transcript.turns[0].text_content(), "kept answer");
-    assert_eq!(state.transcript.turns[1].role, TurnRole::System);
+    assert_eq!(state.transcript.turns.len(), 3);
+    assert_eq!(state.transcript.turns[0].role, TurnRole::User);
+    assert_eq!(state.transcript.turns[0].text_content(), "old request");
+    assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
+    assert_eq!(state.transcript.turns[1].text_content(), "kept answer");
+    assert_eq!(state.transcript.turns[2].role, TurnRole::System);
     assert!(
-        matches!(state.transcript.turns[1].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
+        matches!(state.transcript.turns[2].parts.as_slice(), [TurnPart::Checkpoint(outcome)] if outcome.checkpoint_id.as_deref() == Some("compact"))
     );
 }
 
 #[test]
-fn replace_history_transcript_restores_compaction_without_details() {
+fn replace_history_transcript_hides_automatic_compaction_without_details() {
     let mut state = AppState::new();
     let transcript = SessionTranscript {
         header: None,
@@ -524,13 +527,16 @@ fn replace_history_transcript_restores_compaction_without_details() {
         .replace_history_transcript(&transcript)
         .expect("details-free compaction should restore");
 
-    assert!(matches!(
-        state.transcript.turns[1].parts.as_slice(),
-        [TurnPart::Compaction(outcome)]
-            if outcome.summary == "summary"
-                && outcome.tokens_before == 120
-                && outcome.tokens_after == 120
-    ));
+    assert_eq!(state.transcript.turns.len(), 2);
+    assert!(
+        state
+            .transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .all(|part| !matches!(part, TurnPart::Checkpoint(_)))
+    );
+    assert_eq!(state.transcript.turns[0].text_content(), "old request");
 }
 
 #[test]
@@ -659,6 +665,34 @@ fn replace_history_restores_status_snapshot() {
     assert_eq!(state.status.total_count(), 2);
     assert_eq!(state.status.completed_count(), 1);
     assert_eq!(state.status.items()[1].step, "Inspect package");
+}
+
+#[test]
+fn automatic_checkpoint_lifecycle_never_creates_transcript_rows() {
+    let mut state = AppState::new();
+    let ordering = cersei_agent::HistoryCheckpointOrder::live(1, 1);
+    for phase in [
+        cersei_agent::HistoryCheckpointPhase::Preparing,
+        cersei_agent::HistoryCheckpointPhase::Running,
+        cersei_agent::HistoryCheckpointPhase::Skipped,
+    ] {
+        state.apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
+            origin: cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
+            phase,
+            ordering,
+            source_run_id: Some("run-automatic".to_string()),
+            intent_id: None,
+            checkpoint_id: None,
+            reason: (phase == cersei_agent::HistoryCheckpointPhase::Skipped)
+                .then(|| "prepared checkpoint would not reduce history".to_string()),
+        });
+    }
+
+    assert!(state.transcript.turns.is_empty());
+    assert_eq!(
+        state.checkpoint.latest().map(|notice| notice.phase),
+        Some(cersei_agent::HistoryCheckpointPhase::Skipped)
+    );
 }
 
 #[test]

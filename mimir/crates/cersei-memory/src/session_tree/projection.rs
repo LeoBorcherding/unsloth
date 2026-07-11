@@ -154,7 +154,8 @@ fn branch_summary_message(entry: &SessionEntry) -> Option<Message> {
         SessionEntry::BranchSummary { summary, .. } | SessionEntry::Compaction { summary, .. } => {
             Some(Message::user(summary.clone()))
         }
-        SessionEntry::FileContext { .. }
+        SessionEntry::CompressionIntent { .. }
+        | SessionEntry::FileContext { .. }
         | SessionEntry::ModeSelection { .. }
         | SessionEntry::PromptCommand { .. }
         | SessionEntry::RunLifecycle { .. }
@@ -178,6 +179,7 @@ fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &Se
             }));
         }
         SessionEntry::Compaction { .. }
+        | SessionEntry::CompressionIntent { .. }
         | SessionEntry::FileContext { .. }
         | SessionEntry::ModeSelection { .. }
         | SessionEntry::PromptCommand { .. }

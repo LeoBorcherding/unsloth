@@ -1,13 +1,11 @@
 //! Agent runner: the core agentic loop.
 
 mod cancel;
-mod compaction;
 mod context;
 mod context_events;
 mod context_frame;
 mod guidance;
-mod history;
-mod manual_compaction;
+pub(crate) mod history;
 mod output;
 mod reference_context;
 mod request;
@@ -18,7 +16,7 @@ mod stop;
 mod tool_events;
 mod tool_hooks;
 mod tool_invocation;
-mod tool_output;
+pub(crate) mod tool_output;
 mod tool_pipeline;
 mod tool_plan_events;
 pub(crate) mod tool_policy;
@@ -37,7 +35,6 @@ use crate::{Agent, ToolCallRecord};
 
 pub use run_loop::{run_agent, run_agent_streaming};
 
-pub(crate) use manual_compaction::compact_context_streaming;
 pub(crate) use tree_navigation::navigate_tree_streaming;
 
 pub(crate) fn execute_tool_once(

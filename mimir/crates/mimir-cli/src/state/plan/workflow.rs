@@ -1,5 +1,3 @@
-use crate::plan::PlanDocument;
-
 /// Product workflow for one Mimir plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanWorkflow {
@@ -140,94 +138,7 @@ impl PlanWorkflow {
             | PlanWorkflowPhase::ReviewRefinementPending { .. } => None,
         }
     }
-
-    /// Describes the workflow for context compaction.
-    #[must_use]
-    pub fn compaction_state<'a>(
-        &'a self,
-        document: Option<&'a PlanDocument>,
-        lifecycle_status: Option<cersei_memory::PlanLifecycleStatus>,
-    ) -> PlanCompactionState<'a> {
-        match &self.phase {
-            PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
-                return PlanCompactionState::ReviewRefinementPending { chooser, document };
-            }
-            PlanWorkflowPhase::SubmitPending => return PlanCompactionState::SubmitPending,
-            PlanWorkflowPhase::Drafting if lifecycle_status.is_none() => {
-                return PlanCompactionState::Drafting;
-            }
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::ReviewPending { .. } => {}
-        }
-
-        match lifecycle_status {
-            Some(cersei_memory::PlanLifecycleStatus::Drafting) => PlanCompactionState::Drafting,
-            Some(cersei_memory::PlanLifecycleStatus::ReviewPending) => {
-                let chooser = self.review_chooser();
-                PlanCompactionState::ReviewPending { chooser, document }
-            }
-            Some(cersei_memory::PlanLifecycleStatus::Accepted) => {
-                let chooser = self.review_chooser();
-                PlanCompactionState::Accepted { chooser, document }
-            }
-            Some(cersei_memory::PlanLifecycleStatus::Implementing) => {
-                PlanCompactionState::Implementing { document }
-            }
-            Some(
-                cersei_memory::PlanLifecycleStatus::SavedStopped
-                | cersei_memory::PlanLifecycleStatus::Completed
-                | cersei_memory::PlanLifecycleStatus::Abandoned,
-            )
-            | None => PlanCompactionState::Idle { document },
-        }
-    }
-
-    fn review_chooser(&self) -> &PlanActionChooser {
-        match &self.phase {
-            PlanWorkflowPhase::ReviewPending { chooser }
-            | PlanWorkflowPhase::ReviewRefinementPending { chooser } => chooser,
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending => {
-                panic!("review lifecycle must restore review controls")
-            }
-        }
-    }
 }
-
-impl Default for PlanWorkflow {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Workflow projection used to build compaction context text.
-#[derive(Debug, Clone, Copy)]
-pub enum PlanCompactionState<'a> {
-    Idle {
-        document: Option<&'a PlanDocument>,
-    },
-    Drafting,
-    SubmitPending,
-    ReviewPending {
-        chooser: &'a PlanActionChooser,
-        document: Option<&'a PlanDocument>,
-    },
-    ReviewRefinementPending {
-        chooser: &'a PlanActionChooser,
-        document: Option<&'a PlanDocument>,
-    },
-
-    Accepted {
-        chooser: &'a PlanActionChooser,
-        document: Option<&'a PlanDocument>,
-    },
-    Implementing {
-        document: Option<&'a PlanDocument>,
-    },
-}
-
 impl PlanActionChooser {
     /// Creates a chooser with the implementation action selected.
     #[must_use]

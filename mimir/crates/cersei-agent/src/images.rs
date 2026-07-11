@@ -138,9 +138,7 @@ fn read_source_bytes(agent: &Agent, source: &ImageSource) -> Result<SourceBytes>
     match source.source_type.as_str() {
         IMAGE_SOURCE_TYPE_BASE64 => source_bytes_from_base64(source),
         IMAGE_SOURCE_TYPE_LOCAL_PATH => read_image_file(&resolve_local_path(agent, source)?),
-        IMAGE_SOURCE_TYPE_SESSION_ARTIFACT => {
-            read_image_file(&resolve_session_artifact(agent, source)?)
-        }
+        IMAGE_SOURCE_TYPE_SESSION_ARTIFACT => read_session_artifact(agent, source),
         other => Err(CerseiError::Config(format!(
             "unsupported image source type `{other}`"
         ))),
@@ -179,25 +177,32 @@ fn resolve_local_path(agent: &Agent, source: &ImageSource) -> Result<PathBuf> {
         Ok(agent.runtime.working_dir.join(path))
     }
 }
-
-fn resolve_session_artifact(agent: &Agent, source: &ImageSource) -> Result<PathBuf> {
+fn read_session_artifact(agent: &Agent, source: &ImageSource) -> Result<SourceBytes> {
     let path = source.local_source_path().ok_or_else(|| {
         CerseiError::Config("session image artifact is missing a path".to_string())
     })?;
     let path = PathBuf::from(path);
     if path.is_absolute() {
-        return Ok(path);
+        return Err(CerseiError::Config(
+            "session image artifact path must be relative".to_string(),
+        ));
     }
-    let artifact_dir = agent
-        .runtime
-        .tool_output_artifact_dir
-        .as_deref()
-        .ok_or_else(|| {
-            CerseiError::Config(
-                "session image artifacts are unavailable for this agent".to_string(),
-            )
-        })?;
-    Ok(artifact_dir.join(path))
+    let filesystem = agent.runtime.artifact_filesystem.as_ref().ok_or_else(|| {
+        CerseiError::Config("session image artifacts are unavailable for this agent".to_string())
+    })?;
+    let bytes = filesystem.root.read(&path).map_err(|error| {
+        CerseiError::Io(std::io::Error::new(
+            error.kind(),
+            format!(
+                "failed to read session image artifact {}: {error}",
+                path.display()
+            ),
+        ))
+    })?;
+    Ok(SourceBytes {
+        media_type: media_type_from_path(&path).map(str::to_string),
+        bytes,
+    })
 }
 
 fn read_image_file(path: &Path) -> Result<SourceBytes> {

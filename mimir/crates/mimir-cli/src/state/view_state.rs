@@ -56,7 +56,6 @@ pub struct ViewState {
     pub messages_area: Option<Rect>,
     pub(crate) root_area: Option<Rect>,
     pub(crate) text_selection: TextSelection,
-    pub compacting_context: bool,
     pub(crate) cancelling_stream: bool,
     pub(crate) stream_started_at: Option<Instant>,
     pub(crate) model_retry: Option<ModelRetryView>,
@@ -73,7 +72,6 @@ impl Default for ViewState {
             messages_area: None,
             root_area: None,
             text_selection: TextSelection::default(),
-            compacting_context: false,
             cancelling_stream: false,
             stream_started_at: None,
             model_retry: None,
@@ -89,43 +87,18 @@ impl ViewState {
 
     pub(crate) fn begin_stream(&mut self) {
         self.is_streaming = true;
-        self.compacting_context = false;
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Streaming".to_string();
-        self.model_retry = None;
-        self.dirty = true;
-    }
-
-    pub(crate) fn begin_context_compaction(&mut self) {
-        self.is_streaming = true;
-        self.compacting_context = true;
-        if self.stream_started_at.is_none() {
-            self.stream_started_at = Some(Instant::now());
-        }
-        self.status = "Compacting context".to_string();
         self.model_retry = None;
         self.dirty = true;
     }
 
     pub(crate) fn begin_tree_navigation(&mut self) {
         self.is_streaming = true;
-        self.compacting_context = false;
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Navigating tree".to_string();
-        self.model_retry = None;
-        self.dirty = true;
-    }
-
-    pub(crate) fn resume_stream_after_context_compaction(
-        &mut self,
-        stream_started_at: Option<Instant>,
-    ) {
-        self.is_streaming = true;
-        self.compacting_context = false;
-        self.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
-        self.status = "Streaming".to_string();
         self.model_retry = None;
         self.dirty = true;
     }
@@ -143,7 +116,6 @@ impl ViewState {
 
     pub(crate) fn finish_stream(&mut self, status: impl Into<String>) {
         self.is_streaming = false;
-        self.compacting_context = false;
         self.cancelling_stream = false;
         self.stream_started_at = None;
         self.model_retry = None;
@@ -378,7 +350,6 @@ mod tests {
         let started_at = view.stream_started_at;
 
         assert!(view.is_streaming);
-        assert!(!view.compacting_context);
         assert!(!view.is_cancelling_stream());
         assert_eq!(view.status, "Streaming");
         assert!(started_at.is_some());
@@ -388,26 +359,9 @@ mod tests {
         assert!(view.is_cancelling_stream());
         assert_eq!(view.status, "Cancelling");
 
-        view.begin_context_compaction();
-
-        assert!(view.is_streaming);
-        assert!(view.compacting_context);
-        assert!(view.is_cancelling_stream());
-        assert_eq!(view.stream_started_at, started_at);
-        assert_eq!(view.status, "Compacting context");
-
-        view.resume_stream_after_context_compaction(started_at);
-
-        assert!(view.is_streaming);
-        assert!(!view.compacting_context);
-        assert!(view.is_cancelling_stream());
-        assert_eq!(view.stream_started_at, started_at);
-        assert_eq!(view.status, "Streaming");
-
         view.finish_stream("Ready");
 
         assert!(!view.is_streaming);
-        assert!(!view.compacting_context);
         assert!(!view.is_cancelling_stream());
         assert_eq!(view.stream_started_at, None);
         assert_eq!(view.status, "Ready");

@@ -8,7 +8,7 @@ use cersei_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::leaf::SessionLeafTarget;
+use super::leaf::{SessionLeafTarget, SessionRevision, SessionRevisionLeaf};
 
 /// Header metadata for a tree-shaped session transcript.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,6 +57,15 @@ pub enum SessionEntry {
         tokens_before: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         details: Option<Box<SessionCompactionDetails>>,
+    },
+
+    #[serde(rename = "compression_intent")]
+    CompressionIntent {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        intent: SessionCompressionIntent,
     },
     #[serde(rename = "file_context")]
     FileContext {
@@ -156,6 +165,22 @@ impl SessionEntry {
             first_kept_entry_id: compaction.first_kept_entry_id,
             tokens_before: compaction.tokens_before,
             details: compaction.details.map(Box::new),
+        }
+    }
+
+    /// Creates a compression-intent lifecycle entry.
+    #[must_use]
+    pub fn new_compression_intent(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        intent: SessionCompressionIntent,
+    ) -> Self {
+        Self::CompressionIntent {
+            id,
+            parent_id,
+            timestamp,
+            intent,
         }
     }
 
@@ -275,6 +300,7 @@ impl SessionEntry {
         match self {
             Self::Message { id, .. }
             | Self::Compaction { id, .. }
+            | Self::CompressionIntent { id, .. }
             | Self::FileContext { id, .. }
             | Self::BranchSummary { id, .. }
             | Self::ModeSelection { id, .. }
@@ -291,6 +317,7 @@ impl SessionEntry {
         match self {
             Self::Message { parent_id, .. }
             | Self::Compaction { parent_id, .. }
+            | Self::CompressionIntent { parent_id, .. }
             | Self::FileContext { parent_id, .. }
             | Self::BranchSummary { parent_id, .. }
             | Self::ModeSelection { parent_id, .. }
@@ -307,6 +334,7 @@ impl SessionEntry {
         match self {
             Self::Message { timestamp, .. }
             | Self::Compaction { timestamp, .. }
+            | Self::CompressionIntent { timestamp, .. }
             | Self::FileContext { timestamp, .. }
             | Self::BranchSummary { timestamp, .. }
             | Self::ModeSelection { timestamp, .. }
@@ -323,6 +351,7 @@ impl SessionEntry {
         match self {
             Self::Message { message, .. } => Some(message),
             Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -338,6 +367,7 @@ impl SessionEntry {
     pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
         match self {
             Self::Message { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -360,6 +390,23 @@ impl SessionEntry {
         }
     }
 
+    /// Returns this entry's compression intent when present.
+    #[must_use]
+    pub fn compression_intent(&self) -> Option<&SessionCompressionIntent> {
+        match self {
+            Self::CompressionIntent { intent, .. } => Some(intent),
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::FileContext { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. }
+            | Self::PromptCommand { .. }
+            | Self::RunLifecycle { .. }
+            | Self::PlanLifecycle { .. }
+            | Self::ActiveLeaf { .. } => None,
+        }
+    }
+
     /// Returns this entry's file context when present.
     #[must_use]
     pub fn file_context(&self) -> Option<&SessionFileContextRecord> {
@@ -367,6 +414,7 @@ impl SessionEntry {
             Self::FileContext { context, .. } => Some(context),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
             | Self::PromptCommand { .. }
@@ -396,6 +444,7 @@ impl SessionEntry {
             }),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::ModeSelection { .. }
             | Self::PromptCommand { .. }
@@ -412,6 +461,7 @@ impl SessionEntry {
             Self::ModeSelection { selection, .. } => Some(selection),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::PromptCommand { .. }
@@ -428,6 +478,7 @@ impl SessionEntry {
             Self::PromptCommand { command, .. } => Some(command),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -444,6 +495,7 @@ impl SessionEntry {
             Self::RunLifecycle { lifecycle, .. } => Some(lifecycle),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -460,6 +512,7 @@ impl SessionEntry {
             Self::PlanLifecycle { lifecycle, .. } => Some(lifecycle),
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -478,6 +531,7 @@ impl SessionEntry {
             }
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -492,6 +546,7 @@ impl SessionEntry {
             self,
             Self::Message { .. }
                 | Self::Compaction { .. }
+                | Self::CompressionIntent { .. }
                 | Self::FileContext { .. }
                 | Self::BranchSummary { .. }
                 | Self::ModeSelection { .. }
@@ -505,8 +560,15 @@ impl SessionEntry {
         const SNIPPET_CHARS: usize = 96;
         let raw = match self {
             Self::Message { message, .. } => message.display_text(),
-            Self::Compaction { summary, .. } | Self::BranchSummary { summary, .. } => {
-                summary.clone()
+            Self::Compaction { tokens_before, .. } => {
+                format!("{tokens_before} tokens before compaction")
+            }
+            Self::BranchSummary { summary, .. } => summary.clone(),
+            Self::CompressionIntent { intent, .. } => {
+                format!(
+                    "compression intent {}: {:?}",
+                    intent.intent_id, intent.status
+                )
             }
             Self::FileContext { context, .. } => format!("file context: {}", context.path),
             Self::ModeSelection { selection, .. } => {
@@ -542,6 +604,7 @@ impl SessionEntry {
             }
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::CompressionIntent { .. }
             | Self::FileContext { .. }
             | Self::BranchSummary { .. }
             | Self::ModeSelection { .. }
@@ -703,6 +766,176 @@ pub struct SessionBranchSummaryRef<'a> {
     pub custom_prompt: Option<&'a str>,
 }
 
+/// Lifecycle status for a queued session compression intent.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressionIntentStatus {
+    Queued,
+    Applied,
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+impl CompressionIntentStatus {
+    /// Returns whether this status is terminal.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::Queued)
+    }
+}
+
+/// Persisted lifecycle state for one stable compression intent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompressionIntent {
+    pub intent_id: String,
+    pub status: CompressionIntentStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionCompactionOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<SessionRevision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_boundary: Option<SessionRevisionLeaf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl SessionCompressionIntent {
+    /// Creates a queued compression intent.
+    #[must_use]
+    pub fn queued(
+        intent_id: impl Into<String>,
+        source_revision: SessionRevision,
+        source_boundary: SessionRevisionLeaf,
+    ) -> Self {
+        Self {
+            intent_id: intent_id.into(),
+            status: CompressionIntentStatus::Queued,
+            origin: Some(SessionCompactionOrigin::ManualQueued),
+            source_run_id: None,
+            source_revision: Some(source_revision),
+            source_boundary: Some(source_boundary),
+            reason: None,
+            error: None,
+        }
+    }
+
+    /// Creates an automatic checkpoint lifecycle bound to a completed run.
+    #[must_use]
+    pub fn automatic_queued(
+        intent_id: impl Into<String>,
+        source_run_id: impl Into<String>,
+        source_revision: SessionRevision,
+        source_boundary: SessionRevisionLeaf,
+    ) -> Self {
+        Self {
+            intent_id: intent_id.into(),
+            status: CompressionIntentStatus::Queued,
+            origin: Some(SessionCompactionOrigin::AutomaticTaskBoundary),
+            source_run_id: Some(source_run_id.into()),
+            source_revision: Some(source_revision),
+            source_boundary: Some(source_boundary),
+            reason: None,
+            error: None,
+        }
+    }
+
+    /// Creates an applied compression intent state.
+    #[must_use]
+    pub fn applied(intent_id: impl Into<String>) -> Self {
+        Self::with_terminal_status(intent_id, CompressionIntentStatus::Applied, None, None)
+    }
+
+    /// Creates a skipped compression intent state.
+    #[must_use]
+    pub fn skipped(intent_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::with_terminal_status(
+            intent_id,
+            CompressionIntentStatus::Skipped,
+            Some(reason.into()),
+            None,
+        )
+    }
+
+    /// Creates a failed compression intent state.
+    #[must_use]
+    pub fn failed(intent_id: impl Into<String>, error: impl Into<String>) -> Self {
+        Self::with_terminal_status(
+            intent_id,
+            CompressionIntentStatus::Failed,
+            None,
+            Some(error.into()),
+        )
+    }
+
+    /// Creates a cancelled compression intent state.
+    #[must_use]
+    pub fn cancelled(intent_id: impl Into<String>, reason: Option<String>) -> Self {
+        Self::with_terminal_status(intent_id, CompressionIntentStatus::Cancelled, reason, None)
+    }
+
+    fn with_terminal_status(
+        intent_id: impl Into<String>,
+        status: CompressionIntentStatus,
+        reason: Option<String>,
+        error: Option<String>,
+    ) -> Self {
+        debug_assert!(status.is_terminal());
+        Self {
+            intent_id: intent_id.into(),
+            status,
+            origin: None,
+            source_run_id: None,
+            source_revision: None,
+            source_boundary: None,
+            reason,
+            error,
+        }
+    }
+}
+
+/// Origin of an applied session compaction checkpoint.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCompactionOrigin {
+    AutomaticTaskBoundary,
+    ManualQueued,
+    OverflowGuard,
+}
+
+/// Provider, model, and policy identity used to prepare a checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompressionPolicyFingerprint {
+    pub provider: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_model: Option<String>,
+    pub policy: String,
+}
+
+/// Counts of deterministic tool-output facts retained by compression.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOutputRetentionCounts {
+    pub tool_results: usize,
+    pub shell_commands: usize,
+    pub failed_commands: usize,
+    pub source_reads: usize,
+    pub changed_files: usize,
+    pub raw_artifacts: usize,
+}
+
 /// Borrowed compaction fields from a session entry.
 #[derive(Debug, Clone, Copy)]
 pub struct SessionCompactionRef<'a> {
@@ -717,6 +950,19 @@ pub struct SessionCompactionRef<'a> {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCompactionDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionCompactionOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<SessionRevision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_boundary: Option<SessionRevisionLeaf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_fingerprint: Option<SessionCompressionPolicyFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_retention: Option<SessionOutputRetentionCounts>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

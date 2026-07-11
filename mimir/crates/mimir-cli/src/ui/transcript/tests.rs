@@ -7,10 +7,9 @@ use cersei_types::{
     ThinkingKind,
 };
 
-use cersei_agent::{
-    ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
-    events::{ContextCompactionOutcome, StreamEvent},
-};
+use cersei_agent::HistoryCheckpointPhase;
+use cersei_agent::events::StreamEvent;
+use cersei_memory::SessionCompactionOrigin;
 use cersei_tools::{
     FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind,
     ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
@@ -337,49 +336,18 @@ fn finished(
         None,
     )
 }
+fn compaction_outcome() -> crate::state::HistoryCheckpointNotice {
+    crate::state::HistoryCheckpointNotice {
+        origin: SessionCompactionOrigin::ManualQueued,
+        phase: HistoryCheckpointPhase::Applied,
 
-fn compaction_outcome() -> ContextCompactionOutcome {
-    ContextCompactionOutcome {
-        turn: 2,
-        tokens_before: 233_509,
-        tokens_after: 21_004,
-        input_token_estimate: 18_000,
-        output_token_estimate: 3_004,
-        messages_before: 44,
-        messages_after: 11,
-        context_window: 200_000,
-        kept_message_count: 2,
-        kept_token_estimate: 512,
-        status: ContextCompactionStatus::Succeeded,
+        ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+        source_run_id: Some("run-1".to_string()),
+        intent_id: None,
+        checkpoint_id: None,
         reason: None,
-        strategy: Some(ContextCompactionStrategy::LlmSummary),
-
-        compact_start: 2,
-        first_kept_entry_id: Some("entry-9".to_string()),
-        summary_only: false,
-        previous_summary: true,
-        session_state: true,
-        before_breakdown: ContextTokenBreakdown {
-            total_tokens: 233_509,
-            system_prompt_tokens: 8_000,
-            tool_definitions_tokens: 6_000,
-            conversation_history_tokens: 200_000,
-            tool_results_tokens: 19_509,
-            attachments_tokens: 0,
-
-            output_reserve_tokens: 0,
-        },
-        after_breakdown: ContextTokenBreakdown {
-            total_tokens: 21_004,
-            system_prompt_tokens: 8_000,
-            tool_definitions_tokens: 6_000,
-            conversation_history_tokens: 7_004,
-            tool_results_tokens: 0,
-            attachments_tokens: 0,
-
-            output_reserve_tokens: 0,
-        },
-        summary: "- Preserved repository findings.".to_string(),
+        tokens_before: Some(233_509),
+        retention: None,
     }
 }
 
@@ -1854,7 +1822,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
-        parts: vec![TurnPart::Compaction(compaction_outcome())],
+        parts: vec![TurnPart::Checkpoint(compaction_outcome())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
@@ -1868,7 +1836,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
 
     let compaction_index = normal
         .iter()
-        .position(|line| line.contains("● Compacted context: 233,509 -> 21,004 tokens"))
+        .position(|line| line.contains("● The context has been compressed!"))
         .expect("compaction notice should render");
     assert!(compaction_index > 0);
     assert!(normal[compaction_index - 1].trim().is_empty());
@@ -1905,13 +1873,12 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     assert!(full.iter().any(|line| line.contains("new answer")));
     assert!(
         full.iter()
-            .any(|line| line.contains("strategy: llm_summary"))
+            .any(|line| line.contains("source tokens: 233,509"))
     );
-    assert!(full.iter().any(|line| line.contains("status: succeeded")));
-    assert!(
-        full.iter()
-            .any(|line| line.contains("Preserved repository findings"))
-    );
+    assert!(full.iter().any(|line| line.contains("source run: run-1")));
+    assert!(full.iter().all(|line| !line.contains("checkpoint:")
+        && !line.contains("CONTINUATION_CHECKPOINT")
+        && !line.contains("Preserved repository findings")));
 }
 
 #[tokio::test]
@@ -1924,20 +1891,22 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
-        parts: vec![TurnPart::Compaction(compaction_outcome())],
+        parts: vec![TurnPart::Checkpoint(compaction_outcome())],
     });
 
     let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
-    assert!(normal.contains("● Compacted context: 233,509 -> 21,004 tokens"));
+    assert!(normal.contains("● The context has been compressed!"));
     assert!(!normal.contains("strategy:"));
 
     app.state.open_latest_assistant_transcript();
     let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
 
     assert!(!expanded.contains("old answer"));
-    assert!(expanded.contains("status: succeeded"));
-    assert!(expanded.contains("strategy: llm_summary"));
-    assert!(expanded.contains("Preserved repository findings"));
+    assert!(expanded.contains("source tokens: 233,509"));
+    assert!(expanded.contains("source run: run-1"));
+    assert!(!expanded.contains("checkpoint:"));
+    assert!(!expanded.contains("CONTINUATION_CHECKPOINT"));
+    assert!(!expanded.contains("Preserved repository findings"));
 }
 
 #[tokio::test]

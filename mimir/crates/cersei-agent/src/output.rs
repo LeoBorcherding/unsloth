@@ -25,6 +25,9 @@ pub struct ToolCallRecord {
     pub id: String,
     pub input: serde_json::Value,
     pub result: String,
+
+    /// Bounded result text suitable for model history.
+    pub model_result: String,
     pub is_error: bool,
     pub details: serde_json::Value,
     pub output_profile: ToolOutputProfile,

@@ -174,7 +174,6 @@ fn cache_family(
         "stable_prompt": contract.cache_identity.stable_prompt_hash,
         "tools": contract.cache_identity.tool_schema_hash,
         "cwd": agent.runtime.working_dir.display().to_string(),
-        "auto_compact": agent.runtime.auto_compact,
         "environment": environment,
     });
     let encoded =
@@ -774,7 +773,6 @@ mod tests {
         Agent::builder()
             .provider(NoopProvider)
             .tools(planning_tools())
-            .auto_compact(false)
             .build()
             .expect("planning agent should build")
     }
@@ -785,7 +783,6 @@ mod tests {
         Agent::builder()
             .provider(NoopProvider)
             .tools(tools)
-            .auto_compact(false)
             .build()
             .expect("coding planning agent should build")
     }
@@ -801,7 +798,6 @@ mod tests {
             .model(model)
             .tools(tools)
             .working_dir("/repo")
-            .auto_compact(false)
             .cache_environment_bit("project_trusted", "true");
         if let Some(system_prompt) = system_prompt {
             builder = builder.system_prompt(system_prompt);
@@ -955,7 +951,6 @@ mod tests {
             .working_dir(temp.path())
             .session_id("session-a")
             .mimir_memory(memory.clone())
-            .auto_compact(false)
             .build()
             .expect("agent builds");
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
@@ -1034,7 +1029,6 @@ mod tests {
             .tools(coding_tools())
             .working_dir("/repo")
             .session_id("session-a")
-            .auto_compact(false)
             .cache_environment_bit("project_trusted", "true")
             .build()
             .expect("cache agent should build");
@@ -1097,7 +1091,7 @@ mod tests {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selected = TurnMode::Build(BuildSubmode::Code);
         let single = selection_for(selected);
-        let code_task = ModeSelection::code_task();
+        let code_task = crate::turn_mode::code_task_selection();
 
         assert_ne!(
             cache_family_for_selection(&agent, &single),
@@ -1120,7 +1114,7 @@ mod tests {
         ));
         assert!(!system.contains("Planning only"));
         assert!(!system.contains("call submit"));
-        assert!(system.contains("### INTERACTION MODE & WORKFLOW"));
+        assert!(system.contains("### MODE WORKFLOW"));
         assert!(!system.contains("<COMMAND>"));
         assert!(!system.contains("<UPDATE>"));
     }
@@ -1133,6 +1127,10 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::CREATE));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        let system = request.system.as_deref().unwrap_or_default();
+        assert!(system.contains("`update_status` tool"));
+        assert!(system.contains("remain fixed for the entire request"));
     }
 
     #[test]
@@ -1220,7 +1218,9 @@ mod tests {
         assert!(system.contains("## Mode Contract"));
         assert!(!system.contains("<mode_contract>"));
         assert!(system.contains("You are operating in [PLAN] mode."));
-        assert!(system.contains("Use the submit tool to submit the `name`"));
+        assert!(system.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"));
+        assert!(system.contains("There are no mandatory question rounds"));
+        assert!(system.contains("exactly one terminal tool"));
         assert!(!system.contains("submit_plan"));
     }
 
@@ -1242,11 +1242,13 @@ mod tests {
             .as_deref()
             .expect("plan mode should add system instructions");
 
-        assert!(system.contains("## EXISTING PLAN REFINEMENT"));
+        assert!(system.contains("## SAVED-PLAN REFINEMENT"));
         assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
-        assert!(system.contains("call the submit tool without any parameters"));
+        assert!(system.contains("call `submit` with an empty object: `{}`"));
         assert!(system.contains("include_anchors=true"));
-        assert!(system.contains("Do NOT include `name`, `proposal`, or `delivery_plan`"));
+        assert!(system.contains("current full `Anchor§line`"));
+        assert!(system.contains("Do not pass `name`, `proposal`, or `delivery_plan`"));
+        assert!(system.contains("`intermediate_answer`"));
         assert!(!system.contains("submit_plan"));
         assert!(!has_tool(&request, "submit_plan"));
         let submit = request
@@ -1295,7 +1297,6 @@ mod tests {
             .provider(NoopProvider)
             .tool(cersei_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         agent.runtime.tool_runtime.record_file_context(
@@ -1347,7 +1348,6 @@ mod tests {
             ))
             .session_id("session-a")
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
 

@@ -1,4 +1,9 @@
-use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
+use cersei_agent::{
+    OutputReduction, OutputReductionKind, RawOutputArtifact, RestoredToolDisplaySource,
+    ToolDisplayAvailability, ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection,
+    ToolRetentionFacts, ToolSummaryEligibility,
+    events::{ToolResultCompaction, ToolResultCompactionStage},
+};
 use cersei_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
     RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
@@ -552,7 +557,7 @@ fn duplicate_model_compaction_notes_are_deduped() {
         .collect::<Vec<_>>();
     let note_count = rendered
         .iter()
-        .filter(|line| line.contains("tool output capped: 12KB -> 1.2KB before model"))
+        .filter(|line| line.contains("excerpted for model: 12KB -> 1.2KB"))
         .count();
 
     assert_eq!(note_count, 1);
@@ -581,7 +586,7 @@ fn full_output_shows_model_compaction_note() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("tool output capped: 12KB -> 1.2KB before model"))
+            .any(|line| line.contains("excerpted for model: 12KB -> 1.2KB"))
     );
 }
 
@@ -614,6 +619,80 @@ fn full_output_keeps_artifact_compaction_note_compact() {
             .any(|line| line.contains("raw artifact saved"))
     );
     assert!(!rendered.iter().any(|line| line.contains(artifact_path)));
+}
+
+#[test]
+fn projection_visibility_distinguishes_reduction_excerpt_artifact_and_fallback() {
+    let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("rich display"));
+    tool.output_projection = Some(ToolOutputProjection {
+        display: ToolDisplayProjection {
+            text: "persisted display".to_string(),
+            availability: ToolDisplayAvailability::RawArtifactPreferred,
+        },
+        model_text: "model excerpt".to_string(),
+        raw_artifact: Some(RawOutputArtifact {
+            path: "artifacts/tool-output/aa/hash.txt".to_string(),
+            sha256: "hash".to_string(),
+            bytes: 10_000,
+            publication_id: String::new(),
+        }),
+        reductions: vec![
+            OutputReduction::new(
+                OutputReductionKind::SemanticShell,
+                "cargo-test",
+                "cargo test",
+                10_000,
+                3_000,
+                true,
+            ),
+            OutputReduction::new(
+                OutputReductionKind::GenericExcerpt,
+                "generic-excerpt",
+                "budget",
+                3_000,
+                1_000,
+                true,
+            ),
+        ],
+        retention: ToolRetentionFacts {
+            shell: None,
+            source_reads: Vec::new(),
+            file_changes: Vec::new(),
+            retrieval: None,
+            failure: ToolFailureFacts {
+                is_error: true,
+                retry_policy: "retryable".to_string(),
+                critical_lines: Vec::new(),
+            },
+            summary_eligibility: ToolSummaryEligibility::AlreadySemanticallyReduced,
+        },
+    });
+    tool.restored_display_source = Some(RestoredToolDisplaySource::PersistedDisplay);
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("reduced for model"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("excerpted for model"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("raw artifact saved"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("raw artifact unavailable"))
+    );
 }
 
 #[test]

@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use super::leaf::SessionLeafTarget;
 use super::schema::{
-    PromptCommandStatus, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    CompressionIntentStatus, PromptCommandStatus, SessionCompressionIntent, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle,
 };
 use super::transcript::SessionTranscript;
 use super::{SessionEntry, SessionFileContextRecord};
@@ -80,6 +81,34 @@ impl SessionTranscript {
             &self.active_path_entries(target)?,
         ))
     }
+
+    /// Returns the latest compression intent on the selected branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the selected active path is invalid.
+    pub fn latest_compression_intent(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<Option<SessionCompressionIntent>> {
+        Ok(latest_compression_intent_from_path(
+            &self.active_path_entries(target)?,
+        ))
+    }
+
+    /// Returns queued compression intents on the selected branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the selected active path is invalid.
+    pub fn pending_compression_intents(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<Vec<SessionCompressionIntent>> {
+        Ok(pending_compression_intents_from_path(
+            &self.active_path_entries(target)?,
+        ))
+    }
 }
 
 pub(crate) fn active_mode_selection_from_path(path: &[&SessionEntry]) -> Option<ModeSelection> {
@@ -107,6 +136,36 @@ pub(crate) fn active_plan_lifecycle_from_path(
         .cloned()
 }
 
+pub(crate) fn prompt_commands_from_path(path: &[&SessionEntry]) -> Vec<SessionPromptCommand> {
+    let mut commands = Vec::<SessionPromptCommand>::new();
+    for command in path.iter().filter_map(|entry| entry.prompt_command()) {
+        if let Some(existing) = commands
+            .iter_mut()
+            .find(|existing| existing.command_id == command.command_id)
+        {
+            existing.clone_from(command);
+        } else {
+            commands.push(command.clone());
+        }
+    }
+    commands
+}
+
+pub(crate) fn run_lifecycles_from_path(path: &[&SessionEntry]) -> Vec<SessionRunLifecycle> {
+    let mut runs = Vec::<SessionRunLifecycle>::new();
+    for lifecycle in path.iter().filter_map(|entry| entry.run_lifecycle()) {
+        if let Some(existing) = runs
+            .iter_mut()
+            .find(|existing| existing.run_id == lifecycle.run_id)
+        {
+            existing.clone_from(lifecycle);
+        } else {
+            runs.push(lifecycle.clone());
+        }
+    }
+    runs
+}
+
 pub(crate) fn pending_prompt_commands_from_path(
     path: &[&SessionEntry],
 ) -> Vec<SessionPromptCommand> {
@@ -129,6 +188,39 @@ pub(crate) fn current_run_lifecycle_from_path(
         .rev()
         .find_map(|entry| entry.run_lifecycle())
         .cloned()
+}
+pub(crate) fn latest_compression_intent_from_path(
+    path: &[&SessionEntry],
+) -> Option<SessionCompressionIntent> {
+    compression_intents_from_path(path).pop()
+}
+
+pub(crate) fn compression_intents_from_path(
+    path: &[&SessionEntry],
+) -> Vec<SessionCompressionIntent> {
+    let mut intents = Vec::<SessionCompressionIntent>::new();
+    for state in path.iter().filter_map(|entry| entry.compression_intent()) {
+        if let Some(intent) = intents
+            .iter_mut()
+            .find(|intent| intent.intent_id == state.intent_id)
+        {
+            intent.status = state.status;
+            intent.reason.clone_from(&state.reason);
+            intent.error.clone_from(&state.error);
+        } else {
+            intents.push(state.clone());
+        }
+    }
+    intents
+}
+
+pub(crate) fn pending_compression_intents_from_path(
+    path: &[&SessionEntry],
+) -> Vec<SessionCompressionIntent> {
+    compression_intents_from_path(path)
+        .into_iter()
+        .filter(|intent| intent.status == CompressionIntentStatus::Queued)
+        .collect()
 }
 
 pub(crate) fn active_file_context_records_from_path(

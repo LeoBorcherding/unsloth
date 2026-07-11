@@ -11,8 +11,9 @@ use std::path::PathBuf;
 
 use crate::{
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionBranchSummary,
+    SessionCompressionIntent, SessionCompressionIntentTransitionOutcome, SessionEntry,
     SessionFileContextRecord, SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot,
-    SessionSelection, SessionTreeSnapshot,
+    SessionRevision, SessionRevisionAppendOutcome, SessionSelection, SessionTreeSnapshot,
 };
 
 /// Backend for storing and retrieving Mimir session transcripts.
@@ -29,6 +30,12 @@ pub trait SessionStore: Send + Sync {
     /// Load conversation history for a session.
     async fn load(&self, session_id: &str) -> Result<Vec<Message>>;
 
+    /// Load every durable entry across all branches without projection.
+    async fn session_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>>;
+
+    /// Delete one session's durable transcript.
+    async fn delete_session(&self, session_id: &str) -> Result<()>;
+
     /// Append typed entries to a session.
     async fn append_entries(
         &self,
@@ -36,6 +43,24 @@ pub trait SessionStore: Send + Sync {
         parent: SessionAppendParent,
         entries: &[SessionAppendItem],
     ) -> SessionAppendResult;
+
+    /// Append a complete batch only when the live revision still matches.
+    async fn append_entries_if_revision(
+        &self,
+        session_id: &str,
+        expected: &SessionRevision,
+        entries: &[SessionAppendItem],
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError>;
+
+    /// Atomically terminalize an exact queued intent on the current active branch.
+    async fn terminalize_compression_intent(
+        &self,
+        session_id: &str,
+        terminal: &SessionCompressionIntent,
+    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>;
+
+    /// Return the current concrete live session revision.
+    async fn session_revision(&self, session_id: &str) -> Result<SessionRevision>;
 
     /// Return the active session leaf target.
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget>;

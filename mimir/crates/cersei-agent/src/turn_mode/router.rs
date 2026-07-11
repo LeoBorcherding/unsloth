@@ -4,7 +4,9 @@ use cersei_provider::{CompletionRequest, Provider};
 use cersei_types::{
     BuildSubmode, Message, ModeSelection, Result, TurnMode, text::truncate_end_with_marker,
 };
+use std::sync::Arc;
 
+use super::spec::{BUILD_MODE_SPECS, decision_ordered_specs, default_build_selection};
 use crate::RunInput;
 
 const ROUTER_MAX_TASK_CHARS: usize = 6_000;
@@ -14,14 +16,14 @@ const ROUTER_MAX_TOKENS: u32 = 128;
 
 /// Classifier provider and model used for mode routing.
 pub struct ModeRouter {
-    provider: Box<dyn Provider>,
+    provider: Arc<dyn Provider>,
     model: String,
 }
 
 impl ModeRouter {
     /// Creates a mode router.
     #[must_use]
-    pub fn new(provider: Box<dyn Provider>, model: impl Into<String>) -> Self {
+    pub fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
         Self {
             provider,
             model: model.into(),
@@ -109,46 +111,39 @@ fn router_user_message(input: &RunInput, messages: &[Message]) -> String {
 }
 
 fn router_system_prompt(brainstorm_enabled: bool) -> String {
-    let brainstorm_mode = if brainstorm_enabled {
-        "- [BRAINSTORM]: large feature/specification work with unclear requirements.\n"
-    } else {
+    let mut known_modes = String::new();
+    for spec in decision_ordered_specs()
+        .into_iter()
+        .filter(|spec| brainstorm_enabled || spec.mode != BuildSubmode::Brainstorm)
+    {
+        known_modes.push_str(&format!(
+            "\n- [{}] - {}: {}.",
+            spec.mode.mode_id(),
+            spec.title,
+            spec.router_trigger
+        ));
+    }
+    let brainstorm_fallback = if brainstorm_enabled {
         ""
-    };
-    let brainstorm_rule = if brainstorm_enabled {
-        "- Select [BRAINSTORM] only when the user is asking to develop a specification before implementation.\n"
     } else {
-        "- Select [CODE] for large unclear feature work; brainstorm mode is unavailable.\n"
+        "\n- Brainstorm mode is unavailable; select [CODE] for large unclear feature work."
     };
     format!(
-        r"You are Mimir's mode router. Select exactly one active mode for the current request.
-
-Return ONLY one line:
-MODE: [MODE]
-
-Known modes:
-- [CHAT]: greetings, small talk, direct general answers, and quick questions that do not need project context.
-- [ADVANCED_CHAT]: read-only project explanations, analysis, advice, option comparison, or codebase questions.
-{brainstorm_mode}- [FAST_CODE]: trivial project edit that can finish in 1-3 steps.
-- [CODE]: project implementation, fixes, tests, refactors, or ambiguous coding work.
-- [RUN_VERIFY]: run app/tests/commands to collect evidence; no source edits.
-- [SETUP]: build/install/configure environment or infrastructure.
-- [NICHE]: specialized forensic/reverse-engineering/recovery/security work.
-
-Rules:
-- Select [CHAT] for greetings, small talk, quick general answers, or direct questions that do not need project context.
-- Select [ADVANCED_CHAT] for read-only project questions, explanations, advice, option comparison, or codebase analysis.
-- Select [RUN_VERIFY] only when the request is verification or command execution without requested source changes.
-- Select [SETUP] for installation, configuration, infrastructure, or build-environment work.
-{brainstorm_rule}- Select [FAST_CODE] only for an obviously trivial edit requiring no investigation.
-- Select [NICHE] only for clearly specialized forensic, reverse-engineering, recovery, or security work.
-- Select [CODE] for ordinary implementation and whenever coding scope is ambiguous."
+        "You are Mimir's mode router. Select exactly one active mode for the current request.\n\n\
+         Return ONLY one line:\nMODE: [MODE]\n\n\
+         Known modes:{known_modes}\n\n\
+         Rules:\n\
+         - Select the narrowest mode whose trigger matches the request.\n\
+         - Select [FAST_CODE] only when no investigation is required.\n\
+         - Select [NICHE] only as a last resort for clearly specialized work.\n\
+         - Select [CODE] for ordinary implementation and whenever coding scope is ambiguous.{brainstorm_fallback}"
     )
 }
 
 fn parse_router_response(text: &str, brainstorm_enabled: bool) -> ModeSelection {
-    let mode =
-        mode_from_response(text, brainstorm_enabled).unwrap_or(TurnMode::Build(BuildSubmode::Code));
-    ModeSelection::single(mode)
+    mode_from_response(text, brainstorm_enabled)
+        .map(ModeSelection::single)
+        .unwrap_or_else(default_build_selection)
 }
 
 fn mode_from_response(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
@@ -164,26 +159,17 @@ fn mode_from_response(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> 
 
 fn first_mode(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
     let upper = text.to_ascii_uppercase();
-    [
-        BuildSubmode::Chat,
-        BuildSubmode::AdvancedChat,
-        BuildSubmode::Brainstorm,
-        BuildSubmode::FastCode,
-        BuildSubmode::Code,
-        BuildSubmode::RunVerify,
-        BuildSubmode::Setup,
-        BuildSubmode::Niche,
-    ]
-    .into_iter()
-    .filter(|submode| brainstorm_enabled || *submode != BuildSubmode::Brainstorm)
-    .filter_map(|submode| {
-        let label = format!("[{}]", submode.mode_id());
-        upper
-            .find(&label)
-            .map(|position| (position, TurnMode::Build(submode)))
-    })
-    .min_by_key(|(position, _)| *position)
-    .map(|(_, mode)| mode)
+    BUILD_MODE_SPECS
+        .iter()
+        .filter(|spec| brainstorm_enabled || spec.mode != BuildSubmode::Brainstorm)
+        .filter_map(|spec| {
+            let label = format!("[{}]", spec.mode.mode_id());
+            upper
+                .find(&label)
+                .map(|position| (position, TurnMode::Build(spec.mode)))
+        })
+        .min_by_key(|(position, _)| *position)
+        .map(|(_, mode)| mode)
 }
 
 #[cfg(test)]
@@ -213,5 +199,29 @@ mod tests {
             assert_eq!(selection.mode_labels(), vec![expected_label]);
             assert!(selection.single_mode().is_some());
         }
+    }
+
+    #[test]
+    fn router_known_modes_are_rendered_from_catalog() {
+        let enabled = router_system_prompt(true);
+        let disabled = router_system_prompt(false);
+
+        for spec in BUILD_MODE_SPECS {
+            let marker = format!(
+                "[{}] - {}: {}",
+                spec.mode.mode_id(),
+                spec.title,
+                spec.router_trigger
+            );
+            assert!(enabled.contains(&marker));
+            assert_eq!(
+                enabled
+                    .matches(&format!("[{}] -", spec.mode.mode_id()))
+                    .count(),
+                1
+            );
+        }
+        assert!(!disabled.contains("[BRAINSTORM] -"));
+        assert!(disabled.contains("Brainstorm mode is unavailable"));
     }
 }

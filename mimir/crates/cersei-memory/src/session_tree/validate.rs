@@ -3,10 +3,11 @@
 use cersei_types::{CerseiError, Result};
 use std::collections::{HashMap, HashSet};
 
-use super::leaf::SessionLeafTarget;
+use super::leaf::{SessionLeafTarget, SessionRevisionLeaf};
 use super::schema::{
-    SessionBranchSummaryRef, SessionCompactionRef, SessionEntry, SessionFileContextRecord,
-    SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    CompressionIntentStatus, SessionBranchSummaryRef, SessionCompactionRef,
+    SessionCompressionIntent, SessionEntry, SessionFileContextRecord, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle,
 };
 use super::transcript::SessionTranscript;
 
@@ -24,6 +25,7 @@ pub(crate) struct CanonicalEntryValidator {
     seen_compaction_boundaries: HashSet<String>,
     seen_branch_entries: HashSet<String>,
     parent_by_id: HashMap<String, Option<String>>,
+    compression_intent_states: HashMap<String, HashMap<String, CompressionIntentStatus>>,
 }
 
 impl CanonicalEntryValidator {
@@ -37,12 +39,30 @@ impl CanonicalEntryValidator {
             &mut self.seen_branch_entries,
         )?;
         validate_parent(entry, id, &self.seen_branch_entries)?;
+        let mut compression_intent_states = entry
+            .parent_id()
+            .and_then(|parent_id| self.compression_intent_states.get(parent_id))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(intent) = entry.compression_intent() {
+            validate_compression_intent(id, intent)?;
+
+            validate_compression_intent_source(id, entry.parent_id(), intent)?;
+            validate_compression_intent_transition(id, &compression_intent_states, intent)?;
+            compression_intent_states.insert(intent.intent_id.clone(), intent.status);
+        }
+
         if entry.is_branch_entry() {
             self.parent_by_id.insert(
                 id.to_string(),
                 entry.parent_id().map(str::trim).map(ToString::to_string),
             );
         }
+        if entry.is_branch_entry() {
+            self.compression_intent_states
+                .insert(id.to_string(), compression_intent_states);
+        }
+
         if let Some(summary) = entry.branch_summary() {
             validate_branch_summary(id, summary)?;
         }
@@ -256,6 +276,160 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
     Ok(())
 }
 
+pub(crate) fn validate_compression_intent(
+    id: &str,
+    intent: &SessionCompressionIntent,
+) -> Result<()> {
+    if intent.intent_id.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' has an empty intentId"
+        )));
+    }
+
+    if intent
+        .source_run_id
+        .as_deref()
+        .is_some_and(|run_id| run_id.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' has an empty sourceRunId"
+        )));
+    }
+    if intent.origin == Some(super::SessionCompactionOrigin::AutomaticTaskBoundary)
+        && intent.source_run_id.is_none()
+    {
+        return Err(CerseiError::Config(format!(
+            "Automatic compression intent entry '{id}' requires a sourceRunId"
+        )));
+    }
+    if intent.origin != Some(super::SessionCompactionOrigin::AutomaticTaskBoundary)
+        && intent.source_run_id.is_some()
+    {
+        return Err(CerseiError::Config(format!(
+            "Non-automatic compression intent entry '{id}' cannot contain sourceRunId"
+        )));
+    }
+    if intent
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' has an empty reason"
+        )));
+    }
+    if intent
+        .error
+        .as_deref()
+        .is_some_and(|error| error.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' has an empty error"
+        )));
+    }
+    match intent.status {
+        CompressionIntentStatus::Queued => {
+            if intent.reason.is_some()
+                || intent.error.is_some()
+                || intent.source_revision.is_none()
+                || intent.source_boundary.is_none()
+            {
+                return Err(CerseiError::Config(format!(
+                    "Compression intent entry '{id}' has metadata invalid for queued status"
+                )));
+            }
+        }
+        CompressionIntentStatus::Applied => {
+            if intent.reason.is_some()
+                || intent.error.is_some()
+                || intent.source_revision.is_some()
+                || intent.source_boundary.is_some()
+            {
+                return Err(CerseiError::Config(format!(
+                    "Compression intent entry '{id}' has metadata invalid for applied status"
+                )));
+            }
+        }
+        CompressionIntentStatus::Skipped if intent.reason.is_none() || intent.error.is_some() => {
+            return Err(CerseiError::Config(format!(
+                "Compression intent entry '{id}' requires a reason and no error when skipped"
+            )));
+        }
+        CompressionIntentStatus::Failed if intent.error.is_none() => {
+            return Err(CerseiError::Config(format!(
+                "Compression intent entry '{id}' requires an error when failed"
+            )));
+        }
+        CompressionIntentStatus::Cancelled if intent.error.is_some() => {
+            return Err(CerseiError::Config(format!(
+                "Compression intent entry '{id}' cannot contain an error when cancelled"
+            )));
+        }
+        CompressionIntentStatus::Skipped
+        | CompressionIntentStatus::Failed
+        | CompressionIntentStatus::Cancelled => {
+            if intent.source_revision.is_some() || intent.source_boundary.is_some() {
+                return Err(CerseiError::Config(format!(
+                    "Compression intent entry '{id}' cannot bind a terminal state to a source revision"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_compression_intent_source(
+    id: &str,
+    parent_id: Option<&str>,
+    intent: &SessionCompressionIntent,
+) -> Result<()> {
+    if intent.status != CompressionIntentStatus::Queued {
+        return Ok(());
+    }
+    let source_revision = intent
+        .source_revision
+        .as_ref()
+        .expect("queued source revision was validated");
+    let source_boundary = intent
+        .source_boundary
+        .as_ref()
+        .expect("queued source boundary was validated");
+    if &source_revision.active_leaf != source_boundary {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' sourceBoundary differs from sourceRevision.activeLeaf"
+        )));
+    }
+    let parent_matches = match source_boundary {
+        SessionRevisionLeaf::Root => parent_id.is_none(),
+        SessionRevisionLeaf::Entry { entry_id } => parent_id == Some(entry_id.as_str()),
+    };
+    if !parent_matches {
+        return Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' is not the immediate child of its sourceBoundary"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_compression_intent_transition(
+    id: &str,
+    statuses: &HashMap<String, CompressionIntentStatus>,
+    intent: &SessionCompressionIntent,
+) -> Result<()> {
+    match (statuses.get(&intent.intent_id).copied(), intent.status) {
+        (None, CompressionIntentStatus::Queued)
+        | (Some(CompressionIntentStatus::Queued), CompressionIntentStatus::Queued)
+        | (Some(CompressionIntentStatus::Queued), _) => Ok(()),
+        (None, status) => Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' starts intent '{}' with terminal status '{status:?}'",
+            intent.intent_id
+        ))),
+        (Some(status), _) => Err(CerseiError::Config(format!(
+            "Compression intent entry '{id}' follows terminal status '{status:?}' for intent '{}'",
+            intent.intent_id
+        ))),
+    }
+}
+
 pub(crate) fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) -> Result<()> {
     if lifecycle.run_id.trim().is_empty() {
         return Err(CerseiError::Config(format!(
@@ -325,6 +499,9 @@ fn validate_compaction(
             "Compaction entry '{id}' has an empty summary"
         )));
     }
+    if let Some(details) = compaction.details {
+        validate_compaction_details(id, details)?;
+    }
     let Some(first_kept_entry_id) = compaction.first_kept_entry_id.map(str::trim) else {
         return Ok(());
     };
@@ -350,6 +527,72 @@ fn validate_compaction(
             "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' is not on the \
              compacted branch"
         )));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn validate_compaction_details(
+    id: &str,
+    details: &super::SessionCompactionDetails,
+) -> Result<()> {
+    if details
+        .source_run_id
+        .as_deref()
+        .is_some_and(|run_id| run_id.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an empty sourceRunId"
+        )));
+    }
+    for leaf in [
+        details
+            .source_revision
+            .as_ref()
+            .map(|revision| &revision.active_leaf),
+        details.source_boundary.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if matches!(leaf, SessionRevisionLeaf::Entry { .. })
+            && leaf
+                .entry_id()
+                .is_some_and(|entry_id| entry_id.trim().is_empty())
+        {
+            return Err(CerseiError::Config(format!(
+                "Compaction entry '{id}' has an empty source revision leaf"
+            )));
+        }
+    }
+    if let Some(fingerprint) = &details.policy_fingerprint
+        && [
+            fingerprint.provider.as_str(),
+            fingerprint.model.as_str(),
+            fingerprint.policy.as_str(),
+        ]
+        .into_iter()
+        .any(|value| value.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an incomplete policyFingerprint"
+        )));
+    }
+
+    if let Some(fingerprint) = &details.policy_fingerprint {
+        match (
+            fingerprint.summary_provider.as_deref(),
+            fingerprint.summary_model.as_deref(),
+        ) {
+            (None, None) => {}
+            (Some(provider), Some(model))
+                if !provider.trim().is_empty() && !model.trim().is_empty() => {}
+            _ => {
+                return Err(CerseiError::Config(format!(
+                    "Compaction entry '{id}' has an incomplete summary policy fingerprint"
+                )));
+            }
+        }
     }
     Ok(())
 }

@@ -208,7 +208,6 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(ToolCallIdTool)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -220,7 +219,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &calls,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -236,7 +234,6 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestWriteTool)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -252,14 +249,7 @@ mod tests {
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
 
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &state.context_ledger,
-            &calls,
-            metadata,
-        )
-        .await;
+        let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
 
         assert!(results[0].3.is_error);
         assert_eq!(results[0].3.retry_policy, ToolRetryPolicy::PolicyDenied);
@@ -274,7 +264,6 @@ mod tests {
             .tool(cersei_tools::file_create::CreateFileTool)
             .working_dir(temp.path())
             .session_id("brainstorm-session")
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -291,7 +280,6 @@ mod tests {
         let allowed = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &[(
                 "spec-call".to_string(),
                 cersei_tools::tool_names::CREATE.to_string(),
@@ -303,7 +291,6 @@ mod tests {
         let denied = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &[(
                 "source-call".to_string(),
                 cersei_tools::tool_names::CREATE.to_string(),
@@ -326,7 +313,6 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestReadTool)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
 
@@ -337,6 +323,41 @@ mod tests {
         assert!(record.is_error);
         assert!(record.result.to_ascii_lowercase().contains("cancel"));
         assert_ne!(record.result, "must not run");
+    }
+
+    #[tokio::test]
+    async fn explicit_tool_returns_one_projected_display_and_model_envelope() {
+        let temp = tempfile::tempdir().unwrap();
+        let raw = (0..2_000)
+            .map(|index| format!("row {index}: {}", "payload ".repeat(32)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .tool_output_artifact_dir(temp.path())
+            .build()
+            .expect("agent should build");
+
+        let record = agent
+            .execute_tool_once("TestRead", json!({ "value": raw }))
+            .await
+            .expect("explicit tool should execute");
+
+        assert_eq!(record.result, raw);
+        assert!(record.model_result.len() <= 20_000);
+        assert_ne!(record.model_result, record.result);
+        let projection =
+            crate::ToolOutputProjection::from_details(&record.details, record.model_result.clone())
+                .expect("explicit execution must retain typed projection details");
+        assert_eq!(projection.display.text, record.model_result);
+        let artifact = projection
+            .raw_artifact
+            .expect("raw output must remain recoverable");
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(artifact.path)).unwrap(),
+            raw
+        );
     }
 
     #[async_trait]
@@ -377,7 +398,6 @@ mod tests {
     fn tool_error_counts_are_scoped_to_input_path() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -442,7 +462,6 @@ mod tests {
     fn non_edit_contract_and_policy_errors_do_not_get_retry_counters() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -528,7 +547,6 @@ mod tests {
     fn repeated_edit_file_contract_errors_get_targeted_recovery_guidance() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -565,7 +583,6 @@ mod tests {
     fn repeated_edit_file_multiline_anchor_errors_recommend_rewrite_or_smaller_edits() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -609,35 +626,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_file_rejects_anchor_without_current_request_visibility() {
+    async fn later_range_read_does_not_invalidate_a_still_current_anchor() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
         let file = src.join("lib.rs");
-        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+        std::fs::write(&file, "fn first() {}\nfn second() {}\n")
+            .expect("fixture should be written");
 
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
-            .session_id("fresh-reconcile")
-            .auto_compact(false)
+            .session_id("range-reread")
             .build()
             .expect("agent should build");
-        let state = tool_state(&agent);
-
-        let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
+        let mut state = tool_state(&agent);
+        let split = cersei_tools::line_anchors::split_file_text("fn first() {}\nfn second() {}\n");
         let anchors = state
             .tool_ctx
             .tool_runtime
             .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
             .expect("anchors should reconcile");
+        let first_anchor = cersei_tools::line_anchors::format_line(&anchors[0], "fn first() {}");
+        let second_anchor = cersei_tools::line_anchors::format_line(&anchors[1], "fn second() {}");
+        observe_anchor_words(
+            &mut state,
+            "src/lib.rs",
+            &format!("--- src/lib.rs ---\n[Lines: 1-1 of 2]\n{first_anchor}"),
+        );
+        observe_anchor_words(
+            &mut state,
+            "src/lib.rs",
+            &format!("--- src/lib.rs ---\n[Lines: 2-2 of 2]\n{second_anchor}"),
+        );
+        assert!(
+            !state
+                .context_ledger
+                .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
+                .is_some_and(|words| words.contains(&anchors[0])),
+            "the removed guard's lossy ledger reproduced the reported anchor disappearance"
+        );
 
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-
-            &state.context_ledger,
             &[(
                 "edit-1".to_string(),
                 cersei_tools::tool_names::EDIT_FILE.to_string(),
@@ -646,8 +679,8 @@ mod tests {
                         "path": "src/lib.rs",
                         "edits": [{
                             "edit_type": "replace",
-                            "anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
-                            "end_anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
+                            "anchor": first_anchor,
+                            "end_anchor": first_anchor,
                             "text": "fn changed() {}"
                         }]
                     }]
@@ -658,16 +691,13 @@ mod tests {
         .await;
         let (_, _, _, result, _) = results.pop().expect("edit result");
 
-        assert!(result.is_error);
         assert!(
-            result
-                .content
-                .contains("not present in the current model-visible context")
+            !result.is_error,
+            "the reconciled file state should validate the anchor"
         );
-        assert!(result.content.contains("include_anchors=true"));
         assert_eq!(
             std::fs::read_to_string(&file).expect("file should be readable"),
-            "fn main() {}\n"
+            "fn changed() {}\nfn second() {}\n"
         );
     }
 
@@ -683,7 +713,6 @@ mod tests {
             .provider(NoopProvider)
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -695,7 +724,6 @@ mod tests {
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &[(
                 "edit-1".to_string(),
                 cersei_tools::tool_names::EDIT_FILE.to_string(),
@@ -737,7 +765,6 @@ mod tests {
             .tool(cersei_tools::file_read::ReadFileTool)
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -775,7 +802,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -803,14 +829,12 @@ mod tests {
             .provider(NoopProvider)
             .tool(cersei_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &[(
                 "read-1".to_string(),
                 cersei_tools::tool_names::READ_FILE.to_string(),
@@ -860,7 +884,6 @@ mod tests {
             .provider(NoopProvider)
             .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -897,7 +920,6 @@ mod tests {
         let mut results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -976,7 +998,6 @@ mod tests {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .working_dir(temp.path())
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -996,7 +1017,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -1028,7 +1048,6 @@ mod tests {
                 outcome: HookOutcome::no_op(),
             })
             .session_id("plan-session")
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
@@ -1038,7 +1057,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -1061,7 +1079,6 @@ mod tests {
                 outcome: HookOutcome::no_op().with_updated_input(json!({ "value": "hooked" })),
             })
             .session_id("plan-session")
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
@@ -1075,7 +1092,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -1099,7 +1115,6 @@ mod tests {
                 outcome: HookOutcome::allow(),
             })
             .session_id("allow-hook-session")
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -1112,7 +1127,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
@@ -1143,7 +1157,6 @@ mod tests {
                 batch_items: Arc::clone(&batch_items),
             })
             .session_id("post-tool-session")
-            .auto_compact(false)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
@@ -1163,7 +1176,6 @@ mod tests {
         let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &state.context_ledger,
             &blocks,
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )

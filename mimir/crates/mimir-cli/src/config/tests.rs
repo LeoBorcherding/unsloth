@@ -234,6 +234,59 @@ fn settings_load_brainstorm_mode_gate() {
 }
 
 #[test]
+fn summary_model_settings_parse_and_survive_unrelated_save() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+    fs::write(
+        store.settings_path(),
+        r#"{"summaryModel":{"provider":"openai","model":"gpt-summary"},"unrelated":{"kept":true}}"#,
+    )
+    .expect("settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(warnings.is_empty());
+    let summary = settings.summary_model.expect("summary model should parse");
+    assert_eq!(summary.provider, "openai");
+    assert_eq!(summary.model, "gpt-summary");
+
+    store
+        .save_global_thinking_effort(ThinkingEffort::Low)
+        .expect("unrelated setting should save");
+    let saved: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(store.settings_path()).expect("settings should remain readable"),
+    )
+    .expect("settings should remain valid JSON");
+    assert_eq!(
+        saved["summaryModel"],
+        serde_json::json!({"provider":"openai","model":"gpt-summary"})
+    );
+    assert_eq!(saved["unrelated"]["kept"], true);
+}
+
+#[test]
+fn invalid_summary_model_shape_warns_and_uses_default() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"summaryModel":{"provider":"openai"}}"#,
+    )
+    .expect("settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(settings.summary_model.is_none());
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("summaryModel.model is required"));
+}
+
+#[test]
 fn saved_default_and_models_json_provider_reload() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

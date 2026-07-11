@@ -112,4 +112,29 @@ mod tests {
         assert_eq!(tool.permission_level(), PermissionLevel::None);
         assert_eq!(tool.contract().name, crate::tool_names::INTERMEDIATE_ANSWER);
     }
+
+    #[tokio::test]
+    async fn intermediate_answer_returns_side_answer_without_plan_replacement_metadata() {
+        let tool = IntermediateAnswerTool;
+        let ctx = crate::test_support::tool_context(std::env::temp_dir());
+
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "full_answer": "The saved plan already preserves the public API."
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            result.content,
+            "The saved plan already preserves the public API."
+        );
+        let metadata = result.metadata.expect("side answer metadata");
+        assert_eq!(metadata["tool"], crate::tool_names::INTERMEDIATE_ANSWER);
+        assert_eq!(metadata["answer"], result.content);
+        assert!(metadata.get("plan").is_none());
+    }
 }

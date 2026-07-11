@@ -2,7 +2,7 @@ use cersei_types::{ContentBlock, TOOL_RESULT_MODEL_GUIDANCE_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::output::ToolOutputProfile;
+use crate::output::{ShellExecutionMetadata, ToolOutputProfile};
 use crate::tool_presentation::ToolPresentation;
 
 #[derive(Debug, Clone)]
@@ -13,6 +13,8 @@ pub struct ToolResult {
     pub is_error: bool,
     pub metadata: Option<Value>,
     pub output_profile: ToolOutputProfile,
+
+    pub shell_execution: Option<ShellExecutionMetadata>,
     pub presentation: Option<ToolPresentation>,
     pub retry_policy: ToolRetryPolicy,
     pub model_guidance: Option<String>,
@@ -51,6 +53,8 @@ impl ToolResult {
             model_content: None,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+
+            shell_execution: None,
             presentation: None,
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
@@ -65,6 +69,8 @@ impl ToolResult {
             model_content: None,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+
+            shell_execution: None,
             presentation: None,
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
@@ -74,6 +80,14 @@ impl ToolResult {
     #[must_use]
     pub fn with_metadata(mut self, meta: Value) -> Self {
         self.metadata = Some(meta);
+        self
+    }
+
+    /// Stores raw shell metadata and its typed execution projection.
+    #[must_use]
+    pub fn with_shell_metadata(mut self, metadata: Value) -> Self {
+        self.shell_execution = ShellExecutionMetadata::from_metadata(&metadata);
+        self.metadata = Some(metadata);
         self
     }
     /// Stores structured content sent to the model for this result.
@@ -138,6 +152,10 @@ impl ToolResult {
     pub fn details(&self) -> Value {
         let mut details = self.metadata.clone().unwrap_or(Value::Null);
         self.output_profile.write_to_details(&mut details);
+
+        if let Some(shell_execution) = &self.shell_execution {
+            shell_execution.write_to_details(&mut details);
+        }
         if let Some(presentation) = &self.presentation {
             presentation.write_to_details(&mut details);
         }

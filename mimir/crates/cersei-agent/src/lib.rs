@@ -1,14 +1,16 @@
 //! cersei-agent: The high-level agent loop, builder, and streaming runtime.
 
+mod branch_summary;
 mod builder;
 
-pub mod compact;
 pub mod context_analyzer;
 pub mod contract;
 mod conversation;
 mod cost;
 pub mod effort;
 pub mod events;
+
+mod history_compression;
 mod images;
 mod output;
 mod plan_guidance;
@@ -16,6 +18,7 @@ pub mod plan_worker;
 mod run_input;
 mod runner;
 pub mod session_memory;
+mod summary_runtime;
 mod turn_limit;
 pub mod turn_mode;
 
@@ -26,9 +29,18 @@ pub use cersei_types::{
 };
 pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
+
+pub use runner::tool_output::{OutputReduction, OutputReductionKind};
+
 pub use run_input::{
     LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
     RunSubagentMention,
+};
+pub use runner::tool_output::{
+    ArtifactCleanupOutcome, RawOutputArtifact, RestoredToolDisplay, RestoredToolDisplaySource,
+    RetainedFileChange, RetainedShellFacts, RetainedSourceRead, ToolDisplayAvailability,
+    ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection, ToolRetentionFacts,
+    ToolSummaryEligibility,
 };
 #[doc(inline)]
 pub use turn_limit::TurnLimit;
@@ -64,11 +76,13 @@ pub use cersei_types::{
     ContextTokenBreakdown, SessionMode,
 };
 pub use conversation::persisted_usage_from_messages;
+
 pub use events::{
-    AgentStream, ContextCompactionOutcome, ContextCompactionStart, ContextEvent, LifecycleEvent,
-    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TreeEvent, TreeNavigationOutcome,
-    TurnEvent, UsageEvent, WarningState,
+    AgentStream, ContextEvent, HistoryCheckpointEvent, HistoryCheckpointOrder,
+    HistoryCheckpointPhase, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
+    ToolEvent, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent, WarningState,
 };
+pub use history_compression::HardCompressionQueueOutcome;
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 
@@ -87,10 +101,25 @@ pub enum TreeSummaryMode {
     Summarize { custom_instructions: Option<String> },
 }
 
+/// Recovers crash-left artifact tombstones for canonical session children.
+///
+/// # Errors
+///
+/// Returns an error when contained scanning, locking, validation, or removal fails.
+pub fn recover_pending_artifact_deletions(
+    artifact_sessions_dir: impl AsRef<std::path::Path>,
+    transcript_dir: impl AsRef<std::path::Path>,
+) -> std::io::Result<usize> {
+    runner::tool_output::recover_pending_artifact_deletions(
+        artifact_sessions_dir.as_ref(),
+        transcript_dir.as_ref(),
+    )
+}
+
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
 pub struct Agent {
-    provider: Box<dyn Provider>,
+    provider: Arc<dyn Provider>,
     router: Option<turn_mode::router::ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
     model: ModelSettings,
@@ -106,6 +135,8 @@ impl Drop for Agent {
             self.runtime
                 .tool_runtime
                 .clear_session_shell_state(session_id);
+
+            self.runtime.history_compression.cancel_all();
 
             self.runtime
                 .tool_runtime
@@ -130,14 +161,26 @@ struct PromptSettings {
     role_prompt: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ArtifactFilesystem {
+    root: cersei_memory::contained_fs::ContainedDir,
+}
+
 struct RuntimeSettings {
     working_dir: PathBuf,
     tool_output_artifact_dir: Option<PathBuf>,
+    artifact_filesystem: Option<ArtifactFilesystem>,
+    #[cfg(test)]
+    artifact_delete_fail_once: std::sync::atomic::AtomicBool,
     tool_runtime: cersei_tools::ToolRuntimeState,
+
+    artifact_lifecycle: tokio::sync::Mutex<()>,
+    in_flight_artifacts:
+        parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
     image_cache:
         parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
-    auto_compact: bool,
-    auto_compact_threshold: f64,
+    history_compression: history_compression::HistoryCompressionCoordinator,
+    summary: Arc<summary_runtime::SummaryRuntime>,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     mode_selection: parking_lot::Mutex<Option<ModeSelection>>,
@@ -319,42 +362,26 @@ impl Agent {
         AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
     }
 
-    /// Compact the current context without starting a model turn.
-    #[must_use]
-    pub fn compact_stream(self: &Arc<Self>) -> AgentStream {
-        self.compact_stream_with_instructions(None)
+    /// Queues deterministic hard compression before the next task.
+    ///
+    /// Repeated calls return the existing queued intent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when ordered session memory is unavailable or persistence fails.
+    pub async fn queue_hard_compression(
+        &self,
+    ) -> cersei_types::Result<HardCompressionQueueOutcome> {
+        self.history_compression_queue().await
     }
 
-    /// Compact the current context with request-local summary instructions.
-    #[must_use]
-    pub fn compact_stream_with_instructions(
-        self: &Arc<Self>,
-        custom_instructions: Option<String>,
-    ) -> AgentStream {
-        let (event_tx, event_rx) = mpsc::channel(512);
-        let (control_tx, control_rx) = mpsc::channel(64);
-        let graceful_cancel = CancellationToken::new();
-
-        let agent = Arc::clone(self);
-        let runner_cancel = graceful_cancel.clone();
-
-        tokio::spawn(async move {
-            let result = runner::compact_context_streaming(
-                &agent,
-                event_tx.clone(),
-                control_rx,
-                runner_cancel,
-                custom_instructions,
-            )
-            .await;
-            let event = match result {
-                Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
-                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
-            };
-            let _ = event_tx.send(event).await;
-        });
-
-        AgentStream::new(event_rx, control_tx, None, graceful_cancel)
+    /// Cancels the queued hard-compression intent, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when ordered session memory is unavailable or persistence fails.
+    pub async fn cancel_hard_compression(&self) -> cersei_types::Result<bool> {
+        self.history_compression_cancel().await
     }
 
     /// Navigate the active session tree.
@@ -512,12 +539,29 @@ impl Agent {
                 .await;
             match append_result {
                 Ok(_) => {
+                    runner::tool_output::mark_artifacts_durable(
+                        self,
+                        std::slice::from_ref(&message),
+                    )
+                    .await;
                     self.conversation.messages.lock().push(message);
                 }
                 Err(error) => {
                     if error.appended_entries > 0 {
+                        runner::tool_output::mark_artifacts_durable(
+                            self,
+                            std::slice::from_ref(&message),
+                        )
+                        .await;
                         self.conversation.messages.lock().push(message);
+                    } else {
+                        runner::tool_output::release_unpersisted_artifacts(
+                            self,
+                            std::slice::from_ref(&message),
+                        )
+                        .await;
                     }
+
                     return Err(cersei_types::CerseiError::from(error));
                 }
             }
@@ -526,6 +570,10 @@ impl Agent {
         }
 
         Ok(())
+    }
+    /// Releases artifacts published for messages that were not persisted.
+    pub async fn release_unpersisted_artifacts(&self, messages: &[Message]) {
+        runner::tool_output::release_unpersisted_artifacts(self, messages).await;
     }
 
     /// Execute one tool as an explicit user action.
@@ -554,10 +602,22 @@ impl Agent {
         }
     }
 
-    /// Get the configured tool-output artifact directory.
-    #[must_use]
-    pub fn tool_output_artifact_dir(&self) -> Option<&std::path::Path> {
-        self.runtime.tool_output_artifact_dir.as_deref()
+    /// Remove unreachable raw tool-output artifacts for this session.
+    ///
+    /// # Errors
+    /// Returns an error when durable entries cannot be loaded or artifact I/O fails.
+    pub async fn cleanup_tool_output_artifacts(
+        &self,
+    ) -> cersei_types::Result<ArtifactCleanupOutcome> {
+        runner::tool_output::cleanup_artifacts(self).await
+    }
+
+    /// Delete the durable session, then its exact configured artifact subtree.
+    ///
+    /// # Errors
+    /// Returns an error when transcript or artifact deletion fails.
+    pub async fn delete_session(&self) -> cersei_types::Result<()> {
+        runner::tool_output::delete_session(self).await
     }
 
     /// Emit an event to the product callback.

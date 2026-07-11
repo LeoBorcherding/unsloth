@@ -12,16 +12,14 @@ use crate::{
     contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
-/// Default auto-compaction trigger for request-pressure accounting.
-///
-/// The pressure calculation already reserves output/headroom tokens, so the
-/// default can use the full window instead of an extra percentage haircut. This
-/// mirrors the original fixed-reserve behavior and avoids premature compaction on
-/// large-context models.
-const DEFAULT_AUTO_COMPACT_THRESHOLD: f64 = 1.0;
-
 pub struct AgentBuilder {
-    provider: Option<Box<dyn Provider>>,
+    provider: Option<Arc<dyn Provider>>,
+
+    summary_provider: Option<Arc<dyn Provider>>,
+    summary_provider_id: Option<String>,
+    summary_model: Option<String>,
+    summary_max_output_tokens: Option<u32>,
+    execution_provider_id: Option<String>,
     router: Option<ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
     model: ModelSettings,
@@ -36,8 +34,6 @@ struct BuilderRuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     tool_runtime: cersei_tools::ToolRuntimeState,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
-    auto_compact: bool,
-    auto_compact_threshold: f64,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
 
@@ -63,6 +59,12 @@ impl Default for AgentBuilder {
     fn default() -> Self {
         Self {
             provider: None,
+
+            summary_provider: None,
+            summary_provider_id: None,
+            summary_model: None,
+            summary_max_output_tokens: None,
+            execution_provider_id: None,
             router: None,
             tools: Vec::new(),
             model: ModelSettings {
@@ -80,8 +82,6 @@ impl Default for AgentBuilder {
                 tool_output_artifact_dir: None,
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
-                auto_compact: true,
-                auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 project_trusted: true,
@@ -102,25 +102,49 @@ impl Default for AgentBuilder {
 
 impl AgentBuilder {
     #[must_use]
-    pub fn provider(mut self, p: impl Provider + 'static) -> Self {
-        self.provider = Some(Box::new(p));
+    pub fn provider(mut self, provider: impl Provider + 'static) -> Self {
+        self.provider = Some(Arc::new(provider));
         self
     }
 
-    /// Accepts a pre-boxed provider.
-    ///
-    /// Mimir uses this when its session-aware agent builder creates parent and
-    /// child agents from configured provider connections.
+    /// Uses an already shared provider.
     #[must_use]
-    pub fn provider_boxed(mut self, p: Box<dyn Provider>) -> Self {
-        self.provider = Some(p);
+    pub fn shared_provider(mut self, provider: Arc<dyn Provider>) -> Self {
+        self.provider = Some(provider);
         self
     }
 
-    /// Attach a separate provider and model for lightweight mode routing.
+    /// Uses a resolved shared provider and model for all generated summaries.
     #[must_use]
-    pub fn mode_router(mut self, provider: Box<dyn Provider>, model: impl Into<String>) -> Self {
-        self.router = Some(ModeRouter::new(provider, model));
+    pub fn shared_summary_provider(
+        mut self,
+        provider: Arc<dyn Provider>,
+        provider_id: impl Into<String>,
+        model: impl Into<String>,
+        max_output_tokens: Option<u32>,
+    ) -> Self {
+        self.summary_provider = Some(provider);
+        self.summary_provider_id = Some(provider_id.into());
+        self.summary_model = Some(model.into());
+        self.summary_max_output_tokens = max_output_tokens;
+        self
+    }
+
+    /// Sets the stable provider identity for main model execution.
+    #[must_use]
+    pub fn execution_provider_id(mut self, provider_id: impl Into<String>) -> Self {
+        self.execution_provider_id = Some(provider_id.into());
+        self
+    }
+
+    /// Attaches a separate shared provider and model for lightweight mode routing.
+    #[must_use]
+    pub fn mode_router(
+        mut self,
+        provider: impl Provider + 'static,
+        model: impl Into<String>,
+    ) -> Self {
+        self.router = Some(ModeRouter::new(Arc::new(provider), model));
         self
     }
 
@@ -296,18 +320,6 @@ impl AgentBuilder {
         self
     }
 
-    #[must_use]
-    pub fn auto_compact(mut self, enabled: bool) -> Self {
-        self.runtime.auto_compact = enabled;
-        self
-    }
-
-    #[must_use]
-    pub fn auto_compact_threshold(mut self, threshold: f64) -> Self {
-        self.runtime.auto_compact_threshold = threshold;
-        self
-    }
-
     /// Enable or disable router access to brainstorm mode.
     #[must_use]
     pub fn brainstorm_mode_enabled(mut self, enabled: bool) -> Self {
@@ -351,6 +363,29 @@ impl AgentBuilder {
         let provider = self
             .provider
             .ok_or_else(|| CerseiError::Config("Provider is required".into()))?;
+        let execution_provider_id = self
+            .execution_provider_id
+            .unwrap_or_else(|| provider.name().to_string());
+        let execution_model = self
+            .model
+            .model
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let summary_provider = self
+            .summary_provider
+            .unwrap_or_else(|| Arc::clone(&provider));
+        let summary_provider_id = self
+            .summary_provider_id
+            .unwrap_or_else(|| execution_provider_id.clone());
+        let summary_model = self
+            .summary_model
+            .unwrap_or_else(|| execution_model.clone());
+        let summary = Arc::new(crate::summary_runtime::SummaryRuntime::new(
+            summary_provider,
+            summary_provider_id,
+            summary_model,
+            self.summary_max_output_tokens,
+        ));
 
         let working_dir = self
             .runtime
@@ -361,6 +396,13 @@ impl AgentBuilder {
             .conversation
             .session_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let artifact_filesystem = self
+            .runtime
+            .tool_output_artifact_dir
+            .as_ref()
+            .map(|path| crate::runner::tool_output::open_artifact_filesystem(path, &session_id))
+            .transpose()?;
+
         Ok(Agent {
             provider,
             router: self.router,
@@ -370,11 +412,21 @@ impl AgentBuilder {
             runtime: RuntimeSettings {
                 working_dir,
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
+                artifact_filesystem,
+                #[cfg(test)]
+                artifact_delete_fail_once: std::sync::atomic::AtomicBool::new(false),
                 tool_runtime: self.runtime.tool_runtime,
 
+                artifact_lifecycle: tokio::sync::Mutex::new(()),
+                in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),
+
                 image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
-                auto_compact: self.runtime.auto_compact,
-                auto_compact_threshold: self.runtime.auto_compact_threshold,
+                history_compression: crate::history_compression::HistoryCompressionCoordinator::new(
+                    execution_provider_id,
+                    execution_model,
+                    Arc::clone(&summary),
+                ),
+                summary,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 mode_selection: parking_lot::Mutex::new(None),

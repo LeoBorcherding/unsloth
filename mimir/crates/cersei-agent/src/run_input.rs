@@ -2,8 +2,8 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use cersei_types::{
-    AcceptedPlanContext, ImageDetail, ImageSource, ModeSelection, PlanArtifactRef,
-    PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
+    AcceptedPlanContext, ImageDetail, ImageSource, PlanArtifactRef, PromptCommandLineRange,
+    PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent, TaskIntent,
 };
 
@@ -209,7 +209,7 @@ impl RunInput {
     #[must_use]
     pub fn code_task(visible_text: impl Into<String>) -> Self {
         Self::new(visible_text).with_task_intent(TaskIntent::Mode {
-            selection: ModeSelection::code_task(),
+            selection: crate::turn_mode::code_task_selection(),
         })
     }
 
@@ -737,7 +737,7 @@ fn issue_update_text(text: &str) -> String {
     format!("<issue_update>\n{}\n</issue_update>", text.trim())
 }
 
-fn realtime_follow_up_text(text: &str) -> String {
+pub(crate) fn realtime_follow_up_text(text: &str) -> String {
     format!(
         "<issue_update>\n<real_time_follow_up>\n{}\n</real_time_follow_up>\n</issue_update>",
         text.trim()
@@ -883,7 +883,7 @@ mod tests {
         assert_eq!(
             input.task_intent(),
             &TaskIntent::Mode {
-                selection: ModeSelection::code_task()
+                selection: crate::turn_mode::code_task_selection()
             }
         );
     }

@@ -36,26 +36,34 @@ pub(super) async fn record_tool_results(
         if let Some(outcome_guidance) = tool_outcome_guidance(&tool_name, &result) {
             guidance.push_tool_outcome(outcome_guidance);
         }
-        let capped =
-            tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
-        let finalized = tool_output::finalize::finalize_model_visible_tool_result(
-            agent, &tool_id, &tool_name, &result, capped,
-        )
-        .await;
-        for compaction in finalized.compactions.clone() {
+        let projection =
+            tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
+                .await;
+
+        agent.runtime.history_compression.schedule_tool_summary(
+            tool_id.clone(),
+            tool_name.clone(),
+            &projection,
+        );
+        for reduction in &projection.reductions {
             emit_agent_event(
                 agent,
                 event_tx,
-                SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)),
+                SessionEvent::Tool(ToolEvent::ResultCompacted(
+                    crate::events::ToolResultCompaction::from_reduction(
+                        &tool_id,
+                        &tool_name,
+                        result.output_profile.diagnostic_kind(),
+                        reduction,
+                        projection.raw_artifact.as_ref(),
+                    ),
+                )),
             )
             .await;
         }
-        let content = finalized.content;
         let mut details = result.details();
-        if let Some(artifact) = finalized.raw_output_artifact.as_ref() {
-            artifact.write_to_details(&mut details);
-        }
-        write_context_visibility_for_result(&mut details, &content);
+        projection.write_to_details(&mut details);
+        write_context_visibility_for_result(&mut details, &projection.model_text);
         write_canonical_tool_metadata(
             &mut details,
             duration_millis(duration),
@@ -64,7 +72,14 @@ pub(super) async fn record_tool_results(
 
         record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         emit_tool_end(
-            agent, event_tx, &tool_name, &tool_id, &content, &details, &result, duration,
+            agent,
+            event_tx,
+            &tool_name,
+            &tool_id,
+            &projection,
+            &details,
+            &result,
+            duration,
         )
         .await;
         if let Some(event) =
@@ -77,14 +92,17 @@ pub(super) async fn record_tool_results(
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
-            result: content.clone(),
+            result: projection.display.text.clone(),
+
+            model_result: projection.model_text.clone(),
             is_error: result.is_error,
             details: details.clone(),
             output_profile: result.output_profile.clone(),
             presentation: completed_tool_presentation(&result),
             duration,
         });
-        let model_content = model_visible_tool_result_content(agent, &result, &content)?;
+        let model_content =
+            model_visible_tool_result_content(agent, &result, &projection.model_text)?;
         result_blocks.push(Message::tool_result_with_details(
             tool_id,
             tool_name,
@@ -172,7 +190,7 @@ async fn emit_tool_end(
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_name: &str,
     tool_id: &str,
-    result_content: &str,
+    projection: &crate::ToolOutputProjection,
     details: &serde_json::Value,
     result: &ToolResult,
     duration: Duration,
@@ -180,7 +198,9 @@ async fn emit_tool_end(
     let event = SessionEvent::Tool(ToolEvent::Finished {
         name: tool_name.to_string(),
         id: tool_id.to_string(),
-        result: result_content.to_string(),
+        result: projection.display.text.clone(),
+
+        model_result: projection.model_text.clone(),
         is_error: result.is_error,
         details: details.clone(),
         output_profile: result.output_profile.clone(),

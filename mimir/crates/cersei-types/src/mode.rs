@@ -39,21 +39,6 @@ pub enum BuildSubmode {
 }
 
 impl BuildSubmode {
-    /// Returns the Mimir decision-tree priority.
-    #[must_use]
-    pub const fn decision_priority(self) -> u8 {
-        match self {
-            Self::Chat => 10,
-            Self::AdvancedChat => 20,
-            Self::Brainstorm => 30,
-            Self::RunVerify => 40,
-            Self::FastCode => 50,
-            Self::Setup => 60,
-            Self::Code => 90,
-            Self::Niche => 95,
-        }
-    }
-
     /// Returns the stable snake-case label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -98,15 +83,6 @@ impl BuildSubmode {
             "NICHE" => Some(Self::Niche),
             _ => None,
         }
-    }
-
-    /// Returns whether this submode may use structured status updates.
-    #[must_use]
-    pub const fn allows_status_updates(self) -> bool {
-        matches!(
-            self,
-            Self::Brainstorm | Self::Code | Self::Setup | Self::Niche
-        )
     }
 }
 
@@ -162,24 +138,6 @@ impl TurnMode {
         match self {
             Self::Plan => None,
             Self::Build(submode) => Some(submode),
-        }
-    }
-
-    /// Returns whether structured status updates are allowed.
-    #[must_use]
-    pub const fn allows_status_updates(self) -> bool {
-        match self {
-            Self::Plan => true,
-            Self::Build(submode) => submode.allows_status_updates(),
-        }
-    }
-
-    /// Returns the Mimir decision-tree priority.
-    #[must_use]
-    pub const fn decision_priority(self) -> u8 {
-        match self {
-            Self::Plan => 0,
-            Self::Build(submode) => submode.decision_priority(),
         }
     }
 }
@@ -260,14 +218,6 @@ impl ModeSelection {
         self.modes.contains(&mode)
     }
 
-    /// Returns modes sorted by Mimir decision priority.
-    #[must_use]
-    pub fn decision_modes(&self) -> Vec<TurnMode> {
-        let mut modes = self.modes.clone();
-        modes.sort_by_key(|mode| mode.decision_priority());
-        modes
-    }
-
     /// Validates mode-set consistency.
     ///
     /// # Errors
@@ -294,39 +244,12 @@ impl ModeSelection {
         Self::new(vec![mode])
     }
 
-    /// Creates the default code-task mode selection.
-    #[must_use]
-    pub fn code_task() -> Self {
-        Self::new(vec![
-            TurnMode::Build(BuildSubmode::FastCode),
-            TurnMode::Build(BuildSubmode::Code),
-            TurnMode::Build(BuildSubmode::RunVerify),
-            TurnMode::Build(BuildSubmode::Setup),
-            TurnMode::Build(BuildSubmode::Niche),
-        ])
-    }
-
-    /// Creates a default selection for a coarse session mode.
-    #[must_use]
-    pub fn default_for_session_mode(mode: SessionMode) -> Self {
-        match mode {
-            SessionMode::Build => Self::single(TurnMode::Build(BuildSubmode::Code)),
-            SessionMode::Plan => Self::single(TurnMode::Plan),
-        }
-    }
-
     /// Returns whether the selection can be reused in this session mode.
     #[must_use]
     pub fn compatible_with_session_mode(&self, mode: SessionMode) -> bool {
         self.modes
             .iter()
             .all(|selected| selected.session_mode() == mode)
-    }
-
-    /// Returns whether any selected mode can use status updates.
-    #[must_use]
-    pub fn allows_status_updates(&self) -> bool {
-        self.modes.iter().any(|mode| mode.allows_status_updates())
     }
 
     /// Returns modes as stable labels.
@@ -395,67 +318,17 @@ mod tests {
     }
 
     #[test]
-    fn default_build_selection_uses_single_code_mode() {
-        let selection = ModeSelection::default_for_session_mode(SessionMode::Build);
-
-        assert_eq!(selection.session_mode(), SessionMode::Build);
-        assert_eq!(selection.mode_labels(), vec!["code"]);
-        assert_eq!(
-            selection.single_mode(),
-            Some(TurnMode::Build(BuildSubmode::Code))
-        );
-    }
-
-    #[test]
-    fn code_task_selection_uses_code_modes_only() {
-        let selection = ModeSelection::code_task();
-
-        assert_eq!(selection.session_mode(), SessionMode::Build);
-        assert_eq!(selection.single_mode(), None);
-        assert_eq!(
-            selection.mode_labels(),
-            vec!["fast_code", "code", "run_verify", "setup", "niche"]
-        );
-    }
-
-    #[test]
-    fn decision_modes_use_mimir_priority() {
-        let selection = ModeSelection::code_task();
-
-        let labels = selection
-            .decision_modes()
-            .iter()
-            .map(|mode| mode.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            labels,
-            vec!["run_verify", "fast_code", "setup", "code", "niche"]
-        );
-    }
-
-    #[test]
     fn mode_selection_serializes_with_stable_labels() {
-        let selection = ModeSelection::code_task();
+        let selection = ModeSelection::new(vec![
+            TurnMode::Build(BuildSubmode::FastCode),
+            TurnMode::Build(BuildSubmode::Code),
+        ]);
 
         assert_eq!(
             serde_json::to_value(selection).expect("selection should serialize"),
             serde_json::json!({
-                "modes": ["fast_code", "code", "run_verify", "setup", "niche"]
+                "modes": ["fast_code", "code"]
             })
-        );
-    }
-
-    #[test]
-    fn status_updates_follow_selected_mode_set() {
-        assert!(ModeSelection::code_task().allows_status_updates());
-        assert!(ModeSelection::single(TurnMode::Build(BuildSubmode::Code)).allows_status_updates());
-        assert!(
-            !ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify))
-                .allows_status_updates()
-        );
-        assert!(
-            !ModeSelection::single(TurnMode::Build(BuildSubmode::Chat)).allows_status_updates()
         );
     }
 }

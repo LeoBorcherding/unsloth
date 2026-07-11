@@ -128,7 +128,11 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
             }
         };
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let builder = agent::MimirAgentBuilder::new(session_config.clone(), mimir_memory);
+    let (builder, summary_warning) =
+        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
+    if let Some(warning) = summary_warning {
+        eprintln!("Config warning: {warning}");
+    }
     let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
     let subagents = crate::subagents::runs::SubagentRuns::new(
         session_config.id.clone(),
@@ -145,16 +149,18 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
 
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
+    let session_memory = Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+        session_config.dir.clone(),
+        &session_config.cwd,
+    ));
+
     let agent = builder.build_parent(agent::ParentAgentBuild {
         connection: &connection,
         classifier_connection: classifier_connection.as_ref(),
         mode: args.mode,
         trace_recorder: Some(trace_recorder.clone()),
         interactive: false,
-        session_memory: Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
-            session_config.dir.clone(),
-            &session_config.cwd,
-        )),
+        session_memory: session_memory.clone(),
         subagents: Some(subagents.clone()),
     })?;
 
@@ -170,7 +176,15 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session.start(RunInput::new(prompt))?;
     loop {
         while let Some(event) = session.next_event().await {
-            state.record_event(&event, &session_config, &plan_store, args.mode)?;
+            state
+                .record_event(
+                    &event,
+                    &session_config,
+                    &plan_store,
+                    session_memory.as_ref(),
+                    args.mode,
+                )
+                .await?;
             output.write_event(&event, &state)?;
         }
         let Some(completions) =
@@ -304,7 +318,11 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
     let connection =
         default_headless_connection(&config_store, &mut session_config, &credentials).await?;
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let builder = agent::MimirAgentBuilder::new(session_config.clone(), mimir_memory);
+    let (builder, summary_warning) =
+        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
+    if let Some(warning) = summary_warning {
+        eprintln!("Config warning: {warning}");
+    }
     let agent = builder.build_parent(agent::ParentAgentBuild {
         connection: &connection,
         classifier_connection: None,
@@ -1296,6 +1314,69 @@ mod tests {
 
             assert!(contract.system_prompt.contains(submode.mode_id()));
         }
+    }
+
+    #[test]
+    fn contract_dump_renders_plan_contract_and_brave_shell_surface() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let session = SessionConfig::with_id(tempdir.path(), "contract-dump-plan");
+        let args = ContractDumpArgs {
+            mode: SessionMode::Plan,
+            submode: None,
+            provider: "openai".to_string(),
+            interactive: true,
+            format: ContractDumpFormat::Markdown,
+        };
+        let tools = contract_dump_tools(&session, false).unwrap();
+        let selection = contract_dump_selection(&args, &session).unwrap();
+        let tool_contracts = tools
+            .iter()
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+            .map(|tool| tool.contract())
+            .collect::<Vec<_>>();
+        let contract = cersei_agent::contract::render_agent_contract(
+            &cersei_agent::contract::AgentContractOptions {
+                mode_selection: selection,
+                provider: Some(args.provider),
+                working_directory: Some(tempdir.path().display().to_string()),
+                ..Default::default()
+            },
+            tool_contracts,
+        );
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("You are operating in [PLAN] mode.")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("## EVIDENCE-LED INVESTIGATION")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("There are no mandatory question rounds")
+        );
+        assert!(contract.system_prompt.contains("brave-by-default"));
+        assert!(contract.tools.iter().any(|tool| {
+            tool.name == cersei_tools::tool_names::SHELL
+                && tool.description.contains("no built-in command allowlist")
+        }));
+        let submit = contract
+            .tools
+            .iter()
+            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+            .expect("Plan contract dump should expose submit");
+        assert_eq!(
+            submit.input_schema["required"],
+            serde_json::json!(["proposal"])
+        );
+        assert!(submit.input_schema["properties"]["proposal"].is_object());
+        assert!(submit.input_schema["properties"]["delivery_plan"].is_object());
+        assert!(!contract.system_prompt.contains("<COMMAND>"));
+        assert!(!contract.system_prompt.contains("<UPDATE>"));
     }
 
     #[test]

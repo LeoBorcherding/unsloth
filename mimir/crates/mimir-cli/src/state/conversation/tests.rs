@@ -10,11 +10,119 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
-        | TurnPart::Compaction(_)
+        | TurnPart::Checkpoint(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
     }
+}
+
+fn shell_part(part: &TurnPart) -> &ShellTranscript {
+    match part {
+        TurnPart::Shell(shell) => shell,
+        TurnPart::Text(_)
+        | TurnPart::SubagentCompletion(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::Tool(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::WorkDuration(_)
+        | TurnPart::Checkpoint(_)
+        | TurnPart::BranchSummary(_) => panic!("expected shell part"),
+    }
+}
+#[test]
+fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let raw = "rich shell output";
+    let digest = Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
+    let full = temp.path().join(&relative);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(&full, raw).unwrap();
+
+    let mut details = serde_json::Value::Null;
+    persisted_projection(
+        raw,
+        "bounded shell output",
+        Some(cersei_agent::RawOutputArtifact {
+            path: relative,
+            sha256: digest,
+            bytes: u64::try_from(raw.len()).unwrap(),
+            publication_id: String::new(),
+        }),
+    )
+    .write_to_details(&mut details);
+    DirectShellMessageDetails::new(
+        "cargo test",
+        true,
+        Some(321),
+        "bounded shell output",
+        Some("terminal metadata"),
+    )
+    .write_to_details(&mut details);
+    let message = Message::user_with_details("canonical model shell context", details);
+
+    let turns = turns_from_messages_with_artifact_root(&[message.clone()], Some(temp.path()));
+    let shell = shell_part(&turns[0].parts[0]);
+    assert_eq!(shell.command, "cargo test");
+    assert_eq!(shell.output, "rich shell output\n\nterminal metadata");
+    assert!(shell.is_error);
+    assert_eq!(shell.duration_ms, Some(321));
+
+    std::fs::remove_file(&full).unwrap();
+    let turns = turns_from_messages_with_artifact_root(&[message.clone()], Some(temp.path()));
+    assert_eq!(
+        shell_part(&turns[0].parts[0]).output,
+        "bounded shell output\n\nterminal metadata"
+    );
+
+    std::fs::write(&full, "corrupt shell output").unwrap();
+    let turns = turns_from_messages_with_artifact_root(&[message], Some(temp.path()));
+    assert_eq!(
+        shell_part(&turns[0].parts[0]).output,
+        "bounded shell output\n\nterminal metadata"
+    );
+}
+
+#[test]
+fn direct_shell_restore_uses_canonical_text_only_after_typed_fallbacks_fail() {
+    let mut details = serde_json::json!({
+        ToolOutputProjection::DETAILS_KEY: { "invalid": true }
+    });
+    DirectShellMessageDetails {
+        command: "cargo check".to_string(),
+        is_error: false,
+        duration_ms: Some(42),
+        bounded_output: None,
+        terminal_status: Some("must not be duplicated".to_string()),
+    }
+    .write_to_details(&mut details);
+
+    let turns = turns_from_messages(&[Message::user_with_details(
+        "canonical model shell context",
+        details,
+    )]);
+    let shell = shell_part(&turns[0].parts[0]);
+    assert_eq!(shell.output, "canonical model shell context");
+    assert_eq!(shell.duration_ms, Some(42));
+}
+
+#[test]
+fn user_messages_with_unrelated_details_remain_plain_text() {
+    let mut details = serde_json::Value::Null;
+    persisted_projection("display", "model", None).write_to_details(&mut details);
+    details["unrelated"] = serde_json::json!({ "command": "echo wrong" });
+
+    let turns = turns_from_messages(&[Message::user_with_details("ordinary prompt", details)]);
+    assert!(matches!(
+        turns[0].parts.as_slice(),
+        [TurnPart::Text(text)] if text == "ordinary prompt"
+    ));
 }
 
 #[test]
@@ -195,6 +303,139 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
         Some("compact summary\nartifact path is stale")
     );
     assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
+}
+
+fn persisted_projection(
+    display_text: &str,
+    model_text: &str,
+    artifact: Option<cersei_agent::RawOutputArtifact>,
+) -> cersei_agent::ToolOutputProjection {
+    cersei_agent::ToolOutputProjection {
+        display: cersei_agent::ToolDisplayProjection {
+            text: display_text.to_string(),
+            availability: if artifact.is_some() {
+                cersei_agent::ToolDisplayAvailability::RawArtifactPreferred
+            } else {
+                cersei_agent::ToolDisplayAvailability::Persisted
+            },
+        },
+        model_text: model_text.to_string(),
+        raw_artifact: artifact,
+        reductions: vec![cersei_agent::OutputReduction::new(
+            cersei_agent::OutputReductionKind::SemanticShell,
+            "cargo-test",
+            "cargo test",
+            display_text.len(),
+            model_text.len(),
+            true,
+        )],
+        retention: cersei_agent::ToolRetentionFacts {
+            shell: None,
+            source_reads: Vec::new(),
+            file_changes: Vec::new(),
+            retrieval: None,
+            failure: cersei_agent::ToolFailureFacts {
+                is_error: true,
+                retry_policy: "retryable".to_string(),
+                critical_lines: vec!["test result: FAILED".to_string()],
+            },
+            summary_eligibility: cersei_agent::ToolSummaryEligibility::AlreadySemanticallyReduced,
+        },
+    }
+}
+
+fn projection_messages(details: serde_json::Value, model_text: &str) -> Vec<Message> {
+    vec![
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "tool-1".to_string(),
+            name: cersei_tools::tool_names::SHELL.to_string(),
+            arguments: serde_json::json!({ "command": "cargo test" }),
+            provider_data: serde_json::Value::Null,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        }]),
+        Message::tool_result_with_details(
+            "tool-1",
+            cersei_tools::tool_names::SHELL,
+            ToolResultContent::Text(model_text.to_string()),
+            true,
+            details,
+        ),
+    ]
+}
+
+#[test]
+fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let raw = "rich cargo failure output";
+    let digest = Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
+    let full = temp.path().join(&relative);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(&full, raw).unwrap();
+    let artifact = cersei_agent::RawOutputArtifact {
+        path: relative,
+        sha256: digest,
+        bytes: u64::try_from(raw.len()).unwrap(),
+        publication_id: String::new(),
+    };
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let mut details = serde_json::Value::Null;
+    presentation.write_to_details(&mut details);
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+    persisted_projection(
+        "persisted display fallback",
+        "reduced model",
+        Some(artifact),
+    )
+    .write_to_details(&mut details);
+
+    let messages = projection_messages(details.clone(), "reduced model");
+    let turns = turns_from_messages_with_artifact_root(&messages, Some(temp.path()));
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.output_full(), Some(raw));
+    assert_eq!(
+        tool.restored_display_source,
+        Some(cersei_agent::RestoredToolDisplaySource::RawArtifact)
+    );
+    assert_eq!(tool.model_compactions.len(), 1);
+
+    std::fs::remove_file(full).unwrap();
+    let turns = turns_from_messages_with_artifact_root(&messages, Some(temp.path()));
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.output_full(), Some("reduced model"));
+    assert_eq!(
+        tool.restored_display_source,
+        Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
+    );
+    assert_eq!(
+        tool.output_projection.as_ref().unwrap().model_text,
+        "reduced model"
+    );
+}
+
+#[test]
+fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let mut details = serde_json::Value::Null;
+    presentation.write_to_details(&mut details);
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+    persisted_projection("", "reduced model", None).write_to_details(&mut details);
+
+    let turns = turns_from_messages_with_artifact_root(
+        &projection_messages(details, "reduced model"),
+        None,
+    );
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.output_full(), Some("reduced model"));
+    assert_eq!(
+        tool.restored_display_source,
+        Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
+    );
 }
 
 #[test]
@@ -381,15 +622,16 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
                 "compact".to_string(),
                 Some("kept".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
-                SessionCompaction {
+                cersei_memory::SessionCompaction {
                     summary: "latest summary".to_string(),
                     first_kept_entry_id: Some("kept".to_string()),
                     tokens_before: 120,
                     details: Some(cersei_memory::SessionCompactionDetails {
-                        status: Some(ContextCompactionStatus::Succeeded),
-                        messages_before: Some(3),
-                        messages_after: Some(2),
-                        read_files: vec!["crates/lib.rs:1-5".to_string()],
+                        origin: Some(cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary),
+                        source_run_id: Some("run-1".to_string()),
+                        output_retention: Some(
+                            cersei_memory::SessionOutputRetentionCounts::default(),
+                        ),
                         ..Default::default()
                     }),
                 },
@@ -401,15 +643,16 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
     let turns = turns_from_transcript(&transcript).expect("transcript should render");
 
     assert_eq!(turns.len(), 2);
-    assert_eq!(turns[0].role, TurnRole::Assistant);
-    assert_eq!(turns[0].text_content(), "kept answer");
-    assert_eq!(turns[1].role, TurnRole::System);
-    let TurnPart::Compaction(outcome) = &turns[1].parts[0] else {
-        panic!("last turn should be compaction");
-    };
-    assert_eq!(outcome.summary, "latest summary");
-    assert_eq!(outcome.tokens_before, 120);
-    assert_eq!(outcome.messages_after, 2);
+    assert_eq!(turns[0].role, TurnRole::User);
+    assert_eq!(turns[0].text_content(), "old request");
+    assert_eq!(turns[1].role, TurnRole::Assistant);
+    assert_eq!(turns[1].text_content(), "kept answer");
+    assert!(
+        turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .all(|part| !matches!(part, TurnPart::Checkpoint(_)))
+    );
 }
 
 #[test]

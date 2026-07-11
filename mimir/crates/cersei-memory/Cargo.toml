@@ -21,5 +21,10 @@ tempfile = { workspace = true }
 
 sha2 = { workspace = true }
 
+fs2 = { workspace = true }
+
+cap-std = { workspace = true }
+cap-fs-ext = { workspace = true }
+
 [features]
 default = []

@@ -2,10 +2,7 @@
 
 use cersei_memory::SessionProjectionSnapshot;
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
-use cersei_types::{
-    CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, PlanProposal, StopReason, ThinkingKind, Usage,
-};
+use cersei_types::{CerseiError, PlanProposal, StopReason, ThinkingKind, Usage};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -120,6 +117,8 @@ pub enum ToolEvent {
         name: String,
         id: String,
         result: String,
+
+        model_result: String,
         is_error: bool,
         details: serde_json::Value,
         output_profile: ToolOutputProfile,
@@ -208,11 +207,68 @@ impl TurnEvent {
     }
 }
 
+/// Lifecycle phase for a task-boundary history checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryCheckpointPhase {
+    Queued,
+    Synchronizing,
+    Preparing,
+    Waiting,
+    Running,
+    Applied,
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+/// Monotonic identity for ordering history checkpoint lifecycles.
+///
+/// Durable orders are deterministic within a restored projection and always precede live orders.
+/// Live orders are allocated once by a session-scoped compression coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HistoryCheckpointOrder {
+    Durable {
+        revision: u64,
+        entry: u64,
+    },
+    Live {
+        coordinator_epoch: u64,
+        lifecycle: u64,
+    },
+}
+
+impl HistoryCheckpointOrder {
+    #[must_use]
+    pub const fn durable(revision: u64, entry: u64) -> Self {
+        Self::Durable { revision, entry }
+    }
+
+    #[must_use]
+    pub const fn live(coordinator_epoch: u64, lifecycle: u64) -> Self {
+        Self::Live {
+            coordinator_epoch,
+            lifecycle,
+        }
+    }
+}
+
+/// Visible lifecycle event for structural history compression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCheckpointEvent {
+    pub origin: cersei_memory::SessionCompactionOrigin,
+    pub phase: HistoryCheckpointPhase,
+    pub ordering: HistoryCheckpointOrder,
+    pub source_run_id: Option<String>,
+    pub intent_id: Option<String>,
+    /// Stable identity when no manual intent or source run exists.
+    pub checkpoint_id: Option<String>,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum ContextEvent {
     Snapshot(ContextSnapshot),
-    CompactionStarted(ContextCompactionStart),
-    CompactionCompleted(ContextCompactionOutcome),
+    Checkpoint(HistoryCheckpointEvent),
     Projection(Arc<SessionProjectionSnapshot>),
     TokenWarning { pct_used: f64, state: WarningState },
 }
@@ -222,8 +278,7 @@ impl ContextEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Snapshot(_) => "context_snapshot",
-            Self::CompactionStarted(_) => "context_compaction_started",
-            Self::CompactionCompleted(_) => "context_compaction_completed",
+            Self::Checkpoint(_) => "history_checkpoint",
             Self::Projection(_) => "context_projection",
             Self::TokenWarning { .. } => "token_warning",
         }
@@ -333,11 +388,13 @@ impl RunEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResultCompaction {
     pub stage: ToolResultCompactionStage,
+    pub kind: crate::OutputReductionKind,
     pub tool_call_id: Option<String>,
     pub tool_name: String,
     pub original_bytes: u64,
     pub compacted_bytes: u64,
     pub strategy: String,
+    pub detail: String,
     pub profile_kind: String,
     pub artifact_path: Option<String>,
     pub artifact_strategy: Option<String>,
@@ -355,13 +412,51 @@ impl ToolResultCompaction {
     ) -> Self {
         Self {
             stage,
+
+            kind: match stage {
+                ToolResultCompactionStage::DeterministicCompression => {
+                    crate::OutputReductionKind::SemanticShell
+                }
+                ToolResultCompactionStage::OutputCap => {
+                    crate::OutputReductionKind::GenericExcerpt
+                }
+            },
             tool_call_id: None,
             tool_name: tool_name.to_string(),
             original_bytes: usize_to_u64(original_bytes),
             compacted_bytes: usize_to_u64(compacted_bytes),
             strategy: strategy.to_string(),
+            detail: String::new(),
+
             profile_kind: profile_kind.to_string(),
             artifact_path: None,
+            artifact_strategy: None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_reduction(
+        tool_call_id: &str,
+        tool_name: &str,
+        profile_kind: &str,
+        reduction: &crate::OutputReduction,
+        artifact: Option<&crate::RawOutputArtifact>,
+    ) -> Self {
+        Self {
+            stage: if reduction.kind.is_excerpt() {
+                ToolResultCompactionStage::OutputCap
+            } else {
+                ToolResultCompactionStage::DeterministicCompression
+            },
+            kind: reduction.kind,
+            tool_call_id: Some(tool_call_id.to_string()),
+            tool_name: tool_name.to_string(),
+            original_bytes: reduction.original_bytes,
+            compacted_bytes: reduction.reduced_bytes,
+            strategy: reduction.strategy.clone(),
+            detail: reduction.detail.clone(),
+            profile_kind: profile_kind.to_string(),
+            artifact_path: artifact.map(|artifact| artifact.path.clone()),
             artifact_strategy: None,
         }
     }
@@ -422,42 +517,6 @@ pub struct ContextSnapshot {
     pub context_window: u64,
     pub tool_result_chars: usize,
     pub tool_results_by_tool: Vec<ToolResultStats>,
-}
-
-/// Describes a context compaction beginning.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ContextCompactionStart {
-    pub turn: u32,
-    pub tokens_before: u64,
-    pub messages_before: usize,
-    pub context_window: u64,
-}
-
-/// Describes the final context compaction outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextCompactionOutcome {
-    pub turn: u32,
-    pub tokens_before: u64,
-    pub tokens_after: u64,
-    pub input_token_estimate: u64,
-    pub output_token_estimate: u64,
-    pub messages_before: usize,
-    pub messages_after: usize,
-    pub context_window: u64,
-    pub kept_message_count: usize,
-    pub kept_token_estimate: u64,
-    pub status: ContextCompactionStatus,
-    pub reason: Option<ContextCompactionReason>,
-    pub strategy: Option<ContextCompactionStrategy>,
-
-    pub compact_start: usize,
-    pub first_kept_entry_id: Option<String>,
-    pub summary_only: bool,
-    pub previous_summary: bool,
-    pub session_state: bool,
-    pub before_breakdown: ContextTokenBreakdown,
-    pub after_breakdown: ContextTokenBreakdown,
-    pub summary: String,
 }
 
 #[derive(Debug, Clone, Default)]

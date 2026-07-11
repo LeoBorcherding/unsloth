@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, TreeNavigationRequest, TreeSummaryMode, compact,
+    Agent, TreeNavigationRequest, TreeSummaryMode, branch_summary,
     events::{AgentControl, RunEvent, SessionEvent, TreeNavigationOutcome},
 };
 
@@ -48,6 +48,7 @@ pub(crate) async fn navigate_tree_streaming(
         ));
     };
 
+    agent.runtime.history_compression.cancel_preparation();
     let from_target = if let Some(target) = request.from.clone() {
         target
     } else {
@@ -225,15 +226,12 @@ async fn navigate_with_summary(
     }
 
     emit_status(event_tx, "Summarizing branch").await;
-    let model = agent.model.model.as_deref().unwrap_or("default");
-    let max_tokens = agent.model.max_tokens.min(BRANCH_SUMMARY_MAX_TOKENS);
     let result = tokio::select! {
-        result = compact::summarize_branch(
-            agent.provider.as_ref(),
+        result = branch_summary::summarize_branch(
+            &agent.runtime.summary,
             &abandoned,
-            model,
             BRANCH_SUMMARY_INPUT_CHAR_BUDGET,
-            max_tokens,
+            BRANCH_SUMMARY_MAX_TOKENS,
             custom_instructions.as_deref(),
         ) => result?,
         () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
@@ -335,7 +333,7 @@ async fn replace_agent_projection(
     history::restore_session_projection(agent, projection).await
 }
 
-fn format_branch_summary(result: &compact::BranchSummaryResult) -> String {
+fn format_branch_summary(result: &branch_summary::BranchSummaryResult) -> String {
     let mut summary = String::from("[BRANCH_SUMMARY]\n");
     summary.push_str(
         "The user left another branch of this session. Treat this as context from that abandoned \
@@ -373,6 +371,7 @@ mod tests {
     struct SummaryProvider {
         summary: String,
         requests: Arc<Mutex<Vec<String>>>,
+        models: Arc<Mutex<Vec<String>>>,
         release: Option<Arc<Notify>>,
     }
 
@@ -381,6 +380,7 @@ mod tests {
             Self {
                 summary: summary.to_string(),
                 requests: Arc::new(Mutex::new(Vec::new())),
+                models: Arc::new(Mutex::new(Vec::new())),
                 release: None,
             }
         }
@@ -415,6 +415,10 @@ mod tests {
         }
 
         async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            self.models
+                .lock()
+                .expect("model capture mutex should not be poisoned")
+                .push(request.model.clone());
             self.requests
                 .lock()
                 .expect("request capture mutex should not be poisoned")
@@ -520,7 +524,28 @@ mod tests {
                 .memory(memory)
                 .session_id("tree-session")
                 .model("tree-model")
-                .auto_compact(false)
+                .build()
+                .expect("agent should build"),
+        )
+    }
+
+    fn build_agent_with_summary(
+        memory: InMemorySessionStore,
+        main: SummaryProvider,
+        summary: SummaryProvider,
+    ) -> Arc<Agent> {
+        Arc::new(
+            Agent::builder()
+                .provider(main)
+                .shared_summary_provider(
+                    Arc::new(summary),
+                    "summary-provider",
+                    "summary-model",
+                    None,
+                )
+                .memory(memory)
+                .session_id("tree-session")
+                .model("tree-model")
                 .build()
                 .expect("agent should build"),
         )
@@ -624,8 +649,9 @@ mod tests {
         let memory = InMemorySessionStore::new();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
+        let main = SummaryProvider::new("main provider must not summarize");
         let provider = SummaryProvider::new("branch facts from model");
-        let agent = build_agent(memory.clone(), provider.clone());
+        let agent = build_agent_with_summary(memory.clone(), main.clone(), provider.clone());
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
             selected_entry_id: root_assistant_id.clone(),
@@ -660,6 +686,15 @@ mod tests {
                 .requests()
                 .iter()
                 .any(|request| request.contains("focus on file changes"))
+        );
+        assert!(main.requests().is_empty());
+        assert_eq!(
+            provider
+                .models
+                .lock()
+                .expect("model capture mutex should not be poisoned")
+                .as_slice(),
+            ["summary-model"]
         );
         assert_eq!(agent.messages().len(), 3);
     }

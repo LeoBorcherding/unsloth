@@ -25,7 +25,10 @@ impl App {
             return Ok(());
         }
 
-        if key_event.code == KeyCode::Escape && self.stream_escape_is_available() {
+        if key_event.code == KeyCode::Escape
+            && (self.stream_escape_is_available()
+                || self.queued_manual_compression_intent_id().is_some())
+        {
             self.handle_stream_escape().await?;
             return Ok(());
         }

@@ -77,7 +77,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::BranchSummary(_)
-            | TurnPart::Compaction(_) => {}
+            | TurnPart::Checkpoint(_) => {}
         }
         if index + 1 < turn.parts.len() {
             lines.push(Line::default());
@@ -102,8 +102,8 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
                     .display_lines(width),
                 );
             }
-            TurnPart::Compaction(result) => {
-                lines.extend(compaction_lines(result, width, output_mode));
+            TurnPart::Checkpoint(notice) => {
+                lines.extend(compaction_lines(notice, width, output_mode));
             }
             TurnPart::BranchSummary(content) => {
                 lines.extend(TranscriptCell::BranchSummary { content }.display_lines(width));
@@ -234,7 +234,7 @@ fn render_part_segments(
             TurnPart::Thinking(_)
             | TurnPart::SubagentCompletion(_)
             | TurnPart::Shell(_)
-            | TurnPart::Compaction(_)
+            | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_) => Vec::new(),
         };
         let rendered_active_thinking =

@@ -276,6 +276,8 @@ mod tests {
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
                 result: "hello".to_string(),
+
+                model_result: "hello".to_string(),
                 is_error: false,
                 details: json!({ "duration_ms": 12 }),
                 output_profile: cersei_tools::ToolOutputProfile::default(),
@@ -307,6 +309,8 @@ mod tests {
                 name: cersei_tools::tool_names::GREP.to_string(),
                 id: "tool-2".to_string(),
                 result: "studio/frontend/app.ts:12: reconnect".to_string(),
+
+                model_result: "studio/frontend/app.ts:12: reconnect".to_string(),
                 is_error: false,
                 details: json!({
                     "duration_ms": 8,

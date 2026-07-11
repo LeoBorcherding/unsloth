@@ -1,177 +1,120 @@
 use ratatui::text::{Line, Span};
 
-use cersei_agent::{
-    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    events::ContextCompactionOutcome,
-};
-
+use crate::state::HistoryCheckpointNotice;
 use crate::ui::theme;
 
 use super::tool::ToolOutputMode;
 
 pub(super) fn compaction_lines(
-    outcome: &ContextCompactionOutcome,
-    width: u16,
+    notice: &HistoryCheckpointNotice,
+    _width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
+    let mut lines = vec![summary_line(notice)];
     if output_mode == ToolOutputMode::Preview {
-        return preview_notice_lines(outcome, width);
+        return lines;
     }
 
-    let mut lines = vec![
-        header_line(outcome.status),
-        Line::from(Span::styled(
-            format!(
-                "  tokens: {} -> {}",
-                comma_count(outcome.tokens_before),
-                comma_count(outcome.tokens_after)
-            ),
-            theme::body_style(),
-        )),
-        Line::from(Span::styled(
-            format!("  window: {}", comma_count(outcome.context_window)),
-            theme::body_style(),
-        )),
-        Line::from(Span::styled(
-            format!(
-                "  messages: {} -> {}",
-                comma_count(outcome.messages_before),
-                comma_count(outcome.messages_after)
-            ),
-            theme::body_style(),
-        )),
-        Line::from(Span::styled(
-            format!("  status: {}", outcome.status.as_str()),
-            theme::body_style(),
-        )),
-    ];
-
-    if let Some(reason) = outcome.reason {
+    if let Some(reason) = notice.reason.as_deref() {
         lines.push(Line::from(Span::styled(
-            format!("  reason: {}", reason_label(reason)),
+            format!("  reason: {reason}"),
             theme::body_style(),
         )));
     }
-    if let Some(strategy) = outcome.strategy {
+    if let Some(source_run_id) = notice.source_run_id.as_deref() {
         lines.push(Line::from(Span::styled(
-            format!("  strategy: {}", strategy_label(strategy)),
+            format!("  source run: {source_run_id}"),
             theme::body_style(),
         )));
     }
-    if outcome.kept_message_count > 0 || outcome.kept_token_estimate > 0 {
+    if let Some(tokens_before) = notice.tokens_before {
+        lines.push(Line::from(Span::styled(
+            format!("  source tokens: {}", comma_count(tokens_before)),
+            theme::body_style(),
+        )));
+    }
+    if let Some(retention) = notice.retention {
         lines.push(Line::from(Span::styled(
             format!(
-                "  kept suffix: {} messages, {} tokens",
-                comma_count(outcome.kept_message_count),
-                comma_count(outcome.kept_token_estimate)
+                "  retained: {} tool results, {} commands, {} changed files",
+                retention.tool_results, retention.shell_commands, retention.changed_files
             ),
             theme::body_style(),
         )));
     }
-    lines.push(Line::from(Span::styled(
-        format!("  before: {}", outcome.before_breakdown),
-        theme::body_style(),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!("  after: {}", outcome.after_breakdown),
-        theme::body_style(),
-    )));
-
-    let summary = outcome.summary.trim();
-    if !summary.is_empty() {
-        lines.push(Line::from(Span::styled("  summary:", theme::muted_style())));
-        for line in markdown_summary_lines(summary, width) {
-            let mut spans = vec![Span::raw("  ")];
-            spans.extend(line.spans);
-            lines.push(Line::from(spans).style(theme::body_style()));
-        }
+    if let Some(intent_id) = notice.intent_id.as_deref() {
+        lines.push(Line::from(Span::styled(
+            format!("  intent ID: {intent_id}"),
+            theme::body_style(),
+        )));
+    }
+    if let Some(checkpoint_id) = notice.checkpoint_id.as_deref() {
+        lines.push(Line::from(Span::styled(
+            format!("  checkpoint ID: {checkpoint_id}"),
+            theme::body_style(),
+        )));
     }
     lines
 }
 
-fn preview_notice_lines(outcome: &ContextCompactionOutcome, width: u16) -> Vec<Line<'static>> {
-    vec![preview_notice_line(outcome, width)]
-}
-
-fn preview_notice_line(outcome: &ContextCompactionOutcome, _width: u16) -> Line<'static> {
-    compaction_summary_line(outcome.status, preview_detail(outcome))
-}
-
-fn compaction_summary_line(
-    status: ContextCompactionStatus,
-    detail: impl Into<String>,
-) -> Line<'static> {
+fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
+    let message = match (notice.origin, notice.phase) {
+        (
+            cersei_memory::SessionCompactionOrigin::ManualQueued,
+            cersei_agent::HistoryCheckpointPhase::Queued,
+        ) if notice.reason.as_deref() == Some("already queued") => {
+            "Context compression is already queued before the next task".to_string()
+        }
+        (
+            cersei_memory::SessionCompactionOrigin::ManualQueued,
+            cersei_agent::HistoryCheckpointPhase::Queued,
+        ) => "Context will be compressed before the next task".to_string(),
+        (
+            cersei_memory::SessionCompactionOrigin::ManualQueued,
+            cersei_agent::HistoryCheckpointPhase::Applied,
+        ) => "The context has been compressed!".to_string(),
+        (cersei_memory::SessionCompactionOrigin::ManualQueued, phase) => {
+            notice.reason.as_deref().map_or_else(
+                || format!("Context compression {}", phase_label(phase)),
+                |reason| format!("Context compression {}: {reason}", phase_label(phase)),
+            )
+        }
+        (cersei_memory::SessionCompactionOrigin::OverflowGuard, phase) => {
+            notice.reason.as_deref().map_or_else(
+                || format!("Overflow context compression {}", phase_label(phase)),
+                |reason| {
+                    format!(
+                        "Overflow context compression {}: {reason}",
+                        phase_label(phase)
+                    )
+                },
+            )
+        }
+        (cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary, phase) => {
+            format!("Automatic context compression {}", phase_label(phase))
+        }
+    };
     Line::from(vec![
         Span::styled("● ", theme::tool_name_style()),
-        Span::styled(header_label(status), theme::tool_name_style()),
-        Span::styled(": ", theme::muted_style()),
-        Span::styled(detail.into(), theme::tool_activity_detail_style()),
+        Span::styled(message, theme::tool_activity_detail_style()),
     ])
 }
 
-fn preview_detail(outcome: &ContextCompactionOutcome) -> String {
-    match outcome.status {
-        ContextCompactionStatus::Succeeded => format!(
-            "{} -> {} tokens",
-            comma_count(outcome.tokens_before),
-            comma_count(outcome.tokens_after)
-        ),
-        ContextCompactionStatus::Ineffective => format!(
-            "{} -> {} / {} tokens",
-            comma_count(outcome.tokens_before),
-            comma_count(outcome.tokens_after),
-            comma_count(outcome.context_window)
-        ),
-        ContextCompactionStatus::Failed => {
-            let reason = outcome.reason.map_or("failed", reason_label);
-            reason.to_string()
-        }
+const fn phase_label(phase: cersei_agent::HistoryCheckpointPhase) -> &'static str {
+    match phase {
+        cersei_agent::HistoryCheckpointPhase::Queued => "queued",
+        cersei_agent::HistoryCheckpointPhase::Synchronizing => "synchronizing",
+        cersei_agent::HistoryCheckpointPhase::Preparing => "preparing",
+        cersei_agent::HistoryCheckpointPhase::Waiting => "waiting",
+        cersei_agent::HistoryCheckpointPhase::Running => "running",
+        cersei_agent::HistoryCheckpointPhase::Applied => "applied",
+        cersei_agent::HistoryCheckpointPhase::Skipped => "skipped",
+        cersei_agent::HistoryCheckpointPhase::Failed => "failed",
+        cersei_agent::HistoryCheckpointPhase::Cancelled => "cancelled",
     }
 }
 
-fn header_line(status: ContextCompactionStatus) -> Line<'static> {
-    Line::from(vec![
-        Span::styled("● ", theme::tool_name_style()),
-        Span::styled(header_label(status), theme::tool_name_style()),
-    ])
-}
-
-fn header_label(status: ContextCompactionStatus) -> &'static str {
-    match status {
-        ContextCompactionStatus::Succeeded => "Compacted context",
-        ContextCompactionStatus::Ineffective => "Compaction ineffective",
-        ContextCompactionStatus::Failed => "Compaction skipped",
-    }
-}
-
-fn markdown_summary_lines(summary: &str, width: u16) -> Vec<Line<'static>> {
-    let content_width = width.saturating_sub(2).max(1);
-    super::super::markdown::render_markdown(summary, content_width)
-}
-
-fn strategy_label(strategy: ContextCompactionStrategy) -> &'static str {
-    match strategy {
-        ContextCompactionStrategy::LlmSummary => "llm_summary",
-    }
-}
-
-fn reason_label(reason: ContextCompactionReason) -> &'static str {
-    match reason {
-        ContextCompactionReason::StaticOverheadExceedsContextWindow => {
-            "static prompt/tools exceed context window"
-        }
-        ContextCompactionReason::NothingNew => "nothing new to compact",
-        ContextCompactionReason::ActiveTurnOnly => "only active/pending turn is present",
-        ContextCompactionReason::NoSafeCompletedHistory => {
-            "no safe completed history to checkpoint"
-        }
-        ContextCompactionReason::NoTokenSavings => "summary produced no token savings",
-        ContextCompactionReason::SummaryModelFailed => "summary model failed",
-    }
-}
-
-fn comma_count(value: impl TryInto<u64>) -> String {
-    let value = value.try_into().unwrap_or(u64::MAX);
+fn comma_count(value: u64) -> String {
     let raw = value.to_string();
     let mut output = String::with_capacity(raw.len() + raw.len() / 3);
     for (index, ch) in raw.chars().rev().enumerate() {
@@ -185,52 +128,31 @@ fn comma_count(value: impl TryInto<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cersei_agent::ContextTokenBreakdown;
+    use cersei_agent::HistoryCheckpointPhase;
+    use cersei_memory::{SessionCompactionOrigin, SessionOutputRetentionCounts};
 
     use super::*;
 
-    fn compaction_outcome() -> ContextCompactionOutcome {
-        ContextCompactionOutcome {
-            turn: 2,
-            tokens_before: 233_509,
-            tokens_after: 21_004,
-            input_token_estimate: 18_000,
-            output_token_estimate: 3_004,
-            messages_before: 44,
-            messages_after: 11,
-            context_window: 200_000,
-            kept_message_count: 2,
-            kept_token_estimate: 512,
-            status: ContextCompactionStatus::Succeeded,
+    fn notice(
+        origin: SessionCompactionOrigin,
+        phase: HistoryCheckpointPhase,
+    ) -> HistoryCheckpointNotice {
+        HistoryCheckpointNotice {
+            origin,
+            phase,
+
+            ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
+            source_run_id: Some("run-1".to_string()),
+            intent_id: Some("intent-1".to_string()),
+            checkpoint_id: None,
             reason: None,
-            strategy: Some(ContextCompactionStrategy::LlmSummary),
-
-            compact_start: 2,
-            first_kept_entry_id: Some("entry-9".to_string()),
-            summary_only: false,
-            previous_summary: true,
-            session_state: true,
-            before_breakdown: ContextTokenBreakdown {
-                total_tokens: 233_509,
-                system_prompt_tokens: 8_000,
-                tool_definitions_tokens: 6_000,
-                conversation_history_tokens: 200_000,
-                tool_results_tokens: 19_509,
-                attachments_tokens: 0,
-
-                output_reserve_tokens: 0,
-            },
-            after_breakdown: ContextTokenBreakdown {
-                total_tokens: 21_004,
-                system_prompt_tokens: 8_000,
-                tool_definitions_tokens: 6_000,
-                conversation_history_tokens: 7_004,
-                tool_results_tokens: 0,
-                attachments_tokens: 0,
-
-                output_reserve_tokens: 0,
-            },
-            summary: "- Preserved repository findings.".to_string(),
+            tokens_before: Some(233_509),
+            retention: Some(SessionOutputRetentionCounts {
+                tool_results: 4,
+                shell_commands: 2,
+                changed_files: 1,
+                ..SessionOutputRetentionCounts::default()
+            }),
         }
     }
 
@@ -242,70 +164,58 @@ mod tests {
     }
 
     #[test]
-    fn preview_notice_uses_semantic_single_line() {
-        let lines = compaction_lines(&compaction_outcome(), 72, ToolOutputMode::Preview);
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(
-            line_text(&lines[0]),
-            "● Compacted context: 233,509 -> 21,004 tokens"
-        );
-        assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
-        assert_eq!(
-            lines[0].spans[3].style.fg,
-            theme::tool_activity_detail_style().fg
-        );
+    fn preview_identifies_origin_and_phase() {
+        for (origin, expected) in [
+            (
+                SessionCompactionOrigin::AutomaticTaskBoundary,
+                "● Automatic context compression applied",
+            ),
+            (
+                SessionCompactionOrigin::ManualQueued,
+                "● The context has been compressed!",
+            ),
+            (
+                SessionCompactionOrigin::OverflowGuard,
+                "● Overflow context compression applied",
+            ),
+        ] {
+            let lines = compaction_lines(
+                &notice(origin, HistoryCheckpointPhase::Applied),
+                72,
+                ToolOutputMode::Preview,
+            );
+            assert_eq!(lines.len(), 1);
+            assert_eq!(line_text(&lines[0]), expected);
+        }
     }
 
     #[test]
-    fn full_details_render_without_target_line() {
-        let lines = compaction_lines(&compaction_outcome(), 100, ToolOutputMode::Full)
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
+    fn full_view_preserves_checkpoint_metadata() {
+        let lines = compaction_lines(
+            &notice(
+                SessionCompactionOrigin::ManualQueued,
+                HistoryCheckpointPhase::Applied,
+            ),
+            100,
+            ToolOutputMode::Full,
+        )
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
 
-        assert!(lines.iter().any(|line| line == "  window: 200,000"));
-        assert!(!lines.iter().any(|line| line.contains("target:")));
-    }
-
-    #[test]
-    fn successful_partial_reduction_renders_compacted_context() {
-        let mut outcome = compaction_outcome();
-        outcome.tokens_after = 210_000;
-        outcome.status = ContextCompactionStatus::Succeeded;
-        outcome.reason = None;
-
-        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
-
-        assert!(line_text(&lines[0]).contains("Compacted context: 233,509 -> 210,000 tokens"));
-    }
-
-    #[test]
-    fn no_reduction_renders_compaction_ineffective() {
-        let mut outcome = compaction_outcome();
-        outcome.tokens_after = outcome.tokens_before;
-        outcome.status = ContextCompactionStatus::Ineffective;
-        outcome.reason = Some(ContextCompactionReason::NoTokenSavings);
-
-        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
-
+        assert!(lines.iter().any(|line| line == "  source run: run-1"));
+        assert!(lines.iter().any(|line| line == "  source tokens: 233,509"));
         assert!(
-            line_text(&lines[0])
-                .contains("Compaction ineffective: 233,509 -> 233,509 / 200,000 tokens")
+            lines
+                .iter()
+                .any(|line| line == "  retained: 4 tool results, 2 commands, 1 changed files")
         );
-    }
-
-    #[test]
-    fn skipped_preview_renders_reason_once() {
-        let mut outcome = compaction_outcome();
-        outcome.status = ContextCompactionStatus::Failed;
-        outcome.reason = Some(ContextCompactionReason::NothingNew);
-
-        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
-
-        assert_eq!(
-            line_text(&lines[0]),
-            "● Compaction skipped: nothing new to compact"
+        assert!(lines.iter().any(|line| line == "  intent ID: intent-1"));
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("checkpoint:")
+                    && !line.contains("CONTINUATION_CHECKPOINT"))
         );
     }
 }

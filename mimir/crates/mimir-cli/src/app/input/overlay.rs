@@ -70,10 +70,6 @@ impl App {
                 self.state.view.overlay = Overlay::None;
                 self.toggle_plan_mode();
             }
-            OverlayEffect::CompactContext(instructions) => {
-                self.state.view.overlay = Overlay::None;
-                self.start_context_compaction_with_custom_instructions(instructions);
-            }
             OverlayEffect::NewSession => self.start_new_session()?,
             OverlayEffect::Quit => {
                 self.state.view.overlay = Overlay::None;

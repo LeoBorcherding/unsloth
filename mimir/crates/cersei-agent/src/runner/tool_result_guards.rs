@@ -2,41 +2,9 @@ use std::path::Path;
 
 use cersei_tools::{ToolResult, ToolResultState, ToolRetryPolicy};
 
-use super::{context::ContextLedger, tool_state::ToolExecutionState};
+use super::tool_state::ToolExecutionState;
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
-
-pub(super) fn guard_model_visible_edit_anchors(
-    ledger: &ContextLedger,
-    tool_input: &serde_json::Value,
-    working_dir: &Path,
-) -> Option<ToolResult> {
-    let files = tool_input.get("files")?.as_array()?;
-    for file in files {
-        let path = file.get("path")?.as_str()?;
-        let allowed = ledger.allowed_anchor_words(path, working_dir);
-        let edits = file.get("edits")?.as_array()?;
-        for edit in edits {
-            for field in ["anchor", "end_anchor"] {
-                let Some(anchor) = edit.get(field).and_then(serde_json::Value::as_str) else {
-                    continue;
-                };
-                let Some((word, _line)) = anchor.split_once('§') else {
-                    continue;
-                };
-                if !allowed.is_some_and(|words| words.contains(word)) {
-                    return Some(
-                        ToolResult::error(format!(
-                            "Anchor word '{word}' for '{path}' is not present in the current model-visible context. Rerun read_file for this file or exact range with include_anchors=true, then retry edit_file with a current full-line anchor."
-                        ))
-                        .with_retry_policy(ToolRetryPolicy::ContractRejected),
-                    );
-                }
-            }
-        }
-    }
-    None
-}
 
 #[cfg(test)]
 pub(super) fn record_visible_anchor_observation(

@@ -9,7 +9,7 @@ use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    session::{ClassifierSettings, ThinkingEffort},
+    session::{ClassifierSettings, SummaryModelSettings, ThinkingEffort},
     trust::DefaultProjectTrust,
 };
 
@@ -92,6 +92,8 @@ pub struct MimirSettings {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub classifier: Option<ClassifierSettings>,
+
+    pub summary_model: Option<SummaryModelSettings>,
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
@@ -109,6 +111,8 @@ impl Default for MimirSettings {
             default_provider: None,
             default_model: None,
             classifier: None,
+
+            summary_model: None,
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),

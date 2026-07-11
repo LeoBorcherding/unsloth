@@ -11,7 +11,6 @@ use color_eyre::eyre::{Result, eyre};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveStreamKind {
     AgentTurn,
-    ContextCompaction,
     TreeNavigation,
 }
 
@@ -269,27 +268,17 @@ impl MimirSession {
         Ok(())
     }
 
-    pub fn compact_context(&mut self) -> Result<()> {
-        self.compact_context_with_instructions(None)
-    }
-
-    pub fn compact_context_with_instructions(
-        &mut self,
-        custom_instructions: Option<String>,
-    ) -> Result<()> {
+    pub async fn queue_context_compression(
+        &self,
+    ) -> Result<cersei_agent::HardCompressionQueueOutcome> {
         if self.stream.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
-
         let agent = self
             .agent
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-
-        self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
-        self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
-        self.cancelling_stream = false;
-        Ok(())
+        Ok(agent.queue_hard_compression().await?)
     }
 
     pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<()> {
@@ -314,6 +303,14 @@ impl MimirSession {
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
         agent.append_message(message).await?;
+        Ok(())
+    }
+    pub async fn release_unpersisted_artifacts(&self, messages: &[Message]) -> Result<()> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
+        agent.release_unpersisted_artifacts(messages).await;
         Ok(())
     }
 

@@ -254,8 +254,9 @@ mod tests {
     use super::*;
     use crate::{
         anchor_edit::EditFileTool, code_search::CodeSearchTool, file_create::CreateFileTool,
-        file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
-        submit::SubmitTool, web_fetch::WebFetchTool, web_search::WebSearchTool,
+        file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool,
+        intermediate_answer::IntermediateAnswerTool, shell::ShellTool, submit::SubmitTool,
+        web_fetch::WebFetchTool, web_search::WebSearchTool,
     };
 
     #[test]
@@ -310,6 +311,42 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn core_contracts_keep_selective_cross_tool_reinforcement() {
+        let code_search = CodeSearchTool::new().contract();
+        let grep = GrepTool.contract();
+        let read = ReadFileTool.contract();
+        let edit = EditFileTool.contract();
+        let shell = ShellTool.contract();
+        let submit = SubmitTool.contract();
+        let side_answer = IntermediateAnswerTool.contract();
+
+        assert!(
+            code_search
+                .usage
+                .contains("inspect exact files with read_file")
+        );
+        assert!(code_search.recovery.contains("search_contents_by_grep"));
+        assert!(code_search.recovery.contains("search_paths_by_glob"));
+        assert!(
+            grep.recovery
+                .contains("include_anchors=true before editing")
+        );
+        assert!(read.recovery.contains("current full-line anchors"));
+        assert!(
+            edit.usage
+                .contains("copied exactly from visible anchored output")
+        );
+        assert!(edit.recovery.contains("current full-line anchors"));
+        assert!(shell.usage.contains("brave-by-default"));
+        assert!(shell.usage.contains("terminal status as authoritative"));
+        assert!(submit.usage.contains("after read-only investigation"));
+        assert!(
+            side_answer
+                .usage
+                .contains("without replacing the saved plan")
+        );
     }
 
     fn assert_closed_object_schemas(tool_name: &str, schema: &Value, path: &str) {
