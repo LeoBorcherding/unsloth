@@ -1,4 +1,4 @@
-//! Context compaction status and token accounting types.
+//! Context token accounting types.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,70 +26,5 @@ impl std::fmt::Display for ContextTokenBreakdown {
             self.attachments_tokens,
             self.output_reserve_tokens
         )
-    }
-}
-
-/// Identifies whether compaction solved request pressure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextCompactionStatus {
-    Succeeded,
-    Ineffective,
-    Failed,
-}
-
-impl ContextCompactionStatus {
-    /// Returns the stable serialized status name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Ineffective => "ineffective",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-/// Explains why context compaction did not fully solve pressure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextCompactionReason {
-    StaticOverheadExceedsContextWindow,
-    NothingNew,
-    ActiveTurnOnly,
-    NoSafeCompletedHistory,
-    NoTokenSavings,
-    SummaryModelFailed,
-}
-
-impl ContextCompactionReason {
-    /// Returns the stable serialized reason name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::StaticOverheadExceedsContextWindow => "static_overhead_exceeds_context_window",
-            Self::NothingNew => "nothing_new",
-            Self::ActiveTurnOnly => "active_turn_only",
-            Self::NoSafeCompletedHistory => "no_safe_completed_history",
-            Self::NoTokenSavings => "no_token_savings",
-            Self::SummaryModelFailed => "summary_model_failed",
-        }
-    }
-}
-
-/// Identifies how context was compacted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextCompactionStrategy {
-    LlmSummary,
-}
-
-impl ContextCompactionStrategy {
-    /// Returns the stable serialized strategy name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LlmSummary => "llm_summary",
-        }
     }
 }

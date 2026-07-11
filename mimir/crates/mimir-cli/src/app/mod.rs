@@ -189,8 +189,7 @@ pub struct App {
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
 
-    pending_compression_queue: Option<PendingCompressionQueue>,
-    pending_compression_cancel: Option<PendingCompressionCancel>,
+    pending_compression: Option<PendingCompression>,
 
     pending_session_agent_attach: Option<PendingSessionAgentAttach>,
 
@@ -214,16 +213,10 @@ struct PendingShellCommand {
     command: String,
 }
 #[derive(Debug)]
-struct PendingCompressionQueue {
+struct PendingCompression {
     request_id: u64,
     session_id: String,
-}
-
-#[derive(Debug)]
-struct PendingCompressionCancel {
-    request_id: u64,
-    session_id: String,
-    intent_id: String,
+    cancellation: CancellationToken,
 }
 
 #[derive(Debug)]
@@ -450,8 +443,7 @@ impl App {
             pending_session_resume: None,
             pending_shell_command: None,
 
-            pending_compression_queue: None,
-            pending_compression_cancel: None,
+            pending_compression: None,
 
             pending_session_agent_attach: None,
 
@@ -659,8 +651,6 @@ impl App {
                     == Some(crate::session::ActiveStreamKind::AgentTurn)
                 {
                     self.begin_agent_turn_cancel().await;
-                } else if self.queued_manual_compression_intent_id().is_some() {
-                    self.begin_queued_compression_cancel();
                 } else {
                     self.stream_control = StreamControl::Idle;
                     return Ok(());
@@ -898,22 +888,13 @@ impl App {
             } => {
                 self.handle_follow_up_prompt_persisted(&session_id, &command_id, agent.0, result);
             }
-            AppEvent::CompressionQueued {
+            AppEvent::CompressionFinished {
                 request_id,
                 session_id,
                 result,
             } => {
-                self.handle_compression_queued(request_id, &session_id, result);
+                self.handle_compression_finished(request_id, &session_id, result);
             }
-            AppEvent::CompressionCancelled {
-                request_id,
-                session_id,
-                intent_id,
-                result,
-            } => {
-                self.handle_compression_cancelled(request_id, &session_id, &intent_id, *result);
-            }
-
             AppEvent::FollowUpPromptStatusPersisted {
                 request_id: _,
                 session_id,
@@ -1000,6 +981,7 @@ impl App {
                 self.handle_cancel_app_event().await?;
             }
             AppEvent::Quit => {
+                self.cancel_pending_compression();
                 self.subagents.reset(self.session_config.id.clone());
                 self.spawn_exit_summary_for_quit();
                 self.state.quit();
@@ -1010,7 +992,12 @@ impl App {
 
     async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
         self.disarm_quit();
-        if self.session.active_stream_kind() == Some(crate::session::ActiveStreamKind::AgentTurn) {
+        if self.pending_compression.is_some() {
+            self.cancel_pending_compression();
+            self.state.set_status("Compression cancelled");
+        } else if self.session.active_stream_kind()
+            == Some(crate::session::ActiveStreamKind::AgentTurn)
+        {
             self.handle_agent_turn_cancel_app_event().await;
         } else if self.session.is_cancelling_stream() {
             self.clear_stream_control();
@@ -1018,8 +1005,6 @@ impl App {
             self.session.hard_cancel();
             self.active_agent_turn_interruption = AgentTurnInterruption::None;
             self.state.abort_stream();
-        } else if self.queued_manual_compression_intent_id().is_some() {
-            self.begin_queued_compression_cancel();
         } else {
             self.session.cancel();
             self.state.cancel_stream();
@@ -1041,6 +1026,12 @@ impl App {
         }
 
         self.begin_agent_turn_cancel().await;
+    }
+
+    pub(super) fn cancel_pending_compression(&mut self) {
+        if let Some(pending) = self.pending_compression.take() {
+            pending.cancellation.cancel();
+        }
     }
 
     pub(super) fn next_background_request_id(&mut self) -> u64 {

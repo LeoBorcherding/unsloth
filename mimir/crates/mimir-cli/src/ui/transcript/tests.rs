@@ -9,7 +9,7 @@ use cersei_types::{
 
 use cersei_agent::HistoryCheckpointPhase;
 use cersei_agent::events::StreamEvent;
-use cersei_memory::SessionCompactionOrigin;
+use cersei_memory::SessionCompactionTrigger;
 use cersei_tools::{
     FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind,
     ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
@@ -338,16 +338,9 @@ fn finished(
 }
 fn compaction_outcome() -> crate::state::HistoryCheckpointNotice {
     crate::state::HistoryCheckpointNotice {
-        origin: SessionCompactionOrigin::ManualQueued,
+        trigger: SessionCompactionTrigger::Manual,
         phase: HistoryCheckpointPhase::Applied,
-
-        ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-        source_run_id: Some("run-1".to_string()),
-        intent_id: None,
-        checkpoint_id: None,
         reason: None,
-        tokens_before: Some(233_509),
-        retention: None,
     }
 }
 
@@ -1871,14 +1864,9 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
         .map(line_text)
         .collect::<Vec<_>>();
     assert!(full.iter().any(|line| line.contains("new answer")));
-    assert!(
-        full.iter()
-            .any(|line| line.contains("source tokens: 233,509"))
-    );
-    assert!(full.iter().any(|line| line.contains("source run: run-1")));
-    assert!(full.iter().all(|line| !line.contains("checkpoint:")
-        && !line.contains("CONTINUATION_CHECKPOINT")
-        && !line.contains("Preserved repository findings")));
+    assert!(full.iter().all(|line| {
+        !line.contains("History processor:") && !line.contains("Preserved repository findings")
+    }));
 }
 
 #[tokio::test]
@@ -1896,16 +1884,12 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
 
     let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
     assert!(normal.contains("● The context has been compressed!"));
-    assert!(!normal.contains("strategy:"));
 
     app.state.open_latest_assistant_transcript();
     let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
 
     assert!(!expanded.contains("old answer"));
-    assert!(expanded.contains("source tokens: 233,509"));
-    assert!(expanded.contains("source run: run-1"));
-    assert!(!expanded.contains("checkpoint:"));
-    assert!(!expanded.contains("CONTINUATION_CHECKPOINT"));
+    assert!(!expanded.contains("History processor:"));
     assert!(!expanded.contains("Preserved repository findings"));
 }
 

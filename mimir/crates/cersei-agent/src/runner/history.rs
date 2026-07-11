@@ -333,7 +333,7 @@ mod tests {
     use async_trait::async_trait;
     use cersei_memory::{
         InMemorySessionStore, SessionAppendItem, SessionAppendParent, SessionAppendResult,
-        SessionCheckpointResult, SessionCompaction, SessionCompactionDetails, SessionEntry,
+        SessionCheckpointResult, SessionCompaction, SessionCompactionTrigger, SessionEntry,
         SessionLeafTarget, SessionProjectionSnapshot, SessionStore, SessionTranscript,
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
@@ -459,19 +459,6 @@ mod tests {
         > {
             self.inner
                 .append_entries_if_revision(session_id, expected, entries)
-                .await
-        }
-
-        async fn terminalize_compression_intent(
-            &self,
-            session_id: &str,
-            terminal: &cersei_memory::SessionCompressionIntent,
-        ) -> std::result::Result<
-            cersei_memory::SessionCompressionIntentTransitionOutcome,
-            cersei_memory::SessionAppendError,
-        > {
-            self.inner
-                .terminalize_compression_intent(session_id, terminal)
                 .await
         }
 
@@ -723,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn compacted_rebuild_uses_snapshot_plus_later_file_context_entries() {
+    fn compacted_rebuild_uses_raw_prefix_plus_later_file_context_entries() {
         let transcript = SessionTranscript {
             header: None,
             entries: vec![
@@ -750,16 +737,13 @@ mod tests {
                     Some("kept".to_string()),
                     "2026-06-24T12:00:03.000Z".to_string(),
                     SessionCompaction {
-                        summary: "summary".to_string(),
-                        first_kept_entry_id: Some("kept".to_string()),
-                        tokens_before: 100,
-                        details: Some(SessionCompactionDetails {
-                            file_context: vec![file_context(
-                                "snapshot.rs",
-                                SessionFileContextSource::MimirEdited,
-                            )],
-                            ..Default::default()
-                        }),
+                        trigger: SessionCompactionTrigger::Automatic,
+                        source_revision: cersei_memory::SessionRevision::new(
+                            2,
+                            cersei_memory::SessionRevisionLeaf::entry("kept"),
+                        ),
+                        source_boundary: "old-context".to_string(),
+                        messages: vec![Message::user("summary")],
                     },
                 ),
                 SessionEntry::new_file_context(
@@ -787,7 +771,7 @@ mod tests {
                 .map(|record| (record.path.as_str(), record.source))
                 .collect::<Vec<_>>(),
             vec![
-                ("snapshot.rs", SessionFileContextSource::MimirEdited),
+                ("old.rs", SessionFileContextSource::ReadTool),
                 ("later.rs", SessionFileContextSource::UserEdited),
             ]
         );

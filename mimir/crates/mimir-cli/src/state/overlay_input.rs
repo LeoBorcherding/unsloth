@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn command_palette_dispatches_compress_command_as_canonical_prompt() {
         let mut commands = CommandPalette::dialog();
-        commands.filter.insert_str("compact");
+        commands.filter.insert_str("compress");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);

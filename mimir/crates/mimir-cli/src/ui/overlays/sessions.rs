@@ -204,9 +204,13 @@ mod tests {
                     "id": "compact",
                     "parentId": "answer",
                     "timestamp": "2026-06-08T10:00:03Z",
-                    "summary": "[CONTINUATION_CHECKPOINT] private checkpoint",
-                    "firstKeptEntryId": "answer",
-                    "tokensBefore": 900,
+                    "trigger": "automatic",
+                    "sourceRevision": {
+                        "generation": 2,
+                        "activeLeaf": {"type": "entry", "entryId": "answer"}
+                    },
+                    "sourceBoundary": "answer",
+                    "messages": [Message::user("History processor: private checkpoint")]
                 }),
             ]
             .map(|value| value.to_string())
@@ -224,7 +228,7 @@ mod tests {
         let row = session_row_text(session, now, 64);
 
         assert!(row.contains("fix the session list title"));
-        assert!(!row.contains("CONTINUATION_CHECKPOINT"));
+        assert!(!row.contains("History processor:"));
         assert!(!row.contains("private checkpoint"));
     }
 

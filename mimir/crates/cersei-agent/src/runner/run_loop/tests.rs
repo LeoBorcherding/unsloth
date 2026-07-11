@@ -32,6 +32,22 @@ fn active_code_selection() -> crate::turn_mode::ModeSelection {
     ))
 }
 
+fn test_run_lifecycle(
+    run_id: &str,
+    status: cersei_memory::RunLifecycleStatus,
+) -> cersei_memory::SessionRunLifecycle {
+    cersei_memory::SessionRunLifecycle {
+        run_id: run_id.to_string(),
+        status,
+        prompt_command_id: None,
+        started_at: (status == cersei_memory::RunLifecycleStatus::Started)
+            .then(|| "2026-07-10T00:00:00.000Z".to_string()),
+        cancelled_at: None,
+        completed_at: (status == cersei_memory::RunLifecycleStatus::Completed)
+            .then(|| "2026-07-10T00:00:01.000Z".to_string()),
+    }
+}
+
 fn turn_limit(soft_limit: u32, grace_turns: u32) -> crate::TurnLimit {
     crate::TurnLimit::new(
         std::num::NonZeroU32::new(soft_limit).expect("test turn limits are positive"),
@@ -289,19 +305,6 @@ impl cersei_memory::SessionStore for CountingCheckpointMemory {
     > {
         self.inner
             .append_entries_if_revision(session_id, expected, entries)
-            .await
-    }
-
-    async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &cersei_memory::SessionCompressionIntent,
-    ) -> std::result::Result<
-        cersei_memory::SessionCompressionIntentTransitionOutcome,
-        cersei_memory::SessionAppendError,
-    > {
-        self.inner
-            .terminalize_compression_intent(session_id, terminal)
             .await
     }
 
@@ -1452,9 +1455,9 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
             .expect("agent should build"),
     );
     agent
-        .queue_hard_compression()
+        .compress_history(&CancellationToken::new())
         .await
-        .expect("hard checkpoint should queue");
+        .expect("history compression should succeed");
 
     let events = collect_stream_events(Arc::clone(&agent), "new task").await;
     assert!(matches!(
@@ -1498,7 +1501,7 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
         .map(Message::model_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(model_context.contains("Deterministic context from previous tasks"));
+    assert!(model_context.contains("History processor:"));
     assert!(model_context.contains("new task"));
     assert!(!model_context.contains("MANUAL_RAW_USER_TAIL"));
     assert!(!model_context.contains("MANUAL_RAW_ASSISTANT_TAIL"));
@@ -1548,8 +1551,8 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.origin == cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Synchronizing
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Running
         )
     }));
 
@@ -1557,7 +1560,7 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.origin == cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
                     && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
         )
     }));
@@ -1570,12 +1573,15 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         .map(Message::model_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(model_context.contains("[CONTINUATION_CHECKPOINT]"));
+    assert!(model_context.contains("History processor:"));
 
-    assert!(model_context.contains("<previous_task>"));
-    assert!(model_context.contains("<previous_issue>"));
+    assert!(model_context.contains("## PREVIOUS TASKS"));
+    assert!(model_context.contains("\"request\":"));
     assert!(model_context.contains("automatic next task"));
     assert!(!model_context.contains("AUTO_RAW_TAIL"));
+    assert!(request.messages.iter().any(|message| {
+        message.role() == Role::Assistant && message.display_text() == "answer"
+    }));
 
     assert!(!model_context.contains("Prompt command"));
     assert!(!model_context.contains("fingerprint="));
@@ -1589,8 +1595,8 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         .expect("automatic projection should load");
     assert!(projection.projected_entries.iter().any(|entry| {
         matches!(entry, cersei_memory::ProjectedSessionEntry::Compaction(compaction)
-            if compaction.compaction.details.as_ref().and_then(|details| details.origin)
-                == Some(cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary))
+            if compaction.compaction.trigger
+                == cersei_memory::SessionCompactionTrigger::Automatic)
     }));
 
     let transcript = memory
@@ -1605,6 +1611,156 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         .join("\n");
     assert!(visible_context.contains("AUTO_RAW_TAIL"));
     assert!(visible_context.contains("automatic next task"));
+}
+#[tokio::test]
+async fn cold_reopen_applies_one_incremental_checkpoint_before_incoming_user_turn() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    memory
+        .append_entries(
+            "cold-checkpoint",
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "completed-run",
+                    cersei_memory::RunLifecycleStatus::Started,
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("completed facts")),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "completed-run",
+                    cersei_memory::RunLifecycleStatus::Completed,
+                )),
+            ],
+        )
+        .await
+        .expect("completed history should persist");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("cold-checkpoint")
+            .model("model")
+            .build()
+            .expect("reopened agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "incoming task").await;
+    assert!(matches!(
+        events.last(),
+        Some(SessionEvent::Run(RunEvent::Complete(_)))
+    ));
+    let transcript = memory
+        .load_transcript("cold-checkpoint")
+        .expect("reopened transcript should load");
+    let compactions = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .collect::<Vec<_>>();
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(
+        compactions[0].trigger,
+        cersei_memory::SessionCompactionTrigger::Automatic
+    );
+    assert_eq!(compactions[0].messages.len(), 2);
+    let checkpoint_index = transcript
+        .entries
+        .iter()
+        .position(|entry| entry.compaction().is_some())
+        .expect("automatic checkpoint should persist");
+    let incoming_index = transcript
+        .entries
+        .iter()
+        .position(|entry| {
+            entry
+                .message()
+                .is_some_and(|message| message.display_text() == "incoming task")
+        })
+        .expect("incoming task should persist");
+    assert!(checkpoint_index < incoming_index);
+}
+
+#[tokio::test]
+async fn cold_reopen_never_processes_an_unfinished_latest_run() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    memory
+        .append_entries(
+            "unfinished-reopen",
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("completed facts")),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "completed-run",
+                    cersei_memory::RunLifecycleStatus::Completed,
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::user("unfinished task")),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "unfinished-run",
+                    cersei_memory::RunLifecycleStatus::Started,
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("partial work")),
+            ],
+        )
+        .await
+        .expect("unfinished history should persist");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("unfinished-reopen")
+            .model("model")
+            .build()
+            .expect("reopened agent should build"),
+    );
+
+    collect_stream_events(agent, "incoming task").await;
+
+    let transcript = memory
+        .load_transcript("unfinished-reopen")
+        .expect("reopened transcript should load");
+    assert!(
+        transcript
+            .entries
+            .iter()
+            .all(|entry| entry.compaction().is_none())
+    );
+}
+
+#[tokio::test]
+async fn two_automatic_processing_cycles_keep_older_and_later_task_facts() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([
+                StopReason::EndTurn,
+                StopReason::EndTurn,
+                StopReason::EndTurn,
+            ]))
+            .memory(memory.clone())
+            .session_id("two-automatic-cycles")
+            .model("model")
+            .build()
+            .expect("agent should build"),
+    );
+
+    collect_stream_events(Arc::clone(&agent), "older actionable task").await;
+    collect_stream_events(Arc::clone(&agent), "later actionable task").await;
+    collect_stream_events(agent, "third task").await;
+
+    let transcript = memory
+        .load_transcript("two-automatic-cycles")
+        .expect("transcript should load");
+    let summaries = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .map(|compaction| compaction.messages[0].model_text())
+        .collect::<Vec<_>>();
+
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries[1].contains("older actionable task"));
+    assert!(summaries[1].contains("later actionable task"));
 }
 
 #[test]

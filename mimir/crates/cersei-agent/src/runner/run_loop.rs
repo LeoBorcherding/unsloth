@@ -18,11 +18,9 @@ use crate::{
     },
 };
 use cersei_types::{PromptIntent, TaskIntent};
-use std::sync::Arc;
 
 use super::{
     cancel::{self, ActiveRunGuard},
-    context::ContextFrameOutcome,
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
         emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
@@ -251,22 +249,6 @@ impl RunLifecycleScope {
         )
         .await?;
 
-        if status == RunLifecycleStatus::Completed
-            && let (Some(memory), Some(session_id)) = (
-                agent.integrations.memory.as_ref(),
-                agent.conversation.session_id.as_ref(),
-            )
-        {
-            agent
-                .runtime
-                .history_compression
-                .prepare_after_completed_run(
-                    Arc::clone(memory),
-                    session_id.clone(),
-                    self.run_id.clone(),
-                )
-                .await?;
-        }
         Ok(())
     }
 }
@@ -682,7 +664,7 @@ async fn load_context_for_run(
     agent
         .runtime
         .history_compression
-        .synchronize_before_task(agent, event_tx, run_cancel, graceful_cancel)
+        .process_before_task(agent, event_tx, run_cancel, graceful_cancel)
         .await?;
     let input = effective_input_for_run(agent, input);
     let user_message = reference_context::user_message_for_input(agent, &input)?;
@@ -845,12 +827,10 @@ async fn stream_model_turn(
 
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
-    let mut overflow_recovery_attempted = false;
     let request_guidance = request::merge_request_guidance(agent, guidance.drain());
     let guidance_names = guidance_trace_names(&request_guidance);
 
-    let request_plan_guidance = plan_guidance(&request_guidance);
-    let (mut request_bundle, mut analysis, mut context_outcome) =
+    let (mut request_bundle, analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &request_guidance,
@@ -865,36 +845,9 @@ async fn stream_model_turn(
     }
     let context_window = agent.provider.context_window(&request_bundle.model);
     if !fit_request_output_budget(&mut request_bundle, &analysis, context_window) {
-        let recovered = recover_after_provider_context_overflow(
-            agent,
-            event_tx,
-            run_cancel,
-            graceful_cancel,
-            turn,
-            &request_guidance,
-            selection,
-            runtime_context,
-            request_plan_guidance,
-            &mut overflow_recovery_attempted,
-            &request_bundle,
-            &analysis,
-        )
-        .await?;
-        let Some((next_request, next_analysis, next_context)) = recovered else {
-            return Err(CerseiError::Provider(
-                "Assembled request exceeds the model context window and no safe completed boundary is available"
-                    .to_string(),
-            ));
-        };
-        request_bundle = next_request;
-        analysis = next_analysis;
-        context_outcome = next_context;
-        if !fit_request_output_budget(&mut request_bundle, &analysis, context_window) {
-            return Err(CerseiError::Provider(
-                "Assembled request still exceeds the model context window after compression"
-                    .to_string(),
-            ));
-        }
+        return Err(CerseiError::Provider(
+            "Assembled request exceeds the model context window".to_string(),
+        ));
     }
     tool_state
         .context_ledger
@@ -959,16 +912,8 @@ async fn stream_model_turn(
                     run_cancel,
                     graceful_cancel,
                     turn,
-                    &request_guidance,
-                    selection,
-                    runtime_context,
-                    request_plan_guidance,
+                    &request_bundle.model,
                     &mut retry_count,
-                    &mut overflow_recovery_attempted,
-                    tool_state,
-                    &mut request_bundle,
-                    &mut analysis,
-                    &mut context_outcome,
                     error,
                 )
                 .await
@@ -1030,16 +975,8 @@ async fn stream_model_turn(
             run_cancel,
             graceful_cancel,
             turn,
-            &request_guidance,
-            selection,
-            runtime_context,
-            request_plan_guidance,
+            &request_bundle.model,
             &mut retry_count,
-            &mut overflow_recovery_attempted,
-            tool_state,
-            &mut request_bundle,
-            &mut analysis,
-            &mut context_outcome,
             attempt_error,
         )
         .await
@@ -1055,160 +992,11 @@ async fn stream_model_turn(
     }
 }
 
-enum ProviderAttemptAction {
-    Retry,
-    Cancelled,
-    RecoverOverflow(CerseiError),
-}
-
-type RecoveredProviderRequest = (
-    request::CompletionRequestBundle,
-    ContextAnalysis,
-    ContextFrameOutcome,
-);
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "failed attempt handling owns retry, overflow recovery, and request state updates"
-)]
-async fn handle_failed_provider_attempt(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    control_rx: &mut mpsc::Receiver<AgentControl>,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-    turn: u32,
-    request_guidance: &[RequestGuidance],
-    selection: &ModeSelection,
-    runtime_context: runtime_awareness::RuntimePromptContext,
-    request_plan_guidance: Option<&str>,
-    retry_count: &mut u32,
-    overflow_recovery_attempted: &mut bool,
-    tool_state: &mut ToolExecutionState,
-    request_bundle: &mut request::CompletionRequestBundle,
-    analysis: &mut ContextAnalysis,
-    context_outcome: &mut ContextFrameOutcome,
-    error: CerseiError,
-) -> Result<()> {
-    match handle_provider_attempt_failure(
-        agent,
-        event_tx,
-        control_rx,
-        run_cancel,
-        graceful_cancel,
-        turn,
-        &request_bundle.model,
-        retry_count,
-        error,
-    )
-    .await?
-    {
-        ProviderAttemptAction::Retry => Ok(()),
-        ProviderAttemptAction::Cancelled => Err(CerseiError::Cancelled),
-        ProviderAttemptAction::RecoverOverflow(error) => {
-            match recover_after_provider_context_overflow(
-                agent,
-                event_tx,
-                run_cancel,
-                graceful_cancel,
-                turn,
-                request_guidance,
-                selection,
-                runtime_context,
-                request_plan_guidance,
-                overflow_recovery_attempted,
-                request_bundle,
-                analysis,
-            )
-            .await?
-            {
-                Some((mut next_request_bundle, next_analysis, next_context_outcome)) => {
-                    let context_window = agent.provider.context_window(&next_request_bundle.model);
-                    if !fit_request_output_budget(
-                        &mut next_request_bundle,
-                        &next_analysis,
-                        context_window,
-                    ) {
-                        return Err(CerseiError::Provider(
-                            "Assembled request still exceeds the model context window after compression"
-                                .to_string(),
-                        ));
-                    }
-                    *request_bundle = next_request_bundle;
-                    *analysis = next_analysis;
-                    *context_outcome = next_context_outcome;
-                    tool_state
-                        .context_ledger
-                        .replace_with(std::mem::take(&mut context_outcome.ledger));
-                    Ok(())
-                }
-                None if graceful_cancel.is_cancelled()
-                    && !cancel::hard_cancelled(agent, run_cancel) =>
-                {
-                    Err(CerseiError::Cancelled)
-                }
-                None => {
-                    let failed_response =
-                        request::provider_error_response(&request_bundle.model, &error);
-                    record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
-                    Err(error)
-                }
-            }
-        }
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "overflow recovery rebuilds the same request state as the provider turn"
-)]
-async fn recover_after_provider_context_overflow(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-    _turn: u32,
-    request_guidance: &[RequestGuidance],
-    selection: &ModeSelection,
-    runtime_context: runtime_awareness::RuntimePromptContext,
-    _request_plan_guidance: Option<&str>,
-    recovery_attempted: &mut bool,
-    _request_bundle: &request::CompletionRequestBundle,
-    _analysis: &ContextAnalysis,
-) -> Result<Option<RecoveredProviderRequest>> {
-    if *recovery_attempted {
-        return Ok(None);
-    }
-    *recovery_attempted = true;
-    let applied = agent
-        .runtime
-        .history_compression
-        .recover_overflow(agent, event_tx, run_cancel, graceful_cancel)
-        .await?;
-    if !applied {
-        return Ok(None);
-    }
-
-    let (next_request_bundle, next_analysis, next_context_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            request_guidance,
-            selection,
-            Some(runtime_context),
-        )?;
-
-    Ok(Some((
-        next_request_bundle,
-        next_analysis,
-        next_context_outcome,
-    )))
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "retry handling needs explicit cancellation, event, and turn state"
 )]
-async fn handle_provider_attempt_failure(
+async fn handle_failed_provider_attempt(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
@@ -1218,10 +1006,11 @@ async fn handle_provider_attempt_failure(
     model: &str,
     retry_count: &mut u32,
     error: CerseiError,
-) -> Result<ProviderAttemptAction> {
+) -> Result<()> {
     let failed_response = request::provider_error_response(model, &error);
     if error.is_context_limit() {
-        return Ok(ProviderAttemptAction::RecoverOverflow(error));
+        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        return Err(error);
     }
     if error.is_retryable() && request::can_retry_assistant(*retry_count) {
         *retry_count = retry_count.saturating_add(1);
@@ -1239,9 +1028,9 @@ async fn handle_provider_attempt_failure(
         )
         .await
         {
-            Ok(()) => return Ok(ProviderAttemptAction::Retry),
+            Ok(()) => return Ok(()),
             Err(request::ModelAttemptError::Cancelled { graceful: true }) => {
-                return Ok(ProviderAttemptAction::Cancelled);
+                return Err(CerseiError::Cancelled);
             }
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
@@ -1286,17 +1075,6 @@ async fn record_final_failed_attempt(
 ) -> Result<()> {
     record_completed_model_turn(agent, event_tx, turn, response).await?;
     Ok(())
-}
-
-fn plan_guidance(request_guidance: &[RequestGuidance]) -> Option<&str> {
-    request_guidance.iter().find_map(|guidance| match guidance {
-        RequestGuidance::PlanIntent(guidance) => Some(guidance.as_str()),
-        RequestGuidance::RepeatedToolErrors
-        | RequestGuidance::MaxTokenContinuation
-        | RequestGuidance::FileContextChanged(_)
-        | RequestGuidance::ToolOutcome(_)
-        | RequestGuidance::Custom(_) => None,
-    })
 }
 
 fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<String> {

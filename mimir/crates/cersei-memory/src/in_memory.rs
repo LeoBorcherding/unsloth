@@ -1,16 +1,12 @@
 //! In-memory session store.
 
 use crate::{
-    CompressionIntentStatus, SessionAppendItem, SessionAppendParent, SessionAppendResult,
-    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionCompressionIntent, SessionCompressionIntentTransitionOutcome, SessionEntry,
-    SessionFileContextRecord, SessionLeafTarget, SessionListing, SessionMoveOutcome,
-    SessionProjectionSnapshot, SessionRevision, SessionRevisionAppendOutcome, SessionRevisionLeaf,
-    SessionSelection, SessionStore, SessionTranscript, SessionTreeSnapshot,
-    append::{
-        append_error, build_append_entries, reject_unconditional_queued_intents,
-        validate_queued_intent_revision,
-    },
+    SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionCheckpointError,
+    SessionCheckpointOutcome, SessionCheckpointResult, SessionEntry, SessionFileContextRecord,
+    SessionLeafTarget, SessionListing, SessionMoveOutcome, SessionProjectionSnapshot,
+    SessionRevision, SessionRevisionAppendOutcome, SessionRevisionLeaf, SessionSelection,
+    SessionStore, SessionTranscript, SessionTreeSnapshot,
+    append::{append_error, build_append_entries},
 };
 use async_trait::async_trait;
 use cersei_types::{CerseiError, Message, Result, Role, SessionInfo};
@@ -274,9 +270,6 @@ impl SessionStore for InMemorySessionStore {
         entries: &[SessionAppendItem],
     ) -> SessionAppendResult {
         let _critical = self.critical.lock();
-        reject_unconditional_queued_intents(entries)
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-
         self.append_entries_locked(session_id, parent, entries)
     }
 
@@ -288,8 +281,6 @@ impl SessionStore for InMemorySessionStore {
     ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
         let _critical = self.critical.lock();
 
-        validate_queued_intent_revision(expected, entries)
-            .map_err(|source| append_error(0, Vec::new(), source))?;
         let current = self
             .current_revision_locked(session_id)
             .map_err(|source| append_error(0, Vec::new(), source))?;
@@ -298,51 +289,6 @@ impl SessionStore for InMemorySessionStore {
         }
         self.append_entries_locked(session_id, SessionAppendParent::Active, entries)
             .map(SessionRevisionAppendOutcome::Appended)
-    }
-
-    async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &SessionCompressionIntent,
-    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>
-    {
-        let _critical = self.critical.lock();
-        if !terminal.status.is_terminal() {
-            return Err(append_error(
-                0,
-                Vec::new(),
-                CerseiError::Config(
-                    "Compression intent terminalization requires a terminal status".to_string(),
-                ),
-            ));
-        }
-        let status = {
-            let store = self.store.lock();
-            let empty = SessionTranscript::default();
-            let transcript = store.get(session_id).unwrap_or(&empty);
-            let target = self.active_target_for_transcript(session_id, transcript);
-            transcript
-                .active_path_entries(&target)
-                .map_err(|source| append_error(0, Vec::new(), source))?
-                .into_iter()
-                .filter_map(SessionEntry::compression_intent)
-                .filter(|intent| intent.intent_id == terminal.intent_id)
-                .map(|intent| intent.status)
-                .next_back()
-        };
-        match status {
-            Some(CompressionIntentStatus::Queued) => self
-                .append_entries_locked(
-                    session_id,
-                    SessionAppendParent::Active,
-                    &[SessionAppendItem::CompressionIntent(terminal.clone())],
-                )
-                .map(SessionCompressionIntentTransitionOutcome::Appended),
-            Some(status) => Ok(SessionCompressionIntentTransitionOutcome::AlreadyResolved(
-                status,
-            )),
-            None => Ok(SessionCompressionIntentTransitionOutcome::NotActive),
-        }
     }
 
     async fn session_revision(&self, session_id: &str) -> Result<SessionRevision> {
@@ -652,7 +598,7 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
 mod tests {
     use super::*;
     use crate::{
-        JsonlSessionStore, PromptCommandStatus, SessionCompaction, SessionCompressionIntent,
+        JsonlSessionStore, PromptCommandStatus, SessionCompaction, SessionCompactionTrigger,
         SessionFileContextSource, SessionPromptCommand,
     };
 
@@ -692,7 +638,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn append_compaction_projects_kept_suffix_and_summary() {
+    async fn append_compaction_projects_embedded_messages_and_summary() {
         let memory = InMemorySessionStore::new();
         memory
             .checkpoint(
@@ -706,15 +652,19 @@ mod tests {
             .await
             .unwrap();
 
+        let revision = memory.session_revision("session-a").await.unwrap();
         memory
             .append_entries(
                 "session-a",
                 SessionAppendParent::Active,
                 &[SessionAppendItem::Compaction(SessionCompaction {
-                    summary: "first summary".to_string(),
-                    first_kept_entry_id: Some("entry-2".to_string()),
-                    tokens_before: 50,
-                    details: None,
+                    trigger: SessionCompactionTrigger::Manual,
+                    source_revision: revision,
+                    source_boundary: "entry-2".to_string(),
+                    messages: vec![
+                        Message::user("first summary"),
+                        Message::assistant("kept answer"),
+                    ],
                 })],
             )
             .await
@@ -951,38 +901,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn conditional_append_validation_writes_no_partial_batch() {
-        let memory = InMemorySessionStore::new();
-        let revision = memory.session_revision("session-a").await.unwrap();
-        let error = memory
-            .append_entries_if_revision(
-                "session-a",
-                &revision,
-                &[
-                    SessionAppendItem::Message(Message::user("must not persist")),
-                    SessionAppendItem::CompressionIntent(SessionCompressionIntent::failed(
-                        "terminal-first",
-                        "failed",
-                    )),
-                ],
-            )
-            .await
-            .expect_err("terminal-first intent should reject the entire batch");
-        assert_eq!(error.appended_entries, 0);
-        assert!(
-            memory
-                .load_transcript("session-a")
-                .unwrap()
-                .entries
-                .is_empty()
-        );
-        assert_eq!(
-            memory.session_revision("session-a").await.unwrap(),
-            revision
-        );
-    }
-
     async fn exercise_revision_backend(store: &dyn SessionStore) {
         const SESSION_ID: &str = "revision-parity";
 
@@ -1101,34 +1019,6 @@ mod tests {
             cas_revision.active_leaf,
             SessionRevisionLeaf::entry(cas.entry_ids[0].clone())
         );
-
-        let queued = SessionCompressionIntent::queued(
-            "intent-a",
-            cas_revision.clone(),
-            cas_revision.active_leaf.clone(),
-        );
-        let queued = store
-            .append_entries_if_revision(
-                SESSION_ID,
-                &cas_revision,
-                &[SessionAppendItem::CompressionIntent(queued)],
-            )
-            .await
-            .unwrap();
-        let SessionRevisionAppendOutcome::Appended(queued) = queued else {
-            panic!("queued intent bound to the live revision should append");
-        };
-        assert_eq!(queued.entry_ids.len(), 1);
-        let queued_revision = store.session_revision(SESSION_ID).await.unwrap();
-        assert_eq!(queued_revision.generation, 8);
-        assert_eq!(
-            queued_revision.active_leaf,
-            SessionRevisionLeaf::entry(queued.entry_ids[0].clone())
-        );
-        assert_eq!(
-            store.active_leaf_target(SESSION_ID).await.unwrap(),
-            SessionLeafTarget::entry(queued.entry_ids[0].clone())
-        );
     }
 
     #[tokio::test]
@@ -1139,93 +1029,5 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let jsonl = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
         exercise_revision_backend(&jsonl).await;
-    }
-
-    #[tokio::test]
-    async fn intent_terminalization_is_atomic_and_branch_scoped() {
-        let memory = Arc::new(InMemorySessionStore::new());
-        memory
-            .append_entries(
-                "intent-race",
-                SessionAppendParent::Active,
-                &[SessionAppendItem::Message(Message::user("root"))],
-            )
-            .await
-            .unwrap();
-        let source = memory.session_revision("intent-race").await.unwrap();
-        let queued = SessionCompressionIntent::queued(
-            "intent-a",
-            source.clone(),
-            source.active_leaf.clone(),
-        );
-        let queued_outcome = memory
-            .append_entries_if_revision(
-                "intent-race",
-                &source,
-                &[SessionAppendItem::CompressionIntent(queued)],
-            )
-            .await
-            .unwrap();
-        let SessionRevisionAppendOutcome::Appended(queued_outcome) = queued_outcome else {
-            panic!("queue CAS should append");
-        };
-        let queued_leaf = queued_outcome.entry_ids[0].clone();
-
-        memory
-            .set_active_leaf_target("intent-race", SessionLeafTarget::entry("entry-1"))
-            .await
-            .unwrap();
-        let entries_before = memory.load_transcript("intent-race").unwrap().entries.len();
-        let inactive = memory
-            .terminalize_compression_intent(
-                "intent-race",
-                &SessionCompressionIntent::cancelled("intent-a", Some("cancelled".to_string())),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            inactive,
-            SessionCompressionIntentTransitionOutcome::NotActive
-        );
-        assert_eq!(
-            memory.load_transcript("intent-race").unwrap().entries.len(),
-            entries_before
-        );
-
-        memory
-            .set_active_leaf_target("intent-race", SessionLeafTarget::entry(queued_leaf))
-            .await
-            .unwrap();
-        let first = Arc::clone(&memory);
-        let second = Arc::clone(&memory);
-        let terminal =
-            SessionCompressionIntent::cancelled("intent-a", Some("cancelled".to_string()));
-        let (left, right) = tokio::join!(
-            first.terminalize_compression_intent("intent-race", &terminal),
-            second.terminalize_compression_intent("intent-race", &terminal),
-        );
-        let outcomes = [left.unwrap(), right.unwrap()];
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    SessionCompressionIntentTransitionOutcome::Appended(_)
-                ))
-                .count(),
-            1
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    SessionCompressionIntentTransitionOutcome::AlreadyResolved(
-                        CompressionIntentStatus::Cancelled
-                    )
-                ))
-                .count(),
-            1
-        );
     }
 }

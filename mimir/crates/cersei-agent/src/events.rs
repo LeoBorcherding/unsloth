@@ -210,58 +210,17 @@ impl TurnEvent {
 /// Lifecycle phase for a task-boundary history checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryCheckpointPhase {
-    Queued,
-    Synchronizing,
-    Preparing,
-    Waiting,
     Running,
     Applied,
     Skipped,
     Failed,
-    Cancelled,
-}
-
-/// Monotonic identity for ordering history checkpoint lifecycles.
-///
-/// Durable orders are deterministic within a restored projection and always precede live orders.
-/// Live orders are allocated once by a session-scoped compression coordinator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum HistoryCheckpointOrder {
-    Durable {
-        revision: u64,
-        entry: u64,
-    },
-    Live {
-        coordinator_epoch: u64,
-        lifecycle: u64,
-    },
-}
-
-impl HistoryCheckpointOrder {
-    #[must_use]
-    pub const fn durable(revision: u64, entry: u64) -> Self {
-        Self::Durable { revision, entry }
-    }
-
-    #[must_use]
-    pub const fn live(coordinator_epoch: u64, lifecycle: u64) -> Self {
-        Self::Live {
-            coordinator_epoch,
-            lifecycle,
-        }
-    }
 }
 
 /// Visible lifecycle event for structural history compression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCheckpointEvent {
-    pub origin: cersei_memory::SessionCompactionOrigin,
+    pub trigger: cersei_memory::SessionCompactionTrigger,
     pub phase: HistoryCheckpointPhase,
-    pub ordering: HistoryCheckpointOrder,
-    pub source_run_id: Option<String>,
-    pub intent_id: Option<String>,
-    /// Stable identity when no manual intent or source run exists.
-    pub checkpoint_id: Option<String>,
     pub reason: Option<String>,
 }
 

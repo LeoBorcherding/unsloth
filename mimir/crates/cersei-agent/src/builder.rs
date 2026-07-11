@@ -421,11 +421,7 @@ impl AgentBuilder {
                 in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),
 
                 image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
-                history_compression: crate::history_compression::HistoryCompressionCoordinator::new(
-                    execution_provider_id,
-                    execution_model,
-                    Arc::clone(&summary),
-                ),
+                history_compression: crate::history_compression::HistoryProcessor::new(),
                 summary,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),

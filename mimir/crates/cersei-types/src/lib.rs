@@ -14,10 +14,7 @@ pub mod text;
 mod usage;
 
 #[doc(inline)]
-pub use compaction::{
-    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown,
-};
+pub use compaction::ContextTokenBreakdown;
 #[doc(inline)]
 pub use error::{
     CerseiError, ProviderFailure, RETRYABLE_PROVIDER_STATUSES, Result,

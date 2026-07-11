@@ -5,17 +5,15 @@ use std::sync::Arc;
 use cersei_types::{Message, ModeSelection, PromptCommandSubagentCompletion, Result};
 
 use super::{
-    CompressionIntentStatus, ProjectedSessionEntry, SessionCompactionOrigin,
-    SessionCompressionIntent, SessionEntry, SessionFileContextRecord, SessionLeafTarget,
-    SessionOutputRetentionCounts, SessionPlanLifecycle, SessionPromptCommand, SessionRevision,
+    ProjectedSessionEntry, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
+    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRevision,
     SessionRevisionLeaf, SessionRunLifecycle, SessionTranscript, SessionTreeRow,
     projection::project_entries,
     reducers::{
         active_file_context_records_from_path, active_mode_selection_from_path,
-        active_plan_lifecycle_from_path, compression_intents_from_path,
-        current_run_lifecycle_from_path, latest_compression_intent_from_path,
-        latest_plan_lifecycle_from_path, pending_compression_intents_from_path,
-        pending_prompt_commands_from_path, prompt_commands_from_path, run_lifecycles_from_path,
+        active_plan_lifecycle_from_path, current_run_lifecycle_from_path,
+        latest_plan_lifecycle_from_path, pending_prompt_commands_from_path,
+        prompt_commands_from_path, run_lifecycles_from_path,
     },
     tree_rows::tree_rows_from_entries,
 };
@@ -46,13 +44,19 @@ pub struct SessionProjectionSnapshot {
 
     pub prompt_commands: Vec<SessionPromptCommand>,
     pub run_lifecycles: Vec<SessionRunLifecycle>,
-    pub compression_intents: Vec<SessionCompressionIntent>,
-
-    pub latest_compression_intent: Option<SessionCompressionIntent>,
-    pub pending_compression_intents: Vec<SessionCompressionIntent>,
+    pub latest_completed_run: Option<CompletedRun>,
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub transcript_counts: SessionTranscriptCounts,
+}
+
+/// Checkpoint data for the newest completed run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletedRun {
+    /// Last message covered by the checkpoint facts.
+    pub source_boundary: String,
+    /// Exact provider-valid observation messages selected from the run tail.
+    pub observation_messages: Vec<Message>,
 }
 
 /// Display item for rebuilding the active visible transcript.
@@ -68,13 +72,8 @@ pub enum SessionDisplayItem {
 /// Summary-free metadata for a visible compaction checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCompactionDisplay {
-    pub origin: SessionCompactionOrigin,
-    pub phase: CompressionIntentStatus,
-    pub source_run_id: Option<String>,
-    pub intent_id: Option<String>,
+    pub trigger: SessionCompactionTrigger,
     pub checkpoint_id: String,
-    pub tokens_before: u64,
-    pub retention: Option<SessionOutputRetentionCounts>,
 }
 
 /// Resolved tree selection for navigation and fork operations.
@@ -191,11 +190,6 @@ impl SessionProjectionSnapshot {
             .collect::<Vec<_>>();
         let transcript_counts = SessionTranscriptCounts::from_messages(&model_messages);
         let display_items = display_items_from_path(active_path)?;
-        let compression_intents = compression_intents_from_path(active_path);
-
-        let latest_compression_intent = latest_compression_intent_from_path(active_path);
-        let pending_compression_intents = pending_compression_intents_from_path(active_path);
-
         let mode_selection = active_mode_selection_from_path(active_path);
         let plan_lifecycle = active_plan_lifecycle_from_path(active_path);
         let latest_plan_lifecycle = latest_plan_lifecycle_from_path(active_path);
@@ -203,6 +197,7 @@ impl SessionProjectionSnapshot {
 
         let prompt_commands = prompt_commands_from_path(active_path);
         let run_lifecycles = run_lifecycles_from_path(active_path);
+        let latest_completed_run = completed_run(active_path);
         let run_lifecycle = current_run_lifecycle_from_path(active_path);
         let file_context_records = active_file_context_records_from_path(active_path);
         Ok(Self {
@@ -219,17 +214,133 @@ impl SessionProjectionSnapshot {
 
             prompt_commands,
             run_lifecycles,
-            compression_intents,
-
-            latest_compression_intent,
-            pending_compression_intents,
-
+            latest_completed_run,
             run_lifecycle,
             file_context_records,
             transcript_counts,
         })
     }
+}
 
+fn completed_run(active_path: &[&SessionEntry]) -> Option<CompletedRun> {
+    let (completed_index, completed) = active_path
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, entry)| entry.run_lifecycle().map(|run| (index, run)))?;
+    if completed.status != super::RunLifecycleStatus::Completed {
+        return None;
+    }
+    let source_boundary = active_path[..completed_index]
+        .iter()
+        .rev()
+        .find(|entry| entry.can_start_compaction_boundary())?
+        .id()
+        .to_string();
+    let started_index = active_path[..completed_index]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, entry)| {
+            entry.run_lifecycle().is_some_and(|run| {
+                run.run_id == completed.run_id && run.status == super::RunLifecycleStatus::Started
+            })
+        })
+        .map_or_else(
+            || {
+                active_path[..completed_index]
+                    .iter()
+                    .rposition(|entry| entry.run_lifecycle().is_some())
+            },
+            |(index, _)| Some(index),
+        );
+    let run_entries =
+        &active_path[started_index.map_or(0, |index| index.saturating_add(1))..completed_index];
+    Some(CompletedRun {
+        source_boundary,
+        observation_messages: observation_messages(run_entries),
+    })
+}
+
+#[derive(Debug)]
+struct ObservationUnit {
+    messages: Vec<Message>,
+    valid: bool,
+    terminal: bool,
+}
+
+pub(super) fn observation_messages(entries: &[&SessionEntry]) -> Vec<Message> {
+    const MAX_UNITS: usize = 2;
+
+    const PLAN_TERMINAL_TOOLS: [&str; 2] = ["submit", "intermediate_answer"];
+
+    let messages = entries
+        .iter()
+        .filter_map(|entry| entry.message())
+        .collect::<Vec<_>>();
+    let mut units = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let message = messages[index];
+        let Message::Assistant(_) = message else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        let calls = message
+            .get_tool_call_blocks()
+            .into_iter()
+            .filter_map(|block| match block {
+                cersei_types::ContentBlock::ToolCall { id, name, .. } => {
+                    Some((id.as_str(), name.as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let terminal = calls
+            .iter()
+            .any(|(_, name)| PLAN_TERMINAL_TOOLS.contains(name));
+        let mut unit_messages = vec![message.clone()];
+        index = index.saturating_add(1);
+        while let Some(Message::ToolResult(_)) = messages.get(index).copied() {
+            unit_messages.push(messages[index].clone());
+            index = index.saturating_add(1);
+        }
+        let results = unit_messages[1..]
+            .iter()
+            .filter_map(|message| match message {
+                Message::ToolResult(result) => {
+                    Some((result.tool_call_id.as_str(), result.tool_name.as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let valid = if calls.is_empty() {
+            results.is_empty()
+        } else {
+            calls.len() == results.len()
+                && calls
+                    .iter()
+                    .all(|call| results.iter().filter(|result| **result == *call).count() == 1)
+        };
+        units.push(ObservationUnit {
+            messages: unit_messages,
+            valid,
+            terminal,
+        });
+    }
+
+    let selected = &units[units.len().saturating_sub(MAX_UNITS)..];
+    if selected.last().is_some_and(|unit| unit.terminal) {
+        return Vec::new();
+    }
+    selected
+        .iter()
+        .filter(|unit| unit.valid)
+        .flat_map(|unit| unit.messages.clone())
+        .collect()
+}
+
+impl SessionProjectionSnapshot {
     /// Returns this snapshot's concrete optimistic-concurrency revision.
     #[must_use]
     pub fn revision(&self) -> SessionRevision {
@@ -263,44 +374,13 @@ pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Result<Vec<Sess
         project_entries(path)?;
     }
 
-    let mut pending_intent_ids = Vec::new();
     let mut items = Vec::new();
     for entry in path {
         match entry {
-            SessionEntry::CompressionIntent { intent, .. } => match intent.status {
-                CompressionIntentStatus::Queued => {
-                    if !pending_intent_ids.contains(&intent.intent_id) {
-                        pending_intent_ids.push(intent.intent_id.clone());
-                    }
-                }
-                CompressionIntentStatus::Applied
-                | CompressionIntentStatus::Skipped
-                | CompressionIntentStatus::Failed
-                | CompressionIntentStatus::Cancelled => {
-                    pending_intent_ids.retain(|intent_id| intent_id != &intent.intent_id);
-                }
-            },
-            SessionEntry::Compaction {
-                id,
-                tokens_before,
-                details,
-                ..
-            } => {
-                let details = details.as_deref();
-                let origin = details
-                    .and_then(|details| details.origin)
-                    .unwrap_or(SessionCompactionOrigin::AutomaticTaskBoundary);
-                let intent_id = (origin == SessionCompactionOrigin::ManualQueued)
-                    .then(|| pending_intent_ids.last().cloned())
-                    .flatten();
+            SessionEntry::Compaction { id, trigger, .. } => {
                 items.push(SessionDisplayItem::Compaction(SessionCompactionDisplay {
-                    origin,
-                    phase: CompressionIntentStatus::Applied,
-                    source_run_id: details.and_then(|details| details.source_run_id.clone()),
-                    intent_id,
+                    trigger: *trigger,
                     checkpoint_id: id.clone(),
-                    tokens_before: *tokens_before,
-                    retention: details.and_then(|details| details.output_retention),
                 }));
             }
             _ => {
@@ -331,7 +411,6 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
             ))
         }
         SessionEntry::Compaction { .. }
-        | SessionEntry::CompressionIntent { .. }
         | SessionEntry::FileContext { .. }
         | SessionEntry::ModeSelection { .. }
         | SessionEntry::PromptCommand { .. }

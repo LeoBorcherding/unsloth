@@ -86,7 +86,10 @@ impl SessionTranscript {
         Ok(self
             .active_projected_entries(target)?
             .into_iter()
-            .map(ProjectedSessionEntry::into_message)
+            .map(|entry| ProjectedMessage {
+                entry_id: entry.entry_id().to_string(),
+                message: entry.message(),
+            })
             .collect())
     }
 

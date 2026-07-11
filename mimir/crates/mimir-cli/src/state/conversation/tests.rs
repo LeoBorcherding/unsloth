@@ -339,7 +339,6 @@ fn persisted_projection(
                 retry_policy: "retryable".to_string(),
                 critical_lines: vec!["test result: FAILED".to_string()],
             },
-            summary_eligibility: cersei_agent::ToolSummaryEligibility::AlreadySemanticallyReduced,
         },
     }
 }
@@ -623,17 +622,13 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
                 Some("kept".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
                 cersei_memory::SessionCompaction {
-                    summary: "latest summary".to_string(),
-                    first_kept_entry_id: Some("kept".to_string()),
-                    tokens_before: 120,
-                    details: Some(cersei_memory::SessionCompactionDetails {
-                        origin: Some(cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary),
-                        source_run_id: Some("run-1".to_string()),
-                        output_retention: Some(
-                            cersei_memory::SessionOutputRetentionCounts::default(),
-                        ),
-                        ..Default::default()
-                    }),
+                    trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+                    source_revision: cersei_memory::SessionRevision::new(
+                        1,
+                        cersei_memory::SessionRevisionLeaf::entry("kept"),
+                    ),
+                    source_boundary: "run-1".to_string(),
+                    messages: vec![Message::user("History processor:\nlatest summary")],
                 },
             ),
         ],

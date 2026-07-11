@@ -17,7 +17,7 @@ mod session_tree;
 #[doc(inline)]
 pub use append::{
     SessionAppendError, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
-    SessionAppendResult, SessionCompressionIntentTransitionOutcome, SessionRevisionAppendOutcome,
+    SessionAppendResult, SessionRevisionAppendOutcome,
 };
 #[doc(inline)]
 pub use in_memory::InMemorySessionStore;
@@ -40,16 +40,15 @@ pub use session_store::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    CompressionIntentStatus, PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage,
+    CompletedRun, PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage,
     ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
-    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails,
-    SessionCompactionDisplay, SessionCompactionOrigin, SessionCompactionRef,
-    SessionCompressionIntent, SessionCompressionPolicyFingerprint, SessionDisplayItem,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
-    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionOutputRetentionCounts,
-    SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand, SessionRevision,
-    SessionRevisionLeaf, SessionRunLifecycle, SessionSelection, SessionTranscript,
-    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot,
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay,
+    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayItem, SessionEntry,
+    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
+    SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
+    SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
+    SessionTreeRowKind, SessionTreeSnapshot,
 };
 
 /// Strip YAML frontmatter from content.

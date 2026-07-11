@@ -45,17 +45,9 @@ Adapt or omit sections based on what the repository contains:
 
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
-        if self.pending_compression_queue.is_some() {
+        if self.pending_compression.is_some() {
             self.state.restore_prompt_text(prompt.text());
-            self.state
-                .set_status("Waiting for compression queue persistence...");
-            return;
-        }
-
-        if self.pending_compression_cancel.is_some() {
-            self.state.restore_prompt_text(prompt.text());
-            self.state
-                .set_status("Waiting for compression cancellation persistence...");
+            self.state.set_status("Waiting for context compression...");
             return;
         }
 
@@ -344,7 +336,7 @@ impl App {
     }
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
-            || self.pending_compression_cancel.is_some()
+            || self.pending_compression.is_some()
             || self.session.is_streaming()
             || self.stream_control_blocks_idle_work()
             || !self.session.has_agent()
@@ -486,19 +478,13 @@ impl App {
         }
         if self.session.is_streaming() {
             self.state
-                .push_system("Finish or cancel the active task before queuing compression.");
-            self.state.set_status("Compression not queued");
+                .push_system("Finish or cancel the active task before compressing context.");
+            self.state.set_status("Compression not started");
             return;
         }
-        if self.pending_compression_cancel.is_some() {
+        if self.pending_compression.is_some() {
             self.state
-                .set_status("Compression cancellation is already in progress");
-            return;
-        }
-
-        if self.pending_compression_queue.is_some() {
-            self.state
-                .set_status("Compression queue persistence is already in progress");
+                .set_status("Context compression is already running");
             return;
         }
         let Some(agent) = self.session.agent() else {
@@ -506,19 +492,22 @@ impl App {
         };
         let request_id = self.next_background_request_id();
         let session_id = self.session_config.id.clone();
-        self.pending_compression_queue = Some(super::PendingCompressionQueue {
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        self.pending_compression = Some(super::PendingCompression {
             request_id,
             session_id: session_id.clone(),
+            cancellation: cancellation.clone(),
         });
-        self.state.set_status("Saving compression request...");
+        self.state.set_status("Compressing context...");
         let sender = self.events.sender();
+
         tokio::spawn(async move {
             let result = agent
-                .queue_hard_compression()
+                .compress_history(&cancellation)
                 .await
                 .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::CompressionQueued {
+                AppEvent::CompressionFinished {
                     request_id,
                     session_id,
                     result,
@@ -527,146 +516,43 @@ impl App {
         });
     }
 
-    pub(super) fn queued_manual_compression_intent_id(&self) -> Option<String> {
-        self.state
-            .checkpoint
-            .active()
-            .filter(|notice| {
-                notice.origin == cersei_memory::SessionCompactionOrigin::ManualQueued
-                    && notice.phase == cersei_agent::HistoryCheckpointPhase::Queued
-            })
-            .and_then(|notice| notice.intent_id.clone())
-    }
-
-    pub(super) fn begin_queued_compression_cancel(&mut self) {
-        if self.pending_compression_cancel.is_some() || self.session.is_streaming() {
-            return;
-        }
-        let Some(intent_id) = self.queued_manual_compression_intent_id() else {
-            return;
-        };
-        let Some(agent) = self.session.agent() else {
-            return;
-        };
-        let request_id = self.next_background_request_id();
-        let session_id = self.session_config.id.clone();
-        self.pending_compression_cancel = Some(super::PendingCompressionCancel {
-            request_id,
-            session_id: session_id.clone(),
-            intent_id: intent_id.clone(),
-        });
-        self.state.set_status("Cancelling context compression...");
-
-        let memory = self.memory.clone();
-        let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = async {
-                let cancelled = agent.cancel_hard_compression().await?;
-                let active_leaf = memory.active_leaf_target(&session_id).await?;
-                let projection = memory.project_session(&session_id, active_leaf).await?;
-                Ok((cancelled, projection))
-            }
-            .await
-            .map_err(|error: cersei_types::CerseiError| error.to_string());
-            let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::CompressionCancelled {
-                    request_id,
-                    session_id,
-                    intent_id,
-                    result: Box::new(result),
-                },
-            ));
-        });
-    }
-
-    pub(super) fn handle_compression_cancelled(
+    pub(super) fn handle_compression_finished(
         &mut self,
         request_id: u64,
         session_id: &str,
-        intent_id: &str,
-        result: Result<
-            (
-                bool,
-                std::sync::Arc<cersei_memory::SessionProjectionSnapshot>,
-            ),
-            String,
-        >,
+        result: Result<cersei_agent::HistoryCompressionOutcome, String>,
     ) {
         if !matches!(
-            self.pending_compression_cancel.as_ref(),
-            Some(pending)
-                if pending.request_id == request_id
-                    && pending.session_id == session_id
-                    && pending.intent_id == intent_id
-        ) {
-            return;
-        }
-        self.pending_compression_cancel = None;
-        if session_id != self.session_config.id {
-            return;
-        }
-
-        match result {
-            Ok((cancelled, projection)) => {
-                self.apply_session_projection(&projection);
-                if cancelled {
-                    self.state.set_status("Context compression cancelled");
-                } else {
-                    self.state
-                        .set_status("Context compression request already resolved");
-                }
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error cancelling context compression: {error}"));
-                self.state.set_status("Compression cancellation failed");
-            }
-        }
-    }
-
-    pub(super) fn handle_compression_queued(
-        &mut self,
-        request_id: u64,
-        session_id: &str,
-        result: Result<cersei_agent::HardCompressionQueueOutcome, String>,
-    ) {
-        if !matches!(
-            self.pending_compression_queue.as_ref(),
+            self.pending_compression.as_ref(),
             Some(pending)
                 if pending.request_id == request_id && pending.session_id == session_id
         ) {
             return;
         }
-        self.pending_compression_queue = None;
+        self.pending_compression = None;
         if session_id != self.session_config.id {
             return;
         }
         match result {
-            Ok(outcome) => {
+            Ok(cersei_agent::HistoryCompressionOutcome::Applied(projection)) => {
+                self.apply_live_session_projection(&projection);
+                self.state.set_status("The context has been compressed!");
+            }
+            Ok(cersei_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
                 self.state
-                    .apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
-                        origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
-                        phase: cersei_agent::HistoryCheckpointPhase::Queued,
-                        source_run_id: None,
-                        ordering: outcome.ordering,
-
-                        intent_id: Some(outcome.intent_id),
-                        checkpoint_id: None,
-                        reason: (!outcome.newly_queued).then(|| "already queued".to_string()),
-                    });
-                let message = if outcome.newly_queued {
-                    "Context will be compressed before the next task"
-                } else {
-                    "Context compression is already queued before the next task"
-                };
-                self.state.set_status(message);
+                    .set_status("There is no completed history to compress");
+            }
+            Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged) => {
+                self.state
+                    .set_status("Session changed while compressing context");
             }
             Err(error) => {
                 self.state
-                    .push_system(format!("Error queuing context compression: {error}"));
-                self.state.set_status("Compression not queued");
+                    .push_system(format!("Error compressing context: {error}"));
+                self.state.set_status("Compression failed");
             }
         }
+        self.start_next_follow_up_if_idle();
     }
 
     fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {

@@ -1,0 +1,1697 @@
+//! Task-boundary session history processing.
+
+use std::{sync::Arc, time::Duration};
+
+use cersei_memory::{
+    CompletedRun, ProjectedSessionEntry, SessionAppendItem, SessionCompaction,
+    SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevisionAppendOutcome,
+    SessionStore,
+};
+use futures::{StreamExt, TryStreamExt, stream};
+
+use cersei_provider::{CompletionRequest, ProviderOptions};
+use cersei_types::{CerseiError, Message, Result};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    Agent, ToolOutputProjection,
+    events::{ContextEvent, HistoryCheckpointEvent, HistoryCheckpointPhase, SessionEvent},
+    summary_runtime::SummaryRuntime,
+};
+
+const CHECKPOINT_HEADER: &str = "History processor:";
+const SUBAGENTS: usize = 5;
+const COMMANDS: usize = 30;
+const VIEWED_FILES: usize = 10;
+const VIEWED_LINES: u64 = 3_000;
+const VIEWED_CHARS: usize = 60_000;
+const MANUAL_TASK_DESCRIPTIONS: usize = 10;
+const MANUAL_FULL_TASKS: usize = 5;
+const CHANGE_BLOCKS: usize = 5;
+const ARTIFACTS: usize = 50;
+const TOOL_RESULTS: usize = 8;
+const FIELD_CHARS: usize = 4_000;
+const TASK_CHARS: usize = 1_500;
+const COMMAND_CHARS: usize = 500;
+const TOOL_RESULT_CHARS: usize = 1_400;
+const TOOL_SUMMARY_MAX_TOKENS: u32 = 512;
+
+const TOOL_SUMMARY_CONCURRENCY: usize = 4;
+const TOOL_SUMMARY_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_SUMMARY_MAX_CHARS: usize = 2_000;
+const TASK_SECTION_CHARS: usize = 40_000;
+
+// Keeps one verbose task record from crowding out more recent actionable tasks.
+const TASK_RECORD_CHARS: usize = 4_000;
+const COMMAND_SECTION_CHARS: usize = 40_000;
+const VIEWED_SECTION_CHARS: usize = 60_000;
+const CHANGE_SECTION_CHARS: usize = 12_000;
+const ARTIFACT_SECTION_CHARS: usize = 8_000;
+const SUBAGENT_SECTION_CHARS: usize = 12_000;
+const TOOL_SECTION_CHARS: usize = 10_000;
+const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
+const TRUNCATION_MARKER: &str = "...[truncated]";
+const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
+
+/// Applies one compact history projection at a stable session revision.
+#[derive(Debug, Default)]
+pub(crate) struct HistoryProcessor;
+
+#[derive(Clone)]
+struct CompressionCancellation {
+    hard: CancellationToken,
+    graceful: CancellationToken,
+    shutdown: CancellationToken,
+}
+
+impl CompressionCancellation {
+    fn new(
+        hard: &CancellationToken,
+        graceful: &CancellationToken,
+        shutdown: &CancellationToken,
+    ) -> Self {
+        Self {
+            hard: hard.clone(),
+            graceful: graceful.clone(),
+            shutdown: shutdown.clone(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.hard.is_cancelled() || self.graceful.is_cancelled() || self.shutdown.is_cancelled()
+    }
+
+    async fn cancelled(&self) {
+        tokio::select! {
+            () = self.hard.cancelled() => {}
+            () = self.graceful.cancelled() => {}
+            () = self.shutdown.cancelled() => {}
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            Err(CerseiError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl HistoryProcessor {
+    pub(crate) const fn new() -> Self {
+        Self
+    }
+
+    /// Compresses completed work before the next task is appended.
+    pub(crate) async fn process_before_task(
+        &self,
+        agent: &Agent,
+        event_tx: &mpsc::Sender<SessionEvent>,
+        run_cancel: &CancellationToken,
+        graceful_cancel: &CancellationToken,
+    ) -> Result<()> {
+        let cancellation =
+            CompressionCancellation::new(run_cancel, graceful_cancel, &agent.runtime.cancel_token);
+        if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
+            return Err(CerseiError::Cancelled);
+        }
+        if graceful_cancel.is_cancelled() {
+            return Ok(());
+        }
+        let Some(memory) = agent.integrations.memory.as_ref() else {
+            return Ok(());
+        };
+        let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
+            return Err(CerseiError::Cancelled);
+        }
+        if graceful_cancel.is_cancelled() {
+            return Ok(());
+        }
+        let Some(completed_run) =
+            checkpoint_eligible(&snapshot, SessionCompactionTrigger::Automatic)
+        else {
+            return Ok(());
+        };
+        match self
+            .apply(
+                agent,
+                event_tx,
+                snapshot,
+                completed_run,
+                SessionCompactionTrigger::Automatic,
+                &cancellation,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(CerseiError::Cancelled)
+                if graceful_cancel.is_cancelled()
+                    && !run_cancel.is_cancelled()
+                    && !agent.runtime.cancel_token.is_cancelled() =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Immediately compresses completed work while the agent is idle.
+    pub(crate) async fn process_manual(
+        &self,
+        agent: &Agent,
+        cancel: &CancellationToken,
+    ) -> Result<crate::HistoryCompressionOutcome> {
+        let cancellation =
+            CompressionCancellation::new(cancel, cancel, &agent.runtime.cancel_token);
+        cancellation.check()?;
+        let memory = memory(agent)?;
+        let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        cancellation.check()?;
+        let Some(completed_run) = checkpoint_eligible(&snapshot, SessionCompactionTrigger::Manual)
+        else {
+            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
+        };
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        self.apply(
+            agent,
+            &event_tx,
+            snapshot,
+            completed_run,
+            SessionCompactionTrigger::Manual,
+            &cancellation,
+        )
+        .await
+    }
+
+    async fn apply(
+        &self,
+        agent: &Agent,
+        event_tx: &mpsc::Sender<SessionEvent>,
+        snapshot: Arc<SessionProjectionSnapshot>,
+        completed_run: CompletedRun,
+        trigger: SessionCompactionTrigger,
+
+        cancellation: &CompressionCancellation,
+    ) -> Result<crate::HistoryCompressionOutcome> {
+        emit_checkpoint(
+            agent,
+            event_tx,
+            trigger,
+            HistoryCheckpointPhase::Running,
+            None,
+        )
+        .await;
+        let result: Result<crate::HistoryCompressionOutcome> = async {
+            let facts =
+                CheckpointFacts::from_snapshot(&snapshot, &agent.runtime.summary, cancellation)
+                    .await?;
+            let source_revision = snapshot.revision();
+            cancellation.check()?;
+
+            let mut messages = vec![Message::user(facts.render(trigger))];
+            if trigger == SessionCompactionTrigger::Automatic {
+                messages.extend(completed_run.observation_messages);
+            }
+            let entry = SessionAppendItem::Compaction(SessionCompaction {
+                trigger,
+                source_revision: source_revision.clone(),
+                source_boundary: completed_run.source_boundary,
+                messages,
+            });
+
+            cancellation.check()?;
+            let outcome = memory(agent)?
+                .append_entries_if_revision(agent.session_id(), &source_revision, &[entry])
+                .await
+                .map_err(CerseiError::from)?;
+            if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
+                emit_checkpoint(
+                    agent,
+                    event_tx,
+                    trigger,
+                    HistoryCheckpointPhase::Skipped,
+                    Some("session revision or active leaf changed".to_string()),
+                )
+                .await;
+                return Ok(crate::HistoryCompressionOutcome::SessionChanged);
+            }
+            let projection = load_snapshot(memory(agent)?, agent.session_id()).await?;
+            agent
+                .conversation
+                .messages
+                .lock()
+                .clone_from(&projection.model_messages);
+            *agent.conversation.cumulative_usage.lock() =
+                crate::conversation::persisted_usage_from_messages(&projection.model_messages);
+            agent.restore_status_state(&projection.model_messages);
+            crate::runner::history::restore_session_projection(agent, &projection).await?;
+            agent
+                .runtime
+                .tool_runtime
+                .clear_session_file_state(agent.session_id());
+            emit_checkpoint(
+                agent,
+                event_tx,
+                trigger,
+                HistoryCheckpointPhase::Applied,
+                None,
+            )
+            .await;
+            emit(
+                agent,
+                event_tx,
+                SessionEvent::Context(ContextEvent::Projection(Arc::clone(&projection))),
+            )
+            .await;
+
+            Ok(crate::HistoryCompressionOutcome::Applied(projection))
+        }
+        .await;
+        if let Err(error) = &result {
+            emit_checkpoint(
+                agent,
+                event_tx,
+                trigger,
+                HistoryCheckpointPhase::Failed,
+                Some(error.to_string()),
+            )
+            .await;
+        }
+        result
+    }
+}
+
+fn checkpoint_eligible(
+    snapshot: &SessionProjectionSnapshot,
+    trigger: SessionCompactionTrigger,
+) -> Option<CompletedRun> {
+    let completed_run = snapshot.latest_completed_run.clone()?;
+    let latest_checkpoint = snapshot.projected_entries.iter().rev().find_map(|entry| {
+        let ProjectedSessionEntry::Compaction(compaction) = entry else {
+            return None;
+        };
+        Some(&compaction.compaction)
+    });
+    match latest_checkpoint {
+        Some(checkpoint)
+            if checkpoint.source_boundary == completed_run.source_boundary
+                && (trigger == SessionCompactionTrigger::Automatic
+                    || checkpoint.trigger == SessionCompactionTrigger::Manual) =>
+        {
+            None
+        }
+        _ => Some(completed_run),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CheckpointFacts {
+    tasks: Vec<TaskFact>,
+    commands: Vec<CommandFact>,
+    viewed_code: Vec<ViewedCodeFact>,
+    changes: Vec<ChangeFact>,
+    artifacts: Vec<String>,
+    subagents: Vec<SubagentFact>,
+    tool_outcomes: Vec<ToolOutcomeFact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct TaskFact {
+    request: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    updates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct CommandFact {
+    command: String,
+    count: usize,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    outcome: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ViewedCodeFact {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_line: Option<u64>,
+    lines: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ChangeFact {
+    path: String,
+    status: String,
+    additions: u64,
+    deletions: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SubagentFact {
+    description: String,
+    status: String,
+    result: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    omitted_changed_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ToolOutcomeFact {
+    tool: String,
+    failed: bool,
+    outcome: String,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+impl CheckpointFacts {
+    async fn from_snapshot(
+        snapshot: &SessionProjectionSnapshot,
+        summary: &SummaryRuntime,
+        cancellation: &CompressionCancellation,
+    ) -> Result<Self> {
+        let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
+        facts
+            .ingest_messages(raw_entries, summary, cancellation)
+            .await?;
+        facts.ingest_subagents(snapshot);
+        facts.limit();
+        Ok(facts)
+    }
+
+    async fn ingest_messages(
+        &mut self,
+        entries: &[ProjectedSessionEntry],
+        summary: &SummaryRuntime,
+        cancellation: &CompressionCancellation,
+    ) -> Result<()> {
+        let jobs = entries
+            .iter()
+            .filter_map(|entry| {
+                let message = entry.message();
+                let (text, projection) = match &message {
+                    Message::User(user) => {
+                        let text = sanitize_factual_text(&message.model_text());
+                        let projection =
+                            ToolOutputProjection::from_details(&user.details, text.clone())?;
+                        (text, Some(projection))
+                    }
+                    Message::ToolResult(result) => {
+                        let text = sanitize_factual_text(&result.display_content_text());
+                        let projection =
+                            ToolOutputProjection::from_details(&result.details, text.clone());
+                        (text, projection)
+                    }
+                    Message::Assistant(_) | Message::System(_) => return None,
+                };
+                let eligible = projection.as_ref().is_some_and(summary_eligible);
+                Some((text, eligible))
+            })
+            .collect::<Vec<_>>();
+        let summaries = summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
+        let mut summaries = summaries.into_iter();
+
+        for entry in entries {
+            let message = entry.message();
+            match &message {
+                Message::User(user) => {
+                    let text = sanitize_factual_text(&message.model_text());
+                    if let Some(projection) =
+                        ToolOutputProjection::from_details(&user.details, text.clone())
+                    {
+                        let outcome = summaries.next().flatten();
+                        self.ingest_tool(
+                            cersei_tools::tool_names::SHELL,
+                            &text,
+                            Some(&projection),
+                            outcome.as_deref(),
+                        );
+                    } else {
+                        self.ingest_user(&message.model_text());
+                    }
+                }
+                Message::Assistant(_) => self.ingest_assistant(&message.display_text()),
+                Message::ToolResult(result) => {
+                    let text = sanitize_factual_text(&result.display_content_text());
+                    let projection =
+                        ToolOutputProjection::from_details(&result.details, text.clone());
+                    let outcome = summaries.next().flatten();
+                    self.ingest_tool(
+                        &result.tool_name,
+                        &text,
+                        projection.as_ref(),
+                        outcome.as_deref(),
+                    );
+                }
+                Message::System(_) => {}
+            }
+        }
+        cancellation.check()?;
+        Ok(())
+    }
+
+    fn ingest_user(&mut self, text: &str) {
+        if text.starts_with(CHECKPOINT_HEADER) {
+            return;
+        }
+        let (is_update, text) = semantic_user_turn(text);
+        if text.is_empty() {
+            return;
+        }
+        if is_update && let Some(task) = self.tasks.last_mut() {
+            task.updates.push(bounded(&text, TASK_CHARS));
+        } else {
+            self.tasks.push(TaskFact {
+                request: bounded(&text, TASK_CHARS),
+                updates: Vec::new(),
+                answer: None,
+            });
+        }
+    }
+
+    fn ingest_assistant(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let text = bounded(&sanitize_factual_text(text), FIELD_CHARS);
+        if let Some(task) = self.tasks.last_mut() {
+            task.answer = Some(bounded(&text, TASK_CHARS));
+        }
+    }
+
+    fn ingest_tool(
+        &mut self,
+        name: &str,
+        text: &str,
+        projection: Option<&ToolOutputProjection>,
+        summary: Option<&str>,
+    ) {
+        let Some(projection) = projection else { return };
+        if let Some(shell) = projection.retention.shell.as_ref() {
+            let command = normalize_command(&shell.command);
+            if !command.is_empty() {
+                self.merge_command(CommandFact {
+                    command: bounded(&command, COMMAND_CHARS),
+                    count: 1,
+                    exit_code: shell.exit_code,
+                    timed_out: shell.timed_out,
+                    outcome: summary
+                        .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
+                    failures: projection
+                        .retention
+                        .failure
+                        .critical_lines
+                        .iter()
+                        .take(10)
+                        .map(|line| bounded(&sanitize_factual_text(line), 250))
+                        .collect(),
+                });
+            }
+        }
+        for read in &projection.retention.source_reads {
+            let lines = viewed_line_count(read.start_line, read.end_line, read.total_lines);
+            self.merge_viewed(ViewedCodeFact {
+                path: bounded(&read.path, FIELD_CHARS),
+                start_line: read.start_line,
+                end_line: read.end_line,
+                lines,
+                content: sanitize_read_content(&read_content(
+                    text,
+                    &read.path,
+                    projection.retention.source_reads.len(),
+                )),
+            });
+        }
+        for change in &projection.retention.file_changes {
+            self.merge_change(ChangeFact {
+                path: bounded(&change.path, FIELD_CHARS),
+                status: format!("{:?}", change.status),
+                additions: change.additions,
+                deletions: change.deletions,
+            });
+        }
+        if let Some(artifact) = projection.raw_artifact.as_ref()
+            && !self.artifacts.contains(&artifact.path)
+        {
+            self.artifacts.push(bounded(&artifact.path, FIELD_CHARS));
+        }
+        if projection.retention.shell.is_none()
+            && projection.retention.file_changes.is_empty()
+            && projection.retention.source_reads.is_empty()
+        {
+            self.tool_outcomes.push(ToolOutcomeFact {
+                tool: bounded(name, COMMAND_CHARS),
+                failed: projection.retention.failure.is_error,
+                outcome: summary
+                    .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
+            });
+        }
+    }
+
+    fn ingest_subagents(&mut self, snapshot: &SessionProjectionSnapshot) {
+        for completion in snapshot
+            .prompt_commands
+            .iter()
+            .flat_map(|command| &command.subagent_completions)
+        {
+            let fact = SubagentFact {
+                description: bounded(completion.description(), FIELD_CHARS),
+                status: completion.status().as_str().to_string(),
+                result: bounded(
+                    &sanitize_factual_text(completion.result_preview()),
+                    FIELD_CHARS,
+                ),
+                changed_files: completion
+                    .changed_files()
+                    .iter()
+                    .map(|path| bounded(path, FIELD_CHARS))
+                    .collect(),
+                omitted_changed_files: completion.omitted_changed_files(),
+            };
+            if !self.subagents.contains(&fact) {
+                self.subagents.push(fact);
+            }
+        }
+    }
+
+    fn merge_command(&mut self, incoming: CommandFact) {
+        if let Some(existing) = self
+            .commands
+            .iter_mut()
+            .find(|existing| existing.command == incoming.command)
+        {
+            existing.count = existing.count.saturating_add(incoming.count);
+            existing.exit_code = incoming.exit_code;
+            existing.timed_out = incoming.timed_out;
+            existing.outcome = incoming.outcome;
+            existing.failures = incoming.failures;
+        } else {
+            self.commands.push(incoming);
+        }
+    }
+
+    fn merge_viewed(&mut self, incoming: ViewedCodeFact) {
+        if let Some(index) = self
+            .viewed_code
+            .iter()
+            .position(|old| old.path == incoming.path)
+        {
+            self.viewed_code.remove(index);
+        }
+        self.viewed_code.push(incoming);
+    }
+
+    fn merge_change(&mut self, incoming: ChangeFact) {
+        if let Some(index) = self
+            .changes
+            .iter()
+            .position(|old| old.path == incoming.path)
+        {
+            self.changes.remove(index);
+        }
+        self.changes.push(incoming);
+    }
+
+    fn limit(&mut self) {
+        retain_tail(&mut self.commands, COMMANDS);
+        retain_tail(&mut self.viewed_code, VIEWED_FILES);
+        retain_tail(&mut self.changes, CHANGE_BLOCKS);
+        retain_tail(&mut self.artifacts, ARTIFACTS);
+        retain_tail(&mut self.subagents, SUBAGENTS);
+        retain_tail(&mut self.tool_outcomes, TOOL_RESULTS);
+    }
+
+    fn render(&self, trigger: SessionCompactionTrigger) -> String {
+        let mut output = String::from(CHECKPOINT_HEADER);
+        output.push_str("\nDeterministic facts from completed tasks. Continue from them without treating this as a new user request.\n");
+        let tasks = selected_tasks(&self.tasks, trigger);
+        push_task_section(&mut output, &tasks, TASK_SECTION_CHARS);
+        push_json_section(
+            &mut output,
+            "COMMANDS AND RESULTS",
+            self.commands.iter(),
+            COMMAND_SECTION_CHARS,
+        );
+        let mut viewed = self.viewed_code.clone();
+        let include_content = viewed.len() <= VIEWED_FILES
+            && viewed.iter().map(|read| read.lines).sum::<u64>() <= VIEWED_LINES
+            && viewed
+                .iter()
+                .map(|read| read.content.chars().count())
+                .sum::<usize>()
+                <= VIEWED_CHARS;
+        if !include_content {
+            for read in &mut viewed {
+                read.content.clear();
+            }
+        }
+        push_json_section(
+            &mut output,
+            "VIEWED CODE",
+            viewed.iter(),
+            VIEWED_SECTION_CHARS,
+        );
+        push_json_section(
+            &mut output,
+            "CHANGES",
+            self.changes.iter(),
+            CHANGE_SECTION_CHARS,
+        );
+        push_json_section(
+            &mut output,
+            "RAW ARTIFACTS",
+            self.artifacts.iter(),
+            ARTIFACT_SECTION_CHARS,
+        );
+        push_json_section(
+            &mut output,
+            "SUBAGENT OUTCOMES",
+            self.subagents.iter(),
+            SUBAGENT_SECTION_CHARS,
+        );
+        push_json_section(
+            &mut output,
+            "TOOL RESULTS",
+            self.tool_outcomes.iter(),
+            TOOL_SECTION_CHARS,
+        );
+        output.push_str(UNRESOLVED_FOOTER);
+        output
+    }
+
+    fn recover(text: &str) -> Self {
+        let mut facts = Self::default();
+        let mut section = "";
+        for line in text.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                section = heading;
+                continue;
+            }
+            if line.is_empty() || (!line.starts_with('{') && !line.starts_with('"')) {
+                continue;
+            }
+            match section {
+                "PREVIOUS TASKS" => parse_push(line, &mut facts.tasks),
+                "COMMANDS AND RESULTS" => parse_push(line, &mut facts.commands),
+                "VIEWED CODE" => parse_push(line, &mut facts.viewed_code),
+                "CHANGES" => parse_push(line, &mut facts.changes),
+                "RAW ARTIFACTS" => parse_push(line, &mut facts.artifacts),
+                "SUBAGENT OUTCOMES" => parse_push(line, &mut facts.subagents),
+                "TOOL RESULTS" => parse_push(line, &mut facts.tool_outcomes),
+                _ => {}
+            }
+        }
+        facts
+    }
+}
+
+fn recover_checkpoint(
+    entries: &[ProjectedSessionEntry],
+) -> (CheckpointFacts, &[ProjectedSessionEntry]) {
+    let Some(checkpoint) = entries.iter().rev().find_map(|entry| {
+        let ProjectedSessionEntry::Compaction(compaction) = entry else {
+            return None;
+        };
+        compaction
+            .message
+            .model_text()
+            .starts_with(CHECKPOINT_HEADER)
+            .then_some(compaction)
+    }) else {
+        return (CheckpointFacts::default(), entries);
+    };
+    let facts = CheckpointFacts::recover(&checkpoint.message.model_text());
+    let raw_start = entries
+        .iter()
+        .rposition(|entry| entry.entry_id() == checkpoint.entry_id)
+        .map_or(entries.len(), |index| index.saturating_add(1));
+    (facts, &entries[raw_start..])
+}
+
+fn parse_push<T: for<'de> Deserialize<'de>>(line: &str, output: &mut Vec<T>) {
+    if let Ok(value) = serde_json::from_str(line) {
+        output.push(value);
+    }
+}
+
+fn push_task_section(output: &mut String, tasks: &[TaskFact], max_chars: usize) {
+    let mut lines = Vec::new();
+    let mut used = 0usize;
+    for task in tasks.iter().rev() {
+        let task = bounded_task_record(task);
+        let Ok(line) = serde_json::to_string(&task) else {
+            continue;
+        };
+        let needed = line.chars().count().saturating_add(1);
+        if used.saturating_add(needed) <= max_chars {
+            used = used.saturating_add(needed);
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    output.push_str("\n## PREVIOUS TASKS\n");
+    for line in lines.into_iter().rev() {
+        output.push_str(&line);
+        output.push('\n');
+    }
+}
+
+fn bounded_task_record(task: &TaskFact) -> TaskFact {
+    let mut task = task.clone();
+    while task_record_chars(&task) > TASK_RECORD_CHARS {
+        if task.updates.len() > 1 {
+            task.updates.remove(0);
+        } else if !shorten_longest_task_field(&mut task) {
+            break;
+        }
+    }
+    task
+}
+
+fn task_record_chars(task: &TaskFact) -> usize {
+    serde_json::to_string(task).map_or(usize::MAX, |record| record.chars().count())
+}
+
+fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
+    let mut longest = (0usize, 0usize);
+    for (index, update) in task.updates.iter().enumerate() {
+        if update.chars().count() > longest.1 {
+            longest = (index.saturating_add(2), update.chars().count());
+        }
+    }
+    if task.request.chars().count() > longest.1 {
+        longest = (0, task.request.chars().count());
+    }
+    if task
+        .answer
+        .as_ref()
+        .map_or(0, |answer| answer.chars().count())
+        > longest.1
+    {
+        longest = (
+            1,
+            task.answer
+                .as_ref()
+                .map_or(0, |answer| answer.chars().count()),
+        );
+    }
+    let text = match longest.0 {
+        0 => &mut task.request,
+        1 => match task.answer.as_mut() {
+            Some(answer) => answer,
+            None => return false,
+        },
+        index => &mut task.updates[index.saturating_sub(2)],
+    };
+    let chars = text.chars().count();
+    if chars == 0 {
+        return false;
+    }
+    if chars <= TRUNCATION_MARKER.chars().count().saturating_add(1) {
+        text.clear();
+    } else {
+        *text = bounded(text, chars / 2);
+    }
+    true
+}
+
+fn push_json_section<'a, T: Serialize + 'a>(
+    output: &mut String,
+    heading: &str,
+    values: impl IntoIterator<Item = &'a T>,
+    max_chars: usize,
+) {
+    let lines = values
+        .into_iter()
+        .filter_map(|value| serde_json::to_string(value).ok())
+        .collect::<Vec<_>>();
+    let mut selected = Vec::new();
+    let mut used = 0usize;
+    for line in lines.into_iter().rev() {
+        let needed = line.chars().count().saturating_add(1);
+        if used.saturating_add(needed) > max_chars {
+            break;
+        }
+        used = used.saturating_add(needed);
+        selected.push(line);
+    }
+    let mut body = String::new();
+    for line in selected.into_iter().rev() {
+        body.push_str(&line);
+        body.push('\n');
+    }
+    if !body.is_empty() {
+        output.push_str("\n## ");
+        output.push_str(heading);
+        output.push('\n');
+        output.push_str(&body);
+    }
+}
+
+fn selected_tasks(tasks: &[TaskFact], trigger: SessionCompactionTrigger) -> Vec<TaskFact> {
+    if trigger == SessionCompactionTrigger::Automatic {
+        return tasks.to_vec();
+    }
+    let keep_from = tasks.len().saturating_sub(MANUAL_TASK_DESCRIPTIONS);
+    let full_from = tasks.len().saturating_sub(MANUAL_FULL_TASKS).max(keep_from);
+    tasks[keep_from..]
+        .iter()
+        .enumerate()
+        .map(|(offset, task)| {
+            let mut task = task.clone();
+            if keep_from.saturating_add(offset) < full_from {
+                task.updates.clear();
+                task.answer = None;
+            }
+            task
+        })
+        .collect()
+}
+
+fn semantic_user_turn(text: &str) -> (bool, String) {
+    if let Some(update) = extract_tag(text, "issue_update") {
+        return (
+            true,
+            extract_tag(update, "real_time_follow_up")
+                .unwrap_or(update)
+                .trim()
+                .to_string(),
+        );
+    }
+    if let Some(update) = extract_tag(text, "real_time_follow_up") {
+        return (true, update.trim().to_string());
+    }
+    if let Some(description) = extract_tag(text, "issue_description") {
+        return (false, description.trim().to_string());
+    }
+    (false, text.trim().to_string())
+}
+
+fn extract_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)?.saturating_add(open.len());
+    let end = text[start..].find(&close)?.saturating_add(start);
+    Some(text[start..end].trim_matches('\n'))
+}
+
+fn normalize_command(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn summary_eligible(projection: &ToolOutputProjection) -> bool {
+    projection.retention.shell.is_some()
+        || (projection.retention.file_changes.is_empty()
+            && projection.retention.source_reads.is_empty())
+}
+
+async fn summarize_jobs(
+    summary: &SummaryRuntime,
+    jobs: Vec<(String, bool)>,
+    timeout: Duration,
+    cancellation: &CompressionCancellation,
+) -> Result<Vec<Option<String>>> {
+    stream::iter(jobs.into_iter().map(|(text, eligible)| {
+        let cancellation = cancellation.clone();
+        async move {
+            if eligible {
+                summarize_tool_response(Some(summary), &text, timeout, &cancellation)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+    }))
+    .buffered(TOOL_SUMMARY_CONCURRENCY)
+    .try_collect()
+    .await
+}
+
+async fn summarize_tool_response(
+    summary: Option<&SummaryRuntime>,
+    response: &str,
+    timeout: Duration,
+    cancellation: &CompressionCancellation,
+) -> Result<String> {
+    cancellation.check()?;
+    if short_response(response) {
+        return Ok(response.to_string());
+    }
+    let fallback = deterministic_response_summary(response);
+    let Some(summary) = summary else {
+        return Ok(fallback);
+    };
+    let response = clip_summary_input(response, summary.input_char_budget(TOOL_SUMMARY_MAX_TOKENS));
+    let request = CompletionRequest {
+        model: String::new(),
+        messages: vec![Message::user(format!("Response:\n{response}"))],
+        system: Some(TOOL_SUMMARY_SYSTEM_PROMPT.to_string()),
+        request_context: None,
+        tools: Vec::new(),
+        max_tokens: TOOL_SUMMARY_MAX_TOKENS,
+        temperature: Some(0.0),
+        stop_sequences: Vec::new(),
+        options: ProviderOptions::default(),
+    };
+    let completion = tokio::select! {
+        () = cancellation.cancelled() => return Err(CerseiError::Cancelled),
+        result = tokio::time::timeout(timeout, summary.complete(request)) => result,
+    };
+    let Ok(Ok(completion)) = completion else {
+        return Ok(fallback);
+    };
+    cancellation.check()?;
+    let summary = one_line(completion.message.display_text().trim());
+    if summary.is_empty() {
+        Ok(fallback)
+    } else {
+        Ok(bounded_one_line(&summary, TOOL_SUMMARY_MAX_CHARS))
+    }
+}
+
+fn clip_summary_input(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= TRUNCATION_MARKER.chars().count() {
+        return text.chars().take(max_chars).collect();
+    }
+    let keep = max_chars.saturating_sub(TRUNCATION_MARKER.chars().count());
+    format!(
+        "{}{TRUNCATION_MARKER}",
+        text.chars().take(keep).collect::<String>()
+    )
+}
+
+fn short_response(response: &str) -> bool {
+    response.chars().count() <= 100 && response.lines().count() <= 3
+}
+
+fn deterministic_response_summary(response: &str) -> String {
+    bounded_one_line(&one_line(response), TOOL_RESULT_CHARS)
+}
+
+fn bounded_one_line(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(TRUNCATION_MARKER.chars().count());
+    format!(
+        "{}{TRUNCATION_MARKER}",
+        text.chars().take(keep).collect::<String>()
+    )
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn viewed_line_count(start: Option<u64>, end: Option<u64>, total_lines: u64) -> u64 {
+    match (start, end) {
+        (Some(start), Some(end)) => end.saturating_sub(start).saturating_add(1),
+        _ => total_lines,
+    }
+}
+
+fn read_content(text: &str, path: &str, read_count: usize) -> String {
+    if read_count == 1 {
+        return text.to_string();
+    }
+    let marker = format!("--- {path} ---");
+    let Some(start) = text.find(&marker) else {
+        return String::new();
+    };
+    let rest = &text[start..];
+    let end = rest[marker.len()..]
+        .find("\n--- ")
+        .map_or(rest.len(), |offset| marker.len().saturating_add(offset));
+    rest[..end].trim_end().to_string()
+}
+
+fn sanitize_read_content(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("[File Hash:"))
+        .map(|line| line.split_once('§').map_or(line, |(_, content)| content))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn sanitize_factual_text(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            !lower.contains("content_fingerprint")
+                && !lower.contains("content fingerprint")
+                && !lower.trim_start().starts_with("[file hash:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn bounded(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let kept = text
+        .chars()
+        .take(max_chars.saturating_sub(TRUNCATION_MARKER.chars().count()))
+        .collect::<String>();
+    format!("{kept}{TRUNCATION_MARKER}")
+}
+
+fn retain_tail<T>(values: &mut Vec<T>, limit: usize) {
+    if values.len() > limit {
+        values.drain(..values.len().saturating_sub(limit));
+    }
+}
+
+fn memory(agent: &Agent) -> Result<&Arc<dyn SessionStore>> {
+    agent.integrations.memory.as_ref().ok_or_else(|| {
+        CerseiError::Config("History compression requires ordered session memory".to_string())
+    })
+}
+
+async fn load_snapshot(
+    memory: &Arc<dyn SessionStore>,
+    session_id: &str,
+) -> Result<Arc<SessionProjectionSnapshot>> {
+    let revision = memory.session_revision(session_id).await?;
+    memory
+        .project_session(session_id, revision.active_leaf.to_target())
+        .await
+}
+
+async fn emit_checkpoint(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    trigger: SessionCompactionTrigger,
+    phase: HistoryCheckpointPhase,
+    reason: Option<String>,
+) {
+    emit(
+        agent,
+        event_tx,
+        SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+            trigger,
+            phase,
+            reason,
+        })),
+    )
+    .await;
+}
+
+async fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use cersei_types::{StopReason, StreamEvent};
+
+    #[derive(Clone)]
+    struct SummaryCapture {
+        requests: Arc<Mutex<Vec<CompletionRequest>>>,
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+        delay: Duration,
+        text: &'static str,
+        echo_request: bool,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl Provider for SummaryCapture {
+        fn name(&self) -> &'static str {
+            "summary-capture"
+        }
+        fn context_window(&self, _: &str) -> u64 {
+            1_024
+        }
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            let text = self
+                .echo_request
+                .then(|| request.messages[0].model_text().to_string())
+                .unwrap_or_else(|| self.text.to_string());
+            self.requests.lock().expect("capture lock").push(request);
+            if self.fail {
+                return Err(CerseiError::Provider("summary provider failed".to_string()));
+            }
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            let (tx, rx) = mpsc::channel(8);
+            tx.send(StreamEvent::MessageStart {
+                id: "summary-1".to_string(),
+                model: "summary-model".to_string(),
+            })
+            .await
+            .expect("summary stream receiver");
+            tx.send(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "text".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await
+            .expect("summary stream receiver");
+            if !text.is_empty() {
+                tx.send(StreamEvent::TextDelta { index: 0, text })
+                    .await
+                    .expect("summary stream receiver");
+            }
+            tx.send(StreamEvent::ContentBlockStop { index: 0 })
+                .await
+                .expect("summary stream receiver");
+            tx.send(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            })
+            .await
+            .expect("summary stream receiver");
+            tx.send(StreamEvent::MessageStop)
+                .await
+                .expect("summary stream receiver");
+            drop(tx);
+            Ok(CompletionStream::new(rx))
+        }
+    }
+
+    fn summary_capture(delay: Duration, text: &'static str) -> (SummaryRuntime, SummaryCapture) {
+        let provider = SummaryCapture {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            active: Arc::new(AtomicUsize::new(0)),
+            max_active: Arc::new(AtomicUsize::new(0)),
+            delay,
+            text,
+            echo_request: false,
+            fail: false,
+        };
+        (
+            SummaryRuntime::new(
+                Arc::new(provider.clone()),
+                "summary-connection".to_string(),
+                "summary-model".to_string(),
+                Some(512),
+            ),
+            provider,
+        )
+    }
+
+    fn test_cancellation() -> CompressionCancellation {
+        let token = CancellationToken::new();
+        CompressionCancellation::new(&token, &token, &token)
+    }
+
+    #[tokio::test]
+    async fn direct_shell_projection_on_user_message_becomes_facts_not_a_task() {
+        let projection = ToolOutputProjection {
+            display: crate::ToolDisplayProjection {
+                text: "command failed".to_string(),
+                availability: crate::ToolDisplayAvailability::CanonicalMessage,
+            },
+            model_text: "command failed".to_string(),
+            raw_artifact: Some(crate::RawOutputArtifact {
+                path: "artifacts/tool-output/ab/output.txt".to_string(),
+                sha256: "a".repeat(64),
+                bytes: 14,
+                publication_id: "artifact-1".to_string(),
+            }),
+            reductions: Vec::new(),
+            retention: crate::ToolRetentionFacts {
+                shell: Some(crate::RetainedShellFacts {
+                    command: "false".to_string(),
+                    exit_code: Some(1),
+                    timed_out: false,
+                    timeout_seconds: None,
+                    cwd: None,
+                    new_cwd: None,
+                    duration_ms: 0,
+                    background: false,
+                }),
+                source_reads: Vec::new(),
+                file_changes: Vec::new(),
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: true,
+                    retry_policy: "none".to_string(),
+                    critical_lines: vec!["command exited with status 1".to_string()],
+                },
+            },
+        };
+        let mut details = serde_json::Value::Null;
+        projection.write_to_details(&mut details);
+        let entry = ProjectedSessionEntry::Message(cersei_memory::ProjectedMessage {
+            entry_id: "direct-shell".to_string(),
+            message: Message::user_with_details(projection.model_text, details),
+        });
+        let (summary, _) = summary_capture(Duration::ZERO, "failed");
+        let mut facts = CheckpointFacts::default();
+
+        facts
+            .ingest_messages(&[entry], &summary, &test_cancellation())
+            .await
+            .expect("direct shell projection should ingest");
+
+        assert!(facts.tasks.is_empty());
+        assert_eq!(facts.commands.len(), 1);
+        assert_eq!(facts.commands[0].command, "false");
+        assert_eq!(facts.commands[0].exit_code, Some(1));
+        assert_eq!(facts.commands[0].failures, ["command exited with status 1"]);
+        assert_eq!(facts.artifacts, ["artifacts/tool-output/ab/output.txt"]);
+    }
+
+    #[tokio::test]
+    async fn summary_requests_use_model_clip_inputs_and_bound_concurrency() {
+        let (runtime, provider) = summary_capture(Duration::from_millis(10), "captured facts");
+        let jobs = (0..8).map(|_| ("x".repeat(2_000), true)).collect();
+        let results = summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
+            .await
+            .expect("summaries should complete");
+        assert!(
+            results
+                .iter()
+                .all(|result| result.as_deref() == Some("captured facts"))
+        );
+        assert_eq!(
+            provider.max_active.load(Ordering::SeqCst),
+            TOOL_SUMMARY_CONCURRENCY
+        );
+        let requests = provider.requests.lock().expect("capture lock");
+        assert_eq!(requests.len(), 8);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.model == "summary-model")
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.messages[0].model_text().chars().count() <= 522)
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_summary_results_preserve_job_order() {
+        let (_, provider) = summary_capture(Duration::ZERO, "");
+        let provider = SummaryCapture {
+            echo_request: true,
+            ..provider
+        };
+        let runtime = SummaryRuntime::new(
+            Arc::new(provider.clone()),
+            "summary-connection".to_string(),
+            "summary-model".to_string(),
+            Some(512),
+        );
+        let jobs = (0..8)
+            .map(|index| (format!("job-{index} {}", "x".repeat(200)), true))
+            .collect();
+        let results = summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
+            .await
+            .expect("summaries should complete");
+        for (index, result) in results.iter().enumerate() {
+            assert!(
+                result
+                    .as_deref()
+                    .is_some_and(|result| result.contains(&format!("job-{index}")))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_error_uses_deterministic_fallback() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let provider = SummaryCapture {
+            fail: true,
+            ..provider
+        };
+        let runtime = SummaryRuntime::new(
+            Arc::new(provider),
+            "summary-connection".to_string(),
+            "summary-model".to_string(),
+            Some(512),
+        );
+        let response = "provider failure detail ".repeat(100);
+        assert_eq!(
+            summarize_tool_response(
+                Some(&runtime),
+                &response,
+                Duration::from_secs(1),
+                &test_cancellation()
+            )
+            .await
+            .expect("provider failures fall back"),
+            deterministic_response_summary(&response)
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_cancellation_wakes_for_every_signal() {
+        for signal in 0..3 {
+            let hard = CancellationToken::new();
+            let graceful = CancellationToken::new();
+            let shutdown = CancellationToken::new();
+            let cancellation = CompressionCancellation::new(&hard, &graceful, &shutdown);
+            let waiting = tokio::spawn(async move {
+                cancellation.cancelled().await;
+                cancellation.check()
+            });
+            tokio::task::yield_now().await;
+            match signal {
+                0 => hard.cancel(),
+                1 => graceful.cancel(),
+                _ => shutdown.cancel(),
+            }
+            assert!(matches!(waiting.await, Ok(Err(CerseiError::Cancelled))));
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_empty_and_cancellation_are_deterministic() {
+        let response = "failure detail ".repeat(200);
+        let fallback = deterministic_response_summary(&response);
+        let (slow, _) = summary_capture(Duration::from_millis(30), "late");
+        assert_eq!(
+            summarize_tool_response(
+                Some(&slow),
+                &response,
+                Duration::from_millis(1),
+                &test_cancellation()
+            )
+            .await
+            .expect("timeout falls back"),
+            fallback
+        );
+        let (empty, _) = summary_capture(Duration::ZERO, "");
+        assert_eq!(
+            summarize_tool_response(
+                Some(&empty),
+                &response,
+                Duration::from_secs(1),
+                &test_cancellation()
+            )
+            .await
+            .expect("empty falls back"),
+            fallback
+        );
+        let token = CancellationToken::new();
+        token.cancel();
+        let cancelled = CompressionCancellation::new(&token, &token, &token);
+        assert!(matches!(
+            summarize_tool_response(Some(&empty), &response, Duration::from_secs(1), &cancelled)
+                .await,
+            Err(CerseiError::Cancelled)
+        ));
+    }
+
+    fn task(index: usize) -> TaskFact {
+        TaskFact {
+            request: format!("task-{index}"),
+            updates: vec![format!("update-{index}")],
+            answer: Some(format!("answer-{index}")),
+        }
+    }
+
+    #[test]
+    fn two_checkpoint_cycles_keep_older_actionable_facts_and_normalized_command() {
+        let mut facts = CheckpointFacts::default();
+        facts.tasks.push(TaskFact {
+            request: "older task".to_string(),
+            updates: Vec::new(),
+            answer: Some("older actionable outcome".to_string()),
+        });
+        facts.merge_command(CommandFact {
+            command: normalize_command("cargo   test -p demo"),
+            count: 1,
+            exit_code: Some(0),
+            timed_out: false,
+            outcome: "tests passed".to_string(),
+            failures: Vec::new(),
+        });
+        let mut recovered =
+            CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
+        recovered.tasks.push(TaskFact {
+            request: "later task".to_string(),
+            updates: Vec::new(),
+            answer: Some("later outcome".to_string()),
+        });
+        recovered.merge_command(CommandFact {
+            command: normalize_command(" cargo test   -p demo "),
+            count: 1,
+            exit_code: Some(0),
+            timed_out: false,
+            outcome: "tests passed again".to_string(),
+            failures: Vec::new(),
+        });
+        let final_facts =
+            CheckpointFacts::recover(&recovered.render(SessionCompactionTrigger::Automatic));
+        assert_eq!(final_facts.tasks.len(), 2);
+        assert_eq!(
+            final_facts.tasks[0].answer.as_deref(),
+            Some("older actionable outcome")
+        );
+        assert_eq!(final_facts.commands[0].command, "cargo test -p demo");
+        assert_eq!(final_facts.commands[0].count, 2);
+        assert_eq!(final_facts.commands[0].outcome, "tests passed again");
+    }
+
+    #[test]
+    fn checkpoint_recovery_skips_every_embedded_compaction_message() {
+        let summary = Message::user(
+            CheckpointFacts {
+                tasks: vec![task(0)],
+                ..CheckpointFacts::default()
+            }
+            .render(SessionCompactionTrigger::Automatic),
+        );
+        let compaction = SessionCompaction {
+            trigger: SessionCompactionTrigger::Automatic,
+            source_revision: cersei_memory::SessionRevision::new(
+                1,
+                cersei_memory::SessionRevisionLeaf::entry("source"),
+            ),
+            source_boundary: "source".to_string(),
+            messages: vec![summary.clone(), Message::assistant("raw observation")],
+        };
+        let entries = vec![
+            ProjectedSessionEntry::Compaction(cersei_memory::ProjectedCompaction {
+                entry_id: "checkpoint".to_string(),
+                message: summary,
+                compaction: compaction.clone(),
+            }),
+            ProjectedSessionEntry::Compaction(cersei_memory::ProjectedCompaction {
+                entry_id: "checkpoint".to_string(),
+                message: Message::assistant("raw observation"),
+                compaction,
+            }),
+            ProjectedSessionEntry::Message(cersei_memory::ProjectedMessage {
+                entry_id: "incoming".to_string(),
+                message: Message::user("incoming task"),
+            }),
+        ];
+
+        let (facts, raw) = recover_checkpoint(&entries);
+
+        assert_eq!(facts.tasks, [task(0)]);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].message(), Message::user("incoming task"));
+    }
+
+    #[test]
+    fn manual_checkpoint_keeps_ten_descriptions_and_five_full_tasks() {
+        let facts = CheckpointFacts {
+            tasks: (0..12).map(task).collect(),
+            ..CheckpointFacts::default()
+        };
+        let recovered = CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Manual));
+        assert_eq!(recovered.tasks.len(), MANUAL_TASK_DESCRIPTIONS);
+        assert_eq!(recovered.tasks[0].request, "task-2");
+        assert!(
+            recovered.tasks[..5]
+                .iter()
+                .all(|task| task.answer.is_none())
+        );
+        assert!(
+            recovered.tasks[5..]
+                .iter()
+                .all(|task| task.answer.is_some())
+        );
+    }
+
+    #[test]
+    fn rendered_checkpoint_omits_persistence_metadata_and_keeps_footer() {
+        let facts = CheckpointFacts {
+            viewed_code: vec![ViewedCodeFact {
+                path: "src/lib.rs".to_string(),
+                start_line: Some(1),
+                end_line: Some(2),
+                lines: 2,
+                content: sanitize_read_content("[File Hash: deadbeef]\nAnchor§let value = 1;"),
+            }],
+            changes: vec![ChangeFact {
+                path: "src/lib.rs".to_string(),
+                status: "Modified".to_string(),
+                additions: 1,
+                deletions: 0,
+            }],
+            ..CheckpointFacts::default()
+        };
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        for forbidden in [
+            "checkpoint_id",
+            "source_revision",
+            "run_id",
+            "fingerprint",
+            "duration_ms",
+            "cwd",
+            "include_anchors",
+            "replacements",
+            "deadbeef",
+            "Anchor§",
+        ] {
+            assert!(!rendered.contains(forbidden), "rendered {forbidden}");
+        }
+        assert!(rendered.ends_with(UNRESOLVED_FOOTER));
+    }
+
+    #[test]
+    fn previous_tasks_keep_newest_records_in_chronological_order_under_pressure() {
+        let facts = CheckpointFacts {
+            tasks: (0..20)
+                .map(|index| TaskFact {
+                    request: format!("task-{index}-{}", "x".repeat(TASK_RECORD_CHARS)),
+                    updates: Vec::new(),
+                    answer: None,
+                })
+                .collect(),
+            ..CheckpointFacts::default()
+        };
+        let recovered =
+            CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
+        assert!(recovered.tasks.len() < 20);
+        assert!(
+            !recovered
+                .tasks
+                .iter()
+                .any(|task| task.request.starts_with("task-0"))
+        );
+        assert!(
+            recovered
+                .tasks
+                .last()
+                .is_some_and(|task| task.request.starts_with("task-19"))
+        );
+        let indexes = recovered
+            .tasks
+            .iter()
+            .map(|task| {
+                task.request
+                    .strip_prefix("task-")
+                    .and_then(|request| request.split_once('-'))
+                    .and_then(|(index, _)| index.parse::<usize>().ok())
+                    .expect("task index should remain intact")
+            })
+            .collect::<Vec<_>>();
+        assert!(indexes.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn oversized_previous_task_record_is_bounded() {
+        let facts = CheckpointFacts {
+            tasks: vec![TaskFact {
+                request: "request".repeat(TASK_RECORD_CHARS),
+                updates: vec!["update".repeat(TASK_RECORD_CHARS); 3],
+                answer: Some("answer".repeat(TASK_RECORD_CHARS)),
+            }],
+            ..CheckpointFacts::default()
+        };
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        let record = rendered
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .expect("task record should render");
+        assert!(record.chars().count() <= TASK_RECORD_CHARS);
+        serde_json::from_str::<TaskFact>(record).expect("bounded task record remains valid JSON");
+    }
+    #[test]
+    fn oversized_sections_keep_newest_failures_changes_and_footer() {
+        let facts = CheckpointFacts {
+            commands: (0..COMMANDS)
+                .map(|index| CommandFact {
+                    command: format!("command-{index}"),
+                    count: 1,
+                    exit_code: Some(1),
+                    timed_out: false,
+                    outcome: format!("outcome-{index}-{}", "x".repeat(3_500)),
+                    failures: vec![format!("failure-{index}")],
+                })
+                .collect(),
+            changes: (0..CHANGE_BLOCKS)
+                .map(|index| ChangeFact {
+                    path: format!("newest-{index}.rs"),
+                    status: format!("modified-{index}-{}", "x".repeat(3_500)),
+                    additions: index as u64,
+                    deletions: 0,
+                })
+                .collect(),
+            ..CheckpointFacts::default()
+        };
+
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        let recovered = CheckpointFacts::recover(&rendered);
+
+        assert!(rendered.ends_with(UNRESOLVED_FOOTER));
+        assert!(recovered.commands.last().is_some_and(|command| {
+            command.command == format!("command-{}", COMMANDS - 1)
+                && command.failures == [format!("failure-{}", COMMANDS - 1)]
+        }));
+        assert_eq!(
+            recovered.changes.last().map(|change| change.path.as_str()),
+            Some("newest-4.rs")
+        );
+    }
+
+    #[test]
+    fn short_response_boundaries_are_preserved() {
+        assert!(short_response(&"x".repeat(100)));
+        assert!(!short_response(&"x".repeat(101)));
+        assert!(short_response("a\nb\nc"));
+        assert!(!short_response("a\nb\nc\nd"));
+    }
+}

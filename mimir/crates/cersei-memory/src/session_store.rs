@@ -11,9 +11,9 @@ use std::path::PathBuf;
 
 use crate::{
     SessionAppendItem, SessionAppendParent, SessionAppendResult, SessionBranchSummary,
-    SessionCompressionIntent, SessionCompressionIntentTransitionOutcome, SessionEntry,
-    SessionFileContextRecord, SessionLeafTarget, SessionMoveOutcome, SessionProjectionSnapshot,
-    SessionRevision, SessionRevisionAppendOutcome, SessionSelection, SessionTreeSnapshot,
+    SessionEntry, SessionFileContextRecord, SessionLeafTarget, SessionMoveOutcome,
+    SessionProjectionSnapshot, SessionRevision, SessionRevisionAppendOutcome, SessionSelection,
+    SessionTreeSnapshot,
 };
 
 /// Backend for storing and retrieving Mimir session transcripts.
@@ -51,13 +51,6 @@ pub trait SessionStore: Send + Sync {
         expected: &SessionRevision,
         entries: &[SessionAppendItem],
     ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError>;
-
-    /// Atomically terminalize an exact queued intent on the current active branch.
-    async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &SessionCompressionIntent,
-    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>;
 
     /// Return the current concrete live session revision.
     async fn session_revision(&self, session_id: &str) -> Result<SessionRevision>;

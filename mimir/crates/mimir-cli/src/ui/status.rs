@@ -73,25 +73,12 @@ fn working_line(app: &App) -> Line<'static> {
     let seconds = elapsed.as_secs().max(1);
     let message = if let Some(checkpoint) = app.state.checkpoint.active() {
         match checkpoint.phase {
-            cersei_agent::HistoryCheckpointPhase::Queued => {
-                "Context compression queued for the next task".to_string()
-            }
-            cersei_agent::HistoryCheckpointPhase::Synchronizing => {
-                "Synchronizing context before task... (Esc to cancel)".to_string()
-            }
-            cersei_agent::HistoryCheckpointPhase::Preparing => {
-                "Preparing context compression... (Esc to cancel)".to_string()
-            }
-            cersei_agent::HistoryCheckpointPhase::Waiting => {
-                "Waiting for context compression... (Esc to cancel)".to_string()
-            }
             cersei_agent::HistoryCheckpointPhase::Running => {
-                "Compressing context before task... (Esc to cancel)".to_string()
+                "Compressing context before task...".to_string()
             }
             cersei_agent::HistoryCheckpointPhase::Applied
             | cersei_agent::HistoryCheckpointPhase::Skipped
-            | cersei_agent::HistoryCheckpointPhase::Failed
-            | cersei_agent::HistoryCheckpointPhase::Cancelled => {
+            | cersei_agent::HistoryCheckpointPhase::Failed => {
                 format!("Working ({seconds}s - esc to interrupt)")
             }
         }
@@ -593,25 +580,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checkpoint_status_line_uses_cancellable_synchronization_copy() {
+    async fn checkpoint_status_line_reports_running_compression() {
         let mut app = App::new();
         app.state.begin_stream();
         app.state
             .apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
-                origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
-                phase: cersei_agent::HistoryCheckpointPhase::Synchronizing,
-
-                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-                source_run_id: None,
-                intent_id: Some("intent-1".to_string()),
-                checkpoint_id: None,
+                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+                phase: cersei_agent::HistoryCheckpointPhase::Running,
                 reason: None,
             });
 
         let text = line_text(&working_line(&app));
 
         assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Synchronizing context before task... (Esc to cancel)"));
+        assert!(text.contains("Compressing context before task..."));
     }
     #[test]
     fn spinner_advances_at_readable_cadence_with_canadian_symbols() {

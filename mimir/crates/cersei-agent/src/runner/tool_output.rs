@@ -130,8 +130,6 @@ const STRUCTURED_PROFILE_ANCHORS: usize = 8;
 // Retention is intentionally bounded so deterministic failure facts cannot become a second log.
 const MAX_CRITICAL_FAILURE_LINES: usize = 32;
 const MAX_CRITICAL_FAILURE_CHARS: usize = 8_000;
-const VERBATIM_SUMMARY_MAX_CHARS: usize = 100;
-const VERBATIM_SUMMARY_MAX_LINES: usize = 3;
 
 pub(crate) fn recover_pending_artifact_deletions(
     artifact_sessions_dir: &Path,
@@ -279,16 +277,6 @@ pub struct ToolFailureFacts {
     pub critical_lines: Vec<String>,
 }
 
-/// Stage 4 seam describing how a tool output may be summarized later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolSummaryEligibility {
-    Verbatim,
-    Eligible,
-    AlreadySemanticallyReduced,
-    SourcePreserving,
-}
-
 /// Typed facts that structural history compression must retain deterministically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRetentionFacts {
@@ -297,7 +285,6 @@ pub struct ToolRetentionFacts {
     pub file_changes: Vec<RetainedFileChange>,
     pub retrieval: Option<RetrievalProfile>,
     pub failure: ToolFailureFacts,
-    pub summary_eligibility: ToolSummaryEligibility,
 }
 
 /// Complete transient projection for one raw tool execution result.
@@ -391,16 +378,6 @@ impl ToolOutputProjection {
         }
     }
 
-    /// Returns summary input only when later background summarization is appropriate.
-    #[must_use]
-    pub fn summary_candidate(&self) -> Option<&str> {
-        matches!(
-            self.retention.summary_eligibility,
-            ToolSummaryEligibility::Eligible
-        )
-        .then_some(self.model_text.as_str())
-    }
-
     /// Resolves rich restored display text, preferring the exact artifact when valid.
     #[must_use]
     pub fn restored_display_text(&self, artifact_root: Option<&Path>) -> RestoredToolDisplay {
@@ -453,7 +430,7 @@ pub(in crate::runner) async fn project_tool_output(
     duration: Duration,
 ) -> ToolOutputProjection {
     let raw = result.content.as_str();
-    let mut retention = retention_facts(tool_name, tool_input, result, duration);
+    let retention = retention_facts(tool_name, tool_input, result, duration);
     if matches!(result.output_profile, ToolOutputProfile::FileRead(_)) {
         return unchanged_projection(raw, retention);
     }
@@ -478,8 +455,6 @@ pub(in crate::runner) async fn project_tool_output(
     let needs_lossy_projection = reductions.iter().any(|reduction| reduction.lossy)
         || model_text.len() > MAX_MODEL_TEXT_CHARS;
     if !needs_lossy_projection {
-        retention.summary_eligibility =
-            summary_eligibility(&result.output_profile, &reductions, raw);
         return ToolOutputProjection {
             display: ToolDisplayProjection {
                 text: raw.to_string(),
@@ -493,13 +468,7 @@ pub(in crate::runner) async fn project_tool_output(
     }
 
     let Some(written_artifact) = write_raw_output_artifact(agent, raw).await else {
-        return unavailable_artifact_projection(
-            model_text,
-            reductions,
-            retention,
-            &result.output_profile,
-            raw,
-        );
+        return unavailable_artifact_projection(model_text, reductions, retention);
     };
 
     let hint = artifact_hint(&written_artifact);
@@ -521,7 +490,6 @@ pub(in crate::runner) async fn project_tool_output(
         ));
     }
     model_text = format!("{}\n\n{hint}", model_text.trim_end());
-    retention.summary_eligibility = summary_eligibility(&result.output_profile, &reductions, raw);
 
     ToolOutputProjection {
         display: ToolDisplayProjection {
@@ -538,9 +506,7 @@ pub(in crate::runner) async fn project_tool_output(
 fn unavailable_artifact_projection(
     model_text: String,
     mut reductions: Vec<OutputReduction>,
-    mut retention: ToolRetentionFacts,
-    profile: &ToolOutputProfile,
-    raw: &str,
+    retention: ToolRetentionFacts,
 ) -> ToolOutputProjection {
     const NOTICE: &str = "[Exact raw recovery is unavailable: this result exceeded the hard model-result budget and no raw-output artifact could be stored; the following text is a lossy bounded projection]";
 
@@ -561,7 +527,6 @@ fn unavailable_artifact_projection(
     };
     let model_text = format!("{NOTICE}\n\n{}", bounded.trim_end());
     debug_assert!(model_text.len() <= MAX_MODEL_TEXT_CHARS);
-    retention.summary_eligibility = summary_eligibility(profile, &reductions, raw);
 
     ToolOutputProjection {
         display: ToolDisplayProjection {
@@ -575,12 +540,7 @@ fn unavailable_artifact_projection(
     }
 }
 
-fn unchanged_projection(raw: &str, mut retention: ToolRetentionFacts) -> ToolOutputProjection {
-    retention.summary_eligibility = if retention.source_reads.is_empty() {
-        short_or_eligible(raw)
-    } else {
-        ToolSummaryEligibility::SourcePreserving
-    };
+fn unchanged_projection(raw: &str, retention: ToolRetentionFacts) -> ToolOutputProjection {
     ToolOutputProjection {
         display: ToolDisplayProjection {
             text: raw.to_string(),
@@ -1281,7 +1241,6 @@ fn retention_facts(
             retry_policy: result.retry_policy.as_str().to_string(),
             critical_lines,
         },
-        summary_eligibility: ToolSummaryEligibility::Eligible,
     }
 }
 
@@ -1363,32 +1322,6 @@ fn is_critical_failure_line(line: &str) -> bool {
         || lower.contains("assertion")
         || lower.contains("timed out")
         || lower.contains("exit code")
-}
-
-fn summary_eligibility(
-    profile: &ToolOutputProfile,
-    reductions: &[OutputReduction],
-    raw: &str,
-) -> ToolSummaryEligibility {
-    if matches!(profile, ToolOutputProfile::FileRead(_)) {
-        return ToolSummaryEligibility::SourcePreserving;
-    }
-    if reductions
-        .iter()
-        .any(|reduction| reduction.kind.is_semantic())
-    {
-        return ToolSummaryEligibility::AlreadySemanticallyReduced;
-    }
-    short_or_eligible(raw)
-}
-
-fn short_or_eligible(raw: &str) -> ToolSummaryEligibility {
-    if raw.len() <= VERBATIM_SUMMARY_MAX_CHARS && raw.lines().count() <= VERBATIM_SUMMARY_MAX_LINES
-    {
-        ToolSummaryEligibility::Verbatim
-    } else {
-        ToolSummaryEligibility::Eligible
-    }
 }
 
 fn canonical_artifact_relative_path(artifact: &RawOutputArtifact) -> Option<&Path> {
@@ -1599,7 +1532,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_uses_every_durable_branch_entry_and_compacted_prefix() {
+    async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
         let root = tempfile::tempdir().unwrap();
         let memory = InMemorySessionStore::new();
         let agent = lifecycle_agent(root.path(), memory.clone());
@@ -1621,19 +1554,29 @@ mod tests {
             .unwrap();
 
         let (hidden, hidden_artifact) = artifact_message(&agent, "hidden").await;
+        let hidden_outcome = memory
+            .append_entries(
+                "artifact-session",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(hidden)],
+            )
+            .await
+            .unwrap();
+        let hidden_entry_id = hidden_outcome.entry_ids[0].clone();
+        let hidden_revision = memory.session_revision("artifact-session").await.unwrap();
         memory
             .append_entries(
                 "artifact-session",
                 SessionAppendParent::Active,
-                &[
-                    SessionAppendItem::Message(hidden),
-                    SessionAppendItem::Compaction(SessionCompaction {
-                        summary: "compacted".to_string(),
-                        first_kept_entry_id: None,
-                        tokens_before: 10,
-                        details: None,
-                    }),
-                ],
+                &[SessionAppendItem::Compaction(SessionCompaction {
+                    trigger: cersei_memory::SessionCompactionTrigger::Manual,
+                    source_revision: hidden_revision,
+                    source_boundary: hidden_entry_id,
+                    messages: vec![cersei_types::Message::user(format!(
+                        "History processor:\n## RAW ARTIFACTS\n{:?}",
+                        hidden_artifact.path
+                    ))],
+                })],
             )
             .await
             .unwrap();
@@ -1641,7 +1584,7 @@ mod tests {
 
         let (_direct_tool, direct_artifact) = artifact_message(&agent, "direct-shell").await;
         let direct_shell = user_artifact_message(&direct_artifact);
-        memory
+        let active_outcome = memory
             .append_entries(
                 "artifact-session",
                 SessionAppendParent::Active,
@@ -1652,13 +1595,36 @@ mod tests {
             )
             .await
             .unwrap();
+        let latest_entry_id = active_outcome
+            .entry_ids
+            .last()
+            .expect("artifact message should append")
+            .clone();
+        let latest_revision = memory.session_revision("artifact-session").await.unwrap();
+        memory
+            .append_entries(
+                "artifact-session",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Compaction(SessionCompaction {
+                    trigger: cersei_memory::SessionCompactionTrigger::Manual,
+                    source_revision: latest_revision,
+                    source_boundary: latest_entry_id,
+                    messages: vec![cersei_types::Message::user(format!(
+                        "History processor:\n## RAW ARTIFACTS\n{:?}\n{:?}",
+                        active_artifact.path, direct_artifact.path
+                    ))],
+                })],
+            )
+            .await
+            .unwrap();
 
         agent.runtime.in_flight_artifacts.lock().clear();
         let orphan = write_content_addressed_artifact(root.path(), &"orphan\n".repeat(4_000))
             .await
             .unwrap()
             .artifact;
-        let outcome = cleanup_artifacts(&agent).await.unwrap();
+        let reopened = lifecycle_agent(root.path(), memory);
+        let outcome = cleanup_artifacts(&reopened).await.unwrap();
 
         assert_eq!(outcome.deleted, 1);
         for artifact in [
@@ -1691,7 +1657,6 @@ mod tests {
                     retry_policy: "none".to_string(),
                     critical_lines: Vec::new(),
                 },
-                summary_eligibility: ToolSummaryEligibility::Verbatim,
             },
         };
         let mut details = serde_json::Value::Null;
@@ -2014,11 +1979,6 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("tests::fails"))
         );
-        assert_eq!(
-            projection.retention.summary_eligibility,
-            ToolSummaryEligibility::AlreadySemanticallyReduced
-        );
-        assert!(projection.summary_candidate().is_none());
     }
 
     #[tokio::test]
@@ -2709,10 +2669,6 @@ mod tests {
         assert_eq!(projection.model_text, raw);
         assert!(projection.reductions.is_empty());
         assert!(projection.raw_artifact.is_none());
-        assert_eq!(
-            projection.retention.summary_eligibility,
-            ToolSummaryEligibility::SourcePreserving
-        );
         assert!(projection.retention.source_reads[0].include_anchors);
 
         let mut details = serde_json::Value::Null;

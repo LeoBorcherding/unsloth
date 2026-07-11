@@ -1,16 +1,15 @@
 //! Batched session append operations.
 
 use crate::session_tree::{
-    CompressionIntentStatus, SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction,
-    SessionCompressionIntent, SessionEntry, SessionFileContextRecord, SessionLeafTarget,
-    SessionPlanLifecycle, SessionPromptCommand, SessionRevision, SessionRunLifecycle,
-    SessionTranscript, validate_branch_summary, validate_compaction_details,
-    validate_compression_intent, validate_compression_intent_source, validate_file_context,
-    validate_plan_lifecycle, validate_prompt_command, validate_run_lifecycle,
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionEntry,
+    SessionFileContextRecord, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
+    SessionRevision, SessionRunLifecycle, SessionTranscript, validate_branch_summary,
+    validate_compaction, validate_file_context, validate_plan_lifecycle, validate_prompt_command,
+    validate_run_lifecycle,
 };
 use cersei_types::{CerseiError, Message, ModeSelection, Result};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fmt::{Display, Formatter},
 };
 
@@ -31,8 +30,6 @@ pub enum SessionAppendItem {
     Message(Message),
     /// Append a context compaction.
     Compaction(SessionCompaction),
-    /// Append a compression-intent lifecycle state.
-    CompressionIntent(SessionCompressionIntent),
     /// Append a file-context observation.
     FileContext(SessionFileContextRecord),
     /// Append a branch summary.
@@ -63,17 +60,6 @@ pub enum SessionRevisionAppendOutcome {
         /// Current concrete revision observed inside the critical section.
         current: SessionRevision,
     },
-}
-
-/// Outcome of atomically terminalizing one compression intent on the active branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionCompressionIntentTransitionOutcome {
-    /// The exact queued intent was terminalized by this call.
-    Appended(SessionAppendOutcome),
-    /// The intent is already terminal on the active branch.
-    AlreadyResolved(CompressionIntentStatus),
-    /// The intent is not present on the active branch.
-    NotActive,
 }
 
 /// Error returned when a session append batch partially fails.
@@ -120,44 +106,6 @@ pub(crate) fn append_error(
         source,
     }
 }
-pub(crate) fn reject_unconditional_queued_intents(items: &[SessionAppendItem]) -> Result<()> {
-    if items.iter().any(|item| {
-        matches!(
-            item,
-            SessionAppendItem::CompressionIntent(intent)
-                if intent.status == CompressionIntentStatus::Queued
-        )
-    }) {
-        return Err(CerseiError::Config(
-            "Queued compression intents require a revision-conditional append".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_queued_intent_revision(
-    expected: &SessionRevision,
-    items: &[SessionAppendItem],
-) -> Result<()> {
-    for intent in items.iter().filter_map(|item| match item {
-        SessionAppendItem::CompressionIntent(intent)
-            if intent.status == CompressionIntentStatus::Queued =>
-        {
-            Some(intent)
-        }
-        _ => None,
-    }) {
-        if intent.source_revision.as_ref() != Some(expected)
-            || intent.source_boundary.as_ref() != Some(&expected.active_leaf)
-        {
-            return Err(CerseiError::Config(format!(
-                "Queued compression intent '{}' is not bound to the expected session revision",
-                intent.intent_id
-            )));
-        }
-    }
-    Ok(())
-}
 
 pub(crate) fn build_append_entries<S>(
     session: &S,
@@ -175,8 +123,6 @@ where
         SessionAppendParent::Target(target) => session.resolved_entry_id(&target),
     };
     let active_target = SessionLeafTarget::from_owned(parent_id.clone());
-    let mut compression_intent_statuses = session.compression_intent_statuses(&active_target)?;
-
     let mut compaction_boundaries = session.compaction_boundary_ids(&active_target)?;
     let mut appended_branch_ids = HashSet::with_capacity(items.len());
     let mut entries = Vec::with_capacity(items.len());
@@ -189,9 +135,8 @@ where
             &appended_branch_ids,
             &compaction_boundaries,
             &entry,
-            &mut compression_intent_statuses,
         )?;
-        if entry.can_start_compaction_suffix() {
+        if entry.can_start_compaction_boundary() {
             compaction_boundaries.insert(id.clone());
         }
         appended_branch_ids.insert(id.clone());
@@ -207,11 +152,6 @@ pub(crate) trait SessionAppendContext {
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String>;
 
-    fn compression_intent_statuses(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<HashMap<String, CompressionIntentStatus>>;
-
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>>;
 
     fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()>;
@@ -226,21 +166,10 @@ impl SessionAppendContext for SessionTranscript {
         Self::resolved_entry_id(self, target)
     }
 
-    fn compression_intent_statuses(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<HashMap<String, CompressionIntentStatus>> {
-        Ok(Self::active_path_entries(self, target)?
-            .into_iter()
-            .filter_map(|entry| entry.compression_intent())
-            .map(|intent| (intent.intent_id.clone(), intent.status))
-            .collect())
-    }
-
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
         Ok(Self::active_path_entries(self, target)?
             .into_iter()
-            .filter(|entry| entry.can_start_compaction_suffix())
+            .filter(|entry| entry.can_start_compaction_boundary())
             .map(|entry| entry.id().to_string())
             .collect())
     }
@@ -262,9 +191,6 @@ fn append_item_entry(
         }
         SessionAppendItem::Compaction(compaction) => {
             SessionEntry::new_compaction(id, parent_id, timestamp, compaction.clone())
-        }
-        SessionAppendItem::CompressionIntent(intent) => {
-            SessionEntry::new_compression_intent(id, parent_id, timestamp, intent.clone())
         }
         SessionAppendItem::FileContext(context) => {
             SessionEntry::new_file_context(id, parent_id, timestamp, context.clone())
@@ -292,21 +218,12 @@ fn validate_append_entry<S>(
     appended_branch_ids: &HashSet<String>,
     compaction_boundaries: &HashSet<String>,
     entry: &SessionEntry,
-    compression_intent_statuses: &mut HashMap<String, CompressionIntentStatus>,
 ) -> Result<()>
 where
     S: SessionAppendContext + ?Sized,
 {
     if let Some(compaction) = entry.compaction() {
         validate_append_compaction(entry.id(), compaction_boundaries, compaction)?;
-    }
-    if let Some(intent) = entry.compression_intent() {
-        validate_append_compression_intent(
-            entry.id(),
-            entry.parent_id(),
-            compression_intent_statuses,
-            intent,
-        )?;
     }
     if let Some(context) = entry.file_context() {
         validate_file_context(entry.id(), context)?;
@@ -334,62 +251,16 @@ where
     Ok(())
 }
 
-fn validate_append_compression_intent(
-    id: &str,
-    parent_id: Option<&str>,
-    statuses: &mut HashMap<String, CompressionIntentStatus>,
-    intent: &SessionCompressionIntent,
-) -> Result<()> {
-    validate_compression_intent(id, intent)?;
-
-    validate_compression_intent_source(id, parent_id, intent)?;
-    let previous = statuses.get(&intent.intent_id).copied();
-    match (previous, intent.status) {
-        (None, CompressionIntentStatus::Queued)
-        | (Some(CompressionIntentStatus::Queued), CompressionIntentStatus::Queued)
-        | (Some(CompressionIntentStatus::Queued), _) => {}
-        (None, status) => {
-            return Err(CerseiError::Config(format!(
-                "Compression intent entry '{id}' starts intent '{}' with terminal status '{status:?}'",
-                intent.intent_id
-            )));
-        }
-        (Some(status), _) => {
-            return Err(CerseiError::Config(format!(
-                "Compression intent entry '{id}' follows terminal status '{status:?}' for intent '{}'",
-                intent.intent_id
-            )));
-        }
-    }
-    statuses.insert(intent.intent_id.clone(), intent.status);
-    Ok(())
-}
-
 fn validate_append_compaction(
     id: &str,
     compaction_boundaries: &HashSet<String>,
     compaction: crate::SessionCompactionRef<'_>,
 ) -> Result<()> {
-    if compaction.summary.trim().is_empty() {
+    validate_compaction(id, compaction)?;
+    if !compaction_boundaries.contains(compaction.source_boundary) {
         return Err(CerseiError::Config(format!(
-            "Compaction entry '{id}' has an empty summary"
-        )));
-    }
-    if let Some(details) = compaction.details {
-        validate_compaction_details(id, details)?;
-    }
-    let Some(first_kept_entry_id) = compaction.first_kept_entry_id.map(str::trim) else {
-        return Ok(());
-    };
-    if first_kept_entry_id.is_empty() {
-        return Err(CerseiError::Config(format!(
-            "Compaction entry '{id}' has an empty firstKeptEntryId"
-        )));
-    }
-
-    if !compaction_boundaries.contains(first_kept_entry_id) {
-        return Err(CerseiError::Config(format!(
-            "Compaction firstKeptEntryId '{first_kept_entry_id}' does not reference a message or branch summary on the active path"
+            "Compaction sourceBoundary '{}' is not on the active path",
+            compaction.source_boundary
         )));
     }
     Ok(())

@@ -1,23 +1,19 @@
 //! JSONL session store.
 
 use crate::session_tree::{
-    CanonicalEntryValidator, CompressionIntentStatus, ProjectedMessage, PromptCommandStatus,
-    SessionBranchSummary, SessionCompressionIntent, SessionEntry, SessionFileContextRecord,
-    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPathIndex,
-    SessionProjectionSnapshot, SessionRevision, SessionRevisionLeaf, SessionSelection,
-    SessionTranscript, SessionTreeSnapshot, TREE_SESSION_VERSION,
-    branch_messages_after_common_ancestor, parse_entry_line as parse_session_entry_line,
-    parse_tree, summary::parse_header_line as parse_session_header_line,
+    CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
+    SessionEntry, SessionFileContextRecord, SessionForkOrigin, SessionHeader, SessionLeafTarget,
+    SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot, SessionRevision,
+    SessionRevisionLeaf, SessionSelection, SessionTranscript, SessionTreeSnapshot,
+    TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
+    parse_entry_line as parse_session_entry_line, parse_tree,
+    summary::parse_header_line as parse_session_header_line,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
     SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionCompressionIntentTransitionOutcome, SessionFileDiagnostic, SessionListing,
-    SessionRevisionAppendOutcome, SessionStore,
-    append::{
-        SessionAppendContext, append_error, build_append_entries,
-        reject_unconditional_queued_intents, validate_queued_intent_revision,
-    },
+    SessionFileDiagnostic, SessionListing, SessionRevisionAppendOutcome, SessionStore,
+    append::{SessionAppendContext, append_error, build_append_entries},
     contained_fs::ContainedDir,
     is_valid_session_id,
 };
@@ -922,9 +918,6 @@ impl JsonlSessionStore {
         parent: SessionAppendParent,
         items: &[SessionAppendItem],
     ) -> SessionAppendResult {
-        reject_unconditional_queued_intents(items)
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-
         self.validate_session_id(session_id)
             .map_err(|source| append_error(0, Vec::new(), source))?;
         let session_lock = self.session_lock(session_id);
@@ -951,9 +944,6 @@ impl JsonlSessionStore {
     ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
         self.validate_session_id(session_id)
             .map_err(|source| append_error(0, Vec::new(), source))?;
-        validate_queued_intent_revision(expected, items)
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
 
@@ -999,73 +989,6 @@ impl JsonlSessionStore {
                 }
                 Err(append_error(0, Vec::new(), error.source))
             }
-        }
-    }
-
-    /// Atomically terminalizes an exact queued intent on the current active branch.
-    ///
-    /// # Errors
-    /// Returns an error if validation or durable append fails.
-    pub async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &SessionCompressionIntent,
-    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>
-    {
-        self.validate_session_id(session_id)
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-        if !terminal.status.is_terminal() {
-            return Err(append_error(
-                0,
-                Vec::new(),
-                CerseiError::Config(
-                    "Compression intent terminalization requires a terminal status".to_string(),
-                ),
-            ));
-        }
-        let session_lock = self.session_lock(session_id);
-        let _guard = session_lock.lock().await;
-        let _write_guard = self
-            .lock_session_write(session_id)
-            .await
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-        self.refresh_cached_from_durable(session_id)
-            .await
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-        self.ensure_cached(session_id)
-            .await
-            .map_err(|source| append_error(0, Vec::new(), source))?;
-        let status = {
-            let cached = self.cached.lock();
-            let session = cached.get(session_id).ok_or_else(|| {
-                append_error(
-                    0,
-                    Vec::new(),
-                    CerseiError::Config(format!("Session '{session_id}' is not loaded")),
-                )
-            })?;
-            session
-                .active_path_entries(&session.active_leaf)
-                .map_err(|source| append_error(0, Vec::new(), source))?
-                .into_iter()
-                .filter_map(SessionEntry::compression_intent)
-                .filter(|intent| intent.intent_id == terminal.intent_id)
-                .map(|intent| intent.status)
-                .next_back()
-        };
-        match status {
-            Some(CompressionIntentStatus::Queued) => self
-                .append_entries_locked(
-                    session_id,
-                    SessionAppendParent::Active,
-                    &[SessionAppendItem::CompressionIntent(terminal.clone())],
-                )
-                .await
-                .map(SessionCompressionIntentTransitionOutcome::Appended),
-            Some(status) => Ok(SessionCompressionIntentTransitionOutcome::AlreadyResolved(
-                status,
-            )),
-            None => Ok(SessionCompressionIntentTransitionOutcome::NotActive),
         }
     }
 
@@ -1433,15 +1356,6 @@ impl SessionStore for JsonlSessionStore {
         JsonlSessionStore::append_entries_if_revision(self, session_id, expected, entries).await
     }
 
-    async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &SessionCompressionIntent,
-    ) -> std::result::Result<SessionCompressionIntentTransitionOutcome, crate::SessionAppendError>
-    {
-        JsonlSessionStore::terminalize_compression_intent(self, session_id, terminal).await
-    }
-
     async fn session_revision(&self, session_id: &str) -> Result<SessionRevision> {
         JsonlSessionStore::session_revision(self, session_id).await
     }
@@ -1781,21 +1695,10 @@ impl SessionAppendContext for CachedSession {
         Self::resolved_entry_id(self, target)
     }
 
-    fn compression_intent_statuses(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<HashMap<String, CompressionIntentStatus>> {
-        Ok(Self::active_path_entries(self, target)?
-            .into_iter()
-            .filter_map(|entry| entry.compression_intent())
-            .map(|intent| (intent.intent_id.clone(), intent.status))
-            .collect())
-    }
-
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
         Ok(Self::active_path_entries(self, target)?
             .into_iter()
-            .filter(|entry| entry.can_start_compaction_suffix())
+            .filter(|entry| entry.can_start_compaction_boundary())
             .map(|entry| entry.id().to_string())
             .collect())
     }
@@ -1884,14 +1787,12 @@ struct SessionSummaryEntry {
     timestamp: String,
     kind: SessionSummaryEntryKind,
     projection: Option<SessionSummaryProjection>,
-    compression_intent: Option<SessionCompressionIntent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionSummaryEntryKind {
     Message,
     Compaction,
-    CompressionIntent,
     BranchSummary,
     FileContext,
     ModeSelection,
@@ -1910,7 +1811,7 @@ struct SessionSummaryActiveLeaf {
 enum SessionSummaryProjection {
     Message(SessionSummaryMessage),
     UserSummary,
-    Compaction { first_kept_entry_id: Option<String> },
+    Compaction,
 }
 
 #[derive(Debug)]
@@ -2043,18 +1944,13 @@ impl SessionSummaryParser {
                 id,
                 parent_id,
                 timestamp,
-                summary: _,
-                first_kept_entry_id,
                 ..
             } => self.entries.push(SessionSummaryEntry {
                 id,
                 parent_id,
                 timestamp,
                 kind: SessionSummaryEntryKind::Compaction,
-                projection: Some(SessionSummaryProjection::Compaction {
-                    first_kept_entry_id,
-                }),
-                compression_intent: None,
+                projection: Some(SessionSummaryProjection::Compaction),
             }),
             SessionEntry::BranchSummary {
                 id,
@@ -2068,22 +1964,7 @@ impl SessionSummaryParser {
                 timestamp,
                 kind: SessionSummaryEntryKind::BranchSummary,
                 projection: Some(SessionSummaryProjection::UserSummary),
-                compression_intent: None,
             }),
-            SessionEntry::CompressionIntent {
-                id,
-                parent_id,
-                timestamp,
-                intent,
-            } => self.entries.push(SessionSummaryEntry {
-                id,
-                parent_id,
-                timestamp,
-                kind: SessionSummaryEntryKind::CompressionIntent,
-                projection: None,
-                compression_intent: Some(intent),
-            }),
-
             SessionEntry::PromptCommand {
                 id,
                 parent_id,
@@ -2180,7 +2061,6 @@ impl SessionSummaryParser {
                 title,
                 model,
             })),
-            compression_intent: None,
         });
     }
 
@@ -2197,7 +2077,6 @@ impl SessionSummaryParser {
             timestamp,
             kind,
             projection: None,
-            compression_intent: None,
         });
     }
 
@@ -2318,16 +2197,6 @@ impl SessionAppendContext for SessionSummaryAppendContext<'_> {
     fn default_leaf_id(&self) -> Option<String> {
         self.entries.last().map(|entry| entry.id.clone())
     }
-    fn compression_intent_statuses(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<HashMap<String, CompressionIntentStatus>> {
-        Ok(summary_path_for_target(self.entries, target)?
-            .into_iter()
-            .filter_map(|entry| entry.compression_intent.as_ref())
-            .map(|intent| (intent.intent_id.clone(), intent.status))
-            .collect())
-    }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
         match target {
@@ -2343,7 +2212,7 @@ impl SessionAppendContext for SessionSummaryAppendContext<'_> {
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
         Ok(summary_path_for_target(self.entries, target)?
             .into_iter()
-            .filter(|entry| summary_entry_can_start_compaction_suffix(entry))
+            .filter(|entry| summary_entry_can_start_compaction_boundary(entry))
             .map(|entry| entry.id.clone())
             .collect())
     }
@@ -2353,7 +2222,7 @@ impl SessionAppendContext for SessionSummaryAppendContext<'_> {
     }
 }
 
-fn summary_entry_can_start_compaction_suffix(entry: &SessionSummaryEntry) -> bool {
+fn summary_entry_can_start_compaction_boundary(entry: &SessionSummaryEntry) -> bool {
     matches!(
         entry.kind,
         SessionSummaryEntryKind::Message | SessionSummaryEntryKind::BranchSummary
@@ -2417,9 +2286,7 @@ fn projected_summary_entries<'a>(
     let Some((compaction_index, compaction)) =
         path.iter().enumerate().rev().find_map(|(index, entry)| {
             match entry.projection.as_ref()? {
-                projection @ SessionSummaryProjection::Compaction { .. } => {
-                    Some((index, projection))
-                }
+                projection @ SessionSummaryProjection::Compaction => Some((index, projection)),
                 SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary => {
                     None
                 }
@@ -2433,35 +2300,6 @@ fn projected_summary_entries<'a>(
     };
 
     let mut projected = vec![compaction];
-    let first_kept_entry_id = match compaction {
-        SessionSummaryProjection::Compaction {
-            first_kept_entry_id,
-            ..
-        } => first_kept_entry_id.as_deref(),
-        SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary => None,
-    };
-    let start_index = if let Some(first_kept_entry_id) = first_kept_entry_id {
-        path.iter()
-            .position(|entry| entry.id == first_kept_entry_id)
-            .ok_or_else(|| {
-                CerseiError::Config(format!(
-                    "Compaction references missing firstKeptEntryId '{first_kept_entry_id}'"
-                ))
-            })?
-    } else {
-        compaction_index.saturating_add(1)
-    };
-
-    if start_index < compaction_index {
-        projected.extend(
-            path[start_index..compaction_index]
-                .iter()
-                .filter_map(|entry| entry.projection.as_ref())
-                .filter(|projection| {
-                    !matches!(projection, SessionSummaryProjection::Compaction { .. })
-                }),
-        );
-    }
     projected.extend(
         path[compaction_index.saturating_add(1)..]
             .iter()
@@ -2606,7 +2444,7 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
 mod tests {
     use super::*;
     use crate::{
-        SessionBranchSummary, SessionCompaction, SessionCompactionDetails, SessionDisplayItem,
+        SessionBranchSummary, SessionCompaction, SessionCompactionTrigger, SessionDisplayItem,
         new_session_id, sanitize_session_cwd,
     };
     use cersei_types::ModeSelection;
@@ -2734,14 +2572,19 @@ mod tests {
             Some(&tool),
         )
         .await?;
+        let revision = memory.session_revision("session-a").await?;
+
         write_test_compaction_entry(
             memory,
             "session-a",
             SessionCompaction {
-                summary: format!("summary {index}"),
-                first_kept_entry_id: Some(kept.clone()),
-                tokens_before: 1_000_000,
-                details: None,
+                trigger: SessionCompactionTrigger::Automatic,
+                source_revision: revision,
+                source_boundary: kept.clone(),
+                messages: vec![
+                    Message::user(format!("summary {index}")),
+                    Message::user(format!("kept request {index}")),
+                ],
             },
             Some(&kept),
         )
@@ -2978,7 +2821,6 @@ mod tests {
                         "retry_policy": "retryable",
                         "critical_lines": []
                     },
-                    "summary_eligibility": "source_preserving"
                 }
             }
         });
@@ -3711,7 +3553,6 @@ mod tests {
                     "retry_policy": "retryable",
                     "critical_lines": []
                 },
-                "summary_eligibility": "already_semantically_reduced"
             }
         });
         let tool_result = write_test_message_entry(
@@ -3764,17 +3605,19 @@ mod tests {
         let kept = write_test_message_entry(&memory, "source", Message::user("kept request"), None)
             .await
             .unwrap();
+        let revision = memory.session_revision("source").await.unwrap();
+
         let compaction = write_test_compaction_entry(
             &memory,
             "source",
             SessionCompaction {
-                summary: "summary of old request".to_string(),
-                first_kept_entry_id: Some(kept),
-                tokens_before: 456,
-                details: Some(SessionCompactionDetails {
-                    status: Some(cersei_types::ContextCompactionStatus::Succeeded),
-                    ..Default::default()
-                }),
+                trigger: SessionCompactionTrigger::Automatic,
+                source_revision: revision,
+                source_boundary: kept.clone(),
+                messages: vec![
+                    Message::user("summary of old request"),
+                    Message::user("kept request"),
+                ],
             },
             None,
         )
@@ -3804,7 +3647,7 @@ mod tests {
         assert_eq!(transcript.entries[3].id(), compaction);
         assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
         assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
-        assert!(stored.contains("\"firstKeptEntryId\""));
+        assert!(!stored.contains("retainedEntryId"));
     }
 
     #[tokio::test]
@@ -4203,565 +4046,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_entry_projects_active_messages() {
+    async fn applied_compaction_round_trips_identically_hot_and_cold() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        write_test_message_entry(&memory, "session-a", Message::assistant("old answer"), None)
-            .await
-            .unwrap();
-        let kept =
-            write_test_message_entry(&memory, "session-a", Message::user("kept request"), None)
-                .await
-                .unwrap();
-        let compaction = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary of old request".to_string(),
-                first_kept_entry_id: Some(kept.clone()),
-                tokens_before: 123,
-                details: Some(SessionCompactionDetails {
-                    strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
-                    read_files: vec!["crates/lib.rs:1-5".to_string()],
-                    ..Default::default()
-                }),
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let messages = memory.load("session-a").await.unwrap();
-        let transcript = memory.load_transcript("session-a").await.unwrap();
-
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].display_text(), "summary of old request");
-        assert_eq!(messages[1].display_text(), "kept request");
-        assert_eq!(transcript.entries.len(), 4);
-        assert_eq!(transcript.entries[3].id(), compaction);
-        let persisted = transcript.entries[3]
-            .compaction()
-            .expect("compaction entry should be typed");
-        assert_eq!(persisted.first_kept_entry_id, Some(kept.as_str()));
-        assert_eq!(
-            persisted
-                .details
-                .map(|details| details.read_files.clone())
-                .unwrap_or_default(),
-            vec!["crates/lib.rs:1-5".to_string()]
-        );
-        let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
-            .await
-            .unwrap();
-        assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
-        assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
-        assert!(stored.contains("\"firstKeptEntryId\""));
-        assert!(!stored.contains("\"retainedUserContext\""));
-        assert!(stored.contains("kept request"));
-        assert!(stored.contains("\"readFiles\":[\"crates/lib.rs:1-5\"]"));
-    }
-
-    #[tokio::test]
-    async fn checkpoint_after_compaction_attaches_to_compaction_leaf() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        let kept = write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("kept answer"),
-            None,
-        )
-        .await
-        .unwrap();
-        let compaction = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary".to_string(),
-                first_kept_entry_id: Some(kept),
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        let mut projected = memory.load("session-a").await.unwrap();
-        projected.push(Message::user("next request"));
-
-        memory
-            .checkpoint("session-a", &projected, &[])
-            .await
-            .unwrap();
-
-        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
-            .await
-            .unwrap();
-        let lines = content
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(lines.last().unwrap()["type"], "message");
-        assert_eq!(lines.last().unwrap()["parentId"], compaction);
-
-        let restored = memory.load("session-a").await.unwrap();
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["summary", "kept answer", "next request"]
-        );
-    }
-
-    #[tokio::test]
-    async fn summary_only_compaction_projects_summary_then_later_messages() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        write_test_message_entry(&memory, "session-a", Message::assistant("old answer"), None)
-            .await
-            .unwrap();
-        let compaction = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "checkpoint summary".to_string(),
-                first_kept_entry_id: None,
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        write_test_message_entry(&memory, "session-a", Message::user("next request"), None)
-            .await
-            .unwrap();
-
-        let restored = memory.load("session-a").await.unwrap();
-        let transcript = memory.load_transcript("session-a").await.unwrap();
-        let rows = transcript
-            .tree_rows(&SessionLeafTarget::Default)
-            .expect("tree rows should load");
-
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["checkpoint summary", "next request"]
-        );
-        assert!(matches!(
-            rows.iter()
-                .find(|row| row.entry_id == compaction)
-                .map(|row| row.kind),
-            Some(crate::session_tree::SessionTreeRowKind::Compaction)
-        ));
-        assert!(rows.iter().any(|row| row.snippet == "old request"));
-    }
-
-    #[tokio::test]
-    async fn checkpoint_after_summary_only_compaction_attaches_to_compaction_leaf() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        let compaction = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary".to_string(),
-                first_kept_entry_id: None,
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        let mut projected = memory.load("session-a").await.unwrap();
-        projected.push(Message::user("next request"));
-
-        memory
-            .checkpoint("session-a", &projected, &[])
-            .await
-            .unwrap();
-
-        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
-            .await
-            .unwrap();
-        let lines = content
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(lines.last().unwrap()["type"], "message");
-        assert_eq!(lines.last().unwrap()["parentId"], compaction);
-
-        let restored = memory.load("session-a").await.unwrap();
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["summary", "next request"]
-        );
-    }
-
-    #[tokio::test]
-    async fn repeated_compaction_replaces_previous_checkpoint_projection() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        let first_kept =
+        let root =
             write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
                 .await
                 .unwrap();
-        write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("kept answer"),
-            None,
-        )
-        .await
-        .unwrap();
+        let revision = memory.session_revision("session-a").await.unwrap();
         write_test_compaction_entry(
             &memory,
             "session-a",
             SessionCompaction {
-                summary: "first summary".to_string(),
-                first_kept_entry_id: Some(first_kept),
-                tokens_before: 50,
-                details: None,
+                trigger: SessionCompactionTrigger::Manual,
+                source_revision: revision,
+                source_boundary: root.clone(),
+                messages: vec![Message::user("checkpoint summary")],
             },
-            None,
-        )
-        .await
-        .unwrap();
-        let second_kept =
-            write_test_message_entry(&memory, "session-a", Message::user("next request"), None)
-                .await
-                .unwrap();
-        write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "second summary".to_string(),
-                first_kept_entry_id: Some(second_kept),
-                tokens_before: 80,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let restored = memory.load("session-a").await.unwrap();
-
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["second summary", "next request"]
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_first_kept_entry_can_be_assistant_message() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        let kept = write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("kept answer"),
-            None,
-        )
-        .await
-        .unwrap();
-
-        write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary".to_string(),
-                first_kept_entry_id: Some(kept),
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let restored = memory.load("session-a").await.unwrap();
-
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["summary", "kept answer"]
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_first_kept_entry_can_be_branch_summary() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        let root =
-            write_test_message_entry(&memory, "session-a", Message::user("root request"), None)
-                .await
-                .unwrap();
-        let abandoned = write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("abandoned answer"),
-            Some(&root),
-        )
-        .await
-        .unwrap();
-        let summary = write_test_branch_summary_entry(
-            &memory,
-            "session-a",
-            SessionBranchSummary {
-                summary: "branch summary context".to_string(),
-                source_leaf_id: abandoned,
-                target_leaf_id: Some(root.clone()),
-                message_count: 1,
-                custom_prompt: None,
-            },
-            SessionLeafTarget::Entry(root),
-        )
-        .await
-        .unwrap();
-
-        write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "compacted root".to_string(),
-                first_kept_entry_id: Some(summary),
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let restored = memory.load("session-a").await.unwrap();
-
-        assert_eq!(
-            restored
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["compacted root", "branch summary context"]
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_first_kept_entry_rejects_compaction_entry() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        let kept =
-            write_test_message_entry(&memory, "session-a", Message::user("kept request"), None)
-                .await
-                .unwrap();
-        let previous_compaction = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "first summary".to_string(),
-                first_kept_entry_id: Some(kept),
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let error = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "second summary".to_string(),
-                first_kept_entry_id: Some(previous_compaction),
-                tokens_before: 80,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .expect_err("compaction boundary should point at an original suffix entry");
-
-        assert!(
-            error
-                .to_string()
-                .contains("reference a message or branch summary")
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_first_kept_entry_must_be_on_active_branch() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
-            .await
-            .unwrap();
-        let abandoned = write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("abandoned"),
-            Some(&root),
-        )
-        .await
-        .unwrap();
-        let active = write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("active"),
             Some(&root),
         )
         .await
         .unwrap();
 
-        let error = write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary".to_string(),
-                first_kept_entry_id: Some(abandoned),
-                tokens_before: 80,
-                details: None,
-            },
-            Some(&active),
-        )
-        .await
-        .expect_err("compaction boundary should be on the compacted branch");
-
-        assert!(error.to_string().contains("active path"));
-    }
-
-    #[tokio::test]
-    async fn checkpoint_rejects_rewrite_inside_compacted_projection() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-        write_test_message_entry(&memory, "session-a", Message::user("old request"), None)
+        let hot = memory
+            .project_session("session-a", SessionLeafTarget::Default)
             .await
             .unwrap();
-        write_test_message_entry(
-            &memory,
-            "session-a",
-            Message::assistant("kept answer"),
-            None,
-        )
-        .await
-        .unwrap();
-        let later_kept =
-            write_test_message_entry(&memory, "session-a", Message::user("later kept"), None)
-                .await
-                .unwrap();
-        write_test_compaction_entry(
-            &memory,
-            "session-a",
-            SessionCompaction {
-                summary: "summary".to_string(),
-                first_kept_entry_id: Some(later_kept),
-                tokens_before: 50,
-                details: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        let error = memory
-            .checkpoint(
-                "session-a",
-                &[
-                    Message::user("summary"),
-                    Message::assistant("kept answer"),
-                    Message::user("different branch"),
-                ],
-                &[],
-            )
-            .await
-            .expect_err("checkpoint should reject rewrites inside compacted projections");
-
-        assert!(error.to_string().contains("cannot rewrite"));
-    }
-
-    #[tokio::test]
-    async fn null_first_kept_entry_id_loads_as_summary_only_compaction() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("session-a.jsonl");
-        let content = [
-            json!({
-                "type": "session",
-                "version": TREE_SESSION_VERSION,
-                "id": "session-a",
-                "timestamp": "2026-06-02T08:23:48.917Z",
-                "cwd": "/workspace/app"
-            }),
-            json!({
-                "type": "message",
-                "id": "root",
-                "parentId": null,
-                "timestamp": "2026-06-02T08:23:49.000Z",
-                "message": Message::user("root")
-            }),
-            json!({
-                "type": "compaction",
-                "id": "compact",
-                "parentId": "root",
-                "timestamp": "2026-06-02T08:23:50.000Z",
-                "summary": "summary",
-                "firstKeptEntryId": null,
-                "tokensBefore": 10
-            }),
-        ]
-        .into_iter()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-        tokio::fs::write(&path, format!("{content}\n"))
+        let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .project_session("session-a", SessionLeafTarget::Default)
             .await
             .unwrap();
-
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let messages = memory.load("session-a").await.unwrap();
-
-        assert_eq!(
-            messages
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["summary"]
-        );
+        assert_eq!(hot.model_messages, cold.model_messages);
+        assert_eq!(hot.model_messages[0].display_text(), "checkpoint summary");
+        let raw = tokio::fs::read_to_string(memory.session_path("session-a"))
+            .await
+            .unwrap();
+        assert!(!raw.contains("compression_intent"));
+        assert!(!raw.contains("tokensBefore"));
+        assert!(!raw.contains("details"));
     }
 
     #[tokio::test]
@@ -4929,63 +4251,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_compaction_append_rejects_without_rewriting() {
-        append_message_rejects_without_rewriting(
-            jsonl_lines([
-                canonical_header(),
-                canonical_message("root", None, "root"),
-                json!({
-                    "type": "compaction",
-                    "id": "compact",
-                    "parentId": "root",
-                    "timestamp": "2026-06-02T08:23:50.000Z",
-                    "summary": "summary",
-                    "firstKeptEntryId": "missing",
-                    "tokensBefore": 10
-                }),
-            ]),
-            "missing firstKeptEntryId",
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn malformed_compaction_branch_rejects_without_creating_target() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("source.jsonl");
-        let raw = jsonl_lines([
-            json!({
-                "type": "session",
-                "version": TREE_SESSION_VERSION,
-                "id": "source",
-                "timestamp": "2026-06-02T08:23:48.917Z",
-                "cwd": "/workspace/app"
-            }),
-            canonical_message("root", None, "root"),
-            json!({
-                "type": "compaction",
-                "id": "compact",
-                "parentId": "root",
-                "timestamp": "2026-06-02T08:23:50.000Z",
-                "summary": "summary",
-                "firstKeptEntryId": "missing",
-                "tokensBefore": 10
-            }),
-        ]);
-        tokio::fs::write(&path, &raw).await.unwrap();
-
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let error = memory
-            .fork("source", "root", "target", SessionLeafTarget::Default)
-            .await
-            .expect_err("branching should reject malformed source JSONL");
-
-        assert!(error.to_string().contains("missing firstKeptEntryId"));
-        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
-        assert!(!temp.path().join("target.jsonl").exists());
-    }
-
-    #[tokio::test]
     async fn sessions_counts_message_entries() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
@@ -5012,72 +4277,6 @@ mod tests {
         assert_eq!(
             sessions[0].path.as_ref().unwrap(),
             &temp.path().join("session-a.jsonl")
-        );
-    }
-
-    #[tokio::test]
-    async fn sessions_use_active_projection_metadata() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("session-a.jsonl");
-        let content = [
-            json!({
-                "type": "session",
-                "version": TREE_SESSION_VERSION,
-                "id": "session-a",
-                "timestamp": "2026-06-02T08:23:48.000Z",
-                "cwd": "/workspace/app"
-            }),
-            json!({
-                "type": "message",
-                "id": "old",
-                "parentId": null,
-                "timestamp": "2026-06-02T08:23:49.000Z",
-                "message": Message::user("old request")
-            }),
-            json!({
-                "type": "message",
-                "id": "old-answer",
-                "parentId": "old",
-                "timestamp": "2026-06-02T08:23:50.000Z",
-                "message": Message::assistant("old answer")
-            }),
-            json!({
-                "type": "message",
-                "id": "kept",
-                "parentId": "old-answer",
-                "timestamp": "2026-06-02T08:23:51.000Z",
-                "message": Message::assistant("kept answer")
-            }),
-            json!({
-                "type": "compaction",
-                "id": "compact",
-                "parentId": "kept",
-                "timestamp": "2026-06-02T08:23:52.000Z",
-                "summary": "[CONTINUATION_CHECKPOINT] private checkpoint",
-                "firstKeptEntryId": "kept",
-                "tokensBefore": 100
-            }),
-        ]
-        .into_iter()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-        tokio::fs::write(&path, format!("{content}\n"))
-            .await
-            .unwrap();
-
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let sessions = memory.sessions().await.unwrap().sessions;
-
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].message_count, 2);
-        assert_eq!(sessions[0].title, "old request");
-        assert!(!sessions[0].title.contains("CONTINUATION_CHECKPOINT"));
-        assert_eq!(
-            sessions[0]
-                .updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "2026-06-02T08:23:52.000Z"
         );
     }
 
@@ -5436,38 +4635,6 @@ mod tests {
             cold.session_revision("session-a").await.unwrap(),
             after_uncached
         );
-        let cached = cold
-            .append_entries_if_revision(
-                "session-a",
-                &after_uncached,
-                &[SessionAppendItem::CompressionIntent(
-                    crate::SessionCompressionIntent::queued(
-                        "intent-a",
-                        after_uncached.clone(),
-                        after_uncached.active_leaf.clone(),
-                    ),
-                )],
-            )
-            .await
-            .unwrap();
-        assert!(matches!(cached, SessionRevisionAppendOutcome::Appended(_)));
-        let projection = cold
-            .project_session("session-a", SessionLeafTarget::Default)
-            .await
-            .unwrap();
-        assert_eq!(projection.pending_compression_intents.len(), 1);
-        assert_eq!(
-            projection.revision(),
-            cold.session_revision("session-a").await.unwrap()
-        );
-
-        let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let cold_projection = reloaded
-            .project_session("session-a", SessionLeafTarget::Default)
-            .await
-            .unwrap();
-        assert!(!reloaded.cached.lock().contains_key("session-a"));
-        assert_eq!(cold_projection.pending_compression_intents.len(), 1);
     }
 
     #[tokio::test]
@@ -5949,110 +5116,6 @@ mod tests {
                 .unwrap()
                 .entries
                 .len(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn conditional_append_validation_leaves_jsonl_unchanged() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        write_test_message_entry(&memory, "session-a", Message::user("root"), None)
-            .await
-            .unwrap();
-        let revision = memory.session_revision("session-a").await.unwrap();
-        let before = tokio::fs::read(memory.session_path("session-a"))
-            .await
-            .unwrap();
-        let error = memory
-            .append_entries_if_revision(
-                "session-a",
-                &revision,
-                &[
-                    SessionAppendItem::Message(Message::assistant("must not persist")),
-                    SessionAppendItem::CompressionIntent(crate::SessionCompressionIntent::failed(
-                        "terminal-first",
-                        "failed",
-                    )),
-                ],
-            )
-            .await
-            .expect_err("invalid lifecycle must reject the whole batch");
-        assert_eq!(error.appended_entries, 0);
-        assert_eq!(
-            tokio::fs::read(memory.session_path("session-a"))
-                .await
-                .unwrap(),
-            before
-        );
-        assert_eq!(
-            memory.session_revision("session-a").await.unwrap(),
-            revision
-        );
-    }
-
-    #[tokio::test]
-    async fn terminalize_compression_intent_is_cross_process_idempotent() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        let second = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-        write_test_message_entry(&first, "intent-race", Message::user("root"), None)
-            .await
-            .unwrap();
-        let source = first.session_revision("intent-race").await.unwrap();
-        first
-            .append_entries_if_revision(
-                "intent-race",
-                &source,
-                &[SessionAppendItem::CompressionIntent(
-                    SessionCompressionIntent::queued(
-                        "intent-a",
-                        source.clone(),
-                        source.active_leaf.clone(),
-                    ),
-                )],
-            )
-            .await
-            .unwrap();
-        let terminal = SessionCompressionIntent::failed("intent-a", "forced failure");
-        let (left, right) = tokio::join!(
-            first.terminalize_compression_intent("intent-race", &terminal),
-            second.terminalize_compression_intent("intent-race", &terminal),
-        );
-        let outcomes = [left.unwrap(), right.unwrap()];
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    SessionCompressionIntentTransitionOutcome::Appended(_)
-                ))
-                .count(),
-            1
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    SessionCompressionIntentTransitionOutcome::AlreadyResolved(
-                        CompressionIntentStatus::Failed
-                    )
-                ))
-                .count(),
-            1
-        );
-        let transcript = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
-            .load_transcript("intent-race")
-            .await
-            .unwrap();
-        assert_eq!(
-            transcript
-                .entries
-                .iter()
-                .filter_map(SessionEntry::compression_intent)
-                .filter(|intent| intent.intent_id == "intent-a" && intent.status.is_terminal())
-                .count(),
             1
         );
     }

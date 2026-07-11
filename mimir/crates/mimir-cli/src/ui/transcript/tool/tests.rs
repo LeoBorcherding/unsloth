@@ -1,7 +1,7 @@
 use cersei_agent::{
     OutputReduction, OutputReductionKind, RawOutputArtifact, RestoredToolDisplaySource,
     ToolDisplayAvailability, ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection,
-    ToolRetentionFacts, ToolSummaryEligibility,
+    ToolRetentionFacts,
     events::{ToolResultCompaction, ToolResultCompactionStage},
 };
 use cersei_tools::{
@@ -664,7 +664,6 @@ fn projection_visibility_distinguishes_reduction_excerpt_artifact_and_fallback()
                 retry_policy: "retryable".to_string(),
                 critical_lines: Vec::new(),
             },
-            summary_eligibility: ToolSummaryEligibility::AlreadySemanticallyReduced,
         },
     });
     tool.restored_display_source = Some(RestoredToolDisplaySource::PersistedDisplay);

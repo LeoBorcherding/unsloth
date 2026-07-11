@@ -367,10 +367,15 @@ mod tests {
                 None,
                 "2026-06-24T12:00:00.000Z".to_string(),
                 SessionCompaction {
-                    summary: "[CONTINUATION_CHECKPOINT] private model context".to_string(),
-                    first_kept_entry_id: None,
-                    tokens_before: 12_345,
-                    details: None,
+                    trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+                    source_revision: cersei_memory::SessionRevision::new(
+                        0,
+                        cersei_memory::SessionRevisionLeaf::Root,
+                    ),
+                    source_boundary: "run-boundary".to_string(),
+                    messages: vec![cersei_types::Message::user(
+                        "History processor:\nprivate model context",
+                    )],
                 },
             )],
             path: None,
@@ -388,8 +393,7 @@ mod tests {
         ));
 
         assert!(text.contains("[compact]:"));
-        assert!(text.contains("12345 tokens before compaction"));
-        assert!(!text.contains("CONTINUATION_CHECKPOINT"));
+        assert!(!text.contains("History processor:"));
         assert!(!text.contains("private model context"));
     }
 

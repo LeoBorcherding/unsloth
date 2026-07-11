@@ -268,9 +268,10 @@ impl MimirSession {
         Ok(())
     }
 
-    pub async fn queue_context_compression(
+    pub async fn compress_context(
         &self,
-    ) -> Result<cersei_agent::HardCompressionQueueOutcome> {
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<cersei_agent::HistoryCompressionOutcome> {
         if self.stream.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
@@ -278,7 +279,7 @@ impl MimirSession {
             .agent
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        Ok(agent.queue_hard_compression().await?)
+        Ok(agent.compress_history(cancel).await?)
     }
 
     pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<()> {

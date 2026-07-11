@@ -160,13 +160,8 @@ pub(in crate::headless) fn event_record(
         }),
         EventOutcome::HistoryCheckpoint(checkpoint) => json!({
             "event": "history_checkpoint",
-            "origin": format!("{:?}", checkpoint.origin),
+            "trigger": format!("{:?}", checkpoint.trigger),
             "phase": format!("{:?}", checkpoint.phase),
-
-            "ordering": format!("{:?}", checkpoint.ordering),
-            "source_run_id": checkpoint.source_run_id,
-            "intent_id": checkpoint.intent_id,
-            "checkpoint_id": checkpoint.checkpoint_id,
             "reason": checkpoint.reason,
         }),
         EventOutcome::ContextProjection(projection) => json!({

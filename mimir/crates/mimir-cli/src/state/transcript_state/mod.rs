@@ -492,7 +492,7 @@ impl TranscriptState {
                 .rev()
                 .find_map(|(index, turn)| {
                     turn.parts.iter_mut().find_map(|part| match part {
-                        TurnPart::Checkpoint(existing) if existing.same_lifecycle(&notice) => {
+                        TurnPart::Checkpoint(existing) if existing.is_active() => {
                             Some((index, existing))
                         }
                         _ => None,

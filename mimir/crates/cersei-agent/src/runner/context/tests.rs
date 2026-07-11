@@ -400,19 +400,20 @@ fn request_is_constructed_once_after_context_framing() {
 }
 
 #[test]
-fn retained_raw_result_restores_anchor_authority_but_summary_alone_does_not() {
+fn raw_observation_result_restores_anchor_authority_but_summary_alone_does_not() {
     let content = source_lines(3);
     let raw_result = full_read_message("read-1", "src/lib.rs", true, content);
-    let retained = vec![
+    let observation_tail = vec![
         Message::system("compaction summary"),
         tool_call_message("read-1", cersei_tools::tool_names::READ_FILE),
         raw_result,
         Message::user("continue editing"),
     ];
 
-    let (_framed, retained_outcome) = frame(retained);
+    let (framed, observation_outcome) = frame(observation_tail.clone());
+    assert_eq!(framed, observation_tail);
     assert!(
-        retained_outcome
+        observation_outcome
             .ledger
             .allowed_anchor_words("src/lib.rs", std::path::Path::new("."))
             .is_some_and(|words| words.contains("Anchor"))

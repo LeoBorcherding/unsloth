@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei_agent::events::StreamEvent;
-use cersei_memory::{SessionCompaction, SessionCompactionDetails, SessionEntry, SessionTranscript};
+use cersei_memory::{SessionCompaction, SessionEntry, SessionTranscript};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ContentBlock, ImageSource, Message, MessageContent, MessageMetadata, ThinkingKind,
@@ -431,37 +431,18 @@ fn replace_history_transcript_restores_compaction_entries() {
                 "2026-06-02T08:23:49.000Z".to_string(),
                 Message::user("old request"),
             ),
-            SessionEntry::new_message(
-                "kept".to_string(),
-                Some("old".to_string()),
-                "2026-06-02T08:23:50.000Z".to_string(),
-                Message::assistant("kept answer"),
-            ),
             SessionEntry::new_compaction(
                 "compact".to_string(),
-                Some("kept".to_string()),
+                Some("old".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: Some("kept".to_string()),
-                    tokens_before: 120,
-                    details: Some(SessionCompactionDetails {
-                        origin: Some(cersei_memory::SessionCompactionOrigin::ManualQueued),
-                        turn: Some(7),
-                        status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
-                        strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
-                        tokens_after: Some(40),
-                        input_token_estimate: Some(20),
-                        output_token_estimate: Some(5),
-                        messages_before: Some(2),
-                        messages_after: Some(2),
-                        context_window: Some(200),
-                        kept_message_count: Some(1),
-                        kept_token_estimate: Some(3),
-                        before_breakdown: Some(cersei_agent::ContextTokenBreakdown::default()),
-                        after_breakdown: Some(cersei_agent::ContextTokenBreakdown::default()),
-                        ..Default::default()
-                    }),
+                    trigger: cersei_memory::SessionCompactionTrigger::Manual,
+                    source_revision: cersei_memory::SessionRevision::new(
+                        1,
+                        cersei_memory::SessionRevisionLeaf::entry("old"),
+                    ),
+                    source_boundary: "run-boundary".to_string(),
+                    messages: vec![Message::user("History processor:\nsummary")],
                 },
             ),
         ],
@@ -472,71 +453,13 @@ fn replace_history_transcript_restores_compaction_entries() {
         .replace_history_transcript(&transcript)
         .expect("typed transcript should restore");
 
-    assert_eq!(
-        messages
-            .iter()
-            .map(Message::display_text)
-            .collect::<Vec<_>>(),
-        ["summary", "kept answer"]
-    );
-    assert_eq!(state.transcript.turns.len(), 3);
-    assert_eq!(state.transcript.turns[0].role, TurnRole::User);
-    assert_eq!(state.transcript.turns[0].text_content(), "old request");
-    assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
-    assert_eq!(state.transcript.turns[1].text_content(), "kept answer");
-    assert_eq!(state.transcript.turns[2].role, TurnRole::System);
-    assert!(
-        matches!(state.transcript.turns[2].parts.as_slice(), [TurnPart::Checkpoint(outcome)] if outcome.checkpoint_id.as_deref() == Some("compact"))
-    );
-}
-
-#[test]
-fn replace_history_transcript_hides_automatic_compaction_without_details() {
-    let mut state = AppState::new();
-    let transcript = SessionTranscript {
-        header: None,
-        entries: vec![
-            SessionEntry::new_message(
-                "old".to_string(),
-                None,
-                "2026-06-02T08:23:49.000Z".to_string(),
-                Message::user("old request"),
-            ),
-            SessionEntry::new_message(
-                "kept".to_string(),
-                Some("old".to_string()),
-                "2026-06-02T08:23:50.000Z".to_string(),
-                Message::assistant("kept answer"),
-            ),
-            SessionEntry::new_compaction(
-                "compact".to_string(),
-                Some("kept".to_string()),
-                "2026-06-02T08:23:51.000Z".to_string(),
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: Some("kept".to_string()),
-                    tokens_before: 120,
-                    details: None,
-                },
-            ),
-        ],
-        path: None,
-    };
-
-    state
-        .replace_history_transcript(&transcript)
-        .expect("details-free compaction should restore");
-
+    assert_eq!(messages.len(), 1);
     assert_eq!(state.transcript.turns.len(), 2);
-    assert!(
-        state
-            .transcript
-            .turns
-            .iter()
-            .flat_map(|turn| &turn.parts)
-            .all(|part| !matches!(part, TurnPart::Checkpoint(_)))
-    );
-    assert_eq!(state.transcript.turns[0].text_content(), "old request");
+    assert!(matches!(
+        state.transcript.turns[1].parts.as_slice(),
+        [TurnPart::Checkpoint(outcome)]
+            if outcome.trigger == cersei_memory::SessionCompactionTrigger::Manual
+    ));
 }
 
 #[test]
@@ -668,27 +591,27 @@ fn replace_history_restores_status_snapshot() {
 }
 
 #[test]
-fn automatic_checkpoint_lifecycle_never_creates_transcript_rows() {
+fn live_automatic_checkpoint_lifecycle_updates_one_transcript_notice() {
     let mut state = AppState::new();
-    let ordering = cersei_agent::HistoryCheckpointOrder::live(1, 1);
     for phase in [
-        cersei_agent::HistoryCheckpointPhase::Preparing,
         cersei_agent::HistoryCheckpointPhase::Running,
         cersei_agent::HistoryCheckpointPhase::Skipped,
     ] {
         state.apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
-            origin: cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
+            trigger: cersei_memory::SessionCompactionTrigger::Automatic,
             phase,
-            ordering,
-            source_run_id: Some("run-automatic".to_string()),
-            intent_id: None,
-            checkpoint_id: None,
             reason: (phase == cersei_agent::HistoryCheckpointPhase::Skipped)
-                .then(|| "prepared checkpoint would not reduce history".to_string()),
+                .then(|| "session revision changed".to_string()),
         });
     }
 
-    assert!(state.transcript.turns.is_empty());
+    assert_eq!(state.transcript.turns.len(), 1);
+    assert!(matches!(
+        state.transcript.turns[0].parts.as_slice(),
+        [TurnPart::Checkpoint(notice)]
+            if notice.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                && notice.phase == cersei_agent::HistoryCheckpointPhase::Skipped
+    ));
     assert_eq!(
         state.checkpoint.latest().map(|notice| notice.phase),
         Some(cersei_agent::HistoryCheckpointPhase::Skipped)

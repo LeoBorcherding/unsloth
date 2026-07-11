@@ -535,8 +535,7 @@ impl App {
         self.clear_stream_control();
         self.pending_session_resume = None;
 
-        self.pending_compression_queue = None;
-        self.pending_compression_cancel = None;
+        self.cancel_pending_compression();
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
         self.subagents.reset(self.session_config.id.clone());
@@ -567,10 +566,7 @@ impl App {
     }
 
     pub(super) fn interrupt_or_quit(&mut self) {
-        if self.state.view.is_streaming
-            || self.state.transcript.active_user_request().is_some()
-            || self.queued_manual_compression_intent_id().is_some()
-        {
+        if self.state.view.is_streaming || self.state.transcript.active_user_request().is_some() {
             self.events.send(AppEvent::Cancel);
         } else {
             self.arm_quit();
@@ -680,6 +676,8 @@ impl App {
 
         self.clear_stream_control();
         self.session.hard_cancel();
+
+        self.cancel_pending_compression();
         self.session.clear_plan_artifact();
 
         let request_id = self.next_background_request_id();
@@ -740,8 +738,7 @@ impl App {
 
         self.pending_session_resume = None;
 
-        self.pending_compression_queue = None;
-        self.pending_compression_cancel = None;
+        self.cancel_pending_compression();
         self.session_config.id.clone_from(&session.id);
         self.subagents.reset(self.session_config.id.clone());
         self.pending_subagent_completions.clear();
@@ -838,6 +835,8 @@ impl App {
 
         self.clear_stream_control();
         self.session.hard_cancel();
+
+        self.cancel_pending_compression();
         self.session.clear_plan_artifact();
 
         let source_session_id = self.session_config.id.clone();

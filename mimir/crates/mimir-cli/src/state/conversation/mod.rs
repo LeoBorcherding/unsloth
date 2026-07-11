@@ -657,8 +657,7 @@ fn transcript_item_from_display_item(
             plan_ready_item_from_lifecycle(session_id, lifecycle)
         }
         SessionDisplayItem::Compaction(compaction)
-            if compaction.origin
-                != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary =>
+            if compaction.trigger != cersei_memory::SessionCompactionTrigger::Automatic =>
         {
             Some(TranscriptItem::Checkpoint(
                 HistoryCheckpointNotice::from_compaction(compaction),

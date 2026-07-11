@@ -203,7 +203,6 @@ const COMMAND_ALIASES: &[(CommandId, &str)] = &[
     (CommandId::Quit, "/exit"),
     (CommandId::Sessions, "/resume"),
     (CommandId::New, "/clear"),
-    (CommandId::Compress, "/compact"),
 ];
 
 fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item = &str> {
@@ -334,16 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn compress_is_canonical_and_compact_resolves_as_alias() {
+    fn compress_is_canonical() {
         let canonical = filtered_commands("compress");
-        let alias = filtered_commands("compact");
 
         assert_eq!(canonical.len(), 1);
         assert_eq!(canonical[0].id, CommandId::Compress);
         assert_eq!(canonical[0].name, "/compress");
-        assert_eq!(alias, canonical);
         assert_eq!(inline_command_id("/compress"), Some(CommandId::Compress));
-        assert_eq!(inline_command_id("/compact"), Some(CommandId::Compress));
     }
 
     #[test]
@@ -414,14 +410,14 @@ mod tests {
     fn filters_by_command_name_before_arguments() {
         let init_commands = filtered_commands("/init ttttest");
         let plan_commands = filtered_commands("/plan refactor");
-        let compact_commands = filtered_commands("/compact custom summary");
+        let unknown_commands = filtered_commands("/unknown custom summary");
         let effort_commands = filtered_commands("/effort high");
 
         assert_eq!(init_commands.len(), 1);
         assert_eq!(init_commands[0].id, CommandId::Init);
         assert_eq!(plan_commands.len(), 1);
         assert_eq!(plan_commands[0].id, CommandId::Plan);
-        assert!(compact_commands.is_empty());
+        assert!(unknown_commands.is_empty());
         assert_eq!(
             inline_command_id("/compress custom summary"),
             Some(CommandId::Compress)

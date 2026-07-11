@@ -460,13 +460,8 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     let record = event_record(
         &SessionEvent::Context(ContextEvent::Checkpoint(
             cersei_agent::HistoryCheckpointEvent {
-                origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+                trigger: cersei_memory::SessionCompactionTrigger::Manual,
                 phase: cersei_agent::HistoryCheckpointPhase::Applied,
-
-                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-                source_run_id: Some("run-3".to_string()),
-                intent_id: Some("intent-1".to_string()),
-                checkpoint_id: None,
                 reason: None,
             },
         )),
@@ -474,14 +469,10 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     );
 
     assert_eq!(record["event"], "history_checkpoint");
-    assert_eq!(record["origin"], "ManualQueued");
+    assert_eq!(record["trigger"], "Manual");
     assert_eq!(record["phase"], "Applied");
-
-    assert_eq!(
-        record["ordering"],
-        "Live { coordinator_epoch: 1, lifecycle: 1 }"
-    );
-    assert_eq!(record["intent_id"], "intent-1");
+    assert!(record.get("ordering").is_none());
+    assert!(record.get("source_run_id").is_none());
 }
 
 #[tokio::test]

@@ -51,8 +51,7 @@ impl SessionTreeRowKind {
             }),
             SessionEntry::Compaction { .. } => Some(Self::Compaction),
             SessionEntry::BranchSummary { .. } => Some(Self::BranchSummary),
-            SessionEntry::CompressionIntent { .. }
-            | SessionEntry::FileContext { .. }
+            SessionEntry::FileContext { .. }
             | SessionEntry::ModeSelection { .. }
             | SessionEntry::PromptCommand { .. }
             | SessionEntry::RunLifecycle { .. }

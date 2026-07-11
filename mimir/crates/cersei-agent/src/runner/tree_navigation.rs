@@ -48,7 +48,6 @@ pub(crate) async fn navigate_tree_streaming(
         ));
     };
 
-    agent.runtime.history_compression.cancel_preparation();
     let from_target = if let Some(target) = request.from.clone() {
         target
     } else {

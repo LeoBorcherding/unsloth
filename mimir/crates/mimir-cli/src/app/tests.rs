@@ -2,7 +2,7 @@ use super::*;
 use crate::plan::PlanDocument;
 use crate::session::{ActiveStreamKind, QueuedFollowUp};
 
-use crate::state::PlanActionChooser;
+use crate::state::{PlanActionChooser, TurnPart};
 use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent};
 use cersei_memory::SessionStore;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
@@ -152,61 +152,6 @@ impl cersei_provider::Provider for NoopProvider {
         Err(cersei_types::CerseiError::Provider(
             "noop provider should not run".to_string(),
         ))
-    }
-}
-
-#[derive(Clone)]
-struct DeterministicProvider;
-
-#[async_trait::async_trait]
-impl cersei_provider::Provider for DeterministicProvider {
-    fn name(&self) -> &'static str {
-        "deterministic"
-    }
-    fn context_window(&self, _: &str) -> u64 {
-        128_000
-    }
-    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
-        cersei_provider::ProviderCapabilities::default()
-    }
-    async fn complete(
-        &self,
-        _: cersei_provider::CompletionRequest,
-    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        tokio::spawn(async move {
-            let events = [
-                cersei_types::StreamEvent::MessageStart {
-                    id: "message-1".to_string(),
-                    model: "deterministic".to_string(),
-                },
-                cersei_types::StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".to_string(),
-                    id: None,
-                    name: None,
-                    provider_data: serde_json::Value::Null,
-                },
-                cersei_types::StreamEvent::TextDelta {
-                    index: 0,
-                    text: "done".to_string(),
-                },
-                cersei_types::StreamEvent::ContentBlockStop { index: 0 },
-                cersei_types::StreamEvent::MessageDelta {
-                    stop_reason: Some(StopReason::EndTurn),
-                    usage: Some(Usage {
-                        input_tokens: 10,
-                        output_tokens: 1,
-                        ..Default::default()
-                    }),
-                },
-                cersei_types::StreamEvent::MessageStop,
-            ];
-            for event in events {
-                let _ = tx.send(event).await;
-            }
-        });
-        Ok(cersei_provider::CompletionStream::new(rx))
     }
 }
 
@@ -413,19 +358,6 @@ fn attach_noop_agent_with_memory(
     app.sync_agent_mode();
 }
 
-fn attach_deterministic_agent(app: &mut App, memory: cersei_memory::JsonlSessionStore) {
-    let agent = cersei_agent::Agent::builder()
-        .provider(DeterministicProvider)
-        .shared_memory(Arc::new(memory))
-        .session_id(app.session_config.id.clone())
-        .working_dir(app.session_config.cwd.clone())
-        .model("deterministic")
-        .build()
-        .expect("deterministic agent should build");
-    app.session.attach_agent(Arc::new(agent));
-    app.sync_agent_mode();
-}
-
 fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
@@ -492,7 +424,6 @@ fn completed_subagent_snapshot(
 struct LifecycleStatusFailMemory {
     inner: cersei_memory::InMemorySessionStore,
     fail_status: Option<cersei_memory::PlanLifecycleStatus>,
-    fail_compression_cancel: bool,
 }
 
 impl LifecycleStatusFailMemory {
@@ -500,15 +431,6 @@ impl LifecycleStatusFailMemory {
         Self {
             inner: cersei_memory::InMemorySessionStore::new(),
             fail_status: Some(fail_status),
-            fail_compression_cancel: false,
-        }
-    }
-
-    fn compression_cancel_failure() -> Self {
-        Self {
-            inner: cersei_memory::InMemorySessionStore::new(),
-            fail_status: None,
-            fail_compression_cancel: true,
         }
     }
 }
@@ -577,33 +499,6 @@ impl cersei_memory::SessionStore for LifecycleStatusFailMemory {
             session_id,
             expected,
             entries,
-        )
-        .await
-    }
-
-    async fn terminalize_compression_intent(
-        &self,
-        session_id: &str,
-        terminal: &cersei_memory::SessionCompressionIntent,
-    ) -> std::result::Result<
-        cersei_memory::SessionCompressionIntentTransitionOutcome,
-        cersei_memory::SessionAppendError,
-    > {
-        if self.fail_compression_cancel
-            && terminal.status == cersei_memory::CompressionIntentStatus::Cancelled
-        {
-            return Err(cersei_memory::SessionAppendError {
-                appended_entries: 0,
-                entry_ids: Vec::new(),
-                source: cersei_types::CerseiError::Config(
-                    "forced compression cancellation failure".to_string(),
-                ),
-            });
-        }
-        cersei_memory::SessionStore::terminalize_compression_intent(
-            &self.inner,
-            session_id,
-            terminal,
         )
         .await
     }
@@ -4842,7 +4737,6 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
                 retry_policy: "none".to_string(),
                 critical_lines: Vec::new(),
             },
-            summary_eligibility: cersei_agent::ToolSummaryEligibility::AlreadySemanticallyReduced,
         },
     }
     .write_to_details(&mut details);
@@ -5965,574 +5859,53 @@ async fn fork_tree_session_starts_new_plan_session() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "regression fixture covers persisted compaction, UI projection, live agent restore, and append"
-)]
-async fn context_compaction_projection_rebuilds_visible_history() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig {
-        id: "session-a".to_string(),
-        dir: tempdir.path().to_path_buf(),
-        cwd: PathBuf::from("/workspace/app"),
-        thinking_effort: crate::session::ThinkingEffort::default(),
-        classifier: None,
-
-        summary_model: None,
-        brainstorm_mode_enabled: true,
-        default_provider: None,
-        default_model: None,
-        hidden_models: std::collections::HashMap::new(),
-        custom_providers: std::collections::HashMap::new(),
-        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
-        project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
-        subagents: crate::config::SubagentSettings::default(),
-
-        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
-        trace: crate::observability::AgentTraceSettings::disabled(),
-    };
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let memory = app.memory.clone();
-    let messages = vec![
-        Message::user("discarded prompt"),
-        Message::assistant("discarded answer"),
-        Message::user("kept prompt"),
-        Message::assistant("kept answer"),
-    ];
-    cersei_memory::SessionStore::checkpoint(&memory, &app.session_config.id, &messages, &[])
-        .await
-        .expect("messages should seed JSONL history");
-    let transcript = memory
-        .load_transcript(&app.session_config.id)
-        .await
-        .expect("transcript should load");
-    let projected = transcript
-        .active_projected_entries(&cersei_memory::SessionLeafTarget::Default)
-        .expect("seeded transcript should project");
-    let first_kept_entry_id = match &projected[2] {
-        cersei_memory::ProjectedSessionEntry::Message(message)
-        | cersei_memory::ProjectedSessionEntry::BranchSummary(message) => message.entry_id.clone(),
-        cersei_memory::ProjectedSessionEntry::Compaction(_) => {
-            panic!("kept boundary should be an original message")
-        }
-    };
-    memory
-        .append_entries(
-            &app.session_config.id,
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::Compaction(
-                cersei_memory::SessionCompaction {
-                    summary: "latest summary".to_string(),
-                    first_kept_entry_id: Some(first_kept_entry_id),
-                    tokens_before: 400,
-                    details: Some(cersei_memory::SessionCompactionDetails {
-                        origin: Some(cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary),
-                        source_run_id: Some("run-projection".to_string()),
-                        status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
-                        messages_before: Some(4),
-                        messages_after: Some(3),
-                        kept_message_count: Some(2),
-                        kept_token_estimate: Some(12),
-                        ..Default::default()
-                    }),
-                },
-            )],
-        )
-        .await
-        .expect("compaction entry should append");
-    let projection = memory
-        .project_session(
-            &app.session_config.id,
-            cersei_memory::SessionLeafTarget::Default,
-        )
-        .await
-        .expect("live projection should build");
-
-    app.state.replace_history(&messages);
-    let agent = cersei_agent::Agent::builder()
-        .provider(NoopProvider)
-        .session_id(app.session_config.id.clone())
-        .working_dir(app.session_config.cwd.clone())
-        .shared_memory(Arc::new(memory.clone()))
-        .with_messages(messages.clone())
-        .build()
-        .expect("noop agent should build");
-    app.session.attach_agent(Arc::new(agent));
-    assert_eq!(app.state.transcript.turns.len(), 4);
-
-    app.apply_session_projection(&projection);
-
-    let contents = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .map(crate::state::Turn::text_content)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        contents,
-        [
-            "discarded prompt",
-            "discarded answer",
-            "kept prompt",
-            "kept answer",
-        ]
-    );
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .flat_map(|turn| &turn.parts)
-            .all(|part| !matches!(part, crate::state::TurnPart::Checkpoint(_)))
-    );
-
-    let area = ratatui::layout::Rect::new(0, 0, 100, 24);
-    let mut buffer = ratatui::buffer::Buffer::empty(area);
-    ratatui::widgets::Widget::render(&app, area, &mut buffer);
-    let mut rendered = String::new();
-    for row in area.top()..area.bottom() {
-        for column in area.left()..area.right() {
-            rendered.push_str(buffer[(column, row)].symbol());
-        }
-    }
-    assert!(rendered.contains("discarded prompt"));
-    assert!(rendered.contains("kept answer"));
-    assert!(!rendered.contains("Automatic context compression"));
-    let agent_messages = app
-        .session
-        .agent()
-        .expect("agent should remain attached")
-        .messages();
-    assert_eq!(agent_messages.len(), 3);
-    assert!(
-        !agent_messages
-            .iter()
-            .any(|message| message.display_text().contains("discarded"))
-    );
-    app.session
-        .append_message(Message::user("after projection"))
-        .await
-        .expect("live agent projection should append after compaction projection");
-}
-
-#[tokio::test]
-async fn live_context_projection_preserves_visible_and_streaming_transcript() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+async fn manual_compression_runs_immediately_while_idle() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = cersei_memory::InMemorySessionStore::new();
-    let seeded = memory
-        .append_entries(
-            &app.session_config.id,
-            cersei_memory::SessionAppendParent::Active,
-            &[
-                cersei_memory::SessionAppendItem::Message(Message::user("old prompt")),
-                cersei_memory::SessionAppendItem::Message(Message::assistant("old answer")),
-                cersei_memory::SessionAppendItem::Message(Message::user("kept request")),
-            ],
-        )
-        .await
-        .expect("history should seed");
-    let kept_entry_id = seeded.entry_ids[2].clone();
-    memory
-        .append_entries(
-            &app.session_config.id,
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::Compaction(
-                cersei_memory::SessionCompaction {
-                    summary: "[CONTINUATION_CHECKPOINT]\nprivate model checkpoint".to_string(),
-                    first_kept_entry_id: Some(kept_entry_id),
-                    tokens_before: 900,
-                    details: Some(cersei_memory::SessionCompactionDetails {
-                        origin: Some(cersei_memory::SessionCompactionOrigin::OverflowGuard),
-                        source_run_id: Some("run-live".to_string()),
-                        ..cersei_memory::SessionCompactionDetails::default()
-                    }),
-                },
-            )],
-        )
-        .await
-        .expect("compaction should append");
-    let projection = memory
-        .project_session(
-            &app.session_config.id,
-            cersei_memory::SessionLeafTarget::Default,
-        )
-        .await
-        .expect("projection should build");
-
-    app.state.replace_history(&[
-        Message::user("old prompt"),
-        Message::assistant("old answer"),
-        Message::user("kept request"),
-    ]);
-    app.state.begin_stream();
-    app.state.apply_stream_event(&StreamEvent::TextDelta {
-        index: 0,
-        text: "streaming answer survives".to_string(),
-    });
-
-    app.handle_agent_event(Some(SessionEvent::Context(
-        cersei_agent::events::ContextEvent::Checkpoint(cersei_agent::HistoryCheckpointEvent {
-            origin: cersei_memory::SessionCompactionOrigin::OverflowGuard,
-            phase: cersei_agent::HistoryCheckpointPhase::Applied,
-            ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-            source_run_id: Some("run-live".to_string()),
-            intent_id: None,
-            checkpoint_id: None,
-            reason: None,
-        }),
-    )));
-    app.state.scroll_up(1);
-    assert!(!app.state.is_sticky_bottom());
-
-    let committed_before_projection = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .map(crate::state::Turn::text_content)
-        .collect::<Vec<_>>();
-
-    app.handle_agent_event(Some(SessionEvent::Context(
-        cersei_agent::events::ContextEvent::Projection(Arc::clone(&projection)),
-    )));
-
-    assert_eq!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .map(crate::state::Turn::text_content)
-            .collect::<Vec<_>>(),
-        committed_before_projection
-    );
-    assert!(app.state.view.is_streaming);
-    assert!(app.state.transcript.has_progressing_parts());
-    assert!(app
-        .state
-        .transcript
-        .progressing_parts()
-        .iter()
-        .any(|part| matches!(part, crate::state::TurnPart::Text(text) if text == "streaming answer survives")));
-    assert!(!app.state.is_sticky_bottom());
-    let checkpoint_count = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .flat_map(|turn| &turn.parts)
-        .filter(|part| matches!(part, crate::state::TurnPart::Checkpoint(_)))
-        .count();
-    assert_eq!(checkpoint_count, 1);
-    assert!(
-        projection
-            .model_messages
-            .iter()
-            .all(|message| message.display_text() != "old prompt"
-                && message.display_text() != "old answer")
-    );
-    assert!(projection.display_items.iter().any(
-        |item| matches!(item, cersei_memory::SessionDisplayItem::Message(message) if message.display_text() == "old prompt")
-    ));
-}
-
-#[tokio::test]
-async fn projection_without_mode_selection_resets_plan_input_mode() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let memory = app.memory.clone();
-    cersei_memory::SessionStore::checkpoint(
+    let session_id = app.session_config.id.clone();
+    cersei_memory::SessionStore::append_entries(
         &memory,
-        &app.session_config.id,
-        &[Message::user("hi")],
-        &[],
+        &session_id,
+        cersei_memory::SessionAppendParent::Active,
+        &[
+            cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
+            cersei_memory::SessionAppendItem::Message(Message::assistant("completed answer")),
+            cersei_memory::SessionAppendItem::RunLifecycle(cersei_memory::SessionRunLifecycle {
+                run_id: "completed-run".to_string(),
+                status: cersei_memory::RunLifecycleStatus::Completed,
+                prompt_command_id: None,
+                started_at: None,
+                cancelled_at: None,
+                completed_at: Some("2026-07-11T00:00:00.000Z".to_string()),
+            }),
+        ],
     )
     .await
-    .expect("history should persist");
-    let projection = memory
-        .project_session(
-            &app.session_config.id,
-            cersei_memory::SessionLeafTarget::Default,
-        )
-        .await
-        .expect("projection should build");
-
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    assert!(app.state.is_plan_mode());
-
-    app.apply_session_projection(&projection);
-
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert!(!app.state.is_plan_mode());
-}
-
-#[tokio::test]
-async fn compress_survives_restart_and_applies_before_the_next_run() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let config = SessionConfig::with_id(temp.path(), "compress-restart");
-    let memory = cersei_memory::JsonlSessionStore::with_cwd(config.dir.clone(), &config.cwd);
-    memory
-        .append_entries(
-            &config.id,
-            cersei_memory::SessionAppendParent::Active,
-            &[
-                cersei_memory::SessionAppendItem::Message(Message::user("old task ".repeat(2_000))),
-                cersei_memory::SessionAppendItem::Message(Message::assistant(
-                    "old answer ".repeat(1_000),
-                )),
-                cersei_memory::SessionAppendItem::RunLifecycle(
-                    cersei_memory::SessionRunLifecycle {
-                        run_id: "run-old".to_string(),
-                        status: cersei_memory::RunLifecycleStatus::Completed,
-                        prompt_command_id: Some("prompt-old".to_string()),
-                        started_at: None,
-                        cancelled_at: None,
-                        completed_at: Some("2026-07-10T00:00:00.000Z".to_string()),
-                    },
-                ),
-            ],
-        )
-        .await
-        .expect("old completed task should persist");
-
-    let mut first = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    attach_deterministic_agent(&mut first, memory.clone());
-    first.submit_prompt(prompt_submission("/compress"));
-    let event = tokio::time::timeout(Duration::from_secs(1), first.events.next())
-        .await
-        .expect("compression queue event should arrive")
-        .expect("event channel should remain open");
-    first
-        .handle_event(event)
-        .await
-        .expect("queue event should apply");
-    let intent_id = first
-        .state
-        .checkpoint
-        .latest()
-        .and_then(|notice| notice.intent_id.clone())
-        .expect("durable queued intent should be visible");
-    drop(first);
-
-    let mut restarted = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    let restarted_memory =
-        cersei_memory::JsonlSessionStore::with_cwd(config.dir.clone(), &config.cwd);
-    attach_deterministic_agent(&mut restarted, restarted_memory.clone());
-    restarted
-        .resume_session(cersei_types::SessionInfo {
-            id: config.id.clone(),
-            path: None,
-            cwd: Some(config.cwd.clone()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            title: "Compression restart".to_string(),
-            message_count: 2,
-            model: Some("deterministic".to_string()),
-        })
-        .await
-        .expect("production resume should start");
-    let event = tokio::time::timeout(Duration::from_secs(1), restarted.events.next())
-        .await
-        .expect("session resume event should arrive")
-        .expect("event channel should remain open");
-    restarted
-        .handle_event(event)
-        .await
-        .expect("production resume event should apply");
-    assert_eq!(
-        restarted
-            .state
-            .checkpoint
-            .active()
-            .and_then(|notice| notice.intent_id.as_deref()),
-        Some(intent_id.as_str())
-    );
-
-    restarted.submit_prompt(prompt_submission("new task"));
-    drain_until_idle(&mut restarted).await;
-    let transcript = restarted_memory
-        .load_transcript(&config.id)
-        .await
-        .expect("completed transcript should load");
-    let compaction_index = transcript
-        .entries
-        .iter()
-        .position(|entry| entry.compaction().is_some())
-        .expect("compaction should persist");
-    let user_index = transcript
-        .entries
-        .iter()
-        .position(|entry| {
-            entry
-                .message()
-                .is_some_and(|message| message.display_text() == "new task")
-        })
-        .expect("new user message should persist");
-    let prompt_index = transcript
-        .entries
-        .iter()
-        .position(|entry| {
-            entry
-                .prompt_command()
-                .is_some_and(|command| command.text == "new task")
-        })
-        .expect("prompt command should persist");
-    let run_index = transcript
-        .entries
-        .iter()
-        .position(|entry| {
-            entry
-                .run_lifecycle()
-                .is_some_and(|run| run.run_id != "run-old")
-        })
-        .expect("new run should persist");
-    assert!(compaction_index < user_index && user_index < prompt_index && prompt_index < run_index);
-    let compaction = transcript.entries[compaction_index]
-        .compaction()
-        .expect("compaction entry");
-    let details = compaction.details.expect("compaction metadata");
-    assert_eq!(
-        details.origin,
-        Some(cersei_memory::SessionCompactionOrigin::ManualQueued)
-    );
-    assert_eq!(details.source_run_id.as_deref(), Some("run-old"));
-    assert!(transcript.entries.iter().any(|entry| {
-        entry.compression_intent().is_some_and(|intent| {
-            intent.intent_id == intent_id
-                && intent.status == cersei_memory::CompressionIntentStatus::Applied
-        })
-    }));
-
-    let mut restored = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    restored
-        .resume_session(cersei_types::SessionInfo {
-            id: config.id.clone(),
-            path: None,
-            cwd: Some(config.cwd.clone()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            title: "Compression restart".to_string(),
-            message_count: transcript.entries.len(),
-            model: Some("deterministic".to_string()),
-        })
-        .await
-        .expect("second production resume should start");
-    let event = tokio::time::timeout(Duration::from_secs(1), restored.events.next())
-        .await
-        .expect("second session resume event should arrive")
-        .expect("event channel should remain open");
-    restored
-        .handle_event(event)
-        .await
-        .expect("second production resume event should apply");
-    let visible_text = restored
-        .state
-        .transcript
-        .turns
-        .iter()
-        .map(crate::state::Turn::text_content)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(visible_text.contains("old task old task"));
-    assert!(visible_text.contains("old answer old answer"));
-    assert!(visible_text.contains("new task"));
-    assert!(!visible_text.contains("[CONTINUATION_CHECKPOINT]"));
-
-    let notices = restored
-        .state
-        .transcript
-        .turns
-        .iter()
-        .flat_map(|turn| &turn.parts)
-        .filter_map(|part| match part {
-            crate::state::TurnPart::Checkpoint(notice)
-                if notice.intent_id.as_deref() == Some(intent_id.as_str())
-                    || notice.origin == cersei_memory::SessionCompactionOrigin::ManualQueued =>
-            {
-                Some(notice)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(notices.len(), 1, "notices: {notices:#?}");
-
-    let active_leaf = restarted_memory
-        .active_leaf_target(&config.id)
-        .await
-        .expect("active leaf should load");
-    let compressed_projection = restarted_memory
-        .project_session(&config.id, active_leaf)
-        .await
-        .expect("compressed projection should reload");
-    assert!(
-        compressed_projection
-            .model_messages
-            .iter()
-            .all(|message| !message.display_text().starts_with("old task")
-                && !message.display_text().starts_with("old answer"))
-    );
-}
-
-#[tokio::test]
-async fn compress_waits_for_durable_queue_before_success_or_next_task() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
+    .expect("completed history should persist");
+    attach_noop_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("/compress"));
-
-    assert!(app.pending_compression_queue.is_some());
-    assert!(app.state.checkpoint.latest().is_none());
-    assert_eq!(app.state.view.status, "Saving compression request...");
-
-    app.submit_prompt(prompt_submission("next task"));
-    assert_eq!(app.state.prompt.text(), "next task");
-    assert!(!app.session.is_streaming());
-
+    assert!(app.pending_compression.is_some());
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
-        .expect("queue persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.expect("event should apply");
+        .expect("compression completion event should arrive")
+        .expect("event channel should remain open");
+    app.handle_event(event)
+        .await
+        .expect("completion should apply");
 
-    assert!(app.pending_compression_queue.is_none());
-    assert_eq!(
-        app.state.checkpoint.latest().map(|notice| notice.phase),
-        Some(cersei_agent::HistoryCheckpointPhase::Queued)
-    );
-    assert_eq!(
-        app.state.view.status,
-        "Context will be compressed before the next task"
-    );
-
-    let checkpoint_notices = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .flat_map(|turn| &turn.parts)
-        .filter(|part| matches!(part, crate::state::TurnPart::Checkpoint(_)))
-        .count();
-    assert_eq!(checkpoint_notices, 1);
-    assert!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .flat_map(|turn| &turn.parts)
-            .all(|part| !matches!(
-                part,
-                crate::state::TurnPart::Text(text)
-                    if text.contains("Context will be compressed before the next task")
-            ))
-    );
+    assert!(app.pending_compression.is_none());
+    assert_eq!(app.state.view.status, "The context has been compressed!");
+    assert!(app.state.transcript.turns.iter().any(|turn| matches!(
+        turn.parts.as_slice(),
+        [TurnPart::Checkpoint(notice)]
+            if notice.trigger == cersei_memory::SessionCompactionTrigger::Manual
+                && notice.phase == cersei_agent::HistoryCheckpointPhase::Applied
+    )));
 }
 
 #[tokio::test]
-async fn compress_queue_failure_is_visible_without_queued_state() {
+async fn manual_compression_failure_is_visible() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
@@ -6541,240 +5914,100 @@ async fn compress_queue_failure_is_visible_without_queued_state() {
         .expect("agent without memory should build");
     app.session.attach_agent(Arc::new(agent));
 
-    app.submit_prompt(prompt_submission("/compact"));
+    app.submit_prompt(prompt_submission("/compress"));
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
-        .expect("queue failure event should arrive")
-        .expect("event channel should stay open");
+        .expect("compression completion event should arrive")
+        .expect("event channel should remain open");
     app.handle_event(event).await.expect("event should apply");
 
-    assert!(app.pending_compression_queue.is_none());
-    assert!(app.state.checkpoint.latest().is_none());
-    assert_eq!(app.state.view.status, "Compression not queued");
-    assert!(app.state.transcript.turns.iter().any(|turn| {
-        turn.text_content()
-            .contains("Error queuing context compression")
-    }));
+    assert!(app.pending_compression.is_none());
+    assert_eq!(app.state.view.status, "Compression failed");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| { turn.text_content().contains("Error compressing context") })
+    );
 }
 
 #[tokio::test]
-async fn queued_compression_escape_cancels_durably_and_blocks_prompts_while_persisting() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let config = SessionConfig::with_id(temp.path(), "cancel-queued-compression");
-    let memory = cersei_memory::JsonlSessionStore::with_cwd(config.dir.clone(), &config.cwd);
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-
-    app.submit_prompt(prompt_submission("/compress"));
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("compression queue event should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("queue event should apply");
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .expect("escape should start cancellation");
-    assert!(app.pending_compression_cancel.is_some());
-    assert_eq!(app.state.view.status, "Cancelling context compression...");
-    app.submit_prompt(prompt_submission("must wait"));
-    assert_eq!(app.state.prompt.text(), "must wait");
-    assert!(!app.session.is_streaming());
-    assert_eq!(
-        app.state.view.status,
-        "Waiting for compression cancellation persistence..."
-    );
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("compression cancellation event should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("cancellation event should apply");
-
-    assert!(app.pending_compression_cancel.is_none());
-    assert!(app.state.checkpoint.active().is_none());
-    assert_eq!(
-        app.state.checkpoint.latest().map(|notice| notice.phase),
-        Some(cersei_agent::HistoryCheckpointPhase::Cancelled)
-    );
-    assert_eq!(app.state.view.status, "Context compression cancelled");
-    let projection = memory
-        .project_session(
-            &config.id,
-            memory
-                .active_leaf_target(&config.id)
-                .await
-                .expect("active leaf should load"),
-        )
-        .await
-        .expect("cancelled projection should load");
-    assert!(projection.pending_compression_intents.is_empty());
-}
-
-#[tokio::test]
-async fn queued_compression_cancellation_persistence_failure_is_visible_and_unblocked() {
+async fn completed_manual_compression_releases_pending_subagent_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(
-        &mut app,
-        LifecycleStatusFailMemory::compression_cancel_failure(),
+    attach_noop_agent(&mut app);
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot("agent-later", "Inspect auth"));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-later");
+    assert_eq!(app.pending_subagent_completions.len(), 1);
+
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id: session_id.clone(),
+        cancellation: CancellationToken::new(),
+    });
+    app.handle_compression_finished(
+        42,
+        &session_id,
+        Ok(cersei_agent::HistoryCompressionOutcome::NoCompletedHistory),
     );
 
-    app.submit_prompt(prompt_submission("/compress"));
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("compression queue event should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("queue event should apply");
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .expect("escape should start cancellation");
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("compression cancellation failure should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("cancellation failure should apply");
-
-    assert!(app.pending_compression_cancel.is_none());
-    assert_eq!(app.state.view.status, "Compression cancellation failed");
-    assert_eq!(
-        app.state.checkpoint.active().map(|notice| notice.phase),
-        Some(cersei_agent::HistoryCheckpointPhase::Queued)
-    );
-    assert!(app.state.transcript.turns.iter().any(|turn| {
-        turn.text_content()
-            .contains("forced compression cancellation failure")
-    }));
+    assert!(app.pending_subagent_completions.is_empty());
+    assert!(app.session.is_streaming());
 }
 
-#[tokio::test]
-async fn restarted_queued_compression_cancels_through_production_resume() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let config = SessionConfig::with_id(temp.path(), "restart-then-cancel-compression");
-    let memory = cersei_memory::JsonlSessionStore::with_cwd(config.dir.clone(), &config.cwd);
-    let mut first = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    attach_noop_agent_with_memory(&mut first, memory.clone());
-    first.submit_prompt(prompt_submission("/compress"));
-    let event = tokio::time::timeout(Duration::from_secs(1), first.events.next())
-        .await
-        .expect("compression queue event should arrive")
-        .expect("event channel should remain open");
-    first
-        .handle_event(event)
-        .await
-        .expect("queue event should apply");
-    drop(first);
+#[test]
+fn stale_manual_compression_completion_preserves_pending_request_and_reports_revision_change() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id: session_id.clone(),
+        cancellation: CancellationToken::new(),
+    });
+    app.state.set_status("Compressing context...");
 
-    let mut restarted = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    attach_noop_agent_with_memory(&mut restarted, memory.clone());
-    restarted
-        .resume_session(cersei_types::SessionInfo {
-            id: config.id.clone(),
-            path: None,
-            cwd: Some(config.cwd.clone()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            title: "Restart cancellation".to_string(),
-            message_count: 0,
-            model: None,
-        })
-        .await
-        .expect("production resume should start");
-    let event = tokio::time::timeout(Duration::from_secs(1), restarted.events.next())
-        .await
-        .expect("resume event should arrive")
-        .expect("event channel should remain open");
-    restarted
-        .handle_event(event)
-        .await
-        .expect("resume event should apply");
-    assert!(restarted.state.checkpoint.active().is_some());
-
-    restarted
-        .handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .expect("restored intent should accept escape cancellation");
-    let event = tokio::time::timeout(Duration::from_secs(1), restarted.events.next())
-        .await
-        .expect("cancellation event should arrive")
-        .expect("event channel should remain open");
-    restarted
-        .handle_event(event)
-        .await
-        .expect("cancellation event should apply");
-    assert!(restarted.state.checkpoint.active().is_none());
-    assert_eq!(
-        restarted
-            .state
-            .checkpoint
-            .latest()
-            .map(|notice| notice.phase),
-        Some(cersei_agent::HistoryCheckpointPhase::Cancelled)
+    app.handle_compression_finished(
+        41,
+        &session_id,
+        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
     );
-}
+    assert!(app.pending_compression.is_some());
+    assert_eq!(app.state.view.status, "Compressing context...");
 
-#[tokio::test]
-async fn already_resolved_compression_cancel_reconciles_without_stuck_intent_or_footer() {
-    let temp = tempfile::tempdir().expect("tempdir should be created");
-    let config = SessionConfig::with_id(temp.path(), "resolved-compression-cancel");
-    let memory = cersei_memory::JsonlSessionStore::with_cwd(config.dir.clone(), &config.cwd);
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config.clone());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    app.submit_prompt(prompt_submission("/compress"));
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("compression queue event should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("queue event should apply");
-    let intent_id = app
-        .queued_manual_compression_intent_id()
-        .expect("queued intent should be visible");
-    memory
-        .terminalize_compression_intent(
-            &config.id,
-            &cersei_memory::SessionCompressionIntent::cancelled(
-                intent_id.clone(),
-                Some("resolved elsewhere".to_string()),
-            ),
-        )
-        .await
-        .expect("external resolution should persist");
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .expect("escape should reconcile the stale queued UI");
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("reconciliation event should arrive")
-        .expect("event channel should remain open");
-    app.handle_event(event)
-        .await
-        .expect("reconciliation event should apply");
-
-    assert!(app.pending_compression_cancel.is_none());
-    assert!(app.state.checkpoint.active().is_none());
+    app.handle_compression_finished(
+        42,
+        &session_id,
+        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
+    );
+    assert!(app.pending_compression.is_none());
     assert_eq!(
         app.state.view.status,
-        "Context compression request already resolved"
+        "Session changed while compressing context"
     );
-    let checkpoint_notices = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .flat_map(|turn| &turn.parts)
-        .filter(|part| {
-            matches!(part, crate::state::TurnPart::Checkpoint(notice) if notice.intent_id.as_deref() == Some(intent_id.as_str()))
-        })
-        .count();
-    assert_eq!(checkpoint_notices, 1);
+}
+
+#[tokio::test]
+async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let old_session_id = app.session_config.id.clone();
+    let cancellation = CancellationToken::new();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id: old_session_id.clone(),
+        cancellation: cancellation.clone(),
+    });
+
+    app.start_new_session().expect("new session should start");
+
+    assert!(cancellation.is_cancelled());
+    let new_session_id = app.session_config.id.clone();
+    app.handle_compression_finished(
+        42,
+        &old_session_id,
+        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
+    );
+    assert_eq!(app.session_config.id, new_session_id);
+    assert_eq!(app.state.view.status, "New session · connect a model");
 }

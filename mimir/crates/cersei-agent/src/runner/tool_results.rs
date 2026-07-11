@@ -40,11 +40,6 @@ pub(super) async fn record_tool_results(
             tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
                 .await;
 
-        agent.runtime.history_compression.schedule_tool_summary(
-            tool_id.clone(),
-            tool_name.clone(),
-            &projection,
-        );
         for reduction in &projection.reductions {
             emit_agent_event(
                 agent,

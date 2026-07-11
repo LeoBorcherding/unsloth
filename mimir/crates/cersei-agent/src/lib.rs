@@ -11,6 +11,7 @@ pub mod effort;
 pub mod events;
 
 mod history_compression;
+pub use history_compression::HistoryCompressionOutcome;
 mod images;
 mod output;
 mod plan_guidance;
@@ -40,7 +41,6 @@ pub use runner::tool_output::{
     ArtifactCleanupOutcome, RawOutputArtifact, RestoredToolDisplay, RestoredToolDisplaySource,
     RetainedFileChange, RetainedShellFacts, RetainedSourceRead, ToolDisplayAvailability,
     ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection, ToolRetentionFacts,
-    ToolSummaryEligibility,
 };
 #[doc(inline)]
 pub use turn_limit::TurnLimit;
@@ -71,18 +71,14 @@ pub(crate) async fn collect_completion(
 
 // Re-exports
 pub use builder::AgentBuilder;
-pub use cersei_types::{
-    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, SessionMode,
-};
+pub use cersei_types::{ContextTokenBreakdown, SessionMode};
 pub use conversation::persisted_usage_from_messages;
 
 pub use events::{
-    AgentStream, ContextEvent, HistoryCheckpointEvent, HistoryCheckpointOrder,
-    HistoryCheckpointPhase, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
-    ToolEvent, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent, WarningState,
+    AgentStream, ContextEvent, HistoryCheckpointEvent, HistoryCheckpointPhase, LifecycleEvent,
+    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TreeEvent, TreeNavigationOutcome,
+    TurnEvent, UsageEvent, WarningState,
 };
-pub use history_compression::HardCompressionQueueOutcome;
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 
@@ -136,8 +132,6 @@ impl Drop for Agent {
                 .tool_runtime
                 .clear_session_shell_state(session_id);
 
-            self.runtime.history_compression.cancel_all();
-
             self.runtime
                 .tool_runtime
                 .clear_session_runtime_observations(session_id);
@@ -179,7 +173,7 @@ struct RuntimeSettings {
         parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
     image_cache:
         parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
-    history_compression: history_compression::HistoryCompressionCoordinator,
+    history_compression: history_compression::HistoryProcessor,
     summary: Arc<summary_runtime::SummaryRuntime>,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
@@ -362,26 +356,17 @@ impl Agent {
         AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
     }
 
-    /// Queues deterministic hard compression before the next task.
-    ///
-    /// Repeated calls return the existing queued intent.
+    /// Compresses completed session history immediately.
     ///
     /// # Errors
     ///
-    /// Returns an error when ordered session memory is unavailable or persistence fails.
-    pub async fn queue_hard_compression(
+    /// Returns an error when ordered session memory is unavailable, persistence fails,
+    /// or `cancel` is cancelled.
+    pub async fn compress_history(
         &self,
-    ) -> cersei_types::Result<HardCompressionQueueOutcome> {
-        self.history_compression_queue().await
-    }
-
-    /// Cancels the queued hard-compression intent, if any.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when ordered session memory is unavailable or persistence fails.
-    pub async fn cancel_hard_compression(&self) -> cersei_types::Result<bool> {
-        self.history_compression_cancel().await
+        cancel: &CancellationToken,
+    ) -> cersei_types::Result<HistoryCompressionOutcome> {
+        self.compress_history_now(cancel).await
     }
 
     /// Navigate the active session tree.

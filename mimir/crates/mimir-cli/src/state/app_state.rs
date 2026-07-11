@@ -189,13 +189,11 @@ impl AppState {
             return;
         }
         let notice = HistoryCheckpointNotice::from_event(&event);
-        if notice.origin != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary {
-            self.transcript.upsert_history_checkpoint(notice.clone());
-            self.scroll_to_bottom();
-        }
+        self.transcript.upsert_history_checkpoint(notice.clone());
+        self.scroll_to_bottom();
         self.view.set_status(format!(
             "{} context compression {}",
-            notice.origin_label(),
+            notice.trigger_label(),
             notice.phase_label()
         ));
         self.view.dirty = true;
@@ -339,7 +337,7 @@ impl AppState {
         );
         self.checkpoint.restore(projection);
         if let Some(notice) = self.checkpoint.latest().cloned()
-            && notice.origin != cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary
+            && notice.trigger != cersei_memory::SessionCompactionTrigger::Automatic
             && (!history_replaced || notice.phase != cersei_agent::HistoryCheckpointPhase::Applied)
         {
             self.transcript.upsert_history_checkpoint(notice);

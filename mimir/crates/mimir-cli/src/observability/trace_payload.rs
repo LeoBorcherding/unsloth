@@ -252,13 +252,8 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
         ContextEvent::Checkpoint(checkpoint) => (
             "history_checkpoint",
             json!({
-                "origin": format!("{:?}", checkpoint.origin),
+                "trigger": format!("{:?}", checkpoint.trigger),
                 "phase": format!("{:?}", checkpoint.phase),
-
-                "ordering": format!("{:?}", checkpoint.ordering),
-                "source_run_id": checkpoint.source_run_id,
-                "intent_id": checkpoint.intent_id,
-                "checkpoint_id": checkpoint.checkpoint_id,
                 "reason": checkpoint.reason,
             }),
         ),
@@ -721,29 +716,18 @@ mod tests {
     fn history_checkpoint_payload_preserves_typed_lifecycle_fields() {
         let event = SessionEvent::Context(ContextEvent::Checkpoint(
             cersei_agent::HistoryCheckpointEvent {
-                origin: cersei_memory::SessionCompactionOrigin::OverflowGuard,
+                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
                 phase: cersei_agent::HistoryCheckpointPhase::Skipped,
-
-                ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-                source_run_id: Some("run-3".to_string()),
-                intent_id: None,
-                checkpoint_id: None,
-                reason: Some("no safe completed boundary".to_string()),
+                reason: Some("no completed boundary".to_string()),
             },
         ));
 
         let (name, payload) = event_payload(&event);
 
         assert_eq!(name, "history_checkpoint");
-        assert_eq!(payload["origin"], "OverflowGuard");
+        assert_eq!(payload["trigger"], "Automatic");
         assert_eq!(payload["phase"], "Skipped");
-
-        assert_eq!(
-            payload["ordering"],
-            "Live { coordinator_epoch: 1, lifecycle: 1 }"
-        );
-        assert_eq!(payload["source_run_id"], "run-3");
-        assert_eq!(payload["reason"], "no safe completed boundary");
+        assert_eq!(payload["reason"], "no completed boundary");
     }
 
     #[test]

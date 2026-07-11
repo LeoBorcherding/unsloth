@@ -539,18 +539,13 @@ mod tests {
     fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
         let mut app = app();
         let event = |phase| HistoryCheckpointEvent {
-            origin: cersei_memory::SessionCompactionOrigin::ManualQueued,
+            trigger: cersei_memory::SessionCompactionTrigger::Manual,
             phase,
-
-            ordering: cersei_agent::HistoryCheckpointOrder::live(1, 1),
-            source_run_id: Some("run-1".to_string()),
-            intent_id: Some("intent-1".to_string()),
-            checkpoint_id: None,
             reason: None,
         };
 
         app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
-            event(HistoryCheckpointPhase::Synchronizing),
+            event(HistoryCheckpointPhase::Running),
         ))));
         assert!(app.state.checkpoint.active().is_some());
         assert_eq!(app.state.transcript.turns.len(), 1);
@@ -564,76 +559,6 @@ mod tests {
             app.state.transcript.turns[0].parts[0],
             TurnPart::Checkpoint(ref notice) if notice.phase == HistoryCheckpointPhase::Applied
         ));
-    }
-
-    #[test]
-    fn automatic_lifecycles_stay_transient_while_overflow_notices_remain_distinct() {
-        let mut app = app();
-        for (index, (origin, run_id, terminal)) in [
-            (
-                cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
-                "run-auto-1",
-                HistoryCheckpointPhase::Applied,
-            ),
-            (
-                cersei_memory::SessionCompactionOrigin::AutomaticTaskBoundary,
-                "run-auto-2",
-                HistoryCheckpointPhase::Failed,
-            ),
-            (
-                cersei_memory::SessionCompactionOrigin::OverflowGuard,
-                "run-overflow-1",
-                HistoryCheckpointPhase::Applied,
-            ),
-            (
-                cersei_memory::SessionCompactionOrigin::OverflowGuard,
-                "run-overflow-2",
-                HistoryCheckpointPhase::Cancelled,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let event = |phase| HistoryCheckpointEvent {
-                origin,
-                phase,
-
-                ordering: cersei_agent::HistoryCheckpointOrder::live(
-                    1,
-                    u64::try_from(index).unwrap_or(u64::MAX) + 1,
-                ),
-                source_run_id: Some(run_id.to_string()),
-                intent_id: None,
-                checkpoint_id: None,
-                reason: None,
-            };
-            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
-                event(HistoryCheckpointPhase::Preparing),
-            ))));
-            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
-                event(terminal),
-            ))));
-            app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
-                event(terminal),
-            ))));
-        }
-
-        assert_eq!(app.state.transcript.turns.len(), 2);
-        assert!(app.state.transcript.turns.iter().all(|turn| {
-            matches!(
-                turn.parts.as_slice(),
-                [TurnPart::Checkpoint(notice)]
-                    if notice.origin == cersei_memory::SessionCompactionOrigin::OverflowGuard
-            )
-        }));
-        assert_eq!(
-            app.state
-                .checkpoint
-                .latest()
-                .and_then(|notice| notice.source_run_id.as_deref()),
-            Some("run-overflow-2")
-        );
-        assert!(app.state.checkpoint.active().is_none());
     }
 
     #[test]

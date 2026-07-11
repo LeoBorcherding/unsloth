@@ -1,38 +1,34 @@
 //! Task-boundary structural history compression.
 
-mod coordinator;
-mod policy;
-mod tool_summaries;
+mod processor;
 
-pub use coordinator::HardCompressionQueueOutcome;
-pub(crate) use coordinator::HistoryCompressionCoordinator;
+pub(crate) use processor::HistoryProcessor;
 
-use cersei_types::{CerseiError, Result};
+/// Result of an idle manual history-compression request.
+#[derive(Debug, Clone)]
+pub enum HistoryCompressionOutcome {
+    /// A hard checkpoint replaced the model projection.
+    Applied(std::sync::Arc<cersei_memory::SessionProjectionSnapshot>),
+    /// No completed run exists beyond the latest applicable checkpoint.
+    NoCompletedHistory,
+    /// The session revision or active leaf changed while facts were prepared.
+    SessionChanged,
+}
+
+use cersei_types::Result;
+
+use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
 
 impl Agent {
-    pub(crate) async fn history_compression_queue(&self) -> Result<HardCompressionQueueOutcome> {
-        let Some(memory) = self.integrations.memory.as_ref() else {
-            return Err(CerseiError::Config(
-                "History compression requires ordered session memory".to_string(),
-            ));
-        };
+    pub(crate) async fn compress_history_now(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<HistoryCompressionOutcome> {
         self.runtime
             .history_compression
-            .queue_hard_intent(memory, self.session_id())
-            .await
-    }
-
-    pub(crate) async fn history_compression_cancel(&self) -> Result<bool> {
-        let Some(memory) = self.integrations.memory.as_ref() else {
-            return Err(CerseiError::Config(
-                "History compression requires ordered session memory".to_string(),
-            ));
-        };
-        self.runtime
-            .history_compression
-            .cancel_hard_intent(memory, self.session_id())
+            .process_manual(self, cancel)
             .await
     }
 }
