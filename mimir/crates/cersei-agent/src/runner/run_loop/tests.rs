@@ -48,29 +48,6 @@ fn test_run_lifecycle(
     }
 }
 
-async fn append_context_pressure(memory: &cersei_memory::InMemorySessionStore, session_id: &str) {
-    memory
-        .append_entries(
-            session_id,
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::Message(
-                Message::assistant_with_metadata(
-                    MessageContent::Text("pressure sample".to_string()),
-                    MessageMetadata {
-                        usage: Some(cersei_types::Usage {
-                            input_tokens: 100_000,
-                            output_tokens: 1_000,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-            )],
-        )
-        .await
-        .expect("pressure sample should persist");
-}
-
 fn turn_limit(soft_limit: u32, grace_turns: u32) -> crate::TurnLimit {
     crate::TurnLimit::new(
         std::num::NonZeroU32::new(soft_limit).expect("test turn limits are positive"),
@@ -1531,29 +1508,7 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
 }
 
 #[tokio::test]
-async fn low_pressure_history_is_not_checkpointed_by_continuations_or_new_tasks() {
-    let memory = cersei_memory::InMemorySessionStore::new();
-    let provider = CapturingProvider::new([
-        StopReason::EndTurn,
-        StopReason::EndTurn,
-        StopReason::EndTurn,
-    ]);
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .memory(memory.clone())
-            .session_id("continuation-checkpoint")
-            .model("model")
-            .build()
-            .expect("agent should build"),
-    );
-
-    let first = collect_stream_events(Arc::clone(&agent), "initial task").await;
-    assert!(matches!(
-        first.last(),
-        Some(SessionEvent::Run(RunEvent::Complete(_)))
-    ));
-
+async fn prepared_history_applies_to_every_post_response_input_kind_without_pressure() {
     let completion = cersei_types::PromptCommandSubagentCompletion::new(
         "agent-42",
         "explore",
@@ -1561,39 +1516,110 @@ async fn low_pressure_history_is_not_checkpointed_by_continuations_or_new_tasks(
         cersei_types::SubagentRunStatus::Completed,
         "Found the call graph",
     );
-    let continuation = collect_stream_events_input(
-        Arc::clone(&agent),
-        RunInput::subagent_completion_follow_up([completion]),
-    )
-    .await;
-    assert!(
-        continuation
-            .iter()
-            .all(|event| !matches!(event, SessionEvent::Context(ContextEvent::Checkpoint(_))))
-    );
-    let before_new_task = memory
-        .load_transcript("continuation-checkpoint")
-        .expect("transcript should load");
-    assert_eq!(
-        before_new_task
-            .entries
-            .iter()
-            .filter_map(cersei_memory::SessionEntry::compaction)
-            .count(),
-        0
+    let inputs = [
+        ("fresh", RunInput::new("next prompt")),
+        ("ask", RunInput::ask_mode("what changed?")),
+        (
+            "continue",
+            RunInput::continue_task("tighten the current fix"),
+        ),
+        (
+            "realtime",
+            RunInput::new("steer the current fix").realtime_follow_up(),
+        ),
+        (
+            "subagent",
+            RunInput::subagent_completion_follow_up([completion]),
+        ),
+    ];
+
+    for (kind, input) in inputs {
+        let memory = cersei_memory::InMemorySessionStore::new();
+        let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider)
+                .memory(memory.clone())
+                .session_id(kind)
+                .model("model")
+                .build()
+                .expect("agent should build"),
+        );
+
+        let first = collect_stream_events(Arc::clone(&agent), "initial task").await;
+        assert!(matches!(
+            first.last(),
+            Some(SessionEvent::Run(RunEvent::Complete(_)))
+        ));
+        let next = collect_stream_events_input(agent, input).await;
+        assert!(
+            next.iter().any(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                        if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                            && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
+                )
+            }),
+            "input kind {kind} did not apply prepared history: {next:?}"
+        );
+
+        let transcript = memory
+            .load_transcript(kind)
+            .expect("transcript should load");
+        assert_eq!(
+            transcript
+                .entries
+                .iter()
+                .filter_map(cersei_memory::SessionEntry::compaction)
+                .count(),
+            1,
+            "input kind {kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([
+                StopReason::EndTurn,
+                StopReason::EndTurn,
+            ]))
+            .memory(memory.clone())
+            .session_id("automatic-cas")
+            .model("model")
+            .build()
+            .expect("agent should build"),
     );
 
-    let next_task = collect_stream_events(Arc::clone(&agent), "next task").await;
-    assert!(
-        next_task
-            .iter()
-            .all(|event| !matches!(event, SessionEvent::Context(ContextEvent::Checkpoint(_))))
-    );
-    let after_new_task = memory
-        .load_transcript("continuation-checkpoint")
-        .expect("transcript should load");
+    collect_stream_events(Arc::clone(&agent), "initial task").await;
+    memory
+        .append_entries(
+            "automatic-cas",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::Message(
+                Message::assistant("external session update"),
+            )],
+        )
+        .await
+        .expect("external update should persist");
+
+    let next = collect_stream_events(agent, "next prompt").await;
+    assert!(next.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Skipped
+        )
+    }));
     assert_eq!(
-        after_new_task
+        memory
+            .load_transcript("automatic-cas")
+            .expect("transcript should load")
             .entries
             .iter()
             .filter_map(cersei_memory::SessionEntry::compaction)
@@ -1634,8 +1660,7 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         Some(SessionEvent::Run(RunEvent::Complete(_)))
     ));
 
-    // Preparation is scheduled after the terminal event and is synchronized by the next run.
-    append_context_pressure(&memory, "automatic-request-projection").await;
+    // Preparation starts after completed-run persistence and is synchronized by the next run.
     let second_events = collect_stream_events(Arc::clone(&agent), "automatic next task").await;
     assert!(matches!(
         second_events.last(),
@@ -1845,9 +1870,7 @@ async fn two_automatic_processing_cycles_keep_older_and_later_task_facts() {
     );
 
     collect_stream_events(Arc::clone(&agent), "older actionable task").await;
-    append_context_pressure(&memory, "two-automatic-cycles").await;
     collect_stream_events(Arc::clone(&agent), "later actionable task").await;
-    append_context_pressure(&memory, "two-automatic-cycles").await;
     collect_stream_events(agent, "third task").await;
 
     let transcript = memory

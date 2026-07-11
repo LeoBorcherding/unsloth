@@ -169,6 +169,14 @@ pub async fn run_agent_streaming(
     }
     .await;
     lifecycle.finish(agent, &result).await?;
+    if run_lifecycle_status(&result) == RunLifecycleStatus::Completed {
+        // Preparation is best effort here; a later run retries from persisted history.
+        let _ = agent
+            .runtime
+            .history_compression
+            .prepare_after_run(agent)
+            .await;
+    }
     result
 }
 
@@ -664,13 +672,7 @@ async fn load_context_for_run(
     agent
         .runtime
         .history_compression
-        .process_before_run(
-            agent,
-            event_tx,
-            input.run_boundary(),
-            run_cancel,
-            graceful_cancel,
-        )
+        .process_before_run(agent, event_tx, run_cancel, graceful_cancel)
         .await?;
     let input = effective_input_for_run(agent, input);
     let user_message = reference_context::user_message_for_input(agent, &input)?;

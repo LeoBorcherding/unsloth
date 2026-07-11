@@ -982,6 +982,9 @@ mod tests {
         assert_eq!(first_batch[3].agent_id(), "agent-four");
         let input = RunInput::subagent_completion_follow_up(first_batch);
         assert!(input.visible_text().is_empty());
+
+        assert_eq!(input.prompt_intent(), cersei_types::PromptIntent::Continue);
+
         assert_eq!(
             input.subagent_completions().len(),
             crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS

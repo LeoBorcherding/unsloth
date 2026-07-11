@@ -1,18 +1,18 @@
-//! Task-boundary session history processing.
+//! Background preparation and stable-revision session history processing.
 
 use std::{sync::Arc, time::Duration};
 
 use cersei_memory::{
     CompletedRun, ProjectedSessionEntry, SessionAppendItem, SessionCompaction,
-    SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevisionAppendOutcome,
-    SessionStore,
+    SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
+    SessionRevisionAppendOutcome, SessionStore,
 };
 use futures::{StreamExt, TryStreamExt, stream};
 
 use cersei_provider::{CompletionRequest, ProviderOptions};
 use cersei_types::{CerseiError, Message, Result};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -22,9 +22,6 @@ use crate::{
 };
 
 const CHECKPOINT_HEADER: &str = "History processor:";
-// Mimir marks context pressure as warning at 70%; automatic structural rewrites
-// should not happen below that boundary.
-const AUTOMATIC_CHECKPOINT_CONTEXT_PERCENT: u64 = 70;
 const SUBAGENTS: usize = 5;
 const COMMANDS: usize = 30;
 const VIEWED_FILES: usize = 10;
@@ -58,9 +55,36 @@ const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool respon
 const TRUNCATION_MARKER: &str = "...[truncated]";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
 
-/// Applies one compact history projection at a stable session revision.
+/// Prepares completed history in the background and applies it at a stable revision.
 #[derive(Debug, Default)]
-pub(crate) struct HistoryProcessor;
+pub(crate) struct HistoryProcessor {
+    preparation: parking_lot::Mutex<Option<PreparationTask>>,
+}
+
+#[derive(Debug)]
+struct PreparationTask {
+    handle: JoinHandle<Result<PreparedCheckpoint>>,
+}
+
+impl PreparationTask {
+    fn new(handle: JoinHandle<Result<PreparedCheckpoint>>) -> Self {
+        Self { handle }
+    }
+}
+
+impl Drop for PreparationTask {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+#[derive(Debug)]
+struct PreparedCheckpoint {
+    source_revision: SessionRevision,
+    source_boundary: String,
+    observation_messages: Vec<Message>,
+    facts: CheckpointFacts,
+}
 
 #[derive(Clone)]
 struct CompressionCancellation {
@@ -103,51 +127,63 @@ impl CompressionCancellation {
     }
 }
 
-fn automatic_checkpoint_has_context_pressure(
-    agent: &Agent,
-    snapshot: &SessionProjectionSnapshot,
-) -> bool {
-    let model = agent.model.model.as_deref().unwrap_or_default();
-    let context_window = agent.provider.context_window(model);
-    if context_window == 0 {
-        return false;
-    }
-
-    let estimated_tokens =
-        crate::context_analyzer::analyze_context(None, None, &snapshot.model_messages).total_tokens;
-    let observed_tokens = snapshot
-        .model_messages
-        .iter()
-        .rev()
-        .find_map(|message| match message {
-            Message::Assistant(assistant) => assistant.usage.as_ref(),
-            _ => None,
-        })
-        .map_or(0, |usage| {
-            usage
-                .observed_input_tokens()
-                .saturating_add(usage.output_tokens)
-        });
-    let active_tokens = estimated_tokens.max(observed_tokens);
-    active_tokens.saturating_mul(100)
-        >= context_window.saturating_mul(AUTOMATIC_CHECKPOINT_CONTEXT_PERCENT)
+async fn prepare_checkpoint(
+    snapshot: Arc<SessionProjectionSnapshot>,
+    completed_run: CompletedRun,
+    summary: &SummaryRuntime,
+    cancellation: &CompressionCancellation,
+) -> Result<PreparedCheckpoint> {
+    let facts = CheckpointFacts::from_snapshot(&snapshot, summary, cancellation).await?;
+    cancellation.check()?;
+    Ok(PreparedCheckpoint {
+        source_revision: snapshot.revision(),
+        source_boundary: completed_run.source_boundary,
+        observation_messages: completed_run.observation_messages,
+        facts,
+    })
 }
 
 impl HistoryProcessor {
     pub(crate) const fn new() -> Self {
-        Self
+        Self {
+            preparation: parking_lot::Mutex::new(None),
+        }
     }
 
-    /// Compresses completed work before a new task is appended.
+    /// Starts preparation after a completed run is durably recorded.
+    pub(crate) async fn prepare_after_run(&self, agent: &Agent) -> Result<()> {
+        let Some(memory) = agent.integrations.memory.as_ref() else {
+            return Ok(());
+        };
+        let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        let Some(completed_run) =
+            checkpoint_eligible(&snapshot, SessionCompactionTrigger::Automatic)
+        else {
+            return Ok(());
+        };
+
+        let mut preparation = self.preparation.lock();
+        if preparation.is_some() {
+            return Ok(());
+        }
+        let summary = Arc::clone(&agent.runtime.summary);
+        let shutdown = agent.runtime.cancel_token.clone();
+        *preparation = Some(PreparationTask::new(tokio::spawn(async move {
+            let cancellation = CompressionCancellation::new(&shutdown, &shutdown, &shutdown);
+            prepare_checkpoint(snapshot, completed_run, &summary, &cancellation).await
+        })));
+        Ok(())
+    }
+
+    /// Applies prepared completed history before the next persisted input.
     pub(crate) async fn process_before_run(
         &self,
         agent: &Agent,
         event_tx: &mpsc::Sender<SessionEvent>,
-        run_boundary: crate::RunBoundary,
         run_cancel: &CancellationToken,
         graceful_cancel: &CancellationToken,
     ) -> Result<()> {
-        if run_boundary == crate::RunBoundary::SameTaskContinuation {
+        if agent.integrations.memory.is_none() {
             return Ok(());
         }
         let cancellation =
@@ -158,21 +194,9 @@ impl HistoryProcessor {
         if graceful_cancel.is_cancelled() {
             return Ok(());
         }
-        let Some(memory) = agent.integrations.memory.as_ref() else {
-            return Ok(());
-        };
-        let snapshot = load_snapshot(memory, agent.session_id()).await?;
-        if !automatic_checkpoint_has_context_pressure(agent, &snapshot) {
-            return Ok(());
-        }
-        if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
-            return Err(CerseiError::Cancelled);
-        }
-        if graceful_cancel.is_cancelled() {
-            return Ok(());
-        }
-        let Some(completed_run) =
-            checkpoint_eligible(&snapshot, SessionCompactionTrigger::Automatic)
+        let Some(prepared) = self
+            .prepared_checkpoint(agent, SessionCompactionTrigger::Automatic, &cancellation)
+            .await?
         else {
             return Ok(());
         };
@@ -180,8 +204,7 @@ impl HistoryProcessor {
             .apply(
                 agent,
                 event_tx,
-                snapshot,
-                completed_run,
+                prepared,
                 SessionCompactionTrigger::Automatic,
                 &cancellation,
             )
@@ -208,10 +231,9 @@ impl HistoryProcessor {
         let cancellation =
             CompressionCancellation::new(cancel, cancel, &agent.runtime.cancel_token);
         cancellation.check()?;
-        let memory = memory(agent)?;
-        let snapshot = load_snapshot(memory, agent.session_id()).await?;
-        cancellation.check()?;
-        let Some(completed_run) = checkpoint_eligible(&snapshot, SessionCompactionTrigger::Manual)
+        let Some(prepared) = self
+            .prepared_checkpoint(agent, SessionCompactionTrigger::Manual, &cancellation)
+            .await?
         else {
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
@@ -219,22 +241,66 @@ impl HistoryProcessor {
         self.apply(
             agent,
             &event_tx,
-            snapshot,
-            completed_run,
+            prepared,
             SessionCompactionTrigger::Manual,
             &cancellation,
         )
         .await
     }
 
+    async fn prepared_checkpoint(
+        &self,
+        agent: &Agent,
+        trigger: SessionCompactionTrigger,
+        cancellation: &CompressionCancellation,
+    ) -> Result<Option<PreparedCheckpoint>> {
+        let task = self.preparation.lock().take();
+        if let Some(mut task) = task {
+            let joined = tokio::select! {
+                result = &mut task.handle => result,
+                () = cancellation.cancelled() => {
+                    let mut preparation = self.preparation.lock();
+                    if preparation.is_none() {
+                        *preparation = Some(task);
+                    }
+                    return Err(CerseiError::Cancelled);
+                }
+            };
+            let result = joined
+                .map_err(|error| {
+                    CerseiError::Other(anyhow::anyhow!("history preparation task failed: {error}"))
+                })
+                .and_then(std::convert::identity);
+            return match result {
+                Ok(prepared) => Ok(Some(prepared)),
+                Err(CerseiError::Cancelled) => Err(CerseiError::Cancelled),
+                Err(_) if trigger == SessionCompactionTrigger::Automatic => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+
+        cancellation.check()?;
+        let snapshot = load_snapshot(memory(agent)?, agent.session_id()).await?;
+        cancellation.check()?;
+        let Some(completed_run) = checkpoint_eligible(&snapshot, trigger) else {
+            return Ok(None);
+        };
+        prepare_checkpoint(
+            snapshot,
+            completed_run,
+            &agent.runtime.summary,
+            cancellation,
+        )
+        .await
+        .map(Some)
+    }
+
     async fn apply(
         &self,
         agent: &Agent,
         event_tx: &mpsc::Sender<SessionEvent>,
-        snapshot: Arc<SessionProjectionSnapshot>,
-        completed_run: CompletedRun,
+        prepared: PreparedCheckpoint,
         trigger: SessionCompactionTrigger,
-
         cancellation: &CompressionCancellation,
     ) -> Result<crate::HistoryCompressionOutcome> {
         emit_checkpoint(
@@ -246,20 +312,21 @@ impl HistoryProcessor {
         )
         .await;
         let result: Result<crate::HistoryCompressionOutcome> = async {
-            let facts =
-                CheckpointFacts::from_snapshot(&snapshot, &agent.runtime.summary, cancellation)
-                    .await?;
-            let source_revision = snapshot.revision();
             cancellation.check()?;
-
+            let PreparedCheckpoint {
+                source_revision,
+                source_boundary,
+                observation_messages,
+                facts,
+            } = prepared;
             let mut messages = vec![Message::user(facts.render(trigger))];
             if trigger == SessionCompactionTrigger::Automatic {
-                messages.extend(completed_run.observation_messages);
+                messages.extend(observation_messages);
             }
             let entry = SessionAppendItem::Compaction(SessionCompaction {
                 trigger,
                 source_revision: source_revision.clone(),
-                source_boundary: completed_run.source_boundary,
+                source_boundary,
                 messages,
             });
 
@@ -1440,6 +1507,163 @@ mod tests {
             }
             assert!(matches!(waiting.await, Ok(Err(CerseiError::Cancelled))));
         }
+    }
+
+    #[tokio::test]
+    async fn failed_background_preparation_does_not_reject_automatic_processing() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("failed-background-preparation")
+            .build()
+            .expect("agent should build");
+        let processor = &agent.runtime.history_compression;
+        *processor.preparation.lock() = Some(PreparationTask::new(tokio::spawn(async {
+            Err(CerseiError::Config("background failure".to_string()))
+        })));
+        let cancellation = test_cancellation();
+
+        assert!(
+            processor
+                .prepared_checkpoint(&agent, SessionCompactionTrigger::Automatic, &cancellation,)
+                .await
+                .expect("automatic preparation failures should be discarded")
+                .is_none()
+        );
+        assert!(
+            processor
+                .prepared_checkpoint(&agent, SessionCompactionTrigger::Automatic, &cancellation,)
+                .await
+                .expect("the next automatic processing attempt should proceed")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn panicked_background_preparation_does_not_reject_automatic_processing() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("panicked-background-preparation")
+            .build()
+            .expect("agent should build");
+        let processor = &agent.runtime.history_compression;
+        *processor.preparation.lock() = Some(PreparationTask::new(tokio::spawn(async {
+            panic!("background preparation panic");
+            #[expect(unreachable_code, reason = "the task intentionally panics")]
+            Err(CerseiError::Config("unreachable".to_string()))
+        })));
+
+        assert!(
+            processor
+                .prepared_checkpoint(
+                    &agent,
+                    SessionCompactionTrigger::Automatic,
+                    &test_cancellation(),
+                )
+                .await
+                .expect("automatic preparation panics should be discarded")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_processing_reports_background_preparation_failure() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("manual-background-failure")
+            .build()
+            .expect("agent should build");
+        let processor = &agent.runtime.history_compression;
+        *processor.preparation.lock() = Some(PreparationTask::new(tokio::spawn(async {
+            Err(CerseiError::Config("background failure".to_string()))
+        })));
+
+        assert!(matches!(
+            processor
+                .prepared_checkpoint(
+                    &agent,
+                    SessionCompactionTrigger::Manual,
+                    &test_cancellation(),
+                )
+                .await,
+            Err(CerseiError::Config(message)) if message == "background failure"
+        ));
+    }
+
+    #[tokio::test]
+    async fn dropping_agent_aborts_background_preparation() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("agent-drop-preparation")
+            .build()
+            .expect("agent should build");
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        *agent.runtime.history_compression.preparation.lock() =
+            Some(PreparationTask::new(tokio::spawn(async move {
+                let _drop_signal = DropSignal(Some(dropped_tx));
+                let _ = started_tx.send(());
+                std::future::pending::<Result<PreparedCheckpoint>>().await
+            })));
+        started_rx
+            .await
+            .expect("background preparation should start");
+
+        drop(agent);
+
+        tokio::time::timeout(Duration::from_secs(1), dropped_rx)
+            .await
+            .expect("dropping the agent should promptly abort preparation")
+            .expect("background preparation should be dropped");
+    }
+
+    #[tokio::test]
+    async fn cancelled_wait_preserves_background_preparation_for_retry() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("preparation-cancellation")
+            .build()
+            .expect("agent should build");
+        let processor = &agent.runtime.history_compression;
+        *processor.preparation.lock() =
+            Some(PreparationTask::new(tokio::spawn(std::future::pending::<
+                Result<PreparedCheckpoint>,
+            >())));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let cancellation = CompressionCancellation::new(&cancel, &cancel, &cancel);
+
+        assert!(matches!(
+            processor
+                .prepared_checkpoint(&agent, SessionCompactionTrigger::Automatic, &cancellation,)
+                .await,
+            Err(CerseiError::Cancelled)
+        ));
+        let task = processor
+            .preparation
+            .lock()
+            .take()
+            .expect("cancelled wait should preserve preparation");
+        task.handle.abort();
     }
 
     #[tokio::test]

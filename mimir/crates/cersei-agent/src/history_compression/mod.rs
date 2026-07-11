@@ -1,4 +1,4 @@
-//! Task-boundary structural history compression.
+//! Background structural history preparation and checkpoint application.
 
 mod processor;
 
