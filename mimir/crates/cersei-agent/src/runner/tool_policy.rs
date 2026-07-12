@@ -1,6 +1,8 @@
 use cersei_tools::{Tool, ToolContext};
 
 use crate::plan_worker::PlanWorker;
+
+use crate::turn_mode::tool_policy::ModelRequestKind;
 use crate::turn_mode::{
     ModeSelection, TurnMode,
     spec::{WriteBoundary, build_mode_spec},
@@ -17,12 +19,19 @@ pub(super) fn availability_denial(
     selection: &ModeSelection,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
+    request_kind: ModelRequestKind,
+
     ctx: &ToolContext,
 ) -> Option<String> {
     match origin {
         ToolInvocationOrigin::Model => {
             let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
-            if turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan) {
+            if turn_tool_policy::model_visible_tool(
+                selection,
+                tool,
+                has_existing_plan,
+                request_kind,
+            ) {
                 None
             } else if !tool.is_available() {
                 Some(format!("Tool '{}' is unavailable", tool.name()))
@@ -62,13 +71,14 @@ pub(super) fn model_execution_denial(
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
     tool_input: &serde_json::Value,
+    request_kind: ModelRequestKind,
 ) -> Option<String> {
     if origin != ToolInvocationOrigin::Model {
         return None;
     }
 
     let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
-    if !turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan) {
+    if !turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan, request_kind) {
         return Some(format!(
             "Tool '{}' is not visible in {} mode",
             tool.name(),

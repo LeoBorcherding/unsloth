@@ -95,6 +95,9 @@ impl RunState {
     pub(in crate::headless) fn output(&self) -> Option<&cersei_agent::AgentOutput> {
         self.run.output()
     }
+    pub(in crate::headless) fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
+        self.run.execution()
+    }
 
     pub(in crate::headless) fn usage(&self) -> Option<&cersei_types::Usage> {
         self.run.usage()

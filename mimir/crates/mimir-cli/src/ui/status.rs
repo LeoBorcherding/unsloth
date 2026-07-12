@@ -588,6 +588,9 @@ mod tests {
                 trigger: cersei_memory::SessionCompactionTrigger::Automatic,
                 phase: cersei_agent::HistoryCheckpointPhase::Running,
                 reason: None,
+
+                duration_ms: None,
+                execution: None,
             });
 
         let text = line_text(&working_line(&app));

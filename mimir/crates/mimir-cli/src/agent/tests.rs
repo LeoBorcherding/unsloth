@@ -291,7 +291,11 @@ fn build_summary_parent_and_child(
                 preloaded_skills: Vec::new(),
                 nickname_candidates: vec!["Child".to_string()],
                 reasoning_level: None,
-                max_turns: std::num::NonZeroU32::new(1).expect("one is nonzero"),
+                allocation: crate::subagents::runs::SubagentAllocation::new(
+                    std::num::NonZeroU64::new(60).expect("positive timeout"),
+                    None,
+                )
+                .expect("test allocation"),
                 run_in_background: false,
                 parent_tool_call_id: None,
             },

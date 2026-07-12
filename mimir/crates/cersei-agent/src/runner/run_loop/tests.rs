@@ -26,6 +26,137 @@ use super::*;
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Default)]
+struct StalledCasStore {
+    inner: cersei_memory::InMemorySessionStore,
+    append_started: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl cersei_memory::SessionStore for StalledCasStore {
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[cersei_memory::SessionFileContextRecord],
+    ) -> cersei_memory::SessionCheckpointResult {
+        self.inner
+            .checkpoint(session_id, messages, file_contexts)
+            .await
+    }
+
+    async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
+        self.inner.load(session_id).await
+    }
+
+    async fn session_entries(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<Vec<cersei_memory::SessionEntry>> {
+        self.inner.session_entries(session_id).await
+    }
+
+    async fn delete_session(&self, session_id: &str) -> cersei_types::Result<()> {
+        self.inner.delete_session(session_id).await
+    }
+
+    async fn append_entries(
+        &self,
+        session_id: &str,
+        parent: cersei_memory::SessionAppendParent,
+        entries: &[cersei_memory::SessionAppendItem],
+    ) -> cersei_memory::SessionAppendResult {
+        self.inner.append_entries(session_id, parent, entries).await
+    }
+
+    async fn append_entries_if_revision(
+        &self,
+        _session_id: &str,
+        _expected: &cersei_memory::SessionRevision,
+        _entries: &[cersei_memory::SessionAppendItem],
+    ) -> std::result::Result<
+        cersei_memory::SessionRevisionAppendOutcome,
+        cersei_memory::SessionAppendError,
+    > {
+        self.append_started.fetch_add(1, Ordering::SeqCst);
+        pending().await
+    }
+
+    async fn session_revision(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionRevision> {
+        self.inner.session_revision(session_id).await
+    }
+
+    async fn active_leaf_target(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionLeafTarget> {
+        self.inner.active_leaf_target(session_id).await
+    }
+
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<()> {
+        self.inner.set_active_leaf_target(session_id, target).await
+    }
+
+    async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
+        self.inner.tree_snapshot(session_id, active_leaf).await
+    }
+
+    async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
+        self.inner.project_session(session_id, active_leaf).await
+    }
+
+    async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: cersei_memory::SessionLeafTarget,
+        summary: Option<cersei_memory::SessionBranchSummary>,
+    ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
+        self.inner
+            .move_active_leaf(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionSelection> {
+        self.inner
+            .resolve_session_selection(session_id, selected_entry_id)
+            .await
+    }
+
+    async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<Vec<Message>> {
+        self.inner
+            .abandoned_branch_messages(session_id, from_leaf_id, to_target)
+            .await
+    }
+
+    async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
+        self.inner.sessions().await
+    }
+}
+
 fn active_code_selection() -> crate::turn_mode::ModeSelection {
     crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
         crate::turn_mode::BuildSubmode::Code,
@@ -39,20 +170,86 @@ fn test_run_lifecycle(
     cersei_memory::SessionRunLifecycle {
         run_id: run_id.to_string(),
         status,
-        prompt_command_id: None,
-        started_at: (status == cersei_memory::RunLifecycleStatus::Started)
-            .then(|| "2026-07-10T00:00:00.000Z".to_string()),
-        cancelled_at: None,
-        completed_at: (status == cersei_memory::RunLifecycleStatus::Completed)
+        prompt_command_id: "prompt-test".to_string(),
+        budget_source: crate::ExecutionBudgetSource::InteractiveUnbounded,
+        budget_limit_ms: None,
+        started_at: "2026-07-10T00:00:00.000Z".to_string(),
+        deadline_at: None,
+        terminal_cause: match status {
+            cersei_memory::RunLifecycleStatus::Interrupted => {
+                Some(crate::ExecutionTerminalCause::ParentCancelled)
+            }
+            cersei_memory::RunLifecycleStatus::Cancelled => {
+                Some(crate::ExecutionTerminalCause::UserCancelled)
+            }
+            cersei_memory::RunLifecycleStatus::Deadline => {
+                Some(crate::ExecutionTerminalCause::Deadline)
+            }
+            cersei_memory::RunLifecycleStatus::Errored => {
+                Some(crate::ExecutionTerminalCause::Error)
+            }
+            cersei_memory::RunLifecycleStatus::Completed => {
+                Some(crate::ExecutionTerminalCause::Completed)
+            }
+            cersei_memory::RunLifecycleStatus::Started => None,
+        },
+        final_phase: (status != cersei_memory::RunLifecycleStatus::Started)
+            .then_some(crate::ExecutionPhase::Unbounded),
+
+        finished_at: (status != cersei_memory::RunLifecycleStatus::Started)
             .then(|| "2026-07-10T00:00:01.000Z".to_string()),
+        consumed_ms: u64::from(status != cersei_memory::RunLifecycleStatus::Started) * 1_000,
+        model_calls: u32::from(status != cersei_memory::RunLifecycleStatus::Started),
+        tool_calls: 0,
     }
 }
+#[tokio::test]
+async fn dangling_started_run_is_reconciled_as_interrupted_without_wall_clock_math() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    memory
+        .append_entries(
+            "interrupted-run",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::RunLifecycle(
+                test_run_lifecycle("old-run", cersei_memory::RunLifecycleStatus::Started),
+            )],
+        )
+        .await
+        .expect("started run should append");
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory.clone())
+        .session_id("interrupted-run")
+        .model("model")
+        .build()
+        .expect("agent should build");
 
-fn turn_limit(soft_limit: u32, grace_turns: u32) -> crate::TurnLimit {
-    crate::TurnLimit::new(
-        std::num::NonZeroU32::new(soft_limit).expect("test turn limits are positive"),
-        grace_turns,
-    )
+    reconcile_interrupted_run(&agent)
+        .await
+        .expect("reconciliation should succeed");
+    let projection = memory
+        .project_session("interrupted-run", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("reconciled run should project");
+    let lifecycle = projection
+        .run_lifecycle
+        .as_ref()
+        .expect("run should remain projected");
+    assert_eq!(
+        lifecycle.status,
+        cersei_memory::RunLifecycleStatus::Interrupted
+    );
+
+    assert_eq!(
+        lifecycle.terminal_cause,
+        Some(crate::ExecutionTerminalCause::ParentCancelled)
+    );
+    assert_eq!(
+        lifecycle.final_phase,
+        Some(crate::ExecutionPhase::Unbounded)
+    );
+    assert_eq!(lifecycle.consumed_ms, 0);
+    assert_eq!(lifecycle.model_calls, 0);
 }
 
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
@@ -101,6 +298,8 @@ fn prompt_command_terminal_status_matches_run_result() {
         stop_reason: StopReason::EndTurn,
         turns: 1,
         tool_calls: Vec::new(),
+        execution: crate::ExecutionController::new(None)
+            .finish(crate::ExecutionTerminalCause::Completed),
     };
     assert_eq!(
         prompt_command_terminal_status(&Ok(output.clone())),
@@ -112,17 +311,6 @@ fn prompt_command_terminal_status_matches_run_result() {
     assert_eq!(
         prompt_command_terminal_status(&Ok(cancelled)),
         PromptCommandStatus::Cancelled
-    );
-    let max_turns = AgentOutput {
-        message: Message::assistant("incomplete"),
-        usage: Usage::default(),
-        stop_reason: StopReason::MaxTurns,
-        turns: 8,
-        tool_calls: Vec::new(),
-    };
-    assert_eq!(
-        prompt_command_terminal_status(&Ok(max_turns)),
-        PromptCommandStatus::Errored
     );
     assert_eq!(
         prompt_command_terminal_status(&Err(CerseiError::Cancelled)),
@@ -163,6 +351,15 @@ struct ControlledToolThenPendingProvider {
 }
 
 #[derive(Clone, Default)]
+struct DeadlineTextProvider;
+
+#[derive(Clone, Default)]
+struct AdvanceThenFinalizeProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
 struct ControlledToolThenCaptureProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
@@ -194,6 +391,7 @@ struct ContextOverflowCheckpointProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
     always_overflow: bool,
+    advance_before_overflow: bool,
 }
 
 impl ContextOverflowCheckpointProvider {
@@ -202,6 +400,14 @@ impl ContextOverflowCheckpointProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(AtomicUsize::new(0)),
             always_overflow,
+            advance_before_overflow: false,
+        }
+    }
+
+    fn crossing_cutoff() -> Self {
+        Self {
+            advance_before_overflow: true,
+            ..Self::new(false)
         }
     }
 
@@ -448,6 +654,15 @@ impl OpenPendingStreamProvider {
 impl FastToolThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl AdvanceThenFinalizeProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
     }
 }
 
@@ -750,6 +965,88 @@ impl Provider for ControlledToolThenPendingProvider {
             ))
         } else {
             pending().await
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for DeadlineTextProvider {
+    fn name(&self) -> &'static str {
+        "deadline-text"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let (tx, rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            for event in [
+                StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "text".to_string(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                },
+                StreamEvent::TextDelta {
+                    index: 0,
+                    text: "complete prose before boundary check".to_string(),
+                },
+                StreamEvent::ContentBlockStop { index: 0 },
+            ] {
+                tx.send(event).await.expect("deadline fixture event sends");
+            }
+            tokio::time::sleep(Duration::from_secs(101)).await;
+        });
+        Ok(CompletionStream::new(rx))
+    }
+}
+
+#[async_trait]
+
+impl Provider for AdvanceThenFinalizeProvider {
+    fn name(&self) -> &'static str {
+        "advance-then-finalize"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            tokio::time::advance(Duration::from_secs(91)).await;
+            Ok(streaming_tool_call_response(
+                "FastTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            Ok(streaming_text_content_response(
+                "finalized result",
+                StopReason::EndTurn,
+            ))
         }
     }
 }
@@ -1180,6 +1477,9 @@ impl Provider for ContextOverflowCheckpointProvider {
             .expect("request capture mutex should not be poisoned")
             .push(request);
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 && self.advance_before_overflow {
+            tokio::time::advance(Duration::from_secs(91)).await;
+        }
         if call_index == 0 || self.always_overflow {
             Err(CerseiError::ProviderStatus {
                 status: 400,
@@ -1450,6 +1750,50 @@ async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<
 }
 
 #[tokio::test]
+async fn run_emits_sparse_execution_lifecycle_in_order() {
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .build()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "hello").await;
+    let execution_events = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Run(RunEvent::ExecutionStarted(snapshot)) => {
+                Some(("started", snapshot.phase))
+            }
+            SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)) => {
+                Some(("phase", snapshot.phase))
+            }
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
+                Some(("finished", summary.final_phase))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        execution_events,
+        [
+            ("started", crate::ExecutionPhase::Unbounded),
+            ("finished", crate::ExecutionPhase::Unbounded),
+        ]
+    );
+    let finished = events
+        .iter()
+        .position(|event| matches!(event, SessionEvent::Run(RunEvent::ExecutionFinished(_))))
+        .expect("execution finish event should be emitted");
+    let complete = events
+        .iter()
+        .position(|event| matches!(event, SessionEvent::Run(RunEvent::Complete(_))))
+        .expect("run completion event should be emitted");
+    assert!(finished < complete);
+}
+
+#[tokio::test]
 async fn end_turn_run_does_not_checkpoint_live_history() {
     let memory = CountingCheckpointMemory::default();
     let checkpoint_calls = Arc::clone(&memory.checkpoint_calls);
@@ -1487,16 +1831,10 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
                     "{}MANUAL_RAW_ASSISTANT_TAIL",
                     "old outcome ".repeat(1_000)
                 ))),
-                cersei_memory::SessionAppendItem::RunLifecycle(
-                    cersei_memory::SessionRunLifecycle {
-                        run_id: "old-run".to_string(),
-                        status: cersei_memory::RunLifecycleStatus::Completed,
-                        prompt_command_id: None,
-                        started_at: None,
-                        cancelled_at: None,
-                        completed_at: Some("2026-07-10T00:00:00.000Z".to_string()),
-                    },
-                ),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "old-run",
+                    cersei_memory::RunLifecycleStatus::Completed,
+                )),
             ],
         )
         .await
@@ -2200,11 +2538,52 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) if summary.model_calls == 2
+        )
+    }));
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
             SessionEvent::Turn(TurnEvent::ModeSelected {
                 mode_selection,
                 origin: crate::turn_mode::ModeSelectionOrigin::Router,
                 ..
             }) if mode_selection == &active_code_selection()
+        )
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn mode_router_obeys_work_cutoff_and_counts_admitted_call() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router = PendingProvider::default();
+    let captured_router = router.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(router, "router-model")
+            .build()
+            .expect("agent should build"),
+    );
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+
+    let events = collect_stream_events_input(
+        agent,
+        RunInput::new("route within deadline").with_execution_window(window),
+    )
+    .await;
+
+    assert_eq!(captured_router.calls(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) if summary.model_calls == 2
         )
     }));
 }
@@ -2592,7 +2971,6 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .turn_limit(turn_limit(3, 0))
         .build()
         .expect("agent should build");
 
@@ -2919,10 +3297,10 @@ fn request_pressure_prefers_latest_provider_observed_input_usage() {
     ));
 }
 
-#[tokio::test]
-async fn provider_overflow_applies_one_checkpoint_and_rebuilds_request() {
+#[tokio::test(start_paused = true)]
+async fn provider_cutoff_preempts_late_overflow_and_rebuilds_finalization() {
     let memory = cersei_memory::InMemorySessionStore::new();
-    let provider = ContextOverflowCheckpointProvider::new(false);
+    let provider = ContextOverflowCheckpointProvider::crossing_cutoff();
     let messages = active_checkpoint_history();
     persist_active_checkpoint_history(&memory, "overflow-checkpoint", &messages).await;
     let agent = Agent::builder()
@@ -2940,7 +3318,12 @@ async fn provider_overflow_applies_one_checkpoint_and_rebuilds_request() {
     let mut guidance = GuidanceQueue::new();
     let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
 
-    let response = stream_model_turn(
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    let (response, request_kind) = stream_model_turn(
         &agent,
         &event_tx,
         &mut control_rx,
@@ -2949,24 +3332,30 @@ async fn provider_overflow_applies_one_checkpoint_and_rebuilds_request() {
         &mut guidance,
         &mut tool_state,
         &active_code_selection(),
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &execution,
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
     .expect("checkpoint rebuild should recover provider overflow");
 
     assert_eq!(response.stop_reason, StopReason::EndTurn);
+    assert_eq!(request_kind, ModelRequestKind::Finalization);
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    let request_chars = |request: &CompletionRequest| {
-        request
-            .messages
-            .iter()
-            .map(Message::model_text)
-            .map(|text| text.chars().count())
-            .sum::<usize>()
-    };
-    assert!(request_chars(&requests[1]) < request_chars(&requests[0]));
+    assert!(requests[1].tools.is_empty());
+    assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
+    assert!(
+        requests[1]
+            .system
+            .as_deref()
+            .is_some_and(|system| { system.contains("Finalize now in one concise response") })
+    );
+    assert_eq!(
+        requests[1].messages.len(),
+        requests[0].messages.len(),
+        "the work cutoff must preempt a provider failure that would arrive in reserve"
+    );
     assert_eq!(
         memory
             .load_transcript("overflow-checkpoint")
@@ -2975,8 +3364,151 @@ async fn provider_overflow_applies_one_checkpoint_and_rebuilds_request() {
             .iter()
             .filter(|entry| entry.compaction().is_some())
             .count(),
-        1
+        0
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_checkpoint_stalled_cas_is_cancelled_at_work_cutoff() {
+    let memory = StalledCasStore::default();
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory.inner, "stalled-checkpoint-cas", &messages).await;
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory.clone())
+        .session_id("stalled-checkpoint-cas")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+
+    let outcome = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        Some(80_000),
+        "stalled CAS test",
+    )
+    .await
+    .expect("stalled CAS should be contained")
+    .expect("checkpoint should return an outcome");
+
+    assert!(matches!(
+        outcome,
+        crate::HistoryCompressionOutcome::TimeUnavailable
+    ));
+    assert_eq!(execution.snapshot().elapsed_ms, 9_000);
+    assert_eq!(memory.append_started.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        memory
+            .inner
+            .load_transcript("stalled-checkpoint-cas")
+            .expect("transcript should load")
+            .entries
+            .iter()
+            .filter(|entry| entry.compaction().is_some())
+            .count(),
+        0,
+        "a cancelled CAS future must not persist a partial checkpoint"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_checkpoint_stops_at_work_cutoff() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let summary = PendingProvider::default();
+    let projection_details = serde_json::json!({
+        "tool_output_projection": {
+            "display_availability": "canonical_message",
+            "raw_artifact": null,
+            "reductions": [],
+            "retention": {
+                "shell": null,
+                "source_reads": [],
+                "file_changes": [],
+                "retrieval": null,
+                "failure": {
+                    "is_error": false,
+                    "retry_policy": "retryable",
+                    "critical_lines": []
+                }
+            }
+        }
+    });
+    let messages = vec![
+        Message::user("checkpoint before reserve"),
+        checkpoint_tool_call("slow-summary", "custom_tool"),
+        Message::tool_result_with_details(
+            "slow-summary",
+            "custom_tool",
+            cersei_types::ToolResultContent::Text("large result ".repeat(10_000)),
+            false,
+            projection_details,
+        ),
+        checkpoint_tool_call("recent", "shell"),
+        Message::tool_result("recent", "shell", "recent", false),
+    ];
+    persist_active_checkpoint_history(&memory, "checkpoint-timeout", &messages).await;
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .shared_summary_provider(
+            Arc::new(summary.clone()),
+            "summary",
+            "summary-model",
+            Some(512),
+        )
+        .memory(memory)
+        .session_id("checkpoint-timeout")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+
+    let outcome = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        Some(80_000),
+        "timeout test",
+    )
+    .await
+    .expect("work-cutoff timeout should be contained")
+    .expect("checkpoint should return an outcome");
+
+    assert!(matches!(
+        outcome,
+        crate::HistoryCompressionOutcome::TimeUnavailable
+    ));
+    assert_eq!(execution.snapshot().elapsed_ms, 9_000);
+    assert_eq!(summary.calls.load(Ordering::SeqCst), 1);
+    let events = std::iter::from_fn(|| event_rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+            if checkpoint.phase == crate::HistoryCheckpointPhase::Skipped
+                && checkpoint.duration_ms == Some(9_000)
+                && checkpoint.execution.as_ref().is_some_and(|snapshot| snapshot.work_cutoff_reached)
+    )));
 }
 
 #[tokio::test]
@@ -2997,6 +3529,8 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &event_tx,
         &run_cancel,
         &graceful_cancel,
+        &ExecutionController::new(None),
+        None,
         "test graceful cancellation",
     )
     .await
@@ -3011,6 +3545,8 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &event_tx,
         &hard_cancel,
         &no_graceful_cancel,
+        &ExecutionController::new(None),
+        None,
         "test hard cancellation",
     )
     .await;
@@ -3018,6 +3554,11 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the test validates two checkpoints and their shared persisted history"
+)]
+
 async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints() {
     let memory = cersei_memory::InMemorySessionStore::new();
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 120_000);
@@ -3047,7 +3588,8 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         &mut guidance,
         &mut tool_state,
         &active_code_selection(),
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -3071,15 +3613,35 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         )
         .await
         .expect("later tool rounds should persist");
+
+    agent.runtime.tool_runtime.record_runtime_observation(
+        "repeated-active",
+        cersei_tools::RuntimeObservation::new(
+            cersei_tools::RuntimeObservationKind::Tool,
+            "shell",
+            "represented before checkpoint",
+        ),
+    );
+    assert_eq!(
+        agent
+            .runtime
+            .tool_runtime
+            .runtime_observations("repeated-active", 8)
+            .len(),
+        1
+    );
     let outcome = agent
         .runtime
         .history_compression
         .process_active_run(
             &agent,
-            &event_tx,
-            &run_cancel,
-            &graceful_cancel,
-            "later assembled request pressure",
+            crate::history_compression::ActiveCheckpointContext {
+                event_tx: &event_tx,
+                run_cancel: &run_cancel,
+                graceful_cancel: &graceful_cancel,
+                execution: &ExecutionController::new(None),
+                cause: "later assembled request pressure",
+            },
         )
         .await
         .expect("later active checkpoint should process");
@@ -3087,6 +3649,15 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         outcome,
         crate::HistoryCompressionOutcome::Applied(_)
     ));
+
+    assert!(
+        agent
+            .runtime
+            .tool_runtime
+            .runtime_observations("repeated-active", 8)
+            .is_empty(),
+        "successful projection reload must clear represented transient observations"
+    );
 
     let transcript = memory
         .load_transcript("repeated-active")
@@ -3140,7 +3711,8 @@ async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
         &mut guidance,
         &mut tool_state,
         &active_code_selection(),
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -3179,7 +3751,8 @@ async fn request_output_budget_is_clamped_to_remaining_context() {
         &mut guidance,
         &mut tool_state,
         &selection,
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -3278,7 +3851,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         &mut guidance,
         &mut tool_state,
         &selection,
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -3315,7 +3889,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
 }
 
 #[tokio::test]
-async fn runtime_awareness_uses_repaired_request_frame() {
+async fn execution_state_uses_repaired_request_frame() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 80_000);
     let captured = provider.clone();
     let orphan_details = cersei_tools::ToolResult::success("orphan output").details();
@@ -3352,7 +3926,8 @@ async fn runtime_awareness_uses_repaired_request_frame() {
         &mut guidance,
         &mut tool_state,
         &selection,
-        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -3484,7 +4059,7 @@ async fn request_frame_preserves_persisted_history_content() {
     assert_eq!(old_stored_result.model_content_text(), old_source);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
@@ -3502,9 +4077,22 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
             .expect("agent should build"),
     );
 
-    let events = collect_stream_events(agent, "hello").await;
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let events =
+        collect_stream_events_input(agent, RunInput::new("hello").with_execution_window(window))
+            .await;
 
     assert_eq!(captured.requests().len(), 2);
+
+    let requests = captured.requests();
+    let first_state = requests[0].request_context.as_deref().unwrap_or_default();
+    let retry_state = requests[1].request_context.as_deref().unwrap_or_default();
+    assert!(first_state.contains("0s elapsed"));
+    assert!(retry_state.contains("2s elapsed"));
+    assert_ne!(first_state, retry_state);
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -3678,7 +4266,6 @@ async fn plan_mode_instructions_are_request_local_system_text() {
     let agent = Agent::builder()
         .provider(provider)
         .system_prompt("base instructions")
-        .turn_limit(turn_limit(1, 0))
         .build()
         .expect("agent should build");
 
@@ -3731,7 +4318,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit::SubmitTool)
         .tool(cersei_tools::intermediate_answer::IntermediateAnswerTool)
-        .turn_limit(turn_limit(2, 0))
         .build()
         .expect("agent should build");
 
@@ -3832,23 +4418,113 @@ async fn default_main_agent_can_exceed_ten_turns() {
     assert_eq!(output.turns, 12);
 }
 
-#[tokio::test]
-async fn turn_limit_allows_grace_then_reports_hard_exhaustion() {
-    let provider = CapturingProvider::new(std::iter::repeat_n(StopReason::ToolUse, 8));
+#[tokio::test(start_paused = true)]
+async fn hard_deadline_preserves_complete_prose_and_reports_deadline() {
+    let agent = Agent::builder()
+        .provider(DeadlineTextProvider)
+        .build()
+        .expect("agent should build");
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+
+    let output = run_agent(
+        &agent,
+        RunInput::new("answer before the deadline").with_execution_window(window),
+    )
+    .await
+    .expect("deadline is a completed runner outcome");
+
+    assert_eq!(output.stop_reason, StopReason::Deadline);
+    assert_eq!(
+        output.execution.terminal_cause,
+        crate::ExecutionTerminalCause::Deadline
+    );
+    assert_eq!(
+        output.message.display_text(),
+        "complete prose before boundary check"
+    );
+    assert_eq!(
+        output
+            .message
+            .metadata()
+            .and_then(|metadata| metadata.stop_reason),
+        Some(StopReason::Deadline)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn graceful_cancellation_precedes_post_response_deadline() {
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    tokio::time::advance(Duration::from_secs(101)).await;
+    let response = request::cancelled_response("model");
+
+    assert!(!should_mark_response_deadline(
+        &response,
+        &execution.snapshot()
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reserve_issues_one_tool_restricted_clamped_finalization_turn() {
+    let provider = AdvanceThenFinalizeProvider::default();
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .turn_limit(turn_limit(3, 5))
+        .tool(FastTool)
+        .max_tokens(8_192)
         .build()
         .expect("agent should build");
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
 
-    let output = run_agent(&agent, RunInput::new("keep using tools"))
-        .await
-        .expect("run should return a bounded incomplete result");
+    let output = run_agent(
+        &agent,
+        RunInput::new("complete the task").with_execution_window(window),
+    )
+    .await
+    .expect("finalization should complete");
 
-    assert_eq!(captured.requests().len(), 8);
-    assert_eq!(output.turns, 8);
-    assert_eq!(output.stop_reason, StopReason::MaxTurns);
+    assert!(
+        output.tool_calls.is_empty(),
+        "the ordinary tool request must not execute after reserve begins"
+    );
+
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 2, "only one finalization turn is allowed");
+    assert!(!requests[0].tools.is_empty());
+    assert!(requests[1].tools.is_empty());
+    assert!(
+        !requests[1].messages.iter().any(|message| message
+            .as_tool_result()
+            .is_some_and(|result| { result.tool_name == "FastTool" })),
+        "provider setup that crosses the cutoff must not admit its late tool call"
+    );
+    assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
+    assert!(
+        requests[1]
+            .system
+            .as_deref()
+            .is_some_and(|system| { system.contains("Finalize now in one concise response") })
+    );
+    assert!(
+        requests[1]
+            .request_context
+            .as_deref()
+            .is_some_and(|context| {
+                context.contains("phase reserve") && context.contains("9s remaining")
+            })
+    );
+    assert_eq!(output.turns, 1);
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
+    assert_eq!(output.message.display_text(), "finalized result");
 }
 
 #[tokio::test]
@@ -3860,7 +4536,6 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
         .provider(provider)
         .memory(memory.clone())
         .session_id("plan-retry-session")
-        .turn_limit(turn_limit(2, 0))
         .build()
         .expect("agent should build");
     agent.set_mode(crate::SessionMode::Plan);
@@ -4556,6 +5231,191 @@ fn hard_cancel_takes_priority_over_graceful_cancel() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn provider_setup_stall_stops_at_work_cutoff() {
+    let agent = Agent::builder()
+        .provider(PendingProvider::default())
+        .build()
+        .expect("agent should build");
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    let result = request::open_stream(
+        &agent,
+        empty_completion_request(),
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        execution.provider_grant(false),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Boundary {
+            boundary: crate::execution::ExecutionBoundary::WorkCutoff,
+            response: None,
+        })
+    ));
+
+    assert_eq!(execution.snapshot().model_calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    let (stream_tx, stream_rx) = mpsc::channel(16);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    for event in [
+        StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: "kept prose".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "tool_use".to_string(),
+            id: Some("partial-tool".to_string()),
+            name: Some("shell".to_string()),
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::InputJsonDelta {
+            index: 1,
+            partial_json: "{\"command\":".to_string(),
+        },
+    ] {
+        stream_tx.send(event).await.expect("event sends");
+    }
+    let grant = crate::execution::RunnerGrant {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        boundary: crate::execution::ExecutionBoundary::HardDeadline,
+    };
+
+    let result = request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: Some(grant),
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::Boundary {
+        response: Some(response),
+        ..
+    }) = result
+    else {
+        panic!("stream should stop at its deadline");
+    };
+    assert_eq!(response.stop_reason, StopReason::Deadline);
+    assert_eq!(response.message.display_text(), "kept prose");
+    assert!(super::super::tool_events::tool_use_blocks(&response.message).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    event_tx
+        .send(SessionEvent::Stream(
+            crate::events::StreamEvent::ContentBlockStop { index: 99 },
+        ))
+        .await
+        .expect("event channel should accept its first event");
+    let (stream_tx, stream_rx) = mpsc::channel(2);
+    stream_tx
+        .send(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+        .await
+        .expect("provider event should send");
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let grant = crate::execution::RunnerGrant {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        boundary: crate::execution::ExecutionBoundary::HardDeadline,
+    };
+
+    let result = request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: Some(grant),
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    assert_eq!(tokio::time::Instant::now(), grant.deadline);
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Boundary {
+            boundary: crate::execution::ExecutionBoundary::HardDeadline,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_refusal_reports_finalization_boundary() {
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    tokio::time::advance(Duration::from_secs(84)).await;
+
+    let reason = retry_refusal_reason(
+        &execution,
+        ModelRequestKind::Ordinary,
+        &CerseiError::Provider("HTTP 503: overloaded".to_string()),
+        0,
+    )
+    .expect("retry should be refused");
+
+    assert!(reason.contains("Skipped provider retry 1"));
+    assert!(reason.contains("finalization reserve"));
+}
+
 #[tokio::test]
 async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
     let provider = PendingProvider::default();
@@ -4569,12 +5429,16 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
     graceful_cancel.cancel();
     run_cancel.cancel();
 
+    let execution = ExecutionController::new(None);
+
     let result = request::open_stream(
         &agent,
         empty_completion_request(),
         &mut control_rx,
         &run_cancel,
         &graceful_cancel,
+        &execution,
+        None,
     )
     .await;
 
@@ -4582,6 +5446,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
         result,
         Err(request::ModelAttemptError::Cancelled { graceful: false })
     ));
+    assert_eq!(execution.snapshot().model_calls, 0);
 }
 
 #[tokio::test]
@@ -4596,6 +5461,8 @@ async fn closed_control_channel_cancels_provider_setup() {
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
 
+    let execution = ExecutionController::new(None);
+
     let result = tokio::time::timeout(
         Duration::from_millis(200),
         request::open_stream(
@@ -4604,6 +5471,8 @@ async fn closed_control_channel_cancels_provider_setup() {
             &mut control_rx,
             &run_cancel,
             &graceful_cancel,
+            &execution,
+            None,
         ),
     )
     .await
@@ -4641,6 +5510,7 @@ async fn closed_control_channel_cancels_stream_collection() {
             stream_rx,
             StreamAccumulator::new(),
             request::StreamRequestContext {
+                grant: None,
                 event_tx: &event_tx,
                 control_rx: &mut control_rx,
                 run_cancel: &run_cancel,
@@ -4736,6 +5606,7 @@ async fn stream_collection_forwards_block_events_in_order() {
         stream_rx,
         StreamAccumulator::new(),
         request::StreamRequestContext {
+            grant: None,
             event_tx: &event_tx,
             control_rx: &mut control_rx,
             run_cancel: &run_cancel,
@@ -4831,6 +5702,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
         stream_rx,
         StreamAccumulator::new(),
         request::StreamRequestContext {
+            grant: None,
             event_tx: &event_tx,
             control_rx: &mut control_rx,
             run_cancel: &run_cancel,

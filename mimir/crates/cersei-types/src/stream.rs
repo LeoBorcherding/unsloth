@@ -11,11 +11,11 @@ use serde_json::Value;
 pub enum StopReason {
     EndTurn,
     MaxTokens,
-    MaxTurns,
     ToolUse,
     StopSequence,
     ContentFilter,
     Cancelled,
+    Deadline,
     Error,
 }
 

@@ -1,8 +1,9 @@
 use super::*;
 use crate::session_tree::validate::validate_canonical_transcript;
 use cersei_types::{
-    Message, ModeSelection, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role,
-    SubagentRunStatus, TaskIntent,
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, ModeSelection,
+    PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role, SubagentRunStatus,
+    TaskIntent,
 };
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
@@ -20,6 +21,79 @@ fn transcript(entries: Vec<SessionEntry>) -> SessionTranscript {
         entries,
         path: None,
     }
+}
+
+fn run_lifecycle(run_id: &str, status: RunLifecycleStatus) -> SessionRunLifecycle {
+    SessionRunLifecycle {
+        run_id: run_id.to_string(),
+        status,
+        prompt_command_id: "prompt-test".to_string(),
+        budget_source: ExecutionBudgetSource::InteractiveUnbounded,
+        budget_limit_ms: None,
+        started_at: "2026-06-24T12:00:00.000Z".to_string(),
+        deadline_at: None,
+        terminal_cause: match status {
+            RunLifecycleStatus::Interrupted => Some(ExecutionTerminalCause::ParentCancelled),
+            RunLifecycleStatus::Cancelled => Some(ExecutionTerminalCause::UserCancelled),
+            RunLifecycleStatus::Deadline => Some(ExecutionTerminalCause::Deadline),
+            RunLifecycleStatus::Errored => Some(ExecutionTerminalCause::Error),
+            RunLifecycleStatus::Completed => Some(ExecutionTerminalCause::Completed),
+            RunLifecycleStatus::Started => None,
+        },
+        final_phase: (status != RunLifecycleStatus::Started).then_some(ExecutionPhase::Unbounded),
+
+        finished_at: (status != RunLifecycleStatus::Started)
+            .then(|| "2026-06-24T12:00:05.000Z".to_string()),
+        consumed_ms: u64::from(status != RunLifecycleStatus::Started) * 5_000,
+        model_calls: u32::from(status != RunLifecycleStatus::Started),
+        tool_calls: 0,
+    }
+}
+
+#[test]
+fn run_lifecycle_json_is_strict_and_complete() {
+    let lifecycle = run_lifecycle("run-a", RunLifecycleStatus::Completed);
+    let mut value = serde_json::to_value(&lifecycle).expect("lifecycle should serialize");
+    assert_eq!(value["budgetSource"], "interactive_unbounded");
+    assert_eq!(value["consumedMs"], 5_000);
+    assert_eq!(value["status"], "completed");
+
+    value
+        .as_object_mut()
+        .expect("lifecycle should be an object")
+        .remove("modelCalls");
+    assert!(serde_json::from_value::<SessionRunLifecycle>(value).is_err());
+}
+#[test]
+fn run_budget_source_uses_only_the_strict_v6_configured_root_name() {
+    assert_eq!(
+        serde_json::from_str::<ExecutionBudgetSource>("\"configured_root\"")
+            .expect("configured root source should deserialize"),
+        ExecutionBudgetSource::ConfiguredRoot
+    );
+    assert!(serde_json::from_str::<ExecutionBudgetSource>("\"headless_configured\"").is_err());
+    assert!(serde_json::from_str::<ExecutionBudgetSource>("\"external_harness\"").is_err());
+}
+
+#[test]
+fn terminal_run_lifecycle_requires_terminal_cause_and_final_phase() {
+    let mut lifecycle = run_lifecycle("run-a", RunLifecycleStatus::Completed);
+    lifecycle.terminal_cause = None;
+    assert!(validate_run_lifecycle("entry-a", &lifecycle).is_err());
+
+    let mut lifecycle = run_lifecycle("run-b", RunLifecycleStatus::Completed);
+    lifecycle.final_phase = None;
+    assert!(validate_run_lifecycle("entry-b", &lifecycle).is_err());
+}
+
+#[test]
+fn errored_run_accepts_provider_and_generic_causes_only() {
+    let mut lifecycle = run_lifecycle("run-provider", RunLifecycleStatus::Errored);
+    lifecycle.terminal_cause = Some(ExecutionTerminalCause::ProviderFailure);
+    assert!(validate_run_lifecycle("entry-provider", &lifecycle).is_ok());
+
+    lifecycle.terminal_cause = Some(ExecutionTerminalCause::ParentCancelled);
+    assert!(validate_run_lifecycle("entry-invalid", &lifecycle).is_err());
 }
 
 fn plan_lifecycle_entry(
@@ -748,28 +822,14 @@ fn unfinished_latest_run_blocks_completed_run_checkpoint() {
             "03".to_string(),
             Some("02".to_string()),
             "2026-06-24T12:00:03.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-completed".to_string(),
-                status: RunLifecycleStatus::Completed,
-                prompt_command_id: None,
-                started_at: None,
-                cancelled_at: None,
-                completed_at: Some("2026-06-24T12:00:03.000Z".to_string()),
-            },
+            run_lifecycle("run-completed", RunLifecycleStatus::Completed),
         ),
         message_entry("04", Some("03"), Message::user("unfinished task")),
         SessionEntry::new_run_lifecycle(
             "05".to_string(),
             Some("04".to_string()),
             "2026-06-24T12:00:05.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-unfinished".to_string(),
-                status: RunLifecycleStatus::Started,
-                prompt_command_id: None,
-                started_at: Some("2026-06-24T12:00:05.000Z".to_string()),
-                cancelled_at: None,
-                completed_at: None,
-            },
+            run_lifecycle("run-unfinished", RunLifecycleStatus::Started),
         ),
         message_entry("06", Some("05"), Message::assistant("partial work")),
     ]);
@@ -797,30 +857,14 @@ fn snapshot_with_later_terminal_run(status: RunLifecycleStatus) -> SessionProjec
             "03".to_string(),
             Some("02".to_string()),
             "2026-06-24T12:00:03.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-completed".to_string(),
-                status: RunLifecycleStatus::Completed,
-                prompt_command_id: None,
-                started_at: None,
-                cancelled_at: None,
-                completed_at: Some("2026-06-24T12:00:03.000Z".to_string()),
-            },
+            run_lifecycle("run-completed", RunLifecycleStatus::Completed),
         ),
         message_entry("04", Some("03"), Message::user("later task")),
         SessionEntry::new_run_lifecycle(
             "05".to_string(),
             Some("04".to_string()),
             "2026-06-24T12:00:05.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-later".to_string(),
-                status,
-                prompt_command_id: None,
-                started_at: None,
-                cancelled_at: (status == RunLifecycleStatus::Cancelled)
-                    .then_some("2026-06-24T12:00:05.000Z".to_string()),
-                completed_at: (status == RunLifecycleStatus::Errored)
-                    .then_some("2026-06-24T12:00:05.000Z".to_string()),
-            },
+            run_lifecycle("run-later", status),
         ),
     ]);
 
@@ -995,14 +1039,7 @@ fn completed_run_exposes_selected_observation_messages_and_boundary() {
             "02".to_string(),
             Some("01".to_string()),
             "2026-06-24T12:00:02.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-a".to_string(),
-                status: RunLifecycleStatus::Started,
-                prompt_command_id: None,
-                started_at: Some("2026-06-24T12:00:02.000Z".to_string()),
-                cancelled_at: None,
-                completed_at: None,
-            },
+            run_lifecycle("run-a", RunLifecycleStatus::Started),
         ),
         message_entry("03", Some("02"), Message::assistant("first")),
         message_entry("04", Some("03"), Message::assistant("second")),
@@ -1010,14 +1047,7 @@ fn completed_run_exposes_selected_observation_messages_and_boundary() {
             "05".to_string(),
             Some("04".to_string()),
             "2026-06-24T12:00:05.000Z".to_string(),
-            SessionRunLifecycle {
-                run_id: "run-a".to_string(),
-                status: RunLifecycleStatus::Completed,
-                prompt_command_id: None,
-                started_at: None,
-                cancelled_at: None,
-                completed_at: Some("2026-06-24T12:00:05.000Z".to_string()),
-            },
+            run_lifecycle("run-a", RunLifecycleStatus::Completed),
         ),
     ]);
 

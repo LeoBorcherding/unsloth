@@ -1575,7 +1575,7 @@ mod tests {
     fn responses_request_appends_request_local_context_to_input_tail() {
         let mut request = CompletionRequest::new("gpt-5.4");
         request.messages.push(Message::user("hello"));
-        request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
+        request.request_context = Some("<execution_state>now</execution_state>".to_string());
 
         let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 
@@ -1585,7 +1585,7 @@ mod tests {
             body["input"][1]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("<runtime_awareness>now</runtime_awareness>")
+                .contains("<execution_state>now</execution_state>")
         );
     }
 

@@ -200,7 +200,7 @@ Workflow:
     - For trivial changes, running the directly affected test file(s) may suffice.
     - For non-trivial code changes, ensure both production and test code compile. Fix compilation errors before executing tests.
     - For moderate changes, run scoped tests for changed modules and directly dependent modules.
-    - For complex or high-risk changes, run all relevant tests across affected areas.
+    - For complex or high-risk changes, run the highest-value verification affordable in the available time, prioritizing affected areas and direct dependents.
     - Never simulate test execution in your head.
     - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
     - If you are stuck on test failures after 3 genuine fix attempts, document what you tried and ask the user before proceeding.
@@ -215,8 +215,8 @@ Workflow:
 Constraints:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
-  - All tests you added/updated MUST be green.
-  - Do NOT finish with failed build or tests without user approval."
+  - Normally, all tests you add or update must be green and failed builds or tests must be resolved before finishing.
+  - Under time pressure, preserve the best working result and honestly report failed or omitted checks rather than sacrificing the final response."
     )
 }
 
@@ -441,5 +441,19 @@ mod tests {
         assert!(!rendered.contains("Selected-mode set"));
         assert!(!rendered.contains("[RUN_VERIFY] - Run & Verify"));
         assert!(!rendered.contains("[CODE] - Code Mode"));
+    }
+
+    #[test]
+    fn code_workflow_qualifies_verification_under_time_pressure() {
+        let workflow = code_workflow(BuildWorkflowContext {
+            brainstorm_spec_path: None,
+            prompt: prompt_context(),
+        });
+
+        assert!(workflow.contains("highest-value verification affordable"));
+        assert!(workflow.contains("preserve the best working result"));
+        assert!(workflow.contains("honestly report failed or omitted checks"));
+        assert!(!workflow.contains("run all relevant tests"));
+        assert!(!workflow.contains("Do NOT finish with failed build"));
     }
 }

@@ -16,8 +16,12 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, ToolOutputProjection,
-    events::{ContextEvent, HistoryCheckpointEvent, HistoryCheckpointPhase, SessionEvent},
+    Agent, ExecutionController, ToolOutputProjection,
+    events::{
+        ContextEvent, HistoryCheckpointEvent, HistoryCheckpointMeasurement, HistoryCheckpointPhase,
+        SessionEvent,
+    },
+    execution::CheckpointAdmission,
     summary_runtime::SummaryRuntime,
 };
 
@@ -63,6 +67,14 @@ pub(crate) struct HistoryProcessor {
     preparation: parking_lot::Mutex<Option<PreparationTask>>,
 }
 
+pub(crate) struct ActiveCheckpointContext<'a> {
+    pub(crate) event_tx: &'a mpsc::Sender<SessionEvent>,
+    pub(crate) run_cancel: &'a CancellationToken,
+    pub(crate) graceful_cancel: &'a CancellationToken,
+    pub(crate) execution: &'a ExecutionController,
+    pub(crate) cause: &'a str,
+}
+
 #[derive(Debug)]
 struct PreparationTask {
     handle: JoinHandle<Result<PreparedCheckpoint>>,
@@ -93,6 +105,7 @@ struct PreparedCheckpoint {
     observation_messages: Vec<Message>,
     facts: CheckpointFacts,
     kind: CheckpointKind,
+    represented_observation_sequence: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -150,6 +163,8 @@ async fn prepare_checkpoint(
         observation_messages: completed_run.observation_messages,
         facts,
         kind: CheckpointKind::CompletedRun,
+
+        represented_observation_sequence: None,
     })
 }
 
@@ -157,6 +172,7 @@ async fn prepare_active_checkpoint(
     snapshot: Arc<SessionProjectionSnapshot>,
     summary: &SummaryRuntime,
     cancellation: &CompressionCancellation,
+    represented_observation_sequence: Option<u64>,
 ) -> Result<Option<PreparedCheckpoint>> {
     let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
     let raw_start = snapshot
@@ -197,6 +213,8 @@ async fn prepare_active_checkpoint(
         observation_messages,
         facts,
         kind: CheckpointKind::ActiveRun,
+
+        represented_observation_sequence,
     }))
 }
 
@@ -341,6 +359,7 @@ impl HistoryProcessor {
         event_tx: &mpsc::Sender<SessionEvent>,
         run_cancel: &CancellationToken,
         graceful_cancel: &CancellationToken,
+        execution: &ExecutionController,
     ) -> Result<()> {
         if agent.integrations.memory.is_none() {
             return Ok(());
@@ -353,32 +372,57 @@ impl HistoryProcessor {
         if graceful_cancel.is_cancelled() {
             return Ok(());
         }
-        let Some(prepared) = self
-            .prepared_checkpoint(agent, SessionCompactionTrigger::Automatic, &cancellation)
-            .await?
-        else {
-            return Ok(());
+        let deadline = match execution.checkpoint_grant() {
+            CheckpointAdmission::Unbounded => None,
+            CheckpointAdmission::Granted(grant) => Some(grant.deadline),
+            CheckpointAdmission::InsufficientTime => return Ok(()),
         };
-        match self
-            .apply(
-                agent,
-                event_tx,
-                prepared,
-                SessionCompactionTrigger::Automatic,
-                &cancellation,
-                None,
-            )
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(CerseiError::Cancelled)
-                if graceful_cancel.is_cancelled()
-                    && !run_cancel.is_cancelled()
-                    && !agent.runtime.cancel_token.is_cancelled() =>
+        let processing = async {
+            let Some(prepared) = self
+                .prepared_checkpoint(agent, SessionCompactionTrigger::Automatic, &cancellation)
+                .await?
+            else {
+                return Ok(());
+            };
+            match self
+                .apply(
+                    agent,
+                    event_tx,
+                    prepared,
+                    SessionCompactionTrigger::Automatic,
+                    &cancellation,
+                    None,
+                    None,
+                )
+                .await
             {
-                Ok(())
+                Ok(_) => Ok(()),
+                Err(CerseiError::Cancelled)
+                    if graceful_cancel.is_cancelled()
+                        && !run_cancel.is_cancelled()
+                        && !agent.runtime.cancel_token.is_cancelled() =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
+        };
+        if let Some(deadline) = deadline {
+            let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
+                emit_checkpoint_now(
+                    agent,
+                    event_tx,
+                    SessionCompactionTrigger::Automatic,
+                    HistoryCheckpointPhase::Skipped,
+                    Some("checkpoint reached the work cutoff before the run".to_string()),
+                    None,
+                    true,
+                );
+                return Ok(());
+            };
+            result
+        } else {
+            processing.await
         }
     }
 
@@ -386,49 +430,145 @@ impl HistoryProcessor {
     pub(crate) async fn process_active_run(
         &self,
         agent: &Agent,
-        event_tx: &mpsc::Sender<SessionEvent>,
-        run_cancel: &CancellationToken,
-        graceful_cancel: &CancellationToken,
-        cause: &str,
+        context: ActiveCheckpointContext<'_>,
+    ) -> Result<crate::HistoryCompressionOutcome> {
+        let started = tokio::time::Instant::now();
+        let diagnostics = ActiveCheckpointDiagnostics {
+            started,
+            execution: context.execution,
+        };
+        let deadline = match context.execution.checkpoint_grant() {
+            CheckpointAdmission::Unbounded => None,
+            CheckpointAdmission::Granted(grant) => Some(grant.deadline),
+            CheckpointAdmission::InsufficientTime => {
+                emit_checkpoint_with_diagnostics(
+                    agent,
+                    context.event_tx,
+                    SessionCompactionTrigger::Automatic,
+                    HistoryCheckpointPhase::Skipped,
+                    Some(format!(
+                        "{}: insufficient ordinary-work time for a useful checkpoint",
+                        context.cause
+                    )),
+                    Some(&diagnostics),
+                    true,
+                )
+                .await;
+                return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
+            }
+        };
+        let processing = self.process_active_run_inner(agent, &context, &diagnostics);
+        if let Some(deadline) = deadline {
+            let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
+                emit_checkpoint_now(
+                    agent,
+                    context.event_tx,
+                    SessionCompactionTrigger::Automatic,
+                    HistoryCheckpointPhase::Skipped,
+                    Some(format!(
+                        "{}: checkpoint reached the work cutoff",
+                        context.cause
+                    )),
+                    Some(&diagnostics),
+                    true,
+                );
+                return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
+            };
+            result
+        } else {
+            processing.await
+        }
+    }
+
+    async fn process_active_run_inner(
+        &self,
+        agent: &Agent,
+        context: &ActiveCheckpointContext<'_>,
+        diagnostics: &ActiveCheckpointDiagnostics<'_>,
     ) -> Result<crate::HistoryCompressionOutcome> {
         let Some(memory) = agent.integrations.memory.as_ref() else {
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
-        let cancellation =
-            CompressionCancellation::new(run_cancel, graceful_cancel, &agent.runtime.cancel_token);
+        let cancellation = CompressionCancellation::new(
+            context.run_cancel,
+            context.graceful_cancel,
+            &agent.runtime.cancel_token,
+        );
         cancellation.check()?;
-        let snapshot = load_snapshot(memory, agent.session_id()).await?;
-        if !snapshot
-            .run_lifecycle
-            .as_ref()
-            .is_some_and(|run| run.status == RunLifecycleStatus::Started)
-        {
-            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
-        }
-        let Some(prepared) =
-            prepare_active_checkpoint(snapshot, &agent.runtime.summary, &cancellation).await?
-        else {
-            emit_checkpoint(
+        let represented_observation_sequence = agent
+            .runtime
+            .tool_runtime
+            .latest_runtime_observation_sequence(agent.session_id());
+        let preparation = async {
+            let snapshot = load_snapshot(memory, agent.session_id()).await?;
+            if !snapshot
+                .run_lifecycle
+                .as_ref()
+                .is_some_and(|run| run.status == RunLifecycleStatus::Started)
+            {
+                return Ok(None);
+            }
+            prepare_active_checkpoint(
+                snapshot,
+                &agent.runtime.summary,
+                &cancellation,
+                represented_observation_sequence,
+            )
+            .await
+        };
+        let prepared = preparation.await?;
+        let Some(prepared) = prepared else {
+            emit_checkpoint_with_diagnostics(
                 agent,
-                event_tx,
+                context.event_tx,
                 SessionCompactionTrigger::Automatic,
                 HistoryCheckpointPhase::Skipped,
                 Some(format!(
-                    "{cause}: no legal reducing complete tool-round cut"
+                    "{}: no legal reducing complete tool-round cut",
+                    context.cause
                 )),
+                Some(diagnostics),
+                true,
             )
             .await;
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
         self.apply(
             agent,
-            event_tx,
+            context.event_tx,
             prepared,
             SessionCompactionTrigger::Automatic,
             &cancellation,
-            Some(cause.to_string()),
+            Some(context.cause.to_string()),
+            Some(diagnostics),
         )
         .await
+    }
+
+    /// Emits accurate request-token diagnostics after an active checkpoint rebuild.
+    pub(crate) async fn emit_active_measurement(
+        &self,
+        agent: &Agent,
+        event_tx: &mpsc::Sender<SessionEvent>,
+        cause: &str,
+        before_request_tokens: u64,
+        after_request_tokens: u64,
+        execution: &ExecutionController,
+    ) {
+        emit(
+            agent,
+            event_tx,
+            SessionEvent::Context(ContextEvent::CheckpointMeasurement(
+                HistoryCheckpointMeasurement {
+                    trigger: SessionCompactionTrigger::Automatic,
+                    cause: cause.to_string(),
+                    before_request_tokens,
+                    after_request_tokens,
+                    execution: execution.snapshot(),
+                },
+            )),
+        )
+        .await;
     }
 
     /// Immediately compresses completed work while the agent is idle.
@@ -453,6 +593,7 @@ impl HistoryProcessor {
             prepared,
             SessionCompactionTrigger::Manual,
             &cancellation,
+            None,
             None,
         )
         .await
@@ -505,6 +646,11 @@ impl HistoryProcessor {
         .map(Some)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "checkpoint commit orchestration keeps lifecycle diagnostics adjacent"
+    )]
     async fn apply(
         &self,
         agent: &Agent,
@@ -513,13 +659,16 @@ impl HistoryProcessor {
         trigger: SessionCompactionTrigger,
         cancellation: &CompressionCancellation,
         cause: Option<String>,
+        diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
     ) -> Result<crate::HistoryCompressionOutcome> {
-        emit_checkpoint(
+        emit_checkpoint_with_diagnostics(
             agent,
             event_tx,
             trigger,
             HistoryCheckpointPhase::Running,
             cause,
+            diagnostics,
+            false,
         )
         .await;
         let result: Result<crate::HistoryCompressionOutcome> = async {
@@ -530,6 +679,7 @@ impl HistoryProcessor {
                 observation_messages,
                 facts,
                 kind,
+                represented_observation_sequence,
             } = prepared;
             let mut messages = vec![Message::user(facts.render_for(trigger, kind))];
             if trigger == SessionCompactionTrigger::Automatic {
@@ -543,17 +693,20 @@ impl HistoryProcessor {
             });
 
             cancellation.check()?;
+
             let outcome = memory(agent)?
                 .append_entries_if_revision(agent.session_id(), &source_revision, &[entry])
                 .await
                 .map_err(CerseiError::from)?;
             if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
-                emit_checkpoint(
+                emit_checkpoint_with_diagnostics(
                     agent,
                     event_tx,
                     trigger,
                     HistoryCheckpointPhase::Skipped,
                     Some("session revision or active leaf changed".to_string()),
+                    diagnostics,
+                    true,
                 )
                 .await;
                 return Ok(crate::HistoryCompressionOutcome::SessionChanged);
@@ -572,12 +725,21 @@ impl HistoryProcessor {
                 .runtime
                 .tool_runtime
                 .clear_session_file_state(agent.session_id());
-            emit_checkpoint(
+
+            if let Some(sequence) = represented_observation_sequence {
+                agent
+                    .runtime
+                    .tool_runtime
+                    .clear_runtime_observations_through(agent.session_id(), sequence);
+            }
+            emit_checkpoint_with_diagnostics(
                 agent,
                 event_tx,
                 trigger,
                 HistoryCheckpointPhase::Applied,
                 None,
+                diagnostics,
+                true,
             )
             .await;
             emit(
@@ -591,12 +753,14 @@ impl HistoryProcessor {
         }
         .await;
         if let Err(error) = &result {
-            emit_checkpoint(
+            emit_checkpoint_with_diagnostics(
                 agent,
                 event_tx,
                 trigger,
                 HistoryCheckpointPhase::Failed,
                 Some(error.to_string()),
+                diagnostics,
+                true,
             )
             .await;
         }
@@ -1462,13 +1626,23 @@ async fn load_snapshot(
         .await
 }
 
-async fn emit_checkpoint(
+struct ActiveCheckpointDiagnostics<'a> {
+    started: tokio::time::Instant,
+    execution: &'a ExecutionController,
+}
+
+async fn emit_checkpoint_with_diagnostics(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     trigger: SessionCompactionTrigger,
     phase: HistoryCheckpointPhase,
     reason: Option<String>,
+    diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
+    finished: bool,
 ) {
+    let duration_ms = diagnostics.filter(|_| finished).map(|diagnostics| {
+        u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    });
     emit(
         agent,
         event_tx,
@@ -1476,9 +1650,33 @@ async fn emit_checkpoint(
             trigger,
             phase,
             reason,
+            duration_ms,
+            execution: diagnostics.map(|value| value.execution.snapshot()),
         })),
     )
     .await;
+}
+fn emit_checkpoint_now(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    trigger: SessionCompactionTrigger,
+    phase: HistoryCheckpointPhase,
+    reason: Option<String>,
+    diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
+    finished: bool,
+) {
+    let duration_ms = diagnostics.filter(|_| finished).map(|diagnostics| {
+        u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    });
+    let event = SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+        trigger,
+        phase,
+        reason,
+        duration_ms,
+        execution: diagnostics.map(|value| value.execution.snapshot()),
+    }));
+    let _ = event_tx.try_send(event.clone());
+    agent.emit(&event);
 }
 
 async fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
@@ -1760,6 +1958,43 @@ mod tests {
             }
             assert!(matches!(waiting.await, Ok(Err(CerseiError::Cancelled))));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn before_run_checkpoint_uses_existing_execution_work_cutoff() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(cersei_memory::InMemorySessionStore::new())
+            .session_id("before-run-deadline")
+            .build()
+            .expect("agent should build");
+        let processor = &agent.runtime.history_compression;
+        *processor.preparation.lock() =
+            Some(PreparationTask::new(tokio::spawn(std::future::pending::<
+                Result<PreparedCheckpoint>,
+            >())));
+        let run_cancel = CancellationToken::new();
+        let graceful_cancel = CancellationToken::new();
+        let (event_tx, mut event_rx) = mpsc::channel(4);
+        let window = crate::ExecutionWindow::new(
+            Duration::from_secs(10),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+
+        processor
+            .process_before_run(&agent, &event_tx, &run_cancel, &graceful_cancel, &execution)
+            .await
+            .expect("deadline exhaustion should skip prior checkpoint work");
+
+        assert_eq!(execution.snapshot().elapsed_ms, 9_000);
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(SessionEvent::Context(ContextEvent::Checkpoint(event)))
+                if event.phase == HistoryCheckpointPhase::Skipped
+                    && event.reason.as_deref().is_some_and(|reason| reason.contains("before the run"))
+        ));
     }
 
     #[tokio::test]

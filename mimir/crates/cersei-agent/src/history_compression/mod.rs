@@ -2,7 +2,7 @@
 
 mod processor;
 
-pub(crate) use processor::HistoryProcessor;
+pub(crate) use processor::{ActiveCheckpointContext, HistoryProcessor};
 
 /// Result of an idle manual history-compression request.
 #[derive(Debug, Clone)]
@@ -13,6 +13,8 @@ pub enum HistoryCompressionOutcome {
     NoCompletedHistory,
     /// The session revision or active leaf changed while facts were prepared.
     SessionChanged,
+    /// The shared execution clock could not grant useful checkpoint time.
+    TimeUnavailable,
 }
 
 use cersei_types::Result;

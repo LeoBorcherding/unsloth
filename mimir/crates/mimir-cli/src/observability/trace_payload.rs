@@ -255,6 +255,19 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "trigger": format!("{:?}", checkpoint.trigger),
                 "phase": format!("{:?}", checkpoint.phase),
                 "reason": checkpoint.reason,
+                "duration_ms": checkpoint.duration_ms,
+                "execution": checkpoint.execution,
+            }),
+        ),
+
+        ContextEvent::CheckpointMeasurement(measurement) => (
+            "history_checkpoint_measurement",
+            json!({
+                "trigger": format!("{:?}", measurement.trigger),
+                "cause": measurement.cause,
+                "before_request_tokens": measurement.before_request_tokens,
+                "after_request_tokens": measurement.after_request_tokens,
+                "execution": measurement.execution,
             }),
         ),
 
@@ -367,6 +380,10 @@ fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
                 "removedFromActiveContext": retry.removed_from_active_context,
             }),
         ),
+
+        RunEvent::ExecutionStarted(snapshot) => ("execution_started", json!(snapshot)),
+        RunEvent::ExecutionPhaseChanged(snapshot) => ("execution_phase_changed", json!(snapshot)),
+        RunEvent::ExecutionFinished(summary) => ("execution_finished", json!(summary)),
         RunEvent::Error(message) => ("error", text_capture(message)),
         RunEvent::Complete(output) => ("complete", agent_output(output)),
     }
@@ -409,6 +426,7 @@ fn agent_output(output: &AgentOutput) -> Value {
         "stop_reason": output.stop_reason,
         "usage": output.usage,
         "tool_calls": output.tool_calls.len(),
+        "execution": output.execution,
     })
 }
 
@@ -461,7 +479,7 @@ fn tool_details_capture(details: &Value) -> Value {
 }
 
 fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Value>) {
-    const DETAIL_FIELDS: [&str; 15] = [
+    const DETAIL_FIELDS: [&str; 19] = [
         "source",
         "tool",
         "format",
@@ -477,6 +495,10 @@ fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Va
         "profile_kind",
         "start_line",
         "end_line",
+        "requestedTimeoutSeconds",
+        "grantedTimeoutSeconds",
+        "deadlineLimited",
+        "terminationReason",
     ];
 
     for field in DETAIL_FIELDS {
@@ -714,20 +736,24 @@ mod tests {
 
     #[test]
     fn history_checkpoint_payload_preserves_typed_lifecycle_fields() {
-        let event = SessionEvent::Context(ContextEvent::Checkpoint(
-            cersei_agent::HistoryCheckpointEvent {
+        let event = SessionEvent::Context(ContextEvent::CheckpointMeasurement(
+            cersei_agent::events::HistoryCheckpointMeasurement {
                 trigger: cersei_memory::SessionCompactionTrigger::Automatic,
-                phase: cersei_agent::HistoryCheckpointPhase::Skipped,
-                reason: Some("no completed boundary".to_string()),
+                cause: "provider context overflow".to_string(),
+                before_request_tokens: 90_000,
+                after_request_tokens: 30_000,
+                execution: cersei_agent::ExecutionController::new(None).snapshot(),
             },
         ));
 
         let (name, payload) = event_payload(&event);
 
-        assert_eq!(name, "history_checkpoint");
+        assert_eq!(name, "history_checkpoint_measurement");
         assert_eq!(payload["trigger"], "Automatic");
-        assert_eq!(payload["phase"], "Skipped");
-        assert_eq!(payload["reason"], "no completed boundary");
+        assert_eq!(payload["cause"], "provider context overflow");
+        assert_eq!(payload["before_request_tokens"], 90_000);
+        assert_eq!(payload["after_request_tokens"], 30_000);
+        assert_eq!(payload["execution"]["phase"], "unbounded");
     }
 
     #[test]

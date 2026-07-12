@@ -10,6 +10,7 @@ pub struct AgentOutput {
     pub stop_reason: StopReason,
     pub turns: u32,
     pub tool_calls: Vec<ToolCallRecord>,
+    pub execution: crate::ExecutionSummary,
 }
 
 impl AgentOutput {

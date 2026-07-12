@@ -68,4 +68,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 tempfile = { workspace = true }
 
+tokio = { workspace = true, features = ["test-util"] }
+
 # Release profile settings are inherited from the workspace root.

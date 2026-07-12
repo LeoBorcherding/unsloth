@@ -49,7 +49,7 @@ pub mod web_fetch;
 pub mod web_search;
 
 #[doc(inline)]
-pub use context::{Extensions, ToolContext};
+pub use context::{Extensions, InvocationDeadline, ToolContext};
 #[doc(inline)]
 pub use contract::{PermissionLevel, Tool, ToolContract, ToolUseScope, explicit_contract};
 #[doc(inline)]

@@ -359,55 +359,43 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     } else {
         format!("{} · ", run.model)
     };
-    let progress = turn_progress_label(run.turns, run.max_turns);
+    let remaining = remaining_label(run);
     let compactions = if run.compactions == 0 {
         String::new()
     } else {
         format!(" · ⇊{}", run.compactions)
     };
     let context = run.context_percent.unwrap_or_default();
-    let elapsed = std::time::Duration::from_millis(run.elapsed_ms);
     let full = format!(
-        "{model}{progress} · {} · {} token ({context}%{compactions}) · {}",
-        tool_use_label(run.tool_uses),
-        compact_count(run.tokens),
-        duration(elapsed)
+        "{model}{remaining} · {} tools · {} token ({context}%{compactions})",
+        run.tool_uses,
+        compact_count(run.tokens)
     );
     let compact = format!(
-        "{model}{progress} · {} tools · {} · {context}%{compactions} · {}",
+        "{model}{remaining} · {} tools · {} · {context}%{compactions}",
         run.tool_uses,
-        compact_count(run.tokens),
-        duration(elapsed)
+        compact_count(run.tokens)
     );
     let minimal = if run.model.is_empty() {
-        format!(
-            "{progress} · {} · {}",
-            compact_count(run.tokens),
-            duration(elapsed)
-        )
+        format!("{remaining} · {}", compact_count(run.tokens))
     } else {
-        format!("{model}{progress} · {}", duration(elapsed))
+        format!("{model}{remaining}")
     };
     [full, compact, minimal]
 }
 
-pub(crate) fn turn_progress_label(turns: u32, soft_limit: u32) -> String {
-    if turns <= soft_limit {
-        return format!("↻{turns}≤{soft_limit}");
+pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
+    let remaining = remaining_label(run);
+    if run.phase.is_empty() {
+        remaining
+    } else {
+        format!("{} · {remaining}", run.phase)
     }
-    format!(
-        "↻{turns}>{soft_limit} · grace {}/{}",
-        turns - soft_limit,
-        crate::subagents::runs::SUBAGENT_GRACE_TURNS
-    )
 }
 
-fn tool_use_label(tool_uses: u32) -> String {
-    if tool_uses == 1 {
-        "1 tool use".to_string()
-    } else {
-        format!("{tool_uses} tool uses")
-    }
+fn remaining_label(run: &SubagentRunPresentation) -> String {
+    let remaining = duration(std::time::Duration::from_millis(run.remaining_ms));
+    format!("{remaining} left")
 }
 
 fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'static>> {
@@ -415,7 +403,7 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
         return Vec::new();
     }
     let name = format!(
-        "{} · {}",
+        "{} {}",
         snapshot.nickname,
         display_agent_name(&snapshot.agent)
     );
@@ -604,7 +592,9 @@ mod tests {
             background,
             parent_tool_call_id: Some(format!("tool-{id}")),
             turns: 3,
-            max_turns: 30,
+            timeout: std::time::Duration::from_mins(30),
+            remaining: std::time::Duration::from_mins(15),
+            phase: "implement".to_string(),
             tool_uses: 5,
             tokens: 12_400,
             context_percent: 8.0,
@@ -710,10 +700,14 @@ mod tests {
         assert_eq!(prepared_height(&app, 24), 3);
         let rendered = rendered_text(&app, 120, 3);
 
-        assert_eq!(
-            rendered,
-            "● Agents\n└─ ⠹ Atlas · Explore  Find auth files · chatgpt/gpt-5.5 · ↻3≤30 · 5 tool uses · 12.4k token (8% · ⇊2) · 4.2s\n     ⎿  searching…"
-        );
+        assert!(rendered.contains("Atlas Explore"));
+        assert!(!rendered.contains("Atlas · Explore"));
+        assert!(rendered.contains("chatgpt/gpt-5.5"));
+        assert!(rendered.contains("15m00s left"));
+        assert!(!rendered.contains("implement · 15m00s left"));
+        assert!(rendered.contains("5 tools"));
+        assert!(!rendered.contains("4s"));
+        assert!(rendered.contains("searching…"));
         assert!(rendered_text(&app, 80, 3).contains("chatgpt/gpt-5.5"));
     }
 
@@ -904,10 +898,10 @@ mod tests {
 
         let rows = rendered_rows(&app, 54, 3);
         assert_eq!(rows.len(), 3);
-        assert!(rows[1].contains("↻32>30 · grace 2/5"));
-        assert!(!rows[1].contains("↻32≤30"));
+        assert!(!rows[1].contains("implement"));
+        assert!(rows[1].contains("15m00s"));
         assert!(rows[1].contains("91.0k"));
-        assert!(rows[1].contains("2m17s"));
+        assert!(!rows[1].contains("2m17s"));
         assert!(!rows[1].contains("must not displace"));
         assert!(rows[2].contains("editing 2 files…"));
         assert!(
@@ -932,7 +926,7 @@ mod tests {
         let rows = rendered_rows(&app, 34, 3);
 
         assert!(!rows[1].contains("Explore  ."));
-        assert!(rows[1].contains('↻'));
+        assert!(!rows[1].contains('↻'));
         assert!(rows[2].contains("searching"));
     }
 

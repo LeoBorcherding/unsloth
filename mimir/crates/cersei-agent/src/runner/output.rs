@@ -1,12 +1,13 @@
 use cersei_types::{Message, Role, StopReason};
 
-use crate::{Agent, AgentOutput, ToolCallRecord};
+use crate::{Agent, AgentOutput, ExecutionSummary, ToolCallRecord};
 
 pub(super) fn build_output(
     agent: &Agent,
     stop_reason: StopReason,
     turns: u32,
     tool_calls: Vec<ToolCallRecord>,
+    execution: ExecutionSummary,
 ) -> AgentOutput {
     let last_message = agent
         .conversation
@@ -24,5 +25,6 @@ pub(super) fn build_output(
         stop_reason,
         turns,
         tool_calls,
+        execution,
     }
 }

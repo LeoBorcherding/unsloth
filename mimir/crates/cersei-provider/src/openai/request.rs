@@ -450,7 +450,7 @@ mod tests {
     fn request_local_context_is_sent_after_conversation_messages() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.messages.push(Message::user("hello"));
-        request.request_context = Some("<runtime_awareness>now</runtime_awareness>".to_string());
+        request.request_context = Some("<execution_state>now</execution_state>".to_string());
 
         let body = build_body(&request, "gpt-5.5", false, None, false);
 
@@ -460,7 +460,7 @@ mod tests {
             body["messages"][1]["content"]
                 .as_str()
                 .unwrap()
-                .contains("<runtime_awareness>now</runtime_awareness>")
+                .contains("<execution_state>now</execution_state>")
         );
     }
 

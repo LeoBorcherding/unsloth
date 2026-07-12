@@ -110,14 +110,29 @@ impl Tool for ShellTool {
         let shell = default_shell();
         let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
         let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
-        let timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
-
+        let requested_timeout_seconds = input.timeout_seconds.unwrap_or(120);
+        let mechanism_timeout = std::time::Duration::from_secs(requested_timeout_seconds.min(600));
+        let remaining_grant = ctx
+            .invocation_deadline
+            .map_or(mechanism_timeout, crate::InvocationDeadline::remaining);
+        let timeout = mechanism_timeout.min(remaining_grant);
+        let deadline_limited = timeout < mechanism_timeout;
         if input.background {
-            start_background_command(&input.command, &cwd, &env_vars, &env_remove, &shell, ctx)
+            start_background_command(BackgroundCommand {
+                command: &input.command,
+                cwd: &cwd,
+                env_vars: &env_vars,
+                env_remove: &env_remove,
+                shell: &shell,
+                ctx,
+                requested_timeout_seconds,
+                granted_timeout: timeout,
+                deadline_limited,
+            })
         } else {
-            execute_foreground_command(
+            let result = execute_foreground_command(
                 &input,
-                timeout_seconds,
+                timeout,
                 cwd,
                 env_vars,
                 env_remove,
@@ -125,7 +140,8 @@ impl Tool for ShellTool {
                 &shell,
                 ctx,
             )
-            .await
+            .await;
+            with_deadline_metadata(result, requested_timeout_seconds, timeout, deadline_limited)
         }
     }
 }
@@ -148,7 +164,7 @@ fn shell_state_snapshot(
 )]
 async fn execute_foreground_command(
     input: &ShellInput,
-    timeout_seconds: u64,
+    timeout: std::time::Duration,
     cwd: PathBuf,
     env_vars: HashMap<String, String>,
     env_remove: Vec<String>,
@@ -161,7 +177,7 @@ async fn execute_foreground_command(
         cwd: Some(cwd.clone()),
         env: env_vars.clone(),
         env_remove: env_remove.clone(),
-        timeout: Some(std::time::Duration::from_secs(timeout_seconds)),
+        timeout: Some(timeout),
         shell: shell.clone(),
         cancel_token: ctx.cancel_token.clone(),
         active_process: Some(ActiveProcessRegistration {
@@ -178,7 +194,7 @@ async fn execute_foreground_command(
             let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let context = ForegroundContext {
                 input,
-                timeout_seconds,
+                timeout_seconds: timeout.as_secs().max(1),
                 cwd: &cwd,
                 env_vars: &env_vars,
                 env_remove: &env_remove,
@@ -193,7 +209,7 @@ async fn execute_foreground_command(
             shell_metadata(
                 shell,
                 input.command.as_str(),
-                timeout_seconds,
+                timeout.as_secs().max(1),
                 &cwd,
                 None,
                 None,
@@ -349,14 +365,34 @@ fn foreground_result(
         .with_model_guidance(terminal_status)
 }
 
-fn start_background_command(
-    command: &str,
-    cwd: &Path,
-    env_vars: &HashMap<String, String>,
-    env_remove: &[String],
-    shell: &DetectedShell,
-    ctx: &ToolContext,
-) -> ToolResult {
+struct BackgroundCommand<'a> {
+    command: &'a str,
+    cwd: &'a Path,
+    env_vars: &'a HashMap<String, String>,
+    env_remove: &'a [String],
+    shell: &'a DetectedShell,
+    ctx: &'a ToolContext,
+    requested_timeout_seconds: u64,
+    granted_timeout: std::time::Duration,
+    deadline_limited: bool,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "background launch keeps process setup and tracked-runtime metadata together"
+)]
+fn start_background_command(command: BackgroundCommand<'_>) -> ToolResult {
+    let BackgroundCommand {
+        command,
+        cwd,
+        env_vars,
+        env_remove,
+        shell,
+        ctx,
+        requested_timeout_seconds,
+        granted_timeout,
+        deadline_limited,
+    } = command;
     let log_path = background_log_path(&ctx.session_id);
     let stdout = match OpenOptions::new().create(true).append(true).open(&log_path) {
         Ok(file) => file,
@@ -400,7 +436,13 @@ fn start_background_command(
                 let runtime = ctx.tool_runtime.clone();
                 let session_id = ctx.session_id.clone();
                 tokio::spawn(async move {
-                    let _ = child.wait().await;
+                    tokio::select! {
+                        _ = child.wait() => {}
+                        () = tokio::time::sleep(granted_timeout) => {
+                            process_control::terminate_process_tree(pid).await;
+                            let _ = child.wait().await;
+                        }
+                    }
                     runtime.untrack_background_process(&session_id, pid);
                 });
             }
@@ -418,7 +460,17 @@ fn start_background_command(
                 "logPath": log_path.display().to_string(),
                 "background": true,
                 "backgroundProcesses": tracked_processes,
+                "requestedTimeoutSeconds": requested_timeout_seconds,
+                "grantedTimeoutSeconds": granted_timeout.as_secs_f64(),
+                "deadlineLimited": deadline_limited,
+                "timedOut": false,
+                "terminationState": "pending",
+                "terminationReason": "pending",
             }))
+            .with_model_guidance(format!(
+                "Background process is running and pending completion or termination at its grant.\n- requested_timeout_seconds: {requested_timeout_seconds}\n- granted_timeout_seconds: {:.3}\n- deadline_limited: {deadline_limited}\n- termination_state: pending",
+                granted_timeout.as_secs_f64(),
+            ))
         }
         Err(error) => ToolResult::error(format!("Failed to start background command: {error}"))
             .with_shell_metadata(serde_json::json!({
@@ -429,6 +481,13 @@ fn start_background_command(
                 "pid": null,
                 "logPath": log_path.display().to_string(),
                 "background": true,
+
+                "requestedTimeoutSeconds": requested_timeout_seconds,
+                "grantedTimeoutSeconds": granted_timeout.as_secs_f64(),
+                "deadlineLimited": deadline_limited,
+                "timedOut": false,
+                "terminationState": "failed",
+                "terminationReason": "spawn_failed",
             })),
     }
 }
@@ -466,6 +525,49 @@ fn shell_metadata(
         "envRemoved": env_removed,
         "backgroundProcesses": ctx.tool_runtime.background_processes(&ctx.session_id),
     })
+}
+
+fn with_deadline_metadata(
+    mut result: ToolResult,
+    requested_timeout_seconds: u64,
+    granted_timeout: std::time::Duration,
+    deadline_limited: bool,
+) -> ToolResult {
+    let Some(Value::Object(mut metadata)) = result.metadata.take() else {
+        return result;
+    };
+    metadata.insert(
+        "requestedTimeoutSeconds".to_string(),
+        requested_timeout_seconds.into(),
+    );
+    metadata.insert(
+        "grantedTimeoutSeconds".to_string(),
+        serde_json::Number::from_f64(granted_timeout.as_secs_f64())
+            .map_or(Value::Null, Value::Number),
+    );
+    metadata.insert("deadlineLimited".to_string(), deadline_limited.into());
+    let timed_out = metadata
+        .get("timedOut")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let termination_reason = if timed_out && deadline_limited {
+        "work_cutoff"
+    } else if timed_out {
+        "timeout"
+    } else if result.content.contains("cancelled") {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    metadata.insert("terminationReason".to_string(), termination_reason.into());
+    if let Some(guidance) = &mut result.model_guidance {
+        let _ = write!(
+            guidance,
+            "\n- requested_timeout_seconds: {requested_timeout_seconds}\n- granted_timeout_seconds: {:.3}\n- deadline_limited: {deadline_limited}\n- termination_reason: {termination_reason}",
+            granted_timeout.as_secs_f64(),
+        );
+    }
+    result.with_shell_metadata(Value::Object(metadata))
 }
 
 fn env_delta(
@@ -853,6 +955,110 @@ mod tests {
                 .background_processes(&ctx.session_id)
                 .is_empty(),
             "background process should be removed after natural exit"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_command_expires_at_invocation_grant_and_reports_pending_metadata() {
+        let mut ctx = test_ctx("shell-background-deadline-test");
+        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        ));
+
+        let result = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "sleep 100",
+                    "timeout_seconds": 30,
+                    "background": true
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.expect("shell metadata");
+        assert_eq!(metadata["requestedTimeoutSeconds"], 30);
+        let granted = metadata["grantedTimeoutSeconds"]
+            .as_f64()
+            .expect("granted timeout should be numeric");
+        assert!(granted > 0.0 && granted <= 0.2);
+        assert_eq!(metadata["deadlineLimited"], true);
+        assert_eq!(metadata["terminationState"], "pending");
+        assert_eq!(metadata["timedOut"], false);
+        assert!(result.model_guidance.as_deref().is_some_and(|guidance| {
+            guidance.contains("termination_state: pending")
+                && guidance.contains("deadline_limited: true")
+        }));
+        assert_eq!(
+            ctx.tool_runtime.background_processes(&ctx.session_id).len(),
+            1
+        );
+
+        for _ in 0..40 {
+            if ctx
+                .tool_runtime
+                .background_processes(&ctx.session_id)
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("background process should be terminated and untracked at its grant");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn shell_clamps_timeout_to_invocation_deadline_and_reports_metadata() {
+        let mut ctx = test_ctx("shell-deadline-test");
+        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+        ));
+
+        let result = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "sleep 10",
+                    "timeout_seconds": 30
+                }),
+                &ctx,
+            )
+            .await;
+
+        let metadata = result.metadata.expect("shell metadata");
+        assert_eq!(metadata["requestedTimeoutSeconds"], 30);
+        assert_eq!(metadata["grantedTimeoutSeconds"], 2.0);
+        assert_eq!(metadata["deadlineLimited"], true);
+        assert_eq!(metadata["terminationReason"], "work_cutoff");
+        assert!(metadata["duration_ms"].as_u64().is_some());
+        assert!(
+            result
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("deadline_limited: true"))
+        );
+    }
+
+    #[test]
+    fn deadline_metadata_reports_effective_mechanism_timeout() {
+        let result = ToolResult::error("Command timed out after 30s")
+            .with_shell_metadata(serde_json::json!({ "timedOut": true }))
+            .with_model_guidance("terminal status");
+
+        let result = with_deadline_metadata(result, 900, std::time::Duration::from_secs(30), true);
+        let metadata = result.metadata.expect("shell metadata");
+
+        assert_eq!(metadata["requestedTimeoutSeconds"], 900);
+        assert_eq!(metadata["grantedTimeoutSeconds"], 30.0);
+        assert_eq!(metadata["deadlineLimited"], true);
+        assert_eq!(metadata["terminationReason"], "work_cutoff");
+        assert!(
+            result
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("granted_timeout_seconds: 30.000"))
         );
     }
 

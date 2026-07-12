@@ -292,6 +292,8 @@ mod tests {
             session_id: session_id.to_string(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             tool_call_id: None,
+
+            invocation_deadline: None,
             tool_runtime: runtime,
             extensions: cersei_tools::Extensions::default(),
         };

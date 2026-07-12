@@ -715,7 +715,9 @@ fn typed_completion_reconciles_the_earlier_agent_launch() {
     );
     completed.background = true;
     completed.turns = 7;
-    completed.max_turns = 30;
+    completed.timeout_ms = 30_000;
+    completed.remaining_ms = 12_000;
+    completed.phase = "validate".to_string();
     completed.tool_uses = 4;
     completed.tokens = 2_048;
     let completion = cersei_types::PromptCommandSubagentCompletion::from_run(

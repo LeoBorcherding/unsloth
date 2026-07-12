@@ -9,7 +9,7 @@ use crate::{
 // These bounded choices cover useful interactive values without turning a compact modal into a
 // numeric form. Values loaded from disk advance to the next larger choice before wrapping.
 const CONCURRENCY_CHOICES: [usize; 5] = [1, 2, 4, 8, 16];
-const MAX_TURN_CHOICES: [u32; 5] = [10, 20, 30, 50, 100];
+const TIMEOUT_CHOICES: [u64; 5] = [300, 600, 1_200, 1_800, 3_600];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgentsSection {
@@ -59,14 +59,14 @@ pub(crate) enum AgentsRunMode {
 pub(crate) enum SubagentSetting {
     Widget,
     MaxConcurrent,
-    DefaultMaxTurns,
+    DefaultTimeout,
 }
 
 impl SubagentSetting {
     pub(crate) const fn from_index(index: usize) -> Self {
         match index {
             1 => Self::MaxConcurrent,
-            2 => Self::DefaultMaxTurns,
+            2 => Self::DefaultTimeout,
             _ => Self::Widget,
         }
     }
@@ -342,11 +342,11 @@ impl AgentsOverlay {
                     previous_choice(self.settings.max_concurrent, &CONCURRENCY_CHOICES)
                 };
             }
-            SubagentSetting::DefaultMaxTurns => {
-                self.settings.default_max_turns = if increase {
-                    next_choice(self.settings.default_max_turns, &MAX_TURN_CHOICES)
+            SubagentSetting::DefaultTimeout => {
+                self.settings.default_timeout_seconds = if increase {
+                    next_choice(self.settings.default_timeout_seconds, &TIMEOUT_CHOICES)
                 } else {
-                    previous_choice(self.settings.default_max_turns, &MAX_TURN_CHOICES)
+                    previous_choice(self.settings.default_timeout_seconds, &TIMEOUT_CHOICES)
                 };
             }
         }

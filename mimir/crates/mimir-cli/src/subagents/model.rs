@@ -412,7 +412,7 @@ mod tests {
             tools: ToolPolicy::all_except(std::iter::empty::<String>()),
             model: Some("missing-model".to_string()),
             reasoning_level: None,
-            max_turns: None,
+            timeout_seconds: None,
             skills: Vec::new(),
             nickname_candidates: Vec::new(),
             origin: AgentOrigin::User("reviewer.md".into()),

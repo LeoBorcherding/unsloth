@@ -7,7 +7,6 @@ use cersei_tools::{FileChangeStatus, ToolOutputProfile};
 use cersei_types::{Message, Result, Role, text::truncate_middle_with_marker};
 
 const TOOL_RESULT_CHAR_LIMIT: usize = 2_000;
-const CHECKPOINT_HEADERS: [&str; 2] = ["[CONTINUATION_CHECKPOINT]", "[CONVERSATION_CHECKPOINT]"];
 const REQUIRED_HEADINGS: [&str; 9] = [
     "## Current objective",
     "## User constraints and preferences",
@@ -47,20 +46,6 @@ impl FileOperations {
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
-
-pub(crate) fn is_checkpoint_summary(text: &str) -> bool {
-    let text = text.trim();
-    CHECKPOINT_HEADERS
-        .iter()
-        .any(|header| text.starts_with(header))
-}
-
-#[cfg(test)]
-pub(crate) fn format_checkpoint_summary(summary: &str) -> String {
-    format!(
-        "[CONTINUATION_CHECKPOINT]\nThis is compressed historical context, not a new user request.\n\n{summary}"
-    )
 }
 
 pub(crate) async fn summarize_branch(

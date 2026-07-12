@@ -12,8 +12,9 @@ use crate::{
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::emit_agent_event,
+    execution_state,
     guidance::GuidanceQueue,
-    history, runtime_awareness,
+    history,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
@@ -162,9 +163,10 @@ fn record_runtime_observation(
     let command = tool_input
         .get("command")
         .and_then(serde_json::Value::as_str);
-    let observation = runtime_awareness::observation_from_tool_result(
+    let observation = execution_state::observation_from_tool_result(
         tool_name,
         command,
+        result.shell_execution.as_ref(),
         &result.output_profile,
         result.is_error,
         Some(result.retry_policy.as_str()),
@@ -232,9 +234,10 @@ mod tests {
             })),
         );
 
-        let observation = runtime_awareness::observation_from_tool_result(
+        let observation = execution_state::observation_from_tool_result(
             "edit_file",
             None,
+            result.shell_execution.as_ref(),
             &result.output_profile,
             result.is_error,
             Some(result.retry_policy.as_str()),
@@ -249,11 +252,20 @@ mod tests {
 
     #[test]
     fn shell_observation_records_command_and_error_state() {
-        let result = ToolResult::error("failed");
+        let result = ToolResult::error("failed").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p cersei-tools",
+            "exitCode": 101,
+            "timedOut": false,
+            "cwd": "/repo",
+            "newCwd": "/repo",
+            "duration_ms": 1000,
+            "background": false
+        }));
 
-        let observation = runtime_awareness::observation_from_tool_result(
+        let observation = execution_state::observation_from_tool_result(
             cersei_tools::tool_names::SHELL,
             Some("cargo test -p cersei-tools"),
+            result.shell_execution.as_ref(),
             &result.output_profile,
             result.is_error,
             Some(result.retry_policy.as_str()),
@@ -262,6 +274,6 @@ mod tests {
 
         assert_eq!(observation.kind, RuntimeObservationKind::Shell);
         assert!(observation.is_error);
-        assert!(observation.summary.contains("shell failed: cargo test"));
+        assert!(observation.summary.contains("shell exited 101: cargo test"));
     }
 }

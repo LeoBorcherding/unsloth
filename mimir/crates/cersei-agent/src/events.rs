@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentOutput,
+    AgentOutput, ExecutionSnapshot, ExecutionSummary,
     turn_mode::{ModeSelection, ModeSelectionOrigin},
 };
 
@@ -222,12 +222,28 @@ pub struct HistoryCheckpointEvent {
     pub trigger: cersei_memory::SessionCompactionTrigger,
     pub phase: HistoryCheckpointPhase,
     pub reason: Option<String>,
+    /// End-to-end checkpoint duration when the operation has finished.
+    pub duration_ms: Option<u64>,
+    /// Authoritative execution state at this checkpoint event.
+    pub execution: Option<crate::ExecutionSnapshot>,
+}
+
+/// Request-token measurement for a completed active checkpoint rebuild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCheckpointMeasurement {
+    pub trigger: cersei_memory::SessionCompactionTrigger,
+    pub cause: String,
+    pub before_request_tokens: u64,
+    pub after_request_tokens: u64,
+    pub execution: crate::ExecutionSnapshot,
 }
 
 #[derive(Debug, Clone)]
 pub enum ContextEvent {
     Snapshot(ContextSnapshot),
     Checkpoint(HistoryCheckpointEvent),
+
+    CheckpointMeasurement(HistoryCheckpointMeasurement),
     Projection(Arc<SessionProjectionSnapshot>),
     TokenWarning { pct_used: f64, state: WarningState },
 }
@@ -238,6 +254,8 @@ impl ContextEvent {
         match self {
             Self::Snapshot(_) => "context_snapshot",
             Self::Checkpoint(_) => "history_checkpoint",
+
+            Self::CheckpointMeasurement(_) => "history_checkpoint_measurement",
             Self::Projection(_) => "context_projection",
             Self::TokenWarning { .. } => "token_warning",
         }
@@ -327,7 +345,9 @@ pub struct ModelRetryScheduled {
 pub enum RunEvent {
     Status(String),
     ModelRetryScheduled(ModelRetryScheduled),
-
+    ExecutionStarted(ExecutionSnapshot),
+    ExecutionPhaseChanged(ExecutionSnapshot),
+    ExecutionFinished(ExecutionSummary),
     Error(String),
     Complete(Box<AgentOutput>),
 }
@@ -338,6 +358,9 @@ impl RunEvent {
         match self {
             Self::Status(_) => "status",
             Self::ModelRetryScheduled(_) => "model_retry_scheduled",
+            Self::ExecutionStarted(_) => "execution_started",
+            Self::ExecutionPhaseChanged(_) => "execution_phase_changed",
+            Self::ExecutionFinished(_) => "execution_finished",
             Self::Error(_) => "error",
             Self::Complete(_) => "complete",
         }

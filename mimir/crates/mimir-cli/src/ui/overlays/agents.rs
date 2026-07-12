@@ -101,8 +101,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 .runs
                 .iter()
                 .map(|run| {
-                    let progress =
-                        crate::ui::subagents::turn_progress_label(run.turns, run.max_turns);
+                    let progress = crate::ui::subagents::time_progress_label(&run.presentation());
                     let source = if run.parent_tool_call_id.is_some() {
                         " · tool"
                     } else {
@@ -286,7 +285,7 @@ fn render_settings(agents: &AgentsOverlay, area: Rect, buffer: &mut Buffer) {
     let rows = [
         format!("Widget  < {} >", settings.widget_mode.as_str()),
         format!("Concurrent runs  < {} >", settings.max_concurrent),
-        format!("Default wrap-up turn  < {} >", settings.default_max_turns),
+        format!("Default timeout  < {}s >", settings.default_timeout_seconds),
     ]
     .into_iter()
     .map(|row| owned_row(&row, row_width(area.width)))
@@ -394,7 +393,9 @@ mod tests {
             background: true,
             parent_tool_call_id: Some("call-1".to_string()),
             turns: 5,
-            max_turns: 30,
+            timeout: Duration::from_mins(30),
+            remaining: Duration::from_mins(15),
+            phase: "implement".to_string(),
             tool_uses: 4,
             tokens: 12_300,
             context_percent: 18.0,
@@ -455,21 +456,20 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(text.contains("Widget"));
         assert!(text.contains("Concurrent runs"));
-        assert!(text.contains("Default wrap-up turn"));
+        assert!(text.contains("Default timeout"));
     }
 
     #[test]
-    fn run_list_labels_turns_beyond_the_soft_boundary_as_grace() {
-        let area = Rect::new(0, 0, 72, 16);
+    fn run_list_labels_phase_and_remaining_time() {
+        let area = Rect::new(0, 0, 120, 24);
         let mut buffer = Buffer::empty(area);
-        let mut agents = overlay();
-        agents.runs[0].turns = 32;
+        let agents = overlay();
 
         render(&agents, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
-        assert!(text.contains("↻32>30"));
-        assert!(!text.contains("↻32≤30"));
+        assert!(text.contains("implement"));
+        assert!(text.contains("15m00s left"));
     }
 
     #[test]

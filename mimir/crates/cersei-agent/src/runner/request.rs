@@ -10,18 +10,20 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent,
+    Agent, ExecutionController,
     contract::{AgentContractOptions, ContractBlock, RequestGuidance, render_agent_contract},
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{ModeSelection, tool_policy as turn_tool_policy},
+    turn_mode::{
+        ModeSelection,
+        tool_policy::{self as turn_tool_policy, ModelRequestKind},
+    },
 };
 
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
 use super::{
-    cancel, context_events::emit_agent_event, runtime_awareness,
-    runtime_awareness::RuntimePromptContext, tool_invocation::tool_presentation,
+    cancel, context_events::emit_agent_event, execution_state, tool_invocation::tool_presentation,
 };
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
@@ -40,6 +42,8 @@ pub(super) struct CompletionRequestBundle {
 pub(super) struct StreamRequestContext<'a> {
     pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
     pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
+    pub(super) grant: Option<crate::execution::RunnerGrant>,
+
     pub(super) run_cancel: &'a CancellationToken,
     pub(super) graceful_cancel: &'a CancellationToken,
     pub(super) model: &'a str,
@@ -47,25 +51,34 @@ pub(super) struct StreamRequestContext<'a> {
 
 #[derive(Debug)]
 pub(super) enum ModelAttemptError {
-    Cancelled { graceful: bool },
+    Cancelled {
+        graceful: bool,
+    },
+
+    Boundary {
+        boundary: crate::execution::ExecutionBoundary,
+        response: Option<CompletionResponse>,
+    },
     Failed(CerseiError),
 }
 
 #[cfg(test)]
 pub(super) fn build_completion_request(
     agent: &Agent,
-    turn: u32,
+    _turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
     selection: &ModeSelection,
 ) -> CompletionRequestBundle {
     let request_guidance = merge_request_guidance(agent, guidance.drain());
+    let execution = ExecutionController::new(None);
     build_completion_request_with_guidance(
         agent,
         messages,
         request_guidance,
         selection,
-        Some(RuntimePromptContext::new(turn, agent.model.turn_limit)),
+        &execution,
+        ModelRequestKind::Ordinary,
     )
 }
 
@@ -74,8 +87,8 @@ pub(super) fn build_completion_request_with_guidance(
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
     selection: &ModeSelection,
-
-    runtime_context: Option<RuntimePromptContext>,
+    execution: &ExecutionController,
+    request_kind: ModelRequestKind,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -92,20 +105,16 @@ pub(super) fn build_completion_request_with_guidance(
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(selection, tool.as_ref(), has_existing_plan))
+        .filter(|tool| {
+            model_visible_tool(selection, tool.as_ref(), has_existing_plan, request_kind)
+        })
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(
-            agent,
-            &messages,
-            request_guidance,
-            selection,
-            runtime_context,
-        ),
+        &contract_options_for_turn(agent, &messages, request_guidance, selection, execution),
         tool_contracts,
     );
     let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
@@ -203,8 +212,9 @@ fn model_visible_tool(
     selection: &ModeSelection,
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
+    request_kind: ModelRequestKind,
 ) -> bool {
-    turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan)
+    turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan, request_kind)
 }
 
 pub(super) async fn open_stream(
@@ -213,6 +223,8 @@ pub(super) async fn open_stream(
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
+    execution: &crate::ExecutionController,
+    grant: Option<crate::execution::RunnerGrant>,
 ) -> std::result::Result<(mpsc::Receiver<ProviderStreamEvent>, StreamAccumulator), ModelAttemptError>
 {
     if cancel::hard_cancelled(agent, run_cancel) {
@@ -223,7 +235,7 @@ pub(super) async fn open_stream(
     }
 
     let complete_result = tokio::select! {
-        result = agent.provider.complete(request) => result,
+        biased;
         () = agent.runtime.cancel_token.cancelled() => {
             return Err(ModelAttemptError::Cancelled { graceful: false });
         }
@@ -246,11 +258,71 @@ pub(super) async fn open_stream(
                     && !cancel::hard_cancelled(agent, run_cancel),
             });
         }
+        result = admit_provider_call(execution, grant, agent.provider.complete(request)) => {
+            match result {
+                Ok(result) => result,
+                Err(boundary) => {
+                    return Err(ModelAttemptError::Boundary {
+                        boundary,
+                        response: None,
+                    });
+                }
+            }
+        },
     };
 
     complete_result
         .map(|stream| (stream.into_receiver(), StreamAccumulator::new()))
         .map_err(ModelAttemptError::Failed)
+}
+
+pub(super) async fn admit_provider_call<T, F>(
+    execution: &crate::ExecutionController,
+    grant: Option<crate::execution::RunnerGrant>,
+    call: F,
+) -> std::result::Result<T, crate::execution::ExecutionBoundary>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        boundary = wait_for_grant(grant) => Err(boundary),
+        result = async {
+            execution.record_model_call();
+            call.await
+        } => Ok(result),
+    }
+}
+
+async fn wait_for_grant(
+    grant: Option<crate::execution::RunnerGrant>,
+) -> crate::execution::ExecutionBoundary {
+    match grant {
+        Some(grant) => {
+            tokio::time::sleep_until(grant.deadline).await;
+            grant.boundary
+        }
+        None => std::future::pending().await,
+    }
+}
+
+fn response_with_stop_reason(
+    mut response: CompletionResponse,
+    stop_reason: StopReason,
+) -> CompletionResponse {
+    response.stop_reason = stop_reason.clone();
+    if let Message::Assistant(message) = &mut response.message {
+        message.stop_reason = Some(stop_reason);
+    }
+    response
+}
+
+pub(super) fn cutoff_response(response: CompletionResponse) -> CompletionResponse {
+    response_with_stop_reason(response, StopReason::MaxTokens)
+}
+
+pub(super) fn deadline_response(response: CompletionResponse) -> CompletionResponse {
+    response_with_stop_reason(response, StopReason::Deadline)
 }
 
 pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
@@ -287,6 +359,10 @@ pub(super) fn provider_error_response(model: &str, error: &CerseiError) -> Compl
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "stream collection keeps the cancellation and boundary select loop together"
+)]
 pub(super) async fn collect_stream_response(
     agent: &Agent,
     mut rx: mpsc::Receiver<ProviderStreamEvent>,
@@ -296,6 +372,8 @@ pub(super) async fn collect_stream_response(
     let StreamRequestContext {
         event_tx,
         control_rx,
+        grant,
+
         run_cancel,
         graceful_cancel,
         model,
@@ -306,16 +384,7 @@ pub(super) async fn collect_stream_response(
             return Err(ModelAttemptError::Cancelled { graceful: false });
         }
         tokio::select! {
-            event = rx.recv() => {
-                let Some(event) = event else {
-                    break;
-                };
-
-                process_stream_event(agent, event_tx, &event)
-                    .await
-                    .map_err(ModelAttemptError::Failed)?;
-                accumulator.process_event(event);
-            }
+            biased;
             () = agent.runtime.cancel_token.cancelled() => {
                 return Err(ModelAttemptError::Cancelled { graceful: false });
             }
@@ -343,6 +412,91 @@ pub(super) async fn collect_stream_response(
                 run_cancel.cancel();
                 return Err(ModelAttemptError::Cancelled { graceful: false });
             }
+            boundary = wait_for_grant(grant) => {
+                let mut stream_finished = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(event) => {
+                            accumulator.process_event(event.clone());
+                            match process_stream_event_bounded(
+                                agent,
+                                event_tx,
+                                &event,
+                                grant,
+                                run_cancel,
+                                graceful_cancel,
+                            )
+                            .await
+                            {
+                                Ok(()) | Err(ModelAttemptError::Boundary { .. }) => {}
+                                Err(ModelAttemptError::Cancelled { graceful: true }) => {
+                                    return accumulator
+                                        .into_cancelled_response(model)
+                                        .map_err(ModelAttemptError::Failed);
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            stream_finished = true;
+                            break;
+                        }
+                    }
+                }
+                if stream_finished {
+                    return accumulator
+                        .into_response()
+                        .map_err(ModelAttemptError::Failed);
+                }
+                let response = accumulator
+                    .into_cancelled_response(model)
+                    .map_err(ModelAttemptError::Failed)?;
+                return Err(ModelAttemptError::Boundary {
+                    boundary,
+                    response: Some(match boundary {
+                        crate::execution::ExecutionBoundary::WorkCutoff => cutoff_response(response),
+                        crate::execution::ExecutionBoundary::HardDeadline => deadline_response(response),
+                    }),
+                });
+            }
+            event = rx.recv() => {
+                let Some(event) = event else {
+                    break;
+                };
+
+                accumulator.process_event(event.clone());
+                match process_stream_event_bounded(
+                    agent,
+                    event_tx,
+                    &event,
+                    grant,
+                    run_cancel,
+                    graceful_cancel,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(ModelAttemptError::Cancelled { graceful: true }) => {
+                        return accumulator
+                            .into_cancelled_response(model)
+                            .map_err(ModelAttemptError::Failed);
+                    }
+                    Err(ModelAttemptError::Boundary { boundary, .. }) => {
+                        let response = accumulator
+                            .into_cancelled_response(model)
+                            .map_err(ModelAttemptError::Failed)?;
+                        return Err(ModelAttemptError::Boundary {
+                            boundary,
+                            response: Some(match boundary {
+                                crate::execution::ExecutionBoundary::WorkCutoff => cutoff_response(response),
+                                crate::execution::ExecutionBoundary::HardDeadline => deadline_response(response),
+                            }),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
     }
 
@@ -351,6 +505,38 @@ pub(super) async fn collect_stream_response(
         .map_err(ModelAttemptError::Failed)
 }
 
+async fn process_stream_event_bounded(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: &ProviderStreamEvent,
+    grant: Option<crate::execution::RunnerGrant>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+) -> std::result::Result<(), ModelAttemptError> {
+    tokio::select! {
+        biased;
+        () = agent.runtime.cancel_token.cancelled() => {
+            Err(ModelAttemptError::Cancelled { graceful: false })
+        }
+        () = run_cancel.cancelled() => {
+            Err(ModelAttemptError::Cancelled { graceful: false })
+        }
+        () = graceful_cancel.cancelled() => {
+            Err(ModelAttemptError::Cancelled {
+                graceful: !cancel::hard_cancelled(agent, run_cancel),
+            })
+        }
+        boundary = wait_for_grant(grant) => {
+            Err(ModelAttemptError::Boundary {
+                boundary,
+                response: None,
+            })
+        }
+        result = process_stream_event(agent, event_tx, event) => {
+            result.map_err(ModelAttemptError::Failed)
+        }
+    }
+}
 async fn process_stream_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -462,8 +648,7 @@ fn contract_options_for_turn(
     messages: &[Message],
     request_guidance: Vec<RequestGuidance>,
     selection: &ModeSelection,
-
-    runtime_context: Option<RuntimePromptContext>,
+    execution: &ExecutionController,
 ) -> AgentContractOptions {
     let session_id = agent
         .conversation
@@ -481,8 +666,7 @@ fn contract_options_for_turn(
 
         memory_context: memory_context_snapshot(agent),
 
-        runtime_awareness: runtime_context
-            .map(|context| runtime_awareness::snapshot(agent, context, messages)),
+        execution_state: Some(execution_state::assemble(agent, execution, messages)),
         plan_context: plan_prompt_context(agent, session_id),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
@@ -584,7 +768,7 @@ fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
     Some(RequestGuidance::FileContextChanged(
         paths
             .into_iter()
-            .map(|path| runtime_awareness::display_path(&path, &agent.runtime.working_dir))
+            .map(|path| execution_state::display_path(&path, &agent.runtime.working_dir))
             .collect(),
     ))
 }
@@ -683,7 +867,7 @@ fn assistant_retry_delay(retry_count: u32) -> Duration {
         .min(ASSISTANT_RETRY_MAX_DELAY)
 }
 
-fn assistant_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
+pub(super) fn assistant_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
     error.retry_after().map_or_else(
         || assistant_retry_delay(retry_count),
         |delay| delay.min(ASSISTANT_RETRY_MAX_DELAY),
@@ -819,8 +1003,8 @@ mod tests {
         ModeSelection::single(turn_mode)
     }
 
-    fn runtime_context() -> RuntimePromptContext {
-        RuntimePromptContext::new(1, None)
+    fn execution_controller() -> ExecutionController {
+        ExecutionController::new(None)
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -848,79 +1032,89 @@ mod tests {
             .expect("cache family should be set")
     }
 
-    #[test]
-    fn runtime_awareness_is_request_local_context() {
+    #[tokio::test(start_paused = true)]
+    async fn timing_changes_only_request_local_execution_state() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
-        let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(10).expect("nonzero"), 5);
-        let bundle = build_completion_request_with_guidance(
-            &agent,
-            vec![Message::user("implement the fix")],
-            Vec::new(),
-            &selection,
-            Some(RuntimePromptContext::new(3, Some(limit))),
+        let window = crate::ExecutionWindow::new(
+            Duration::from_secs(100),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
         );
-        let system = bundle.request.system.as_deref().expect("system prompt");
-        let runtime_context = bundle
-            .request
-            .request_context
-            .as_deref()
-            .expect("runtime context should be request-local");
-
-        assert!(!system.contains("<runtime_awareness>"));
-        assert_eq!(bundle.request.messages.len(), 1);
-        assert!(runtime_context.contains("<runtime_awareness>"));
-        assert!(runtime_context.contains("turn 3; soft wrap-up boundary 10"));
-        assert!(!runtime_context.contains("elapsed"));
-        assert!(runtime_context.contains("7 turn(s) until wrap-up guidance"));
-    }
-
-    #[test]
-    fn soft_and_grace_turns_preserve_tools_and_stable_cache_identity() {
-        let agent = cache_agent(
-            "final-turn",
-            "model-a",
-            Some("project rules"),
-            coding_tools(),
-        );
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
-        let limit = crate::TurnLimit::new(std::num::NonZeroU32::new(3).expect("nonzero"), 5);
-        let request = |turn| {
+        let execution = ExecutionController::new(Some(&window));
+        let request = || {
             build_completion_request_with_guidance(
                 &agent,
                 vec![Message::user("finish the delegated task")],
                 Vec::new(),
                 &selection,
-                Some(RuntimePromptContext::new(turn, Some(limit))),
+                &execution,
+                ModelRequestKind::Ordinary,
             )
             .request
         };
 
-        let before_soft = request(2);
-        let soft = request(3);
-        let grace = request(5);
-        let final_grace = request(8);
+        let explore = request();
+        tokio::time::advance(Duration::from_secs(65)).await;
+        let validate = request();
 
-        assert!(!before_soft.tools.is_empty());
-        assert_eq!(before_soft.tools, soft.tools);
-        assert_eq!(soft.tools, grace.tools);
-        assert_eq!(grace.tools, final_grace.tools);
-        assert_eq!(before_soft.system, soft.system);
-        assert_eq!(soft.system, grace.system);
-        assert_eq!(grace.system, final_grace.system);
-        assert_eq!(before_soft.options.cache_hints, soft.options.cache_hints);
-        assert_eq!(soft.options.cache_hints, grace.options.cache_hints);
-        assert_eq!(grace.options.cache_hints, final_grace.options.cache_hints);
+        assert_eq!(explore.system, validate.system);
+        assert_eq!(explore.tools, validate.tools);
+        assert_eq!(explore.options.cache_hints, validate.options.cache_hints);
+        assert!(explore.request_context.as_deref().is_some_and(|context| {
+            context.contains("<execution_state>") && context.contains("phase explore")
+        }));
+        assert!(validate.request_context.as_deref().is_some_and(|context| {
+            context.contains("phase validate") && context.contains("35s remaining")
+        }));
         assert!(
-            soft.request_context
-                .as_deref()
-                .is_some_and(|context| context.contains("Soft turn boundary reached:"))
-        );
-        assert!(
-            final_grace
+            !validate
                 .request_context
                 .as_deref()
-                .is_some_and(|context| context.contains("Final grace turn:"))
+                .unwrap_or_default()
+                .contains("turn")
+        );
+    }
+
+    #[test]
+    fn finalization_uses_canonical_build_and_plan_tool_visibility() {
+        let agent = coding_planning_agent();
+        let execution = ExecutionController::new(None);
+        let build = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("finish")],
+            vec![RequestGuidance::Finalization],
+            &selection_for(TurnMode::Build(BuildSubmode::Code)),
+            &execution,
+            ModelRequestKind::Finalization,
+        )
+        .request;
+        let plan = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("finish plan")],
+            vec![RequestGuidance::Finalization],
+            &selection_for(TurnMode::Plan),
+            &execution,
+            ModelRequestKind::Finalization,
+        )
+        .request;
+
+        assert!(build.tools.is_empty());
+        let plan_tools = plan
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            plan_tools,
+            vec![
+                cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+                cersei_tools::tool_names::SUBMIT,
+            ]
+        );
+        assert!(
+            plan.request_context
+                .as_deref()
+                .is_some_and(|context| { context.contains("<execution_state>") })
         );
     }
 
@@ -962,7 +1156,8 @@ mod tests {
             )],
             Vec::new(),
             &selection,
-            Some(runtime_context()),
+            &execution_controller(),
+            ModelRequestKind::Ordinary,
         );
         let formatter = build_completion_request_with_guidance(
             &agent,
@@ -971,7 +1166,8 @@ mod tests {
             )],
             Vec::new(),
             &selection,
-            Some(runtime_context()),
+            &execution_controller(),
+            ModelRequestKind::Ordinary,
         );
         let editor_system = editor.request.system.as_deref().expect("system prompt");
         let formatter_system = formatter.request.system.as_deref().expect("system prompt");
@@ -997,7 +1193,8 @@ mod tests {
             vec![Message::user("daily")],
             Vec::new(),
             &selection,
-            Some(runtime_context()),
+            &execution_controller(),
+            ModelRequestKind::Ordinary,
         );
         assert!(
             !after_daily

@@ -33,6 +33,8 @@ pub struct ToolRuntimeState {
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
 
     runtime_observations: Arc<dashmap::DashMap<String, Vec<RuntimeObservation>>>,
+
+    runtime_observation_sequences: Arc<dashmap::DashMap<String, u64>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -115,9 +117,12 @@ impl ToolRuntimeState {
             .runtime_observations
             .entry(session_id.to_string())
             .or_default();
-        observation.sequence = observations
-            .last()
-            .map_or(1, |previous| previous.sequence.saturating_add(1));
+        let mut sequence = self
+            .runtime_observation_sequences
+            .entry(session_id.to_string())
+            .or_default();
+        *sequence = sequence.saturating_add(1);
+        observation.sequence = *sequence;
         observations.push(observation);
         let overflow = observations.len().saturating_sub(MAX_RUNTIME_OBSERVATIONS);
         if overflow > 0 {
@@ -138,9 +143,31 @@ impl ToolRuntimeState {
         observations[start..].to_vec()
     }
 
+    /// Returns the highest runtime observation sequence assigned to a session.
+    #[must_use]
+    pub fn latest_runtime_observation_sequence(&self, session_id: &str) -> Option<u64> {
+        self.runtime_observation_sequences
+            .get(session_id)
+            .map(|sequence| *sequence)
+    }
+
+    /// Clears runtime observations through an included checkpoint sequence.
+    pub fn clear_runtime_observations_through(&self, session_id: &str, sequence: u64) {
+        let Some(mut observations) = self.runtime_observations.get_mut(session_id) else {
+            return;
+        };
+        observations.retain(|observation| observation.sequence > sequence);
+        let empty = observations.is_empty();
+        drop(observations);
+        if empty {
+            self.runtime_observations.remove(session_id);
+        }
+    }
+
     /// Clears prompt-only runtime observations for a session.
     pub fn clear_session_runtime_observations(&self, session_id: &str) {
         self.runtime_observations.remove(session_id);
+        self.runtime_observation_sequences.remove(session_id);
     }
 
     /// Starts a pending `ask_user` request for a session.
@@ -460,6 +487,29 @@ impl ToolRuntimeState {
         }
     }
 
+    /// Terminates tracked foreground and background shell process trees.
+    ///
+    /// Persistent cwd and environment state remain available for later runs.
+    pub async fn terminate_shell_processes(&self, session_id: &str) {
+        let active = self
+            .active_shell_processes
+            .remove(session_id)
+            .map_or_else(Vec::new, |(_, processes)| processes);
+        let background = self
+            .background_processes
+            .remove(session_id)
+            .map_or_else(Vec::new, |(_, processes)| processes);
+        let process_ids = active
+            .into_iter()
+            .map(|process| process.pid)
+            .chain(background.into_iter().map(|process| process.pid));
+        let mut terminations = tokio::task::JoinSet::new();
+        for pid in process_ids {
+            terminations.spawn(process_control::terminate_process_tree(pid));
+        }
+        while terminations.join_next().await.is_some() {}
+    }
+
     /// Returns background processes started by this runtime.
     #[must_use]
     pub fn background_processes(&self, session_id: &str) -> Vec<BackgroundProcess> {
@@ -549,5 +599,32 @@ mod tests {
         assert_eq!(observations.len(), 2);
         assert_eq!(observations[0].sequence, 4);
         assert_eq!(observations[1].sequence, 5);
+    }
+
+    #[test]
+    fn observation_sequences_remain_monotonic_after_checkpoint_clear() {
+        let state = ToolRuntimeState::new();
+        for detail in ["before", "during", "after"] {
+            state.record_runtime_observation(
+                "session-a",
+                RuntimeObservation::new(RuntimeObservationKind::Tool, "tool", detail),
+            );
+        }
+        state.clear_runtime_observations_through("session-a", 2);
+        let retained = state.runtime_observations("session-a", 8);
+        assert_eq!(
+            retained
+                .iter()
+                .map(|value| value.sequence)
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+
+        state.clear_runtime_observations_through("session-a", 3);
+        state.record_runtime_observation(
+            "session-a",
+            RuntimeObservation::new(RuntimeObservationKind::Tool, "tool", "new"),
+        );
+        assert_eq!(state.runtime_observations("session-a", 8)[0].sequence, 4);
     }
 }

@@ -20,6 +20,7 @@ pub struct RunInput {
     task_intent: TaskIntent,
     plan_markdown: Option<String>,
     prompt_command_id: Option<String>,
+    execution_window: Option<crate::ExecutionWindow>,
 }
 /// A selected prompt reference resolved as model-only context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +93,7 @@ impl RunInput {
             task_intent: TaskIntent::AutoRoute,
             plan_markdown: None,
             prompt_command_id: None,
+            execution_window: None,
         }
     }
 
@@ -333,6 +335,19 @@ impl RunInput {
         }
     }
 
+    /// Uses an absolute execution window for this run.
+    #[must_use]
+    pub fn with_execution_window(mut self, window: crate::ExecutionWindow) -> Self {
+        self.execution_window = Some(window);
+        self
+    }
+
+    /// Returns the absolute execution window, when bounded.
+    #[must_use]
+    pub const fn execution_window(&self) -> Option<&crate::ExecutionWindow> {
+        self.execution_window.as_ref()
+    }
+
     /// Returns the persisted prompt command id supplied by the caller.
     #[must_use]
     pub fn prompt_command_id(&self) -> Option<&str> {
@@ -397,6 +412,7 @@ impl RunInput {
             task_intent,
             plan_markdown: None,
             prompt_command_id: Some(command_id),
+            execution_window: None,
         }
     }
 

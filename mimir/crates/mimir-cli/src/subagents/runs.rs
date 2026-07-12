@@ -3,18 +3,21 @@
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     future::Future,
-    num::NonZeroU32,
+    num::NonZeroU64,
     pin::Pin,
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use cersei_agent::{
-    Agent, PromptCommandSubagentCompletion, RunEvent, RunInput, RunSkill, SessionEvent,
-    SubagentRunStatus, TurnLimit,
+    Agent, ExecutionBudgetSource, ExecutionWindow, PromptCommandSubagentCompletion, RunEvent,
+    RunInput, RunSkill, SessionEvent, SubagentRunStatus,
 };
 use cersei_types::{ModeSelection, StopReason, SubagentRunPresentation, TaskIntent};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::llm::connection::Connection;
@@ -22,11 +25,11 @@ use crate::llm::connection::Connection;
 /// Default number of subagents that may run concurrently.
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
-/// Default soft wrap-up turn for a subagent run.
-pub(crate) const DEFAULT_MAX_TURNS: u32 = 30;
+/// Default autonomous child allocation: 30 minutes for substantial implementation work.
+pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
 
-/// Fixed grace allowance after a subagent's soft wrap-up turn.
-pub(crate) const SUBAGENT_GRACE_TURNS: u32 = 5;
+/// Time retained after a child deadline for the parent to integrate its result.
+const PARENT_INTEGRATION_RESERVE: Duration = Duration::from_secs(5);
 
 /// Maximum completion preview retained in an automatic parent turn.
 pub(crate) const COMPLETION_PREVIEW_CHARS: usize = 4_000;
@@ -43,8 +46,43 @@ const DEFAULT_NICKNAMES: [&str; 12] = [
     "Vega", "Zenith",
 ];
 
-pub(crate) const fn subagent_turn_limit(soft_limit: NonZeroU32) -> TurnLimit {
-    TurnLimit::new(soft_limit, SUBAGENT_GRACE_TURNS)
+/// Absolute child budget derived from a trusted ceiling and the parent invocation.
+
+#[derive(Debug, Clone)]
+pub(crate) struct SubagentAllocation {
+    window: ExecutionWindow,
+}
+
+impl SubagentAllocation {
+    pub(crate) fn new(
+        trusted_ceiling: NonZeroU64,
+        parent_deadline: Option<cersei_tools::InvocationDeadline>,
+    ) -> Result<Self, String> {
+        let requested = Duration::from_secs(trusted_ceiling.get());
+        let granted = if let Some(parent_deadline) = parent_deadline {
+            let available = parent_deadline.remaining();
+            if available <= PARENT_INTEGRATION_RESERVE {
+                return Err(
+                    "Not enough parent execution time remains to launch a useful subagent"
+                        .to_string(),
+                );
+            }
+            requested.min(available.saturating_sub(PARENT_INTEGRATION_RESERVE))
+        } else {
+            requested
+        };
+        Ok(Self {
+            window: ExecutionWindow::new(granted, ExecutionBudgetSource::SubagentAllocation),
+        })
+    }
+
+    pub(crate) fn window(&self) -> &ExecutionWindow {
+        &self.window
+    }
+
+    pub(crate) const fn timeout(&self) -> Duration {
+        self.window.total()
+    }
 }
 
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
@@ -61,7 +99,7 @@ pub(crate) struct SubagentRequest {
     pub run_in_background: bool,
     pub model: Option<String>,
     pub reasoning_level: Option<String>,
-    pub max_turns: Option<u32>,
+    pub parent_invocation_deadline: Option<cersei_tools::InvocationDeadline>,
     pub parent_tool_call_id: Option<String>,
     pub plan_mode: bool,
 }
@@ -79,7 +117,7 @@ pub(crate) struct SubagentLaunch {
     pub preloaded_skills: Vec<RunSkill>,
     pub nickname_candidates: Vec<String>,
     pub reasoning_level: Option<String>,
-    pub max_turns: NonZeroU32,
+    pub allocation: SubagentAllocation,
     pub run_in_background: bool,
     pub parent_tool_call_id: Option<String>,
 }
@@ -129,7 +167,9 @@ pub(crate) struct SubagentSnapshot {
     pub background: bool,
     pub parent_tool_call_id: Option<String>,
     pub turns: u32,
-    pub max_turns: u32,
+    pub timeout: Duration,
+    pub remaining: Duration,
+    pub phase: String,
     pub tool_uses: u32,
     pub tokens: u64,
     pub context_percent: f64,
@@ -154,7 +194,9 @@ impl SubagentSnapshot {
             status: self.status.into(),
             background: self.background,
             turns: self.turns,
-            max_turns: self.max_turns,
+            timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
+            remaining_ms: u64::try_from(self.remaining.as_millis()).unwrap_or(u64::MAX),
+            phase: self.phase.clone(),
             tool_uses: self.tool_uses,
             tokens: self.tokens,
             context_percent: (self.tokens > 0)
@@ -307,7 +349,9 @@ struct StoredSnapshot {
     background: bool,
     parent_tool_call_id: Option<String>,
     turns: u32,
-    turn_limit: TurnLimit,
+    allocation: SubagentAllocation,
+    remaining_after: Option<Duration>,
+    phase: String,
     tool_uses: u32,
     tokens: u64,
     context_percent: f64,
@@ -429,13 +473,16 @@ impl SubagentRuns {
             return Err("Subagent concurrency must be greater than zero".to_string());
         }
 
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        state.max_concurrent = max_concurrent;
-        state.admit_queued();
+        let completions = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            state.max_concurrent = max_concurrent;
+            state.admit_queued()
+        };
+        self.notify_completions(completions);
         Ok(())
     }
 
@@ -503,7 +550,7 @@ impl SubagentRuns {
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let (changes, _changes_rx) = watch::channel(());
-        let (session_id, generation) = {
+        let (session_id, generation, completions) = {
             let mut state = self
                 .inner
                 .state
@@ -529,7 +576,9 @@ impl SubagentRuns {
                         background: launch.run_in_background,
                         parent_tool_call_id: launch.parent_tool_call_id.clone(),
                         turns: 0,
-                        turn_limit: subagent_turn_limit(launch.max_turns),
+                        allocation: launch.allocation.clone(),
+                        remaining_after: None,
+                        phase: "queued".to_string(),
                         tool_uses: 0,
                         tokens: 0,
                         context_percent: 0.0,
@@ -551,9 +600,10 @@ impl SubagentRuns {
                 },
             );
             state.queued.push_back(run_id.clone());
-            state.admit_queued();
-            (session_id, generation)
+            let completions = state.admit_queued();
+            (session_id, generation, completions)
         };
+        self.notify_completions(completions);
 
         let runs = self.clone();
         let task_run_id = run_id.clone();
@@ -647,9 +697,9 @@ impl SubagentRuns {
         if record.snapshot.status != SubagentStatus::Running {
             return Err(format!("Subagent '{run_id}' is not running"));
         }
-        if record.snapshot.turns >= record.snapshot.turn_limit.hard_limit() {
+        if record.snapshot.allocation.window().remaining().is_zero() {
             return Err(format!(
-                "Subagent '{run_id}' is already on its final allowed turn"
+                "Subagent '{run_id}' has exhausted its execution timeout"
             ));
         }
         record
@@ -817,10 +867,14 @@ impl SubagentRuns {
                     background: snapshot.background,
                     parent_tool_call_id: snapshot.parent_tool_call_id,
                     turns: snapshot.turns,
-                    turn_limit: subagent_turn_limit(
-                        NonZeroU32::new(snapshot.max_turns)
-                            .expect("test snapshots use a positive soft turn limit"),
-                    ),
+                    allocation: SubagentAllocation::new(
+                        NonZeroU64::new(snapshot.timeout.as_secs().max(1))
+                            .expect("test snapshot timeout is positive"),
+                        None,
+                    )
+                    .expect("test snapshot allocation should succeed"),
+                    remaining_after: Some(snapshot.remaining),
+                    phase: snapshot.phase,
                     tool_uses: snapshot.tool_uses,
                     tokens: snapshot.tokens,
                     context_percent: snapshot.context_percent,
@@ -857,16 +911,40 @@ impl SubagentRuns {
             cancel,
             start,
         } = execution;
+        let deadline = launch.allocation.window().deadline();
         let admitted = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => false,
             result = start => result.is_ok(),
             () = cancel.cancelled() => false,
         };
         if !admitted {
-            self.finish_stopped(generation, &run_id, launch.run_in_background, &session_id);
+            if launch.allocation.window().remaining().is_zero() {
+                self.finish_expired(
+                    generation,
+                    &run_id,
+                    launch.run_in_background,
+                    &session_id,
+                    "while queued",
+                );
+            } else {
+                self.finish_stopped(generation, &run_id, launch.run_in_background, &session_id);
+            }
             return;
         }
 
         let agent = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => {
+                self.finish_expired(
+                    generation,
+                    &run_id,
+                    launch.run_in_background,
+                    &session_id,
+                    "while building",
+                );
+                return;
+            }
             result = builder(SubagentBuildRequest {
                 run_id: run_id.clone(),
                 launch: launch.clone(),
@@ -936,7 +1014,8 @@ impl SubagentRuns {
             .with_task_intent(TaskIntent::Mode {
                 selection: launch.mode_selection.clone(),
             })
-            .with_skills(launch.preloaded_skills.iter().cloned());
+            .with_skills(launch.preloaded_skills.iter().cloned())
+            .with_execution_window(launch.allocation.window().clone());
         let mut stream = agent.run_stream(input);
         loop {
             tokio::select! {
@@ -975,12 +1054,6 @@ impl SubagentRuns {
                                     );
                                 }
                                 return DriveResult::Completed(result);
-                            }
-                            if output.stop_reason == StopReason::MaxTurns {
-                                return DriveResult::Failed(format!(
-                                    "Subagent exceeded its soft wrap-up boundary of {} turns plus the {SUBAGENT_GRACE_TURNS}-turn grace allowance without returning a final answer; the delegated task may be incomplete",
-                                    launch.max_turns
-                                ));
                             }
                             let partial = output.message.display_text();
                             let partial = if partial.trim().is_empty()
@@ -1060,6 +1133,21 @@ impl SubagentRuns {
                 record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
             }
 
+            SessionEvent::Run(
+                RunEvent::ExecutionStarted(snapshot) | RunEvent::ExecutionPhaseChanged(snapshot),
+            ) => {
+                record.snapshot.phase = format!("{:?}", snapshot.phase).to_lowercase();
+                record.snapshot.activity = format!("execution {:?}", snapshot.phase).to_lowercase();
+            }
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
+                record.snapshot.remaining_after = summary
+                    .budget_limit_ms
+                    .map(|limit| Duration::from_millis(limit.saturating_sub(summary.consumed_ms)));
+                record.snapshot.phase = format!("{:?}", summary.final_phase).to_lowercase();
+                record.snapshot.activity =
+                    format!("finished {:?}", summary.terminal_cause).to_lowercase();
+            }
+
             SessionEvent::Run(RunEvent::Status(status)) => {
                 record.snapshot.activity.clone_from(status);
             }
@@ -1119,6 +1207,18 @@ impl SubagentRuns {
             record.snapshot.activity = "stopped".to_string();
         });
     }
+    fn finish_expired(
+        &self,
+        generation: u64,
+        run_id: &str,
+        background: bool,
+        session_id: &str,
+        stage: &str,
+    ) {
+        self.finish(generation, run_id, background, session_id, |record| {
+            mark_expired(record, stage);
+        });
+    }
 
     fn finish(
         &self,
@@ -1148,6 +1248,8 @@ impl SubagentRuns {
             .started_at
             .unwrap_or(record.snapshot.queued_at)
             .elapsed();
+        record.snapshot.remaining_after = Some(record.snapshot.allocation.window().remaining());
+
         update(record);
         record.snapshot.finished_after = Some(elapsed);
 
@@ -1161,13 +1263,20 @@ impl SubagentRuns {
             state.pending_completions.insert(run_id.to_string());
         }
         state.queued.retain(|queued_id| queued_id != run_id);
-        state.admit_queued();
+        let completions = state.admit_queued();
         drop(state);
         if notify_parent {
             (self.inner.completion_sink)(SubagentCompletion {
                 session_id: session_id.to_string(),
                 run_id: run_id.to_string(),
             });
+        }
+        self.notify_completions(completions);
+    }
+
+    fn notify_completions(&self, completions: Vec<SubagentCompletion>) {
+        for completion in completions {
+            (self.inner.completion_sink)(completion);
         }
     }
 }
@@ -1200,7 +1309,8 @@ impl RunsState {
         unreachable!("an unbounded nickname suffix must eventually be unique")
     }
 
-    fn admit_queued(&mut self) {
+    fn admit_queued(&mut self) -> Vec<SubagentCompletion> {
+        let mut completions = Vec::new();
         while self.running < self.max_concurrent {
             let Some(run_id) = self.queued.pop_front() else {
                 break;
@@ -1209,6 +1319,20 @@ impl RunsState {
                 continue;
             };
             if record.snapshot.status != SubagentStatus::Queued {
+                continue;
+            }
+            if record.snapshot.allocation.window().remaining().is_zero() {
+                mark_expired(record, "while queued");
+                record.snapshot.finished_after = Some(record.snapshot.queued_at.elapsed());
+                record.snapshot.finished_at = Some(Instant::now());
+                record.start.take();
+                record.changes.send_replace(());
+                if record.snapshot.background && self.pending_completions.insert(run_id.clone()) {
+                    completions.push(SubagentCompletion {
+                        session_id: self.session_id.clone(),
+                        run_id,
+                    });
+                }
                 continue;
             }
             let Some(start) = record.start.take() else {
@@ -1220,7 +1344,15 @@ impl RunsState {
             self.running = self.running.saturating_add(1);
             let _ = start.send(());
         }
+        completions
     }
+}
+
+fn mark_expired(record: &mut RunRecord, stage: &str) {
+    record.snapshot.status = SubagentStatus::Stopped;
+    record.snapshot.remaining_after = Some(Duration::ZERO);
+    record.snapshot.activity = "expired".to_string();
+    record.error = Some(format!("Subagent allocation expired {stage}"));
 }
 
 const fn status_rank(status: SubagentStatus) -> u8 {
@@ -1302,7 +1434,11 @@ impl StoredSnapshot {
             background: self.background,
             parent_tool_call_id: self.parent_tool_call_id.clone(),
             turns: self.turns,
-            max_turns: self.turn_limit.soft_limit(),
+            timeout: self.allocation.timeout(),
+            remaining: self
+                .remaining_after
+                .unwrap_or_else(|| self.allocation.window().remaining()),
+            phase: self.phase.clone(),
             tool_uses: self.tool_uses,
             tokens: self.tokens,
             context_percent: self.context_percent,
@@ -1352,11 +1488,11 @@ const fn stop_reason_label(reason: &StopReason) -> &'static str {
     match reason {
         StopReason::EndTurn => "end_turn",
         StopReason::MaxTokens => "max_tokens",
-        StopReason::MaxTurns => "max_turns",
         StopReason::ToolUse => "tool_use",
         StopReason::StopSequence => "stop_sequence",
         StopReason::ContentFilter => "content_filter",
         StopReason::Cancelled => "cancelled",
+        StopReason::Deadline => "deadline",
         StopReason::Error => "error",
     }
 }

@@ -29,6 +29,7 @@ pub(crate) struct SendSubagentMessageTool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AgentInput {
     agent: String,
     task: String,
@@ -37,7 +38,6 @@ struct AgentInput {
     run_in_background: bool,
     model: Option<String>,
     reasoning_level: Option<String>,
-    max_turns: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,11 +191,6 @@ impl Tool for AgentTool {
                 "reasoning_level": {
                     "type": "string",
                     "description": "Optional reasoning level when the agent definition does not pin one."
-                },
-                "max_turns": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional positive soft turn boundary after which the agent must wrap up, when the definition does not pin one."
                 }
             },
             "required": ["agent", "task", "description"],
@@ -211,10 +206,10 @@ impl Tool for AgentTool {
         explicit_contract(
             self,
             "Launch a fresh-context Mimir subagent.",
-            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Foreground is the default and waits for the complete result; use run_in_background=true only when the parent can continue useful independent work before needing it. Background completion arrives automatically, so never poll or sleep. If independent work is exhausted first and the next step depends on the child, one get_subagent_result call with wait=true is valid. Use explore for read-only investigation and agent for implementation. Parallel runs must own independent, non-overlapping work. Optional model, reasoning_level, and max_turns values apply only when the selected definition does not pin them; max_turns is a soft wrap-up boundary rather than an abrupt termination promise.",
+            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Foreground is the default and waits for the complete result; use run_in_background=true only when the parent can continue useful independent work before needing it. Background completion arrives automatically, so never poll or sleep. If independent work is exhausted first and the next step depends on the child, one get_subagent_result call with wait=true is valid. Use explore for read-only investigation and agent for implementation. Parallel runs must own independent, non-overlapping work. Optional model and reasoning_level values apply only when the selected definition does not pin them. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
             &[
                 r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow"}"#,
-                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true,"model":"sonnet","max_turns":20}"#,
+                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true,"model":"sonnet"}"#,
             ],
             "If the agent name is unknown, choose one from the returned available list. If an explicit model cannot be resolved, use a configured suggestion or omit model to inherit the parent model. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and wait for the completion notification instead of launching it again.",
         )
@@ -237,11 +232,6 @@ impl Tool for AgentTool {
             return contract_error("agent, task, and description must not be empty")
                 .with_presentation(presentation);
         }
-        if input.max_turns == Some(0) {
-            return contract_error("max_turns must be greater than zero")
-                .with_presentation(presentation);
-        }
-
         let request = SubagentRequest {
             agent: input.agent,
             task: input.task,
@@ -249,7 +239,7 @@ impl Tool for AgentTool {
             run_in_background: input.run_in_background,
             model: input.model,
             reasoning_level: input.reasoning_level,
-            max_turns: input.max_turns,
+            parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
             plan_mode: ctx.tool_runtime.is_plan_mode(&ctx.session_id),
         };
@@ -279,6 +269,10 @@ impl Tool for AgentTool {
             ForegroundCancellationGuard::new(self.runs.clone(), run_id.clone());
         let outcome = tokio::select! {
             result = self.runs.wait(&run_id) => result,
+            () = invocation_deadline(ctx.invocation_deadline) => {
+                return ToolResult::error(format!("Subagent {run_id} did not finish before the parent invocation deadline"))
+                    .with_presentation(presentation.clone());
+            }
             () = ctx.cancel_token.cancelled() => {
                 return ToolResult::error(format!("Subagent {run_id} was cancelled"))
                     .with_presentation(presentation.clone());
@@ -356,11 +350,12 @@ impl Tool for GetSubagentResultTool {
                     let snapshot = self.runs.snapshot(&input.agent_id);
                     match snapshot {
                         Some(snapshot) => ToolResult::success(format!(
-                            "Subagent {} is {}: {} (turn {}, {} tool uses).",
+                            "Subagent {} is {}: {} ({}s remaining, phase {}, {} tool uses).",
                             input.agent_id,
                             snapshot.status.label(),
                             snapshot.activity,
-                            snapshot.turns,
+                            snapshot.remaining.as_secs(),
+                            snapshot.phase,
                             snapshot.tool_uses
                         ))
                         .with_presentation(Self::status_presentation(&snapshot)),
@@ -378,11 +373,22 @@ impl Tool for GetSubagentResultTool {
                 }
                 outcome_result(result, &input.agent_id, self.presentation_for_id(&input.agent_id))
             }
+            () = invocation_deadline(ctx.invocation_deadline) => {
+                ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
+                    .with_presentation(self.presentation_for_id(&input.agent_id))
+            }
             () = ctx.cancel_token.cancelled() => {
                 ToolResult::error("Stopped waiting; the background subagent is still running")
                     .with_presentation(self.presentation_for_id(&input.agent_id))
             }
         }
+    }
+}
+
+async fn invocation_deadline(deadline: Option<cersei_tools::InvocationDeadline>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.instant()).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -523,6 +529,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_input_rejects_stale_model_selected_timeout() {
+        let input = json!({
+            "agent": "explore",
+            "task": "Trace the runtime budget path.",
+            "description": "Trace runtime budget",
+            "timeout_seconds": 120,
+        });
+
+        assert!(serde_json::from_value::<AgentInput>(input).is_err());
+        assert!(
+            AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {}))
+                .input_schema()
+                .pointer("/properties/timeout_seconds")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn native_subagent_tools_define_complete_harness_contracts() {
         let runs = SubagentRuns::new("contract-test", 1, |_| {});
         let tools = [
@@ -556,7 +580,7 @@ mod tests {
         assert!(launch.usage.contains("same working tree"));
         assert!(launch.usage.contains("never poll or sleep"));
         assert!(launch.usage.contains("one get_subagent_result call"));
-        assert!(launch.usage.contains("soft wrap-up boundary"));
+        assert!(launch.usage.contains("integration reserve"));
 
         let result = &contracts[GET_SUBAGENT_RESULT_TOOL_NAME];
         assert!(result.usage.contains("full retained output"));
@@ -648,7 +672,9 @@ mod tests {
                 background: true,
                 parent_tool_call_id: None,
                 turns: 3,
-                max_turns: 30,
+                timeout: std::time::Duration::from_mins(30),
+                remaining: std::time::Duration::from_mins(15),
+                phase: "implement".to_string(),
                 tool_uses: 4,
                 tokens: 1_024,
                 context_percent: 8.0,

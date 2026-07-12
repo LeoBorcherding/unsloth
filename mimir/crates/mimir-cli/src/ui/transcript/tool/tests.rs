@@ -2078,7 +2078,9 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
     run.nickname = "Atlas".to_string();
     run.model = "chatgpt/gpt-5.5".to_string();
     run.background = true;
-    run.max_turns = 30;
+    run.timeout_ms = 30_000;
+    run.remaining_ms = 12_000;
+    run.phase = "validate".to_string();
     let tool = tool_with_input_presentation(
         "agent",
         RuntimeToolPresentation::new(ToolDisplayKind::Agent)

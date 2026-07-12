@@ -224,6 +224,8 @@ fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
         stop_reason: StopReason::Cancelled,
         turns: 1,
         tool_calls: Vec::new(),
+        execution: cersei_agent::ExecutionController::new(None)
+            .finish(cersei_agent::ExecutionTerminalCause::UserCancelled),
     })
 }
 
@@ -327,6 +329,8 @@ fn empty_agent_output() -> cersei_agent::AgentOutput {
         stop_reason: StopReason::EndTurn,
         turns: 0,
         tool_calls: Vec::new(),
+        execution: cersei_agent::ExecutionController::new(None)
+            .finish(cersei_agent::ExecutionTerminalCause::Completed),
     }
 }
 
@@ -411,7 +415,9 @@ fn completed_subagent_snapshot(
         background: true,
         parent_tool_call_id: None,
         turns: 3,
-        max_turns: 30,
+        timeout: Duration::from_mins(30),
+        remaining: Duration::ZERO,
+        phase: "reserve".to_string(),
         tool_uses: 2,
         tokens: 1_024,
         context_percent: 12.0,
@@ -3573,8 +3579,8 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
             .output_full()
             .expect("live Agent progress should render");
         assert!(output.contains("searching…"));
-        assert_eq!(output.contains("↻4≤30"), detailed);
-        assert_eq!(output.contains("3 tool uses"), detailed);
+        assert_eq!(output.contains("left"), detailed);
+        assert_eq!(output.contains("3 tools"), detailed);
     }
 }
 
@@ -5938,10 +5944,18 @@ async fn manual_compression_runs_immediately_while_idle() {
             cersei_memory::SessionAppendItem::RunLifecycle(cersei_memory::SessionRunLifecycle {
                 run_id: "completed-run".to_string(),
                 status: cersei_memory::RunLifecycleStatus::Completed,
-                prompt_command_id: None,
-                started_at: None,
-                cancelled_at: None,
-                completed_at: Some("2026-07-11T00:00:00.000Z".to_string()),
+                prompt_command_id: "prompt-test".to_string(),
+                budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
+                budget_limit_ms: None,
+                started_at: "2026-07-11T00:00:00.000Z".to_string(),
+                deadline_at: None,
+                finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
+
+                terminal_cause: Some(cersei_types::ExecutionTerminalCause::Completed),
+                final_phase: Some(cersei_types::ExecutionPhase::Unbounded),
+                consumed_ms: 1_000,
+                model_calls: 1,
+                tool_calls: 0,
             }),
         ],
     )

@@ -392,8 +392,15 @@ fn request_is_constructed_once_after_context_framing() {
         .expect("agent should build");
     let selection = crate::turn_mode::default_selection_for_session_mode(agent.mode());
 
+    let execution = crate::ExecutionController::new(None);
+
     ContextManager::new(&agent)
-        .build_request(&[], &selection, None)
+        .build_request(
+            &[],
+            &selection,
+            &execution,
+            crate::turn_mode::tool_policy::ModelRequestKind::Ordinary,
+        )
         .expect("request should build");
 
     assert_eq!(cache_policy_calls.load(Ordering::Relaxed), 1);

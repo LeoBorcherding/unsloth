@@ -262,6 +262,81 @@ pub(crate) fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) 
             "Run lifecycle entry '{id}' has an empty runId"
         )));
     }
+    if lifecycle.prompt_command_id.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has an empty promptCommandId"
+        )));
+    }
+    if lifecycle.started_at.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has an empty startedAt"
+        )));
+    }
+    let bounded = lifecycle.budget_limit_ms.is_some();
+    let source_bounded =
+        lifecycle.budget_source != cersei_types::ExecutionBudgetSource::InteractiveUnbounded;
+    if bounded != source_bounded || bounded != lifecycle.deadline_at.is_some() {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has inconsistent budget fields"
+        )));
+    }
+    if lifecycle.budget_limit_ms == Some(0) {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has a zero budgetLimitMs"
+        )));
+    }
+    let started = lifecycle.status == super::RunLifecycleStatus::Started;
+
+    if started != lifecycle.terminal_cause.is_none() || started != lifecycle.final_phase.is_none() {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has inconsistent terminal execution fields"
+        )));
+    }
+    if started != lifecycle.finished_at.is_none() {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has inconsistent terminal timestamps"
+        )));
+    }
+    if started
+        && (lifecycle.consumed_ms != 0 || lifecycle.model_calls != 0 || lifecycle.tool_calls != 0)
+    {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has counts on a started record"
+        )));
+    }
+
+    let cause_matches_status = match lifecycle.status {
+        super::RunLifecycleStatus::Started => lifecycle.terminal_cause.is_none(),
+        super::RunLifecycleStatus::Interrupted => {
+            lifecycle.terminal_cause == Some(cersei_types::ExecutionTerminalCause::ParentCancelled)
+        }
+        super::RunLifecycleStatus::Cancelled => {
+            lifecycle.terminal_cause == Some(cersei_types::ExecutionTerminalCause::UserCancelled)
+        }
+        super::RunLifecycleStatus::Deadline => {
+            lifecycle.terminal_cause == Some(cersei_types::ExecutionTerminalCause::Deadline)
+        }
+        super::RunLifecycleStatus::Completed => {
+            lifecycle.terminal_cause == Some(cersei_types::ExecutionTerminalCause::Completed)
+        }
+        super::RunLifecycleStatus::Errored => matches!(
+            lifecycle.terminal_cause,
+            Some(
+                cersei_types::ExecutionTerminalCause::ProviderFailure
+                    | cersei_types::ExecutionTerminalCause::Error
+            )
+        ),
+    };
+    if !cause_matches_status {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' has a terminal cause inconsistent with its status"
+        )));
+    }
+    if lifecycle.status == super::RunLifecycleStatus::Deadline && !bounded {
+        return Err(CerseiError::Config(format!(
+            "Run lifecycle entry '{id}' records a deadline without a budget"
+        )));
+    }
     Ok(())
 }
 

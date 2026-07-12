@@ -96,5 +96,10 @@ pub(crate) fn model_visible_tool_names(
 }
 
 pub(crate) fn mimir_tool_visible(selection: &ModeSelection, tool: &dyn cersei_tools::Tool) -> bool {
-    cersei_agent::turn_mode::tool_policy::model_visible_tool(selection, tool, false)
+    cersei_agent::turn_mode::tool_policy::model_visible_tool(
+        selection,
+        tool,
+        false,
+        cersei_agent::turn_mode::tool_policy::ModelRequestKind::Ordinary,
+    )
 }

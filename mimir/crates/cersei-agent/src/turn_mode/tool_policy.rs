@@ -7,15 +7,32 @@ use super::{
     types::{BuildSubmode, ModeSelection, TurnMode},
 };
 
+/// Selects the canonical model-visible tool policy for a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelRequestKind {
+    Ordinary,
+    Finalization,
+}
+
 /// Returns whether the selected execution policy permits a model tool.
 #[must_use]
 pub fn model_visible_tool(
     selection: &ModeSelection,
     tool: &dyn Tool,
     has_existing_plan: bool,
+    request_kind: ModelRequestKind,
 ) -> bool {
     if !tool.is_available() {
         return false;
+    }
+
+    if request_kind == ModelRequestKind::Finalization {
+        return selection.session_mode() == SessionMode::Plan
+            && matches!(
+                tool.name(),
+                cersei_tools::tool_names::SUBMIT | cersei_tools::tool_names::INTERMEDIATE_ANSWER
+            )
+            && PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
     if selection.session_mode() == SessionMode::Plan {
@@ -107,22 +124,25 @@ mod tests {
         let create = NamedTool::write(tool_names::CREATE);
         let read = NamedTool::read(tool_names::WEB_SEARCH);
         let shell = NamedTool::write(tool_names::SHELL);
+        let visible = |selection: &ModeSelection, tool: &dyn Tool| {
+            model_visible_tool(selection, tool, false, ModelRequestKind::Ordinary)
+        };
 
         let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::Chat));
-        assert!(!model_visible_tool(&selection, &create, false));
-        assert!(!model_visible_tool(&selection, &read, false));
-        assert!(!model_visible_tool(&selection, &shell, false));
+        assert!(!visible(&selection, &create));
+        assert!(!visible(&selection, &read));
+        assert!(!visible(&selection, &shell));
 
         for submode in [BuildSubmode::AdvancedChat, BuildSubmode::Brainstorm] {
             let selection = ModeSelection::single(TurnMode::Build(submode));
-            assert!(!model_visible_tool(&selection, &shell, false));
-            assert!(model_visible_tool(&selection, &read, false));
+            assert!(!visible(&selection, &shell));
+            assert!(visible(&selection, &read));
         }
 
         let run_verify = ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify));
-        assert!(!model_visible_tool(&run_verify, &create, false));
-        assert!(model_visible_tool(&run_verify, &read, false));
-        assert!(model_visible_tool(&run_verify, &shell, false));
+        assert!(!visible(&run_verify, &create));
+        assert!(visible(&run_verify, &read));
+        assert!(visible(&run_verify, &shell));
 
         for submode in [
             BuildSubmode::FastCode,
@@ -131,9 +151,9 @@ mod tests {
             BuildSubmode::Niche,
         ] {
             let selection = ModeSelection::single(TurnMode::Build(submode));
-            assert!(model_visible_tool(&selection, &create, false));
-            assert!(model_visible_tool(&selection, &read, false));
-            assert!(model_visible_tool(&selection, &shell, false));
+            assert!(visible(&selection, &create));
+            assert!(visible(&selection, &read));
+            assert!(visible(&selection, &shell));
         }
     }
 
@@ -144,7 +164,8 @@ mod tests {
             .iter()
             .filter_map(|spec| {
                 let selection = ModeSelection::single(TurnMode::Build(spec.mode));
-                model_visible_tool(&selection, &status, false).then_some(spec.mode)
+                model_visible_tool(&selection, &status, false, ModelRequestKind::Ordinary)
+                    .then_some(spec.mode)
             })
             .collect::<Vec<_>>();
 

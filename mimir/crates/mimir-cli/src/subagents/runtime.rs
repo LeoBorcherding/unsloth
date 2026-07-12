@@ -285,13 +285,14 @@ impl CatalogRuntime {
                 })
                 .transpose()?,
         };
-        let max_turns = definition
-            .max_turns
-            .map(std::num::NonZeroU32::get)
-            .or(request.max_turns)
-            .unwrap_or(self.session.subagents.default_max_turns);
-        let max_turns = std::num::NonZeroU32::new(max_turns)
-            .ok_or_else(|| "Subagent max_turns must be greater than zero".to_string())?;
+        let trusted_ceiling = trusted_timeout_ceiling(
+            definition.timeout_seconds,
+            self.session.subagents.default_timeout_seconds,
+        )?;
+        let allocation = super::runs::SubagentAllocation::new(
+            trusted_ceiling,
+            request.parent_invocation_deadline,
+        )?;
         let effective_tools = definition
             .tools
             .effective(self.installed_tools.iter().map(String::as_str));
@@ -323,11 +324,25 @@ impl CatalogRuntime {
             preloaded_skills,
             nickname_candidates: definition.nickname_candidates.clone(),
             reasoning_level,
-            max_turns,
+            allocation,
             run_in_background: request.run_in_background,
             parent_tool_call_id: request.parent_tool_call_id,
         })
     }
+}
+
+fn trusted_timeout_ceiling(
+    definition_timeout: Option<std::num::NonZeroU64>,
+    user_default_seconds: u64,
+) -> Result<std::num::NonZeroU64, String> {
+    definition_timeout.map_or_else(
+        || {
+            std::num::NonZeroU64::new(user_default_seconds).ok_or_else(|| {
+                "subagents.defaultTimeoutSeconds must be greater than zero".to_string()
+            })
+        },
+        Ok,
+    )
 }
 
 fn child_mode_selection(read_only: bool) -> ModeSelection {
@@ -377,6 +392,25 @@ fn unknown_agent_message(catalog: &AgentCatalog, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::subagents::runs::DEFAULT_TIMEOUT_SECONDS;
+
+    #[test]
+    fn definition_timeout_precedes_the_user_default() {
+        let pinned = std::num::NonZeroU64::new(120).expect("positive timeout");
+
+        assert_eq!(
+            trusted_timeout_ceiling(Some(pinned), DEFAULT_TIMEOUT_SECONDS)
+                .expect("definition timeout should resolve"),
+            pinned
+        );
+        assert_eq!(
+            trusted_timeout_ceiling(None, DEFAULT_TIMEOUT_SECONDS)
+                .expect("user default should resolve")
+                .get(),
+            DEFAULT_TIMEOUT_SECONDS
+        );
+    }
 
     #[test]
     fn read_only_children_use_advanced_chat_and_writers_use_code_task() {

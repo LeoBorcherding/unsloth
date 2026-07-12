@@ -2,7 +2,10 @@ use std::time::{Duration, Instant};
 
 use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy};
 
-use crate::{Agent, turn_mode::ModeSelection};
+use crate::{
+    Agent,
+    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+};
 
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
@@ -19,6 +22,10 @@ pub(super) struct ToolBatchMetadata {
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: ModeSelection,
+
+    pub(super) request_kind: ModelRequestKind,
+
+    pub(super) invocation_deadline: Option<cersei_tools::InvocationDeadline>,
 }
 
 pub(super) async fn run_tools_parallel(
@@ -32,6 +39,8 @@ pub(super) async fn run_tools_parallel(
         .map(|(tool_id, tool_name, tool_input)| {
             let mut tool_ctx = tool_ctx.clone();
             tool_ctx.tool_call_id = Some(tool_id.clone());
+
+            tool_ctx.invocation_deadline = metadata.invocation_deadline;
             let request = ToolRunRequest {
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
@@ -44,6 +53,8 @@ pub(super) async fn run_tools_parallel(
                 message_count: metadata.message_count,
                 origin: metadata.origin,
                 mode_selection: metadata.mode_selection.clone(),
+
+                request_kind: metadata.request_kind,
             };
 
             async move { run_single_tool(agent, request).await }
@@ -64,6 +75,8 @@ pub(super) struct ToolRunRequest {
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: ModeSelection,
+
+    pub(super) request_kind: ModelRequestKind,
 }
 
 async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
@@ -83,12 +96,28 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         &request.mode_selection,
         tool,
         request.origin,
+        request.request_kind,
         &request.tool_ctx,
     ) {
         return finish_tool_execution(
             request,
             executed_input,
             ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            start,
+        );
+    }
+
+    if request
+        .tool_ctx
+        .invocation_deadline
+        .is_some_and(|deadline| deadline.remaining().is_zero())
+    {
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error(
+                "Tool execution skipped because the run entered its finalization reserve",
+            ),
             start,
         );
     }
@@ -175,6 +204,7 @@ async fn invoke_tool(
         request.origin,
         &request.tool_ctx,
         &final_input,
+        request.request_kind,
     ) {
         return ToolResult::error(format!("Permission denied: {reason}"))
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);
@@ -204,13 +234,46 @@ async fn execute_with_cancel(
     input: serde_json::Value,
     ctx: &ToolContext,
 ) -> ToolResult {
+    let invocation_cancel = ctx.cancel_token.child_token();
+    let mut invocation_ctx = ctx.clone();
+    invocation_ctx.cancel_token = invocation_cancel.clone();
+    let execution = tool.execute(input, &invocation_ctx);
+    tokio::pin!(execution);
+
+    // Shell consumes the typed work-cutoff deadline itself so its structured timeout result wins.
+    if tool.name() == cersei_tools::tool_names::SHELL || ctx.invocation_deadline.is_none() {
+        return tokio::select! {
+            biased;
+            () = ctx.cancel_token.cancelled() => {
+                invocation_cancel.cancel();
+                ctx.tool_runtime
+                    .terminate_shell_processes(&ctx.session_id)
+                    .await;
+                ToolResult::error("Tool execution cancelled")
+            }
+            result = &mut execution => result,
+        };
+    }
+
+    let deadline = ctx
+        .invocation_deadline
+        .expect("bounded invocation has a deadline");
     tokio::select! {
-        result = tool.execute(input, ctx) => result,
+        biased;
         () = ctx.cancel_token.cancelled() => {
+            invocation_cancel.cancel();
             ctx.tool_runtime
-                .cancel_active_shell_executions(&ctx.session_id)
+                .terminate_shell_processes(&ctx.session_id)
                 .await;
             ToolResult::error("Tool execution cancelled")
+        }
+        result = &mut execution => result,
+        () = tokio::time::sleep_until(deadline.instant()) => {
+            invocation_cancel.cancel();
+            ctx.tool_runtime
+                .terminate_shell_processes(&ctx.session_id)
+                .await;
+            ToolResult::error("Tool execution stopped at the run work cutoff")
         }
     }
 }

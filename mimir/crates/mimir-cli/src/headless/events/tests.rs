@@ -301,6 +301,8 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             stop_reason: StopReason::EndTurn,
             turns: 2,
             tool_calls: Vec::new(),
+            execution: cersei_agent::ExecutionController::new(None)
+                .finish(cersei_agent::ExecutionTerminalCause::Completed),
         }))),
     ];
 
@@ -458,19 +460,24 @@ fn event_records_include_mode_selection() {
 fn event_records_include_checkpoint_lifecycle_fields() {
     let state = RunState::new();
     let record = event_record(
-        &SessionEvent::Context(ContextEvent::Checkpoint(
-            cersei_agent::HistoryCheckpointEvent {
-                trigger: cersei_memory::SessionCompactionTrigger::Manual,
-                phase: cersei_agent::HistoryCheckpointPhase::Applied,
-                reason: None,
+        &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
+            cersei_agent::events::HistoryCheckpointMeasurement {
+                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+                cause: "assembled request pressure".to_string(),
+                before_request_tokens: 120_000,
+                after_request_tokens: 40_000,
+                execution: cersei_agent::ExecutionController::new(None).snapshot(),
             },
         )),
         &state,
     );
 
-    assert_eq!(record["event"], "history_checkpoint");
-    assert_eq!(record["trigger"], "Manual");
-    assert_eq!(record["phase"], "Applied");
+    assert_eq!(record["event"], "history_checkpoint_measurement");
+    assert_eq!(record["trigger"], "Automatic");
+    assert_eq!(record["cause"], "assembled request pressure");
+    assert_eq!(record["before_request_tokens"], 120_000);
+    assert_eq!(record["after_request_tokens"], 40_000);
+    assert_eq!(record["execution"]["phase"], "unbounded");
     assert!(record.get("ordering").is_none());
     assert!(record.get("source_run_id").is_none());
 }
@@ -509,6 +516,10 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
             duration: Duration::from_millis(1),
         }),
+        SessionEvent::Run(RunEvent::ExecutionFinished(
+            cersei_agent::ExecutionController::new(None)
+                .finish(cersei_agent::ExecutionTerminalCause::ProviderFailure),
+        )),
         SessionEvent::Run(RunEvent::Error(
             "provider failed before completion".to_string(),
         )),
@@ -533,4 +544,6 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     assert_eq!(summary["usage"]["output_tokens"], 3_300);
     assert_eq!(summary["usage"]["total_tokens"], 107_300);
     assert_eq!(summary["error"], "provider failed before completion");
+
+    assert_eq!(summary["execution"]["terminalCause"], "provider_failure");
 }

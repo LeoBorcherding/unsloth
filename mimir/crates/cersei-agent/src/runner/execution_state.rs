@@ -1,0 +1,416 @@
+//! Request-local execution-state assembly for model context.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use cersei_tools::{RuntimeObservation, RuntimeObservationKind, ToolOutputProfile};
+use cersei_types::{Message, text::truncate_middle_with_marker};
+
+use crate::{Agent, ExecutionController, ExecutionPhase};
+
+const RECENT_OBSERVATION_LIMIT: usize = 8;
+const BACKGROUND_PROCESS_LIMIT: usize = 4;
+const RUNTIME_TEXT_CHAR_LIMIT: usize = 320;
+const RUNTIME_PATH_CHAR_LIMIT: usize = 240;
+const RUNTIME_TRUNCATION_MARKER: &str = " ... [truncated] ... ";
+
+/// Assembles current execution facts for one provider request.
+pub(super) fn assemble(
+    agent: &Agent,
+    execution: &ExecutionController,
+    request_messages: &[Message],
+) -> String {
+    let snapshot = execution.snapshot();
+    let mut text = String::new();
+
+    if let Some(remaining_ms) = snapshot.remaining_ms {
+        let _ = writeln!(
+            text,
+            "- Time: {} elapsed; {} remaining; phase {}",
+            coarse_duration(snapshot.elapsed_ms),
+            coarse_duration(remaining_ms),
+            phase_label(snapshot.phase)
+        );
+        let _ = writeln!(text, "- Policy now: {}", phase_guidance(snapshot.phase));
+    } else {
+        let _ = writeln!(
+            text,
+            "- Time: {} elapsed; unbounded run",
+            coarse_duration(snapshot.elapsed_ms)
+        );
+    }
+    let _ = writeln!(
+        text,
+        "- Progress: {} model call(s); {} tool call(s)",
+        snapshot.model_calls, snapshot.tool_calls
+    );
+
+    append_context_fact(&mut text, agent, request_messages);
+    append_shell_facts(&mut text, agent);
+    append_observations(&mut text, agent, request_messages);
+    text.trim_end().to_string()
+}
+
+pub(super) fn observation_from_tool_result(
+    tool_name: &str,
+    command: Option<&str>,
+    shell_execution: Option<&cersei_tools::ShellExecutionMetadata>,
+    output_profile: &ToolOutputProfile,
+    is_error: bool,
+    retry_policy: Option<&str>,
+    duration_millis: Option<u64>,
+) -> RuntimeObservation {
+    let (kind, summary, paths) = match output_profile {
+        ToolOutputProfile::FileRead(profile) => {
+            let file_count = profile.files.len();
+            let lines = profile
+                .files
+                .iter()
+                .map(|file| file.lines_returned)
+                .sum::<u64>();
+            let anchored = profile.includes_anchors();
+            (
+                RuntimeObservationKind::FileRead,
+                format!("read {file_count} file(s), {lines} line(s) returned, anchors={anchored}"),
+                profile.files.iter().map(|file| file.path.clone()).collect(),
+            )
+        }
+        ToolOutputProfile::FileChange(profile) => {
+            let additions = profile.files.iter().map(|file| file.additions).sum::<u64>();
+            let deletions = profile.files.iter().map(|file| file.deletions).sum::<u64>();
+            (
+                RuntimeObservationKind::FileChange,
+                format!(
+                    "changed {} file(s), +{additions}/-{deletions}",
+                    profile.files.len()
+                ),
+                profile.files.iter().map(|file| file.path.clone()).collect(),
+            )
+        }
+        ToolOutputProfile::Retrieval(profile) => {
+            let counts = match (profile.shown, profile.total) {
+                (Some(shown), Some(total)) => format!("shown {shown}/{total}"),
+                (Some(shown), None) => format!("shown {shown}"),
+                (None, Some(total)) => format!("total {total}"),
+                (None, None) => "completed".to_string(),
+            };
+            let subject = profile.subject.trim();
+            let summary = if subject.is_empty() {
+                format!("retrieval completed; {counts}")
+            } else {
+                format!("retrieval for {subject}; {counts}")
+            };
+            (
+                RuntimeObservationKind::Retrieval,
+                summary,
+                profile
+                    .anchors
+                    .iter()
+                    .filter_map(|anchor| anchor.read_path.clone())
+                    .collect(),
+            )
+        }
+        ToolOutputProfile::Generic if tool_name == cersei_tools::tool_names::SHELL => (
+            RuntimeObservationKind::Shell,
+            shell_observation_summary(command, shell_execution, is_error),
+            Vec::new(),
+        ),
+        ToolOutputProfile::Generic if is_error => (
+            RuntimeObservationKind::ToolError,
+            format!(
+                "tool failed with retry_policy={}",
+                retry_policy.unwrap_or("retryable")
+            ),
+            Vec::new(),
+        ),
+        ToolOutputProfile::Generic => (
+            RuntimeObservationKind::Tool,
+            "tool completed".to_string(),
+            Vec::new(),
+        ),
+    };
+
+    let mut observation = RuntimeObservation::new(kind, tool_name, summary).with_error(is_error);
+    if let Some(duration_millis) = duration_millis {
+        observation = observation.with_duration_millis(duration_millis);
+    }
+    observation.with_paths(paths)
+}
+
+pub(super) fn display_path(path: &Path, working_dir: &Path) -> String {
+    let display = path
+        .strip_prefix(working_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if display.is_empty() {
+        ".".to_string()
+    } else {
+        display
+    }
+}
+
+fn phase_label(phase: ExecutionPhase) -> &'static str {
+    match phase {
+        ExecutionPhase::Unbounded => "unbounded",
+        ExecutionPhase::Explore => "explore",
+        ExecutionPhase::Implement => "implement",
+        ExecutionPhase::Validate => "validate",
+        ExecutionPhase::Reserve => "reserve",
+    }
+}
+
+fn phase_guidance(phase: ExecutionPhase) -> &'static str {
+    match phase {
+        ExecutionPhase::Explore => {
+            "inspect the relevant path, establish acceptance criteria, and identify costly work"
+        }
+        ExecutionPhase::Implement => {
+            "prefer the smallest viable implementation; keep validation probes targeted"
+        }
+        ExecutionPhase::Validate => {
+            "stop broad exploration; run the highest-value affordable checks and repair observed failures"
+        }
+        ExecutionPhase::Reserve => {
+            "preserve the best result and provide an honest concise completion now"
+        }
+        ExecutionPhase::Unbounded => "continue proportionately toward the requested result",
+    }
+}
+
+fn coarse_duration(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1_000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        let minutes = seconds / 60;
+        let remainder = seconds % 60;
+        if remainder == 0 {
+            format!("{minutes}m")
+        } else {
+            format!("{minutes}m {remainder}s")
+        }
+    }
+}
+
+fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
+    let observed = messages.iter().rev().find_map(|message| match message {
+        Message::Assistant(assistant) => assistant
+            .usage
+            .as_ref()
+            .map(cersei_types::Usage::observed_input_tokens)
+            .filter(|tokens| *tokens > 0),
+        Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+    });
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let context_window = agent.provider.context_window(model);
+    match (observed, context_window) {
+        (Some(tokens), window) if window > 0 => {
+            let percent = tokens.saturating_mul(100) / window;
+            let _ = writeln!(
+                text,
+                "- Context: latest provider input {tokens}/{window} tokens ({percent}%)"
+            );
+        }
+        _ => {
+            let _ = writeln!(text, "- Context: {} message(s) assembled", messages.len());
+        }
+    }
+}
+
+fn append_shell_facts(text: &mut String, agent: &Agent) {
+    let session_id = agent.session_id();
+    if let Some(shell) = agent.runtime.tool_runtime.shell_state_snapshot(session_id) {
+        let cwd = shell
+            .cwd
+            .as_deref()
+            .map(|cwd| display_path(cwd, &agent.runtime.working_dir));
+        if cwd.is_some() || !shell.env_vars.is_empty() || !shell.removed_env_vars.is_empty() {
+            let _ = writeln!(
+                text,
+                "- Shell: cwd {}; exported env {}; removed env {}",
+                cwd.as_deref().unwrap_or("<workspace>"),
+                shell.env_vars.len(),
+                shell.removed_env_vars.len()
+            );
+        }
+    }
+
+    let processes = agent
+        .runtime
+        .tool_runtime
+        .background_processes(session_id)
+        .into_iter()
+        .take(BACKGROUND_PROCESS_LIMIT)
+        .collect::<Vec<_>>();
+    if !processes.is_empty() {
+        text.push_str("- Background processes:");
+        for process in processes {
+            let _ = write!(
+                text,
+                "\n  - pid {} cwd {} command: {} log: {}",
+                process.pid,
+                bounded_runtime_path(Path::new(&process.cwd), &agent.runtime.working_dir),
+                bounded_runtime_text(&process.command),
+                bounded_runtime_path(&process.log_path, &agent.runtime.working_dir)
+            );
+        }
+        text.push('\n');
+    }
+}
+
+fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) {
+    let observations = agent
+        .runtime
+        .tool_runtime
+        .runtime_observations(agent.session_id(), RECENT_OBSERVATION_LIMIT);
+    if observations.is_empty() {
+        return;
+    }
+
+    text.push_str("- Recent evidence:");
+    for observation in observations {
+        let error = if observation.is_error { " error" } else { "" };
+        let duration = observation
+            .duration_millis
+            .map(|duration| format!(" {duration}ms"))
+            .unwrap_or_default();
+        let _ = write!(
+            text,
+            "\n  - #{} {}:{}{}{} — {}",
+            observation.sequence,
+            observation.kind.label(),
+            observation.tool_name,
+            duration,
+            error,
+            observation.summary
+        );
+        let paths = observation
+            .paths
+            .into_iter()
+            .map(|path| display_path(Path::new(&path), &agent.runtime.working_dir))
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            let _ = write!(text, " paths: {}", paths.join(", "));
+        }
+    }
+    text.push('\n');
+}
+
+fn shell_observation_summary(
+    command: Option<&str>,
+    shell_execution: Option<&cersei_tools::ShellExecutionMetadata>,
+    is_error: bool,
+) -> String {
+    let command = command.unwrap_or("<unknown command>");
+    let state = match shell_execution {
+        Some(execution) if execution.timed_out => "timed out".to_string(),
+        Some(execution) if execution.background => "started in background".to_string(),
+        Some(execution) => execution.exit_code.map_or_else(
+            || {
+                if is_error {
+                    "failed".to_string()
+                } else {
+                    "completed".to_string()
+                }
+            },
+            |exit_code| format!("exited {exit_code}"),
+        ),
+        None if is_error => "failed".to_string(),
+        None => "completed".to_string(),
+    };
+    format!("shell {state}: {command}")
+}
+
+fn bounded_runtime_text(text: &str) -> String {
+    truncate_middle_with_marker(text, RUNTIME_TEXT_CHAR_LIMIT, RUNTIME_TRUNCATION_MARKER)
+}
+
+fn bounded_runtime_path(path: &Path, working_dir: &Path) -> String {
+    truncate_middle_with_marker(
+        &display_path(path, working_dir),
+        RUNTIME_PATH_CHAR_LIMIT,
+        RUNTIME_TRUNCATION_MARKER,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ExecutionBudgetSource, ExecutionWindow};
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct NoopProvider;
+
+    #[async_trait::async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+        fn context_window(&self, _: &str) -> u64 {
+            100_000
+        }
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            unreachable!("render tests do not call the provider")
+        }
+    }
+
+    fn agent() -> Agent {
+        Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent")
+    }
+
+    #[test]
+    fn workspace_path_has_a_visible_label() {
+        assert_eq!(display_path(Path::new("/repo"), Path::new("/repo")), ".");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_state_renders_time_progress_and_phase_guidance() {
+        let window = ExecutionWindow::new(
+            Duration::from_secs(100),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+        tokio::time::advance(Duration::from_secs(65)).await;
+
+        let rendered = assemble(&agent(), &execution, &[]);
+
+        assert!(rendered.contains("1m 5s elapsed; 35s remaining; phase validate"));
+        assert!(rendered.contains("stop broad exploration"));
+        assert!(rendered.contains("0 model call(s); 0 tool call(s)"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_state_has_elapsed_progress_without_phase_or_deadline() {
+        let execution = ExecutionController::new(None);
+        tokio::time::advance(Duration::from_secs(7)).await;
+
+        let rendered = assemble(&agent(), &execution, &[]);
+
+        assert!(rendered.contains("7s elapsed; unbounded run"));
+        assert!(!rendered.contains("phase "));
+        assert!(!rendered.contains("remaining"));
+        assert!(!rendered.contains("Policy now"));
+    }
+
+    #[test]
+    fn every_bounded_phase_has_distinct_guidance() {
+        let guidance = [
+            phase_guidance(ExecutionPhase::Explore),
+            phase_guidance(ExecutionPhase::Implement),
+            phase_guidance(ExecutionPhase::Validate),
+            phase_guidance(ExecutionPhase::Reserve),
+        ];
+        for (index, item) in guidance.iter().enumerate() {
+            assert!(guidance[..index].iter().all(|earlier| earlier != item));
+        }
+    }
+}

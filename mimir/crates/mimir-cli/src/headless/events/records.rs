@@ -77,6 +77,8 @@ pub(in crate::headless) fn event_record(
             "duration_ms": tool.duration_ms(),
             "result_bytes": tool.result_bytes(),
             "evidence_anchor_count": evidence_anchor_count(tool.details),
+
+            "shell_grant": shell_grant_metadata(tool.details),
             "result_preview": preview(tool.result),
         }),
         EventOutcome::ToolResultCompacted(compaction) => json!({
@@ -163,6 +165,18 @@ pub(in crate::headless) fn event_record(
             "trigger": format!("{:?}", checkpoint.trigger),
             "phase": format!("{:?}", checkpoint.phase),
             "reason": checkpoint.reason,
+
+            "duration_ms": checkpoint.duration_ms,
+            "execution": checkpoint.execution,
+        }),
+
+        EventOutcome::HistoryCheckpointMeasurement(measurement) => json!({
+            "event": "history_checkpoint_measurement",
+            "trigger": format!("{:?}", measurement.trigger),
+            "cause": measurement.cause,
+            "before_request_tokens": measurement.before_request_tokens,
+            "after_request_tokens": measurement.after_request_tokens,
+            "execution": measurement.execution,
         }),
         EventOutcome::ContextProjection(projection) => json!({
             "event": "context_projection",
@@ -207,6 +221,19 @@ pub(in crate::headless) fn event_record(
 
             "removed_from_active_context": retry.removed_from_active_context,
         }),
+
+        EventOutcome::ExecutionStarted(snapshot) => json!({
+            "event": "execution_started",
+            "execution": snapshot,
+        }),
+        EventOutcome::ExecutionPhaseChanged(snapshot) => json!({
+            "event": "execution_phase_changed",
+            "execution": snapshot,
+        }),
+        EventOutcome::ExecutionFinished(summary) => json!({
+            "event": "execution_finished",
+            "execution": summary,
+        }),
         EventOutcome::RunError(message) => json!({
             "event": "error",
             "message": message,
@@ -217,6 +244,7 @@ pub(in crate::headless) fn event_record(
             "stop_reason": &output.stop_reason,
             "usage": &output.usage,
             "tool_calls": output.tool_calls.len(),
+            "execution": &output.execution,
         }),
         EventOutcome::TokenWarning
         | EventOutcome::CumulativeUsage(_)
@@ -238,6 +266,10 @@ pub(in crate::headless) fn summary_record(
     let final_text = state.final_text();
     let run_stats = state.stats_summary(&final_text);
     let output = state.output();
+
+    let execution = output
+        .map(|output| &output.execution)
+        .or_else(|| state.execution());
     let turns = output
         .map(|output| {
             run_stats
@@ -261,6 +293,7 @@ pub(in crate::headless) fn summary_record(
         "usage": state.usage(),
         "turns": turns,
         "stop_reason": output.map(|output| &output.stop_reason),
+        "execution": execution,
         "tool_calls": tool_call_count,
         "tools": state.tools().iter().map(tool_summary).collect::<Vec<_>>(),
         "max_token_estimate": run_stats.max_token_estimate,
@@ -283,6 +316,30 @@ fn tool_summary(tool: &EventToolSummary) -> Value {
         "duration_ms": tool.duration_ms,
         "result_bytes": tool.result_bytes,
     })
+}
+
+fn shell_grant_metadata(details: &Value) -> Value {
+    let Some(details) = details.as_object() else {
+        return Value::Null;
+    };
+    let fields = [
+        "requestedTimeoutSeconds",
+        "grantedTimeoutSeconds",
+        "deadlineLimited",
+        "terminationReason",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        details
+            .get(field)
+            .map(|value| (field.to_string(), value.clone()))
+    })
+    .collect::<serde_json::Map<_, _>>();
+    if fields.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(fields)
+    }
 }
 
 fn largest_tool_result(largest: &LargestToolResult) -> Value {

@@ -53,6 +53,7 @@ impl ContractBlock {
 pub enum RequestGuidance {
     RepeatedToolErrors,
     MaxTokenContinuation,
+    Finalization,
     ToolOutcome(String),
     PlanIntent(String),
     FileContextChanged(Vec<String>),
@@ -65,6 +66,8 @@ impl RequestGuidance {
     pub fn trace_name(&self) -> &'static str {
         match self {
             Self::RepeatedToolErrors => "repeated_tool_errors",
+
+            Self::Finalization => "finalization",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::ToolOutcome(_) => "tool_outcome",
 
@@ -83,6 +86,8 @@ impl RequestGuidance {
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
+
+            Self::Finalization => "Finalize now in one concise response. Preserve the best result, state what was verified and what time pressure prevented, and do not start or continue ordinary work. In Plan mode, use only `submit` or `intermediate_answer` when a terminal tool is required.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
             Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
@@ -105,52 +110,6 @@ fn tool_outcome_guidance(text: &str) -> String {
     format!("Recent tool outcome guidance:\n{}", text.trim())
 }
 
-/// Dynamic runtime awareness exposed to the contract.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeAwarenessSnapshot {
-    pub current_turn: u32,
-    pub turn_budget: Option<RuntimeTurnBudget>,
-    pub shell: Option<RuntimeShellAwareness>,
-    pub background_processes: Vec<RuntimeBackgroundProcess>,
-    pub observations: Vec<RuntimeAwarenessObservation>,
-}
-
-/// Describes a soft wrap-up boundary and its grace allowance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeTurnBudget {
-    pub soft_limit: u32,
-    pub grace_turns: u32,
-}
-
-/// Shell state visible to runtime awareness.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeShellAwareness {
-    pub cwd: Option<String>,
-    pub exported_env_vars: usize,
-    pub removed_env_vars: usize,
-}
-
-/// Background shell process visible to runtime awareness.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeBackgroundProcess {
-    pub pid: u32,
-    pub cwd: String,
-    pub command: String,
-    pub log_path: String,
-}
-
-/// Recent tool observation visible to runtime awareness.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeAwarenessObservation {
-    pub sequence: u64,
-    pub kind: String,
-    pub tool_name: String,
-    pub summary: String,
-    pub is_error: bool,
-    pub duration_millis: Option<u64>,
-    pub paths: Vec<String>,
-}
-
 /// Options for rendering the complete agent contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentContractOptions {
@@ -165,7 +124,7 @@ pub struct AgentContractOptions {
     pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
 
-    pub runtime_awareness: Option<RuntimeAwarenessSnapshot>,
+    pub execution_state: Option<String>,
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
     pub request_guidance: Vec<RequestGuidance>,
@@ -186,7 +145,7 @@ impl Default for AgentContractOptions {
             memory_context: None,
             git_status: None,
 
-            runtime_awareness: None,
+            execution_state: None,
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
             request_guidance: Vec::new(),
@@ -793,123 +752,14 @@ fn memory_context_block(opts: &AgentContractOptions) -> String {
     opts.memory_context.clone().unwrap_or_default()
 }
 
-fn runtime_awareness_block(opts: &AgentContractOptions) -> String {
-    let Some(snapshot) = &opts.runtime_awareness else {
-        return String::new();
-    };
-
-    let mut text = String::new();
-    let _ = write!(text, "- Run: turn {}", snapshot.current_turn);
-    if let Some(budget) = &snapshot.turn_budget {
-        let _ = write!(text, "; soft wrap-up boundary {}", budget.soft_limit);
-        match snapshot.current_turn.cmp(&budget.soft_limit) {
-            std::cmp::Ordering::Less => {
-                let remaining = budget.soft_limit - snapshot.current_turn;
-                let _ = write!(text, "; {remaining} turn(s) until wrap-up guidance");
-            }
-            std::cmp::Ordering::Equal => {
-                let _ = write!(text, "; {} grace turn(s) available", budget.grace_turns);
-            }
-            std::cmp::Ordering::Greater => {
-                let grace_turn = snapshot.current_turn - budget.soft_limit;
-                let remaining = budget.grace_turns.saturating_sub(grace_turn);
-                let _ = write!(
-                    text,
-                    "; grace turn {grace_turn}/{}; {remaining} grace turn(s) remain after this one",
-                    budget.grace_turns
-                );
-            }
-        }
-    }
-    text.push('\n');
-    if let Some(budget) = &snapshot.turn_budget {
-        if snapshot.current_turn == budget.soft_limit {
-            if budget.grace_turns == 0 {
-                text.push_str(
-                    "- Wrap up now: this is the last bounded turn. Return the best complete answer; use tools only for an essential finishing action.\n",
-                );
-            } else {
-                text.push_str(
-                    "- Soft turn boundary reached: wrap up now and return a final answer. Start no new work; use grace only for essential completion.\n",
-                );
-            }
-        } else if snapshot.current_turn > budget.soft_limit {
-            let grace_turn = snapshot.current_turn - budget.soft_limit;
-            if grace_turn >= budget.grace_turns {
-                text.push_str(
-                    "- Final grace turn: return the best complete answer now. Tools remain available only for an essential finishing action; do not continue beyond this response.\n",
-                );
-            } else {
-                let _ = writeln!(
-                    text,
-                    "- Grace turn {grace_turn}/{}: finish only essential in-flight work and return the best complete answer now. Do not start new work.",
-                    budget.grace_turns
-                );
-            }
-        }
-    }
-
-    if let Some(shell) = &snapshot.shell {
-        let cwd = shell.cwd.as_deref().unwrap_or("<workspace>");
-        let _ = writeln!(
-            text,
-            "- Shell: cwd {cwd}; exported_env_vars {}; removed_env_vars {}",
-            shell.exported_env_vars, shell.removed_env_vars
-        );
-    }
-
-    if !snapshot.background_processes.is_empty() {
-        text.push_str("- Background processes:");
-        for process in &snapshot.background_processes {
-            let _ = write!(
-                text,
-                "\n  - pid {} cwd {} command: {} log: {}",
-                process.pid, process.cwd, process.command, process.log_path
-            );
-        }
-        text.push('\n');
-    }
-
-    if !snapshot.observations.is_empty() {
-        text.push_str("- Recent runtime observations:");
-        for observation in &snapshot.observations {
-            let error = if observation.is_error { " error" } else { "" };
-            let duration = observation
-                .duration_millis
-                .map(|duration| format!(" {duration}ms"))
-                .unwrap_or_default();
-            let _ = write!(
-                text,
-                "\n  - #{} {}:{}{}{} — {}",
-                observation.sequence,
-                observation.kind,
-                observation.tool_name,
-                duration,
-                error,
-                observation.summary
-            );
-            if !observation.paths.is_empty() {
-                let _ = write!(text, " paths: {}", observation.paths.join(", "));
-            }
-        }
-        text.push('\n');
-    }
-
-    text.trim_end().to_string()
-}
-
 fn request_context_block(opts: &AgentContractOptions) -> Option<String> {
     let mut blocks = Vec::new();
     push_xml_block(
         &mut blocks,
-        "runtime_awareness",
-        &runtime_awareness_block(opts),
+        "execution_state",
+        opts.execution_state.as_deref().unwrap_or_default(),
     );
-    if blocks.is_empty() {
-        None
-    } else {
-        Some(blocks.join("\n\n"))
-    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
@@ -1323,29 +1173,15 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_blocks_render_after_stable_prefix() {
+    fn dynamic_blocks_and_execution_state_stay_outside_stable_prefix() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
             request_guidance: vec![RequestGuidance::Custom("local guidance".to_string())],
-
-            runtime_awareness: Some(RuntimeAwarenessSnapshot {
-                current_turn: 2,
-                turn_budget: Some(RuntimeTurnBudget {
-                    soft_limit: 5,
-                    grace_turns: 5,
-                }),
-                observations: vec![RuntimeAwarenessObservation {
-                    sequence: 7,
-                    kind: "shell".to_string(),
-                    tool_name: "shell".to_string(),
-                    summary: "shell completed: cargo test".to_string(),
-                    is_error: false,
-                    duration_millis: Some(1200),
-                    paths: Vec::new(),
-                }],
-                ..Default::default()
-            }),
+            execution_state: Some(
+                "- Time: 2m elapsed; 8m remaining; phase explore\n- Progress: 2 model call(s); 7 tool call(s)"
+                    .to_string(),
+            ),
             ..Default::default()
         };
 
@@ -1359,86 +1195,17 @@ mod tests {
         let prompt = &contract.system_prompt;
         assert!(prompt.starts_with(&contract.stable_system_prompt));
         assert!(contract.stable_system_prompt.contains("## RESPONSE FORMAT"));
-        assert!(
-            contract
-                .stable_system_prompt
-                .contains("### EFFECTIVE REQUEST")
-        );
-        assert!(
-            contract
-                .stable_system_prompt
-                .contains("process user updates from newest to oldest")
-        );
-        assert!(!prompt.contains("<current_status>"));
         assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
+        assert!(!contract.stable_system_prompt.contains("<execution_state>"));
+        assert!(!prompt.contains("<execution_state>"));
 
-        assert!(
-            !contract
-                .stable_system_prompt
-                .contains("<runtime_awareness>")
-        );
-
-        let response = prompt
-            .find("## RESPONSE FORMAT")
-            .expect("stable response format should render");
-        let guidance = prompt
-            .find("<request_local_guidance>")
-            .expect("guidance should render dynamically");
-
-        assert!(!prompt.contains("<runtime_awareness>"));
         let request_context = contract
             .request_context
             .as_deref()
-            .expect("runtime awareness should render as request-local context");
-        let dynamic = prompt
-            .find("<dynamic_context>")
-            .expect("dynamic context should render dynamically");
-
-        assert!(response < guidance);
-        assert!(guidance < dynamic);
-        assert!(request_context.contains("<runtime_awareness>"));
-        assert!(request_context.contains("turn 2; soft wrap-up boundary 5"));
-        assert!(request_context.contains("3 turn(s) until wrap-up guidance"));
-        assert!(request_context.contains("#7 shell:shell 1200ms"));
-        assert!(!prompt.contains("<effective_request>"));
-    }
-
-    #[test]
-    fn runtime_awareness_escalates_wrap_up_guidance_through_grace() {
-        let render = |current_turn| {
-            render_agent_contract(
-                &AgentContractOptions {
-                    runtime_awareness: Some(RuntimeAwarenessSnapshot {
-                        current_turn,
-                        turn_budget: Some(RuntimeTurnBudget {
-                            soft_limit: 3,
-                            grace_turns: 5,
-                        }),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                Vec::new(),
-            )
-            .request_context
-            .expect("runtime awareness should be request-local")
-        };
-
-        let before_soft_limit = render(2);
-        assert!(before_soft_limit.contains("1 turn(s) until wrap-up guidance"));
-        assert!(!before_soft_limit.contains("Soft turn boundary reached:"));
-
-        let soft_limit = render(3);
-        assert!(soft_limit.contains("Soft turn boundary reached:"));
-        assert!(soft_limit.contains("use grace only for essential completion"));
-
-        let grace = render(5);
-        assert!(grace.contains("grace turn 2/5"));
-        assert!(grace.contains("Do not start new work"));
-
-        let final_grace = render(8);
-        assert!(final_grace.contains("Final grace turn:"));
-        assert!(final_grace.contains("Tools remain available"));
-        assert!(!final_grace.contains("tool-free"));
+            .expect("execution state should render as request-local context");
+        assert!(request_context.contains("<execution_state>"));
+        assert!(request_context.contains("2m elapsed; 8m remaining; phase explore"));
+        assert!(request_context.contains("2 model call(s); 7 tool call(s)"));
+        assert!(!request_context.contains("runtime_awareness"));
     }
 }

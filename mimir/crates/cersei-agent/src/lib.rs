@@ -9,6 +9,7 @@ mod conversation;
 mod cost;
 pub mod effort;
 pub mod events;
+pub mod execution;
 
 mod history_compression;
 pub use history_compression::HistoryCompressionOutcome;
@@ -20,7 +21,6 @@ mod run_input;
 mod runner;
 pub mod session_memory;
 mod summary_runtime;
-mod turn_limit;
 pub mod turn_mode;
 
 // Re-export runner utilities
@@ -29,6 +29,11 @@ pub use cersei_types::{
     SubagentRunStatus, TaskIntent,
 };
 pub use effort::EffortLevel;
+#[doc(inline)]
+pub use execution::{
+    ExecutionBudgetSource, ExecutionController, ExecutionPhase, ExecutionSnapshot,
+    ExecutionSummary, ExecutionTerminalCause, ExecutionWindow,
+};
 pub use output::{AgentOutput, ToolCallRecord};
 
 pub use runner::tool_output::{OutputReduction, OutputReductionKind};
@@ -42,8 +47,6 @@ pub use runner::tool_output::{
     RetainedFileChange, RetainedShellFacts, RetainedSourceRead, ToolDisplayAvailability,
     ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection, ToolRetentionFacts,
 };
-#[doc(inline)]
-pub use turn_limit::TurnLimit;
 
 use cersei_hooks::Hook;
 use cersei_memory::{
@@ -141,7 +144,6 @@ impl Drop for Agent {
 
 struct ModelSettings {
     model: Option<String>,
-    turn_limit: Option<TurnLimit>,
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,

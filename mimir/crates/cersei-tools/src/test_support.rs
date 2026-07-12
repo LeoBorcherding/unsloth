@@ -14,6 +14,8 @@ pub(crate) fn tool_context_with_session(
         session_id: session_id.into(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
+
+        invocation_deadline: None,
         tool_runtime: ToolRuntimeState::new(),
         extensions: Extensions::default(),
     }

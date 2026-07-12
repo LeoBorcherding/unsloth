@@ -1597,6 +1597,11 @@ fn auth_file_is_user_only_on_unix() {
 }
 
 #[test]
+fn subagent_default_timeout_is_thirty_minutes() {
+    assert_eq!(SubagentSettings::default().default_timeout_seconds, 30 * 60);
+}
+
+#[test]
 fn subagent_settings_round_trip_in_global_settings() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -1604,7 +1609,7 @@ fn subagent_settings_round_trip_in_global_settings() {
     let expected = SubagentSettings {
         widget_mode: AgentWidgetMode::All,
         max_concurrent: 6,
-        default_max_turns: 42,
+        default_timeout_seconds: 42,
     };
 
     store

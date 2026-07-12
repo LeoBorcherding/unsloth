@@ -602,6 +602,9 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
             phase,
             reason: (phase == cersei_agent::HistoryCheckpointPhase::Skipped)
                 .then(|| "session revision changed".to_string()),
+
+            duration_ms: None,
+            execution: None,
         });
     }
 

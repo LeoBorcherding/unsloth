@@ -73,7 +73,7 @@ impl AgentWidgetMode {
 pub(crate) struct SubagentSettings {
     pub(crate) widget_mode: AgentWidgetMode,
     pub(crate) max_concurrent: usize,
-    pub(crate) default_max_turns: u32,
+    pub(crate) default_timeout_seconds: u64,
 }
 
 impl Default for SubagentSettings {
@@ -81,7 +81,7 @@ impl Default for SubagentSettings {
         Self {
             widget_mode: AgentWidgetMode::Background,
             max_concurrent: crate::subagents::runs::DEFAULT_MAX_CONCURRENT,
-            default_max_turns: crate::subagents::runs::DEFAULT_MAX_TURNS,
+            default_timeout_seconds: crate::subagents::runs::DEFAULT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -268,8 +268,8 @@ impl ConfigStore {
             );
             subagents.insert("maxConcurrent".to_string(), json!(settings.max_concurrent));
             subagents.insert(
-                "defaultMaxTurns".to_string(),
-                json!(settings.default_max_turns),
+                "defaultTimeoutSeconds".to_string(),
+                json!(settings.default_timeout_seconds),
             );
         })
     }

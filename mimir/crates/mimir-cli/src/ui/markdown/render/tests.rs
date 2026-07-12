@@ -460,13 +460,13 @@ fn wide_mermaid_fallback_skips_native_for_far_too_wide_diagram() {
     subgraph ChildA["Child Agent A"]
         CA1[Fresh Provider]
         CA2[Filtered Tools]
-        CA3["Own Agentic Loop<br/>(max_turns, depth-capped)"]
+        CA3["Own Agentic Loop<br/>(absolute timeout)"]
     end
 
     subgraph ChildB["Child Agent B"]
         CB1[Fresh Provider]
         CB2[Filtered Tools]
-        CB3["Own Agentic Loop<br/>(max_turns, depth-capped)"]
+        CB3["Own Agentic Loop<br/>(absolute timeout)"]
     end
 
     subgraph Inherited["Inherited Runtime"]

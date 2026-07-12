@@ -80,15 +80,16 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
                 .push("Ignoring subagents.maxConcurrent: expected a positive integer".to_string()),
         }
     }
-    if let Some(max_turns) = value
-        .pointer("/subagents/defaultMaxTurns")
+    if let Some(timeout_seconds) = value
+        .pointer("/subagents/defaultTimeoutSeconds")
         .and_then(Value::as_u64)
     {
-        match u32::try_from(max_turns).ok().filter(|value| *value > 0) {
-            Some(value) => settings.subagents.default_max_turns = value,
-            None => warnings.push(
-                "Ignoring subagents.defaultMaxTurns: expected a positive integer".to_string(),
-            ),
+        if timeout_seconds > 0 {
+            settings.subagents.default_timeout_seconds = timeout_seconds;
+        } else {
+            warnings.push(
+                "Ignoring subagents.defaultTimeoutSeconds: expected a positive integer".to_string(),
+            );
         }
     }
 

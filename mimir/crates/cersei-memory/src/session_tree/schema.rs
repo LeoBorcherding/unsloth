@@ -1,9 +1,9 @@
 //! Persisted session JSONL schema types.
 
 use cersei_types::{
-    Message, ModeSelection, PlanArtifactRef, PromptCommandReference, PromptCommandSkill,
-    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent, Role, TaskIntent,
-    text::truncate_end_with_marker,
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, ModeSelection,
+    PlanArtifactRef, PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
+    PromptCommandSubagentMention, PromptIntent, Role, TaskIntent, text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -643,7 +643,9 @@ pub struct PromptCommandImage {
 #[serde(rename_all = "snake_case")]
 pub enum RunLifecycleStatus {
     Started,
+    Interrupted,
     Cancelled,
+    Deadline,
     Completed,
     Errored,
 }
@@ -655,10 +657,18 @@ pub enum RunLifecycleStatus {
 pub struct SessionRunLifecycle {
     pub run_id: String,
     pub status: RunLifecycleStatus,
-    pub prompt_command_id: Option<String>,
-    pub started_at: Option<String>,
-    pub cancelled_at: Option<String>,
-    pub completed_at: Option<String>,
+    pub prompt_command_id: String,
+    pub budget_source: ExecutionBudgetSource,
+    pub budget_limit_ms: Option<u64>,
+    pub started_at: String,
+    pub deadline_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub terminal_cause: Option<ExecutionTerminalCause>,
+    pub final_phase: Option<ExecutionPhase>,
+
+    pub consumed_ms: u64,
+    pub model_calls: u32,
+    pub tool_calls: u32,
 }
 
 /// Lifecycle status for one active plan artifact.

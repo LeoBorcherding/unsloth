@@ -7,7 +7,7 @@ use std::{
 };
 
 use cersei_agent::{
-    RunInput, SessionMode,
+    ExecutionBudgetSource, ExecutionWindow, RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
     turn_mode::{BuildSubmode, ModeSelection, TurnMode},
 };
@@ -31,7 +31,7 @@ const USAGE: &str = "\
 Usage:
   mimir [--approve|--no-approve]
   mimir --version
-  mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir contract dump --mode build|plan [--submode chat|advanced-chat|brainstorm|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
@@ -55,6 +55,7 @@ pub(crate) struct RunArgs {
     project_trust_override: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
+    run_timeout_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +107,12 @@ pub(crate) fn parse_env() -> Result<Command> {
 }
 
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
+    let execution_window = args.run_timeout_seconds.map(|seconds| {
+        ExecutionWindow::new(
+            std::time::Duration::from_secs(seconds),
+            ExecutionBudgetSource::ConfiguredRoot,
+        )
+    });
     let prompt = read_prompt(&args.prompt).await?;
     let config_store = crate::config::ConfigStore::from_env();
     let (mut session_config, _) = SessionConfig::new_with_launch_options(
@@ -173,7 +180,12 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     output.write_start()?;
 
-    session.start(RunInput::new(prompt))?;
+    let input = if let Some(window) = execution_window.clone() {
+        RunInput::new(prompt).with_execution_window(window)
+    } else {
+        RunInput::new(prompt)
+    };
+    session.start(input)?;
     loop {
         while let Some(event) = session.next_event().await {
             state
@@ -187,15 +199,35 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
                 .await?;
             output.write_event(&event, &state)?;
         }
-        let Some(completions) =
-            next_subagent_follow_up(&subagents, &mut completion_rx, &session_config.id).await
-        else {
-            break;
-        };
-        if completions.is_empty() {
-            continue;
+        match next_subagent_follow_up(
+            &subagents,
+            &mut completion_rx,
+            &session_config.id,
+            execution_window.as_ref(),
+        )
+        .await
+        {
+            HeadlessFollowUp::FollowUp(completions) => {
+                if completions.is_empty() {
+                    continue;
+                }
+                let input = if let Some(window) = execution_window.clone() {
+                    RunInput::subagent_completion_follow_up(completions)
+                        .with_execution_window(window)
+                } else {
+                    RunInput::subagent_completion_follow_up(completions)
+                };
+                session.start(input)?;
+            }
+            HeadlessFollowUp::Deferred(completions) => {
+                if !completions.is_empty() {
+                    let command = queued_subagent_follow_up(completions);
+                    session.append_prompt_command(command).await?;
+                }
+                break;
+            }
+            HeadlessFollowUp::Finished => break,
         }
-        session.start(RunInput::subagent_completion_follow_up(completions))?;
     }
 
     let summary = summary_record(
@@ -262,18 +294,47 @@ fn resolve_headless_connection(
         )
 }
 
+#[derive(Debug)]
+enum HeadlessFollowUp {
+    FollowUp(Vec<cersei_agent::PromptCommandSubagentCompletion>),
+    Deferred(Vec<cersei_agent::PromptCommandSubagentCompletion>),
+    Finished,
+}
+
 async fn next_subagent_follow_up(
     subagents: &crate::subagents::runs::SubagentRuns,
     completion_rx: &mut mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
     session_id: &str,
-) -> Option<Vec<cersei_agent::PromptCommandSubagentCompletion>> {
+    execution_window: Option<&ExecutionWindow>,
+) -> HeadlessFollowUp {
+    const MIN_PARENT_TURN: std::time::Duration = std::time::Duration::from_secs(10);
     let first = match completion_rx.try_recv() {
         Ok(completion) => completion,
         Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
-            completion_rx.recv().await?
+            if let Some(window) = execution_window {
+                let wait = window.remaining().saturating_sub(MIN_PARENT_TURN);
+                if wait.is_zero() {
+                    return HeadlessFollowUp::Finished;
+                }
+                tokio::select! {
+                    biased;
+                    completion = completion_rx.recv() => {
+                        let Some(completion) = completion else {
+                            return HeadlessFollowUp::Finished;
+                        };
+                        completion
+                    }
+                    () = tokio::time::sleep(wait) => return HeadlessFollowUp::Finished,
+                }
+            } else {
+                let Some(completion) = completion_rx.recv().await else {
+                    return HeadlessFollowUp::Finished;
+                };
+                completion
+            }
         }
         Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
-            return None;
+            return HeadlessFollowUp::Finished;
         }
     };
     let mut completed = vec![first];
@@ -282,23 +343,34 @@ async fn next_subagent_follow_up(
     {
         completed.push(completion);
     }
-    Some(
-        completed
-            .into_iter()
-            .filter_map(|completion| {
-                (completion.session_id == session_id
-                    && subagents.claim_completion(&completion.run_id))
+    let completions = completed
+        .into_iter()
+        .filter_map(|completion| {
+            (completion.session_id == session_id && subagents.claim_completion(&completion.run_id))
                 .then_some(completion)
-            })
-            .filter_map(|completion| subagents.outcome(&completion.run_id).ok().flatten())
-            .filter_map(|outcome| {
-                crate::subagents::runs::completion_context(
-                    &outcome,
-                    crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
-                )
-            })
-            .collect(),
-    )
+        })
+        .filter_map(|completion| subagents.outcome(&completion.run_id).ok().flatten())
+        .filter_map(|outcome| {
+            crate::subagents::runs::completion_context(
+                &outcome,
+                crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+            )
+        })
+        .collect();
+    if execution_window.is_some_and(|window| window.remaining() <= MIN_PARENT_TURN) {
+        HeadlessFollowUp::Deferred(completions)
+    } else {
+        HeadlessFollowUp::FollowUp(completions)
+    }
+}
+
+fn queued_subagent_follow_up(
+    completions: Vec<cersei_agent::PromptCommandSubagentCompletion>,
+) -> cersei_memory::SessionPromptCommand {
+    let command_id = format!("prompt-headless-{}", cersei_memory::new_session_id());
+    RunInput::subagent_completion_follow_up(completions)
+        .with_prompt_command_id(command_id.clone())
+        .prompt_command(command_id, cersei_memory::PromptCommandStatus::Queued)
 }
 
 pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Result<()> {
@@ -557,6 +629,7 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut project_trust_override = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
+    let mut run_timeout_seconds = None;
     let mut prompt_parts = Vec::new();
     let mut read_stdin = false;
     let mut index = 0;
@@ -582,6 +655,19 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
             "--trace-dir" => {
                 index += 1;
                 trace_dir = Some(PathBuf::from(required_value(args, index, "--trace-dir")?));
+            }
+            "--run-timeout-seconds" => {
+                index += 1;
+                let value = required_value(args, index, "--run-timeout-seconds")?;
+                let seconds = value
+                    .parse::<u64>()
+                    .map_err(|_| eyre!("--run-timeout-seconds must be a positive integer"))?;
+                if seconds == 0 {
+                    return Err(eyre!("--run-timeout-seconds must be positive"));
+                }
+                if run_timeout_seconds.replace(seconds).is_some() {
+                    return Err(eyre!("--run-timeout-seconds may be specified only once"));
+                }
             }
             "-" => read_stdin = true,
             flag if flag.starts_with('-') => return Err(eyre!("unknown flag: {flag}\n\n{USAGE}")),
@@ -610,6 +696,7 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
         project_trust_override,
         output,
         trace_dir,
+        run_timeout_seconds,
     }))
 }
 
@@ -954,7 +1041,9 @@ mod tests {
                 background: true,
                 parent_tool_call_id: None,
                 turns: 2,
-                max_turns: 30,
+                timeout: Duration::from_mins(30),
+                remaining: Duration::ZERO,
+                phase: "reserve".to_string(),
                 tool_uses: 1,
                 tokens: 512,
                 context_percent: 5.0,
@@ -970,9 +1059,11 @@ mod tests {
                 .expect("completion receiver should remain open");
         }
 
-        let first_batch = next_subagent_follow_up(&runs, &mut completion_rx, "headless-session")
-            .await
-            .expect("ready completions should produce a follow-up");
+        let HeadlessFollowUp::FollowUp(first_batch) =
+            next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await
+        else {
+            panic!("ready completions should produce a follow-up");
+        };
 
         assert_eq!(
             first_batch.len(),
@@ -990,12 +1081,87 @@ mod tests {
             crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
         );
 
-        let second_batch = next_subagent_follow_up(&runs, &mut completion_rx, "headless-session")
-            .await
-            .expect("remaining completions should stay queued");
+        let HeadlessFollowUp::FollowUp(second_batch) =
+            next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await
+        else {
+            panic!("remaining completions should stay queued");
+        };
         assert_eq!(second_batch.len(), 2);
         assert_eq!(second_batch[0].agent_id(), "agent-five");
         assert_eq!(second_batch[1].agent_id(), "agent-six");
+        let window = ExecutionWindow::new(
+            Duration::from_mins(1),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let initial = RunInput::new("task").with_execution_window(window.clone());
+        let follow_up =
+            RunInput::subagent_completion_follow_up(Vec::new()).with_execution_window(window);
+        assert_eq!(initial.execution_window(), follow_up.execution_window());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_headless_run_persists_ready_completion_for_restore() {
+        let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+        let runs = crate::subagents::runs::SubagentRuns::new("late-session", 1, |_| {});
+        runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+            id: "agent-late".to_string(),
+            nickname: "Atlas".to_string(),
+            agent: "explore".to_string(),
+            model: String::new(),
+            description: "Late result".to_string(),
+            status: crate::subagents::runs::SubagentStatus::Completed,
+            background: true,
+            parent_tool_call_id: None,
+            turns: 1,
+            timeout: Duration::from_mins(1),
+            remaining: Duration::ZERO,
+            phase: "reserve".to_string(),
+            tool_uses: 0,
+            tokens: 0,
+            context_percent: 0.0,
+            compactions: 0,
+            elapsed: Duration::from_secs(1),
+            activity: "completed".to_string(),
+        });
+        completion_tx
+            .send(crate::subagents::runs::SubagentCompletion {
+                session_id: "late-session".to_string(),
+                run_id: "agent-late".to_string(),
+            })
+            .expect("completion receiver remains open");
+        let window = ExecutionWindow::new(
+            Duration::from_secs(9),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+
+        let HeadlessFollowUp::Deferred(completions) =
+            next_subagent_follow_up(&runs, &mut completion_rx, "late-session", Some(&window)).await
+        else {
+            panic!("ready completion should be deferred");
+        };
+        assert_eq!(completions.len(), 1);
+        assert!(!runs.completion_is_pending("agent-late"));
+
+        let tempdir = tempfile::tempdir().expect("temporary session directory");
+        let store = cersei_memory::JsonlSessionStore::with_cwd(tempdir.path(), tempdir.path());
+        store
+            .append_entries(
+                "late-session",
+                cersei_memory::SessionAppendParent::Active,
+                &[cersei_memory::SessionAppendItem::PromptCommand(
+                    queued_subagent_follow_up(completions),
+                )],
+            )
+            .await
+            .expect("deferred follow-up should persist");
+        let restored = store
+            .project_session("late-session", cersei_memory::SessionLeafTarget::Default)
+            .await
+            .expect("session should restore");
+        assert_eq!(restored.pending_prompt_commands.len(), 1);
+        let input = RunInput::from_prompt_command(restored.pending_prompt_commands[0].clone());
+        assert_eq!(input.subagent_completions().len(), 1);
+        assert_eq!(input.subagent_completions()[0].agent_id(), "agent-late");
     }
 
     #[test]
@@ -1053,6 +1219,7 @@ mod tests {
         assert_eq!(args.project_trust_override, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
+        assert_eq!(args.run_timeout_seconds, None);
     }
 
     #[test]
@@ -1078,6 +1245,26 @@ mod tests {
         assert_eq!(args.project_trust_override, None);
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
+    }
+
+    #[test]
+    fn parse_run_accepts_positive_timeout() {
+        let Command::Run(args) =
+            parse_args(["mimir", "run", "--run-timeout-seconds", "900", "hello"])
+                .expect("positive timeout should parse")
+        else {
+            panic!("expected run command");
+        };
+        assert_eq!(args.run_timeout_seconds, Some(900));
+    }
+
+    #[test]
+    fn parse_run_rejects_invalid_timeouts() {
+        for value in ["0", "-1", "not-a-number"] {
+            let error = parse_args(["mimir", "run", "--run-timeout-seconds", value, "hello"])
+                .expect_err("invalid timeout should fail");
+            assert!(error.to_string().contains("run-timeout-seconds"));
+        }
     }
 
     #[test]

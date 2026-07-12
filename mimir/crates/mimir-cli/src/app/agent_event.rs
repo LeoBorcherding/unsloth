@@ -140,6 +140,12 @@ impl App {
                     .view
                     .set_model_retry(retry.attempt, retry.max_attempts, retry.delay);
             }
+            EventOutcome::ExecutionStarted(snapshot)
+            | EventOutcome::ExecutionPhaseChanged(snapshot) => {
+                self.state
+                    .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
+            }
+
             EventOutcome::RunError(message) => {
                 if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
                 {
@@ -162,6 +168,8 @@ impl App {
             EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::TokenWarning
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::ExecutionFinished(_)
             | EventOutcome::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
@@ -284,11 +292,16 @@ impl App {
                     self.mark_agent_turn_cancelled();
                 } else {
                     self.clear_stream_control();
+                    if output.stop_reason == cersei_types::StopReason::Deadline {
+                        self.state.set_status("Deadline reached");
+                    }
                 }
             }
             ActiveStreamKind::TreeNavigation => {
                 if output.stop_reason == cersei_types::StopReason::Cancelled {
                     self.state.view.finish_stream("Operation aborted");
+                } else if output.stop_reason == cersei_types::StopReason::Deadline {
+                    self.state.view.finish_stream("Deadline reached");
                 } else {
                     self.state.view.finish_stream("Ready");
                 }
@@ -359,6 +372,22 @@ mod tests {
 
     use super::super::events::EventHandler;
     use super::*;
+
+    fn output(stop_reason: StopReason) -> cersei_agent::AgentOutput {
+        let terminal_cause = if stop_reason == StopReason::Deadline {
+            cersei_agent::ExecutionTerminalCause::Deadline
+        } else {
+            cersei_agent::ExecutionTerminalCause::Completed
+        };
+        cersei_agent::AgentOutput {
+            message: cersei_types::Message::assistant("done"),
+            usage: Usage::default(),
+            stop_reason,
+            turns: 1,
+            tool_calls: Vec::new(),
+            execution: cersei_agent::ExecutionController::new(None).finish(terminal_cause),
+        }
+    }
     use crate::state::{ToolCall, ToolStatus, TurnPart};
 
     fn app() -> App {
@@ -407,6 +436,36 @@ mod tests {
             presentation,
             duration,
         )
+    }
+
+    #[test]
+    fn deadline_agent_completion_keeps_visible_terminal_status() {
+        let mut app = app();
+        app.state.begin_stream();
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "done".to_string(),
+        });
+
+        block_on_ready(app.handle_run_complete(None, &output(StopReason::Deadline)));
+
+        assert_eq!(app.state.view.status, "Deadline reached");
+        assert!(!app.state.view.is_streaming);
+        assert_eq!(app.state.transcript.turns.len(), 1);
+    }
+
+    #[test]
+    fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
+        let mut app = app();
+        app.state.begin_stream();
+
+        block_on_ready(app.handle_run_complete(
+            Some(ActiveStreamKind::TreeNavigation),
+            &output(StopReason::Deadline),
+        ));
+
+        assert_eq!(app.state.view.status, "Deadline reached");
+        assert!(!app.state.view.is_streaming);
     }
 
     #[test]
@@ -541,6 +600,9 @@ mod tests {
             trigger: cersei_memory::SessionCompactionTrigger::Manual,
             phase,
             reason: None,
+
+            duration_ms: None,
+            execution: None,
         };
 
         app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(

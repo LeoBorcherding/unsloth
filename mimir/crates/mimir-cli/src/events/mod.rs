@@ -3,9 +3,9 @@ use std::time::Duration;
 use cersei_agent::{
     AgentOutput, SessionMode,
     events::{
-        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, LifecycleEvent, ModelRetryScheduled,
-        PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TreeEvent,
-        TreeNavigationOutcome, TurnEvent, UsageEvent,
+        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, HistoryCheckpointMeasurement,
+        LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
+        ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     },
     turn_mode::{ModeSelection, ModeSelectionOrigin},
 };
@@ -63,12 +63,18 @@ pub(crate) enum EventOutcome<'a> {
     },
     ContextSnapshot(&'a ContextSnapshot),
     HistoryCheckpoint(&'a HistoryCheckpointEvent),
+
+    HistoryCheckpointMeasurement(&'a HistoryCheckpointMeasurement),
     ContextProjection(&'a cersei_memory::SessionProjectionSnapshot),
     TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
     RunStatus(&'a str),
     ModelRetryScheduled(&'a ModelRetryScheduled),
+
+    ExecutionStarted(&'a cersei_agent::ExecutionSnapshot),
+    ExecutionPhaseChanged(&'a cersei_agent::ExecutionSnapshot),
+    ExecutionFinished(&'a cersei_agent::ExecutionSummary),
     RunError(&'a str),
     RunComplete(&'a AgentOutput),
     Lifecycle(&'a LifecycleEvent),
@@ -244,6 +250,10 @@ impl<'a> EventOutcome<'a> {
         match event {
             ContextEvent::Snapshot(snapshot) => Self::ContextSnapshot(snapshot),
             ContextEvent::Checkpoint(checkpoint) => Self::HistoryCheckpoint(checkpoint),
+
+            ContextEvent::CheckpointMeasurement(measurement) => {
+                Self::HistoryCheckpointMeasurement(measurement)
+            }
             ContextEvent::Projection(projection) => Self::ContextProjection(projection),
             ContextEvent::TokenWarning { .. } => Self::TokenWarning,
         }
@@ -282,6 +292,10 @@ impl<'a> EventOutcome<'a> {
         match event {
             RunEvent::Status(status) => Self::RunStatus(status),
             RunEvent::ModelRetryScheduled(retry) => Self::ModelRetryScheduled(retry),
+
+            RunEvent::ExecutionStarted(snapshot) => Self::ExecutionStarted(snapshot),
+            RunEvent::ExecutionPhaseChanged(snapshot) => Self::ExecutionPhaseChanged(snapshot),
+            RunEvent::ExecutionFinished(summary) => Self::ExecutionFinished(summary),
             RunEvent::Error(message) => Self::RunError(message),
             RunEvent::Complete(output) => Self::RunComplete(output),
         }
@@ -308,12 +322,16 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
             | Self::HistoryCheckpoint(_)
+            | Self::HistoryCheckpointMeasurement(_)
             | Self::ContextProjection(_)
             | Self::TreeNavigationFinished(_)
             | Self::TokenWarning
             | Self::CumulativeUsage(_)
             | Self::RunStatus(_)
             | Self::ModelRetryScheduled(_)
+            | Self::ExecutionStarted(_)
+            | Self::ExecutionPhaseChanged(_)
+            | Self::ExecutionFinished(_)
             | Self::RunError(_)
             | Self::Lifecycle(_) => None,
         }
@@ -411,6 +429,8 @@ impl CumulativeUsage {
 pub(crate) struct EventRunState {
     text: String,
     output: Option<AgentOutput>,
+
+    execution: Option<cersei_agent::ExecutionSummary>,
     usage: Option<Usage>,
     error: Option<String>,
     mode: Option<SessionMode>,
@@ -446,6 +466,10 @@ impl EventRunState {
             EventOutcome::CumulativeUsage(usage) => {
                 self.usage = Some(usage.to_usage());
             }
+            EventOutcome::ExecutionFinished(summary) => {
+                self.execution = Some(summary.clone());
+            }
+
             EventOutcome::RunError(message) => self.error = Some(message.to_string()),
             EventOutcome::RunComplete(output) => {
                 self.usage = Some(output.usage.clone());
@@ -464,11 +488,14 @@ impl EventRunState {
             | EventOutcome::ModelResponseStarted { .. }
             | EventOutcome::ContextSnapshot(_)
             | EventOutcome::HistoryCheckpoint(_)
+            | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::ContextProjection(_)
             | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
+            | EventOutcome::ExecutionStarted(_)
+            | EventOutcome::ExecutionPhaseChanged(_)
             | EventOutcome::Lifecycle(_) => {}
         }
     }
@@ -488,6 +515,10 @@ impl EventRunState {
     #[must_use]
     pub(crate) const fn output(&self) -> Option<&AgentOutput> {
         self.output.as_ref()
+    }
+    #[must_use]
+    pub(crate) const fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
+        self.execution.as_ref()
     }
 
     #[must_use]
@@ -581,7 +612,7 @@ impl EventRunStats {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
-            EventOutcome::HistoryCheckpoint(_) => {}
+            EventOutcome::HistoryCheckpoint(_) | EventOutcome::HistoryCheckpointMeasurement(_) => {}
             EventOutcome::ContextProjection(_) | EventOutcome::TreeNavigationFinished(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
@@ -603,6 +634,9 @@ impl EventRunStats {
             | EventOutcome::CumulativeUsage(_)
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
+            | EventOutcome::ExecutionStarted(_)
+            | EventOutcome::ExecutionPhaseChanged(_)
+            | EventOutcome::ExecutionFinished(_)
             | EventOutcome::RunError(_)
             | EventOutcome::Lifecycle(_) => {
                 self.record_turn(outcome.turn());
@@ -795,6 +829,8 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 turns: 1,
                 tool_calls: Vec::new(),
+                execution: cersei_agent::ExecutionController::new(None)
+                    .finish(cersei_agent::ExecutionTerminalCause::Completed),
             }))),
         ];
 

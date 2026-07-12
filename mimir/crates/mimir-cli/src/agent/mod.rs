@@ -12,7 +12,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use crate::subagents::{
     definition::ToolPolicy,
-    runs::{SubagentBuildRequest, SubagentRuns, subagent_turn_limit},
+    runs::{SubagentBuildRequest, SubagentRuns},
 };
 
 use cersei_agent::{
@@ -116,7 +116,6 @@ impl MimirAgentBuilder {
             subagents: request.subagents,
             tool_policy: None,
             role_prompt: None,
-            turn_limit: None,
             thinking_effort: None,
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
@@ -147,7 +146,6 @@ impl MimirAgentBuilder {
             subagents: None,
             tool_policy: Some(&policy),
             role_prompt: Some(&role_prompt),
-            turn_limit: Some(subagent_turn_limit(launch.max_turns)),
             thinking_effort,
             artifact_dir,
             session_id: run_id,
@@ -175,7 +173,6 @@ struct AgentBuild<'a> {
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&'a ToolPolicy>,
     role_prompt: Option<&'a str>,
-    turn_limit: Option<cersei_agent::TurnLimit>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
     artifact_dir: std::path::PathBuf,
 
@@ -206,7 +203,6 @@ impl MimirAgentBuilder {
             subagents,
             tool_policy,
             role_prompt,
-            turn_limit,
             thinking_effort,
             artifact_dir,
 
@@ -324,9 +320,6 @@ impl MimirAgentBuilder {
 
         builder =
             with_reasoning_limits(builder, session, connection, capabilities, thinking_effort);
-        if let Some(turn_limit) = turn_limit {
-            builder = builder.turn_limit(turn_limit);
-        }
 
         builder = with_hooks_and_trace(
             builder,

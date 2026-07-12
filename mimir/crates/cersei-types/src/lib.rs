@@ -5,6 +5,8 @@
 
 mod compaction;
 mod error;
+
+mod execution;
 mod message;
 pub mod mode;
 mod plan;
@@ -21,6 +23,9 @@ pub use error::{
     classify_provider_http_failure, classify_provider_stream_failure, is_retryable_provider_status,
     retry_after_from_headers,
 };
+
+#[doc(inline)]
+pub use execution::{ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause};
 #[doc(inline)]
 pub use message::{
     AssistantMessage, ContentBlock, IMAGE_SOURCE_TYPE_BASE64, IMAGE_SOURCE_TYPE_LOCAL_PATH,

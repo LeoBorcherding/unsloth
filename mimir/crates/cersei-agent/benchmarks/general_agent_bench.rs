@@ -20,13 +20,10 @@
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use async_trait::async_trait;
-use cersei_agent::{Agent, TurnLimit};
+use cersei_agent::Agent;
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
 use cersei_types::{Result, StopReason, StreamEvent, Usage};
 use serde::Serialize;
-use serde_json::json;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -315,44 +312,9 @@ impl Provider for StubProvider {
     }
 }
 
-// ─── Echo tool ─────────────────────────────────────────────────────────────
-
-struct EchoTool;
-
-#[async_trait]
-impl Tool for EchoTool {
-    fn name(&self) -> &'static str {
-        "echo"
-    }
-
-    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-        cersei_tools::ToolDisplayKind::Generic
-    }
-
-    fn description(&self) -> &'static str {
-        "Return the input text unchanged."
-    }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
-    }
-    fn input_schema(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": { "msg": { "type": "string" } },
-            "required": ["msg"]
-        })
-    }
-    async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        let msg = input.get("msg").and_then(|v| v.as_str()).unwrap_or("");
-        ToolResult::success(msg.to_string())
-    }
-}
-
 fn build_agent() -> Agent {
     Agent::builder()
         .provider(StubProvider)
-        .tools(vec![Box::new(EchoTool) as Box<dyn Tool>])
-        .turn_limit(TurnLimit::new(NonZeroU32::MIN, 0))
         .build()
         .expect("agent build")
 }

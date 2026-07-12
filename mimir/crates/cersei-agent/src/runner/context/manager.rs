@@ -1,13 +1,13 @@
 use cersei_types::{Message, Result};
 
 use crate::{
-    Agent, context_analyzer::ContextAnalysis, contract::RequestGuidance, turn_mode::ModeSelection,
+    Agent, ExecutionController,
+    context_analyzer::ContextAnalysis,
+    contract::RequestGuidance,
+    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
 };
 
-use super::super::{
-    context_events::request_context_analysis, request, runtime_awareness::RuntimePromptContext,
-    tool_output,
-};
+use super::super::{context_events::request_context_analysis, request, tool_output};
 use super::{ledger::ContextLedger, repair};
 
 pub(in crate::runner) struct ContextManager<'a> {
@@ -34,8 +34,8 @@ impl<'a> ContextManager<'a> {
         &self,
         request_guidance: &[RequestGuidance],
         selection: &ModeSelection,
-
-        runtime_context: Option<RuntimePromptContext>,
+        execution: &ExecutionController,
+        request_kind: ModelRequestKind,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let (mut messages, outcome) =
@@ -51,7 +51,8 @@ impl<'a> ContextManager<'a> {
             messages,
             request_guidance.to_vec(),
             selection,
-            runtime_context,
+            execution,
+            request_kind,
         );
         let analysis = request_context_analysis(&request_bundle.request);
 

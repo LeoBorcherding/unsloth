@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    num::NonZeroU32,
+    num::NonZeroU64,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -42,6 +42,193 @@ fn context_percent_uses_the_complete_request_frame() {
     assert_eq!(context_percent(1, 0), 0.0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn bounded_parent_allocation_clamps_and_preserves_integration_reserve() {
+    let deadline = cersei_tools::InvocationDeadline::new(
+        tokio::time::Instant::now() + Duration::from_secs(100),
+    );
+    let allocation = SubagentAllocation::new(
+        NonZeroU64::new(300).expect("positive timeout"),
+        Some(deadline),
+    )
+    .expect("allocation should fit");
+
+    assert_eq!(allocation.timeout(), Duration::from_secs(95));
+    assert_eq!(
+        allocation.window().source(),
+        cersei_agent::ExecutionBudgetSource::SubagentAllocation
+    );
+}
+#[tokio::test(start_paused = true)]
+async fn active_execution_snapshot_keeps_remaining_time_live() {
+    let (runs, mut starts) = controlled_runs(1);
+    let run_id = runs
+        .launch(launch("observe countdown", false, 60))
+        .expect("launch should succeed");
+    let (_description, _background, release) = next_build_start(&mut starts).await;
+
+    runs.observe_event(
+        0,
+        &run_id,
+        &SessionEvent::Run(cersei_agent::RunEvent::ExecutionStarted(
+            cersei_agent::ExecutionSnapshot {
+                elapsed_ms: 1_000,
+                remaining_ms: Some(59_000),
+                phase: cersei_agent::ExecutionPhase::Explore,
+                work_cutoff_reached: false,
+                hard_deadline_reached: false,
+                model_calls: 0,
+                tool_calls: 0,
+            },
+        )),
+    );
+    let first = runs.snapshot(&run_id).expect("active snapshot").remaining;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let second = runs.snapshot(&run_id).expect("active snapshot").remaining;
+
+    assert!(
+        second < first,
+        "active remaining time must keep counting down"
+    );
+    release.send(()).expect("builder should remain live");
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn exhausted_parent_allocation_is_rejected() {
+    let deadline = cersei_tools::InvocationDeadline::new(
+        tokio::time::Instant::now() + PARENT_INTEGRATION_RESERVE,
+    );
+
+    let error = SubagentAllocation::new(
+        NonZeroU64::new(300).expect("positive timeout"),
+        Some(deadline),
+    )
+    .expect_err("the parent reserve leaves no child grant");
+
+    assert!(error.contains("Not enough parent execution time"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_parent_uses_documented_default_timeout() {
+    let allocation = SubagentAllocation::new(
+        NonZeroU64::new(DEFAULT_TIMEOUT_SECONDS).expect("default is positive"),
+        None,
+    )
+    .expect("default allocation should succeed");
+
+    assert_eq!(
+        allocation.timeout(),
+        Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_child_expiry_is_terminal_and_admission_continues() {
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+    let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
+        let _ = completion_tx.send(completion);
+    });
+    let first_id = runs
+        .launch(launch("occupy slot", false, 60))
+        .expect("first launch");
+    let (_description, _background, first_release) = next_build_start(&mut starts).await;
+
+    let expired_id = runs
+        .launch(launch("expire in queue", true, 5))
+        .expect("expired launch");
+    let viable_id = runs
+        .launch(launch("admit after expiry", false, 60))
+        .expect("viable launch");
+
+    tokio::time::advance(Duration::from_secs(6)).await;
+    first_release.send(()).expect("active builder remains live");
+    assert_eq!(
+        wait_outcome(&runs, &first_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+
+    let expired = runs.wait(&expired_id).await.expect("expired outcome");
+    assert_eq!(expired.snapshot.status, SubagentStatus::Stopped);
+    assert_eq!(expired.snapshot.activity, "expired");
+    assert!(
+        expired
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("expired while queued"))
+    );
+    let completion = completion_rx
+        .recv()
+        .await
+        .expect("background expiry should notify");
+    assert_eq!(completion.run_id, expired_id);
+    assert!(completion_rx.try_recv().is_err(), "expiry must notify once");
+
+    let retained = runs
+        .query_live(SubagentLiveQuery::snapshots(
+            SubagentRunScope::All,
+            Duration::from_mins(1),
+        ))
+        .snapshots
+        .into_iter()
+        .find(|snapshot| snapshot.id == expired_id)
+        .expect("queued expiry should remain visible during terminal retention");
+    let frozen_elapsed = retained.elapsed;
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let retained_after_advance = runs
+        .query_live(SubagentLiveQuery::snapshots(
+            SubagentRunScope::All,
+            Duration::from_mins(1),
+        ))
+        .snapshots
+        .into_iter()
+        .find(|snapshot| snapshot.id == expired_id)
+        .expect("queued expiry should remain visible after time advances");
+    assert_eq!(retained_after_advance.elapsed, frozen_elapsed);
+
+    let (description, _, viable_release) = next_build_start(&mut starts).await;
+    assert_eq!(description, "admit after expiry");
+    viable_release
+        .send(())
+        .expect("viable builder should remain live");
+    assert_eq!(
+        wait_outcome(&runs, &viable_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+}
+#[tokio::test(start_paused = true)]
+async fn child_expiring_during_builder_never_starts_and_notifies_once() {
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
+    let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
+        let _ = completion_tx.send(completion);
+    });
+    let run_id = runs
+        .launch(launch("expire while building", true, 5))
+        .expect("launch should succeed");
+    let (_description, _background, release) = next_build_start(&mut starts).await;
+
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
+
+    let outcome = runs.wait(&run_id).await.expect("expired outcome");
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Stopped);
+    assert_eq!(outcome.snapshot.activity, "expired");
+    assert_eq!(outcome.snapshot.turns, 0);
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("expired while building"))
+    );
+    assert!(release.send(()).is_err(), "expired builder must be dropped");
+    let completion = completion_rx.recv().await.expect("expiry should notify");
+    assert_eq!(completion.run_id, run_id);
+    assert!(completion_rx.try_recv().is_err(), "expiry must notify once");
+}
+
 type BuildStart = (String, bool, oneshot::Sender<()>);
 
 #[derive(Clone)]
@@ -61,11 +248,6 @@ impl RepeatingTextProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
-
-    fn call_count(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
             .lock()
@@ -315,7 +497,7 @@ fn test_connection() -> Connection {
     .expect("test connection should resolve")
 }
 
-fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch {
+fn launch(description: &str, background: bool, timeout_seconds: u32) -> SubagentLaunch {
     SubagentLaunch {
         agent: "agent".to_string(),
         task: format!("Complete {description}"),
@@ -327,7 +509,11 @@ fn launch(description: &str, background: bool, max_turns: u32) -> SubagentLaunch
         preloaded_skills: Vec::new(),
         nickname_candidates: Vec::new(),
         reasoning_level: None,
-        max_turns: NonZeroU32::new(max_turns).expect("test turn limits are positive"),
+        allocation: SubagentAllocation::new(
+            NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
+            None,
+        )
+        .expect("test allocation should succeed"),
         run_in_background: background,
         parent_tool_call_id: None,
     }
@@ -344,7 +530,9 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         background,
         parent_tool_call_id: None,
         turns: 1,
-        max_turns: 5,
+        timeout: Duration::from_mins(1),
+        remaining: Duration::from_mins(1),
+        phase: "implement".to_string(),
         tool_uses: 0,
         tokens: 0,
         context_percent: 0.0,
@@ -354,14 +542,10 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     }
 }
 
-fn build_test_agent(
-    provider: impl Provider + 'static,
-    max_turns: NonZeroU32,
-) -> Result<Arc<Agent>, String> {
+fn build_test_agent(provider: impl Provider + 'static) -> Result<Arc<Agent>, String> {
     Agent::builder()
         .provider(provider)
         .model("test-model")
-        .turn_limit(subagent_turn_limit(max_turns))
         .build()
         .map(Arc::new)
         .map_err(|error| error.to_string())
@@ -1010,13 +1194,12 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
     });
     let full_result = "0123456789".repeat(1_000);
     let result_for_builder = full_result.clone();
-    runs.set_builder(move |request| {
-        let launch = request.launch;
+    runs.set_builder(move |_| {
         let provider = RepeatingTextProvider::new(
             Arc::<str>::from(result_for_builder.clone()),
             StopReason::EndTurn,
         );
-        async move { build_test_agent(provider, launch.max_turns) }
+        async move { build_test_agent(provider) }
     });
 
     let background_id = runs
@@ -1062,8 +1245,7 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
     let runs = SubagentRuns::new("read-only-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
     let observed_provider = provider.clone();
-    runs.set_builder(move |request| {
-        let launch = request.launch;
+    runs.set_builder(move |_| {
         let provider = provider.clone();
         async move {
             Agent::builder()
@@ -1071,7 +1253,6 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
                 .model("test-model")
                 .system_prompt("project guideline marker")
                 .role_prompt("explore role marker")
-                .turn_limit(subagent_turn_limit(launch.max_turns))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -1122,8 +1303,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
     let observed_provider = provider.clone();
     let working_dir = temp.path().to_path_buf();
     let allowed_skill_path = skill_path.clone();
-    runs.set_builder(move |request| {
-        let launch = request.launch;
+    runs.set_builder(move |_| {
         let provider = provider.clone();
         let working_dir = working_dir.clone();
         let skill_path = allowed_skill_path.clone();
@@ -1137,7 +1317,6 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
                     description: "Test preload".to_string(),
                     path: Some(skill_path.display().to_string()),
                 }])
-                .turn_limit(subagent_turn_limit(launch.max_turns))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -1238,83 +1417,13 @@ fn file_change_events_become_typed_completion_facts() {
 }
 
 #[tokio::test]
-async fn resolved_soft_limit_preserves_tools_through_five_grace_turns() {
-    let runs = SubagentRuns::new("turn-limit-session", 1, |_| {});
-    let provider = RepeatingTextProvider::new("continue", StopReason::ToolUse);
-    let observed_provider = provider.clone();
-    runs.set_builder(move |request| {
-        let launch = request.launch;
-        let provider = provider.clone();
-        async move {
-            Agent::builder()
-                .provider(provider)
-                .tool(BoundaryTool::default())
-                .model("test-model")
-                .turn_limit(subagent_turn_limit(launch.max_turns))
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        }
-    });
-
-    let run_id = runs
-        .launch(launch("bounded run", false, 3))
-        .expect("bounded run should launch");
-    let outcome = wait_outcome(&runs, &run_id).await;
-
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
-    assert_eq!(outcome.snapshot.max_turns, 3);
-    assert_eq!(outcome.snapshot.turns, 8);
-    assert_eq!(observed_provider.call_count(), 8);
-    assert!(outcome.error.as_deref().is_some_and(|error| {
-        error.contains("soft wrap-up boundary of 3 turns")
-            && error.contains("5-turn grace allowance")
-            && error.contains("may be incomplete")
-    }));
-    let requests = observed_provider.requests();
-    assert_eq!(requests.len(), 8);
-    assert!(requests.iter().all(|request| !request.tools.is_empty()));
-    let stable_system = &requests[0].system;
-    let stable_tools = &requests[0].tools;
-    let stable_cache = &requests[0].options.cache_hints;
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.system == *stable_system)
-    );
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.tools == *stable_tools)
-    );
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.options.cache_hints == *stable_cache)
-    );
-    assert!(
-        requests[2]
-            .request_context
-            .as_deref()
-            .is_some_and(|context| context.contains("Soft turn boundary reached:"))
-    );
-    assert!(
-        requests[7]
-            .request_context
-            .as_deref()
-            .is_some_and(|context| context.contains("Final grace turn:"))
-    );
-}
-
-#[tokio::test]
 async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
     let runs = SubagentRuns::new("malformed-result-session", 1, |_| {});
     let raw_markup = "<TOOL_CALL><function=read_file><parameter=path>secret.rs</parameter></function></TOOL_CALL>";
     let provider = RepeatingTextProvider::new(raw_markup, StopReason::EndTurn);
-    runs.set_builder(move |request| {
-        let launch = request.launch;
+    runs.set_builder(move |_| {
         let provider = provider.clone();
-        async move { build_test_agent(provider, launch.max_turns) }
+        async move { build_test_agent(provider) }
     });
 
     let run_id = runs
@@ -1357,8 +1466,7 @@ async fn steering_remains_available_at_the_soft_boundary() {
     let observed_provider = provider.clone();
     let tool = BoundaryTool::default();
     let release = Arc::clone(&tool.release);
-    runs.set_builder(move |request| {
-        let launch = request.launch;
+    runs.set_builder(move |_| {
         let provider = provider.clone();
         let tool = tool.clone();
         async move {
@@ -1366,7 +1474,6 @@ async fn steering_remains_available_at_the_soft_boundary() {
                 .provider(provider)
                 .tool(tool)
                 .model("test-model")
-                .turn_limit(subagent_turn_limit(launch.max_turns))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

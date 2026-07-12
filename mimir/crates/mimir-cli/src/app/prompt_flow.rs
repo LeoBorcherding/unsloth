@@ -550,6 +550,11 @@ impl App {
                 self.state
                     .set_status("There is no completed history to compress");
             }
+            Ok(cersei_agent::HistoryCompressionOutcome::TimeUnavailable) => {
+                self.state
+                    .set_status("Not enough execution time remains to compress context");
+            }
+
             Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged) => {
                 self.state
                     .set_status("Session changed while compressing context");

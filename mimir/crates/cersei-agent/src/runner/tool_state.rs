@@ -43,6 +43,8 @@ impl ToolExecutionState {
                         .expect("agent session id is assigned during build"),
                     cancel_token,
                     tool_call_id: None,
+
+                    invocation_deadline: None,
                     tool_runtime: agent.runtime.tool_runtime.clone(),
                     extensions,
                 }

@@ -307,7 +307,7 @@ mod tests {
         write_definition(
             &roots.user_agents_dir,
             "reviewer.md",
-            "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\ndisallowedTools:\n  - shell\nmodel: sonnet\nreasoningLevel: medium\nmaxTurns: 12\nskills:\n  - rust-review\nnicknameCandidates:\n  - Scout\n  - Sentry\n---\nReview the requested code and cite findings.\n",
+            "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\ndisallowedTools:\n  - shell\nmodel: sonnet\nreasoningLevel: medium\ntimeoutSeconds: 720\nskills:\n  - rust-review\nnicknameCandidates:\n  - Scout\n  - Sentry\n---\nReview the requested code and cite findings.\n",
         );
 
         let catalog = AgentCatalog::from_roots(roots, &known_tools(), &["rust-review".to_string()]);
@@ -315,7 +315,7 @@ mod tests {
 
         assert_eq!(reviewer.model.as_deref(), Some("sonnet"));
         assert_eq!(reviewer.reasoning_level, Some(ThinkingEffort::Medium));
-        assert_eq!(reviewer.max_turns.unwrap().get(), 12);
+        assert_eq!(reviewer.timeout_seconds.unwrap().get(), 720);
         assert_eq!(reviewer.skills, ["rust-review"]);
         assert_eq!(reviewer.nickname_candidates, ["Scout", "Sentry"]);
         assert!(reviewer.tools.allows(cersei_tools::tool_names::READ_FILE));
@@ -355,13 +355,13 @@ mod tests {
         );
         write_definition(
             &roots.user_agents_dir,
-            "bad-turns.md",
-            "---\ndescription: Has no turns\nmaxTurns: 0\n---\nDo work.\n",
+            "bad-timeout.md",
+            "---\ndescription: Has no time\ntimeoutSeconds: 0\n---\nDo work.\n",
         );
         write_definition(
             &roots.user_agents_dir,
             "bad-field.md",
-            "---\ndescription: Typo\nmaxTurn: 2\n---\nDo work.\n",
+            "---\ndescription: Typo\ntimeoutSecond: 2\n---\nDo work.\n",
         );
         write_definition(
             &roots.user_agents_dir,

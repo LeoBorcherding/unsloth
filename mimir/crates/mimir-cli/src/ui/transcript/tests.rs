@@ -202,7 +202,9 @@ fn subagent_wait_tool(
     let mut run = SubagentRunPresentation::new(id, "explore", description, status);
     run.nickname = nickname.to_string();
     run.turns = 3;
-    run.max_turns = 30;
+    run.timeout_ms = 30_000;
+    run.remaining_ms = 12_000;
+    run.phase = "validate".to_string();
     run.tokens = 12_400;
     run.elapsed_ms = 4_100;
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent)

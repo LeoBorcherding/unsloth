@@ -1,6 +1,6 @@
 //! Subagent definition parsing and validation.
 
-use std::{collections::BTreeSet, num::NonZeroU32, path::PathBuf};
+use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -88,7 +88,7 @@ pub(crate) struct AgentDefinition {
     pub(crate) tools: ToolPolicy,
     pub(crate) model: Option<String>,
     pub(crate) reasoning_level: Option<ThinkingEffort>,
-    pub(crate) max_turns: Option<NonZeroU32>,
+    pub(crate) timeout_seconds: Option<NonZeroU64>,
     pub(crate) skills: Vec<String>,
     pub(crate) nickname_candidates: Vec<String>,
     pub(crate) origin: AgentOrigin,
@@ -119,7 +119,7 @@ struct DiskFrontmatter {
     #[serde(default)]
     reasoning_level: Option<String>,
     #[serde(default)]
-    max_turns: Option<u32>,
+    timeout_seconds: Option<u64>,
     #[serde(default)]
     skills: Vec<String>,
     #[serde(default)]
@@ -166,10 +166,11 @@ pub(super) fn parse_definition(
             })
         })
         .transpose()?;
-    let max_turns = frontmatter
-        .max_turns
-        .map(|turns| {
-            NonZeroU32::new(turns).ok_or_else(|| "maxTurns must be greater than zero".to_string())
+    let timeout_seconds = frontmatter
+        .timeout_seconds
+        .map(|seconds| {
+            NonZeroU64::new(seconds)
+                .ok_or_else(|| "timeoutSeconds must be greater than zero".to_string())
         })
         .transpose()?;
 
@@ -204,7 +205,7 @@ pub(super) fn parse_definition(
         tools,
         model,
         reasoning_level,
-        max_turns,
+        timeout_seconds,
         skills: skills.into_iter().collect(),
         nickname_candidates,
         origin,
@@ -219,7 +220,7 @@ fn builtin_agent() -> AgentDefinition {
         tools: ToolPolicy::all_except(always_denied_tools()),
         model: None,
         reasoning_level: None,
-        max_turns: None,
+        timeout_seconds: None,
         skills: Vec::new(),
         nickname_candidates: Vec::new(),
         origin: AgentOrigin::BuiltIn,
@@ -248,7 +249,7 @@ fn builtin_explore() -> AgentDefinition {
         tools: ToolPolicy::only(allowed, always_denied_tools()),
         model: None,
         reasoning_level: None,
-        max_turns: None,
+        timeout_seconds: None,
         skills: Vec::new(),
         nickname_candidates: Vec::new(),
         origin: AgentOrigin::BuiltIn,

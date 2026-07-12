@@ -8,13 +8,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, RunInput, SessionMode, ToolCallRecord,
+    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause, RunInput,
+    SessionMode, ToolCallRecord,
     context_analyzer::ContextAnalysis,
     contract::RequestGuidance,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
         ModeSelection, ModeSelectionOrigin, default_selection_for_session_mode,
         spec::{candidate_fallback, default_build_selection, prompt_fallback_selection},
+        tool_policy::ModelRequestKind,
     },
 };
 use cersei_types::{PromptIntent, TaskIntent};
@@ -30,7 +32,7 @@ use super::{
     guidance::GuidanceQueue,
     history,
     output::build_output,
-    reference_context, request, runtime_awareness,
+    reference_context, request,
     stop::{StopDecision, StopPolicy},
     tool_hooks, tool_pipeline,
     tool_state::ToolExecutionState,
@@ -39,6 +41,9 @@ use super::{
 // Match the original request-level output clamp: preserve a small buffer for provider-side
 // tokenization differences instead of reserving the model's full output ceiling.
 const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
+
+// Finalization is intentionally short so the protected reserve produces an answer.
+const FINALIZATION_MAX_TOKENS: u32 = 1_024;
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
@@ -72,6 +77,10 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 }
 
 /// Core agentic loop with streaming events.
+#[expect(
+    clippy::too_many_lines,
+    reason = "top-level run orchestration keeps lifecycle cleanup on every exit path"
+)]
 pub async fn run_agent_streaming(
     agent: &Agent,
     input: RunInput,
@@ -80,12 +89,35 @@ pub async fn run_agent_streaming(
     mut steering_rx: mpsc::UnboundedReceiver<String>,
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
-    if super::tool_output::recover_pending_artifact_deletion(agent).await? {
-        return Err(CerseiError::Config(
+    let execution = ExecutionController::new(input.execution_window());
+
+    emit_agent_event(
+        agent,
+        &event_tx,
+        SessionEvent::Run(RunEvent::ExecutionStarted(execution.snapshot())),
+    )
+    .await;
+    let recovered = match super::tool_output::recover_pending_artifact_deletion(agent).await {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            emit_execution_error(agent, &event_tx, &execution, &error).await;
+            return Err(error);
+        }
+    };
+    if recovered {
+        let error = CerseiError::Config(
             "pending artifact deletion was recovered; rebuild the session runtime".to_string(),
-        ));
+        );
+        emit_execution_error(agent, &event_tx, &execution, &error).await;
+        return Err(error);
     }
-    let run_cancel = cancel::install_active_run_cancel(agent)?;
+    let run_cancel = match cancel::install_active_run_cancel(agent) {
+        Ok(cancel) => cancel,
+        Err(error) => {
+            emit_execution_error(agent, &event_tx, &execution, &error).await;
+            return Err(error);
+        }
+    };
     let tool_cancel = cancel::combined_cancellation(
         agent.runtime.cancel_token.clone(),
         run_cancel.clone(),
@@ -93,46 +125,78 @@ pub async fn run_agent_streaming(
     );
     let _active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
-    let input =
-        load_context_for_run(agent, &event_tx, input, &run_cancel, &graceful_cancel).await?;
-    let lifecycle = RunLifecycleScope::start(agent, &input).await?;
+    let input = match load_context_for_run(
+        agent,
+        &event_tx,
+        input,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+    )
+    .await
+    {
+        Ok(input) => input,
+        Err(error) => {
+            emit_execution_error(agent, &event_tx, &execution, &error).await;
+            return Err(error);
+        }
+    };
+    let lifecycle = match RunLifecycleScope::start(agent, &input, &execution).await {
+        Ok(lifecycle) => lifecycle,
+        Err(error) => {
+            emit_execution_error(agent, &event_tx, &execution, &error).await;
+            return Err(error);
+        }
+    };
     let result = async {
         if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
             return Err(CerseiError::Cancelled);
         }
 
         if graceful_cancel.is_cancelled() {
-            return complete_cancelled_before_turn(agent, &event_tx, &input).await;
+            return complete_cancelled_before_turn(agent, &event_tx, &input, &execution).await;
         }
 
         let selection = tokio::select! {
-            result = select_mode_for_run(agent, &event_tx, &input, requested_mode) => result?,
-            () = graceful_cancel.cancelled() => {
-                return complete_cancelled_before_turn(agent, &event_tx, &input).await;
-            }
+            biased;
             () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
             () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+            () = graceful_cancel.cancelled() => {
+                return complete_cancelled_before_turn(agent, &event_tx, &input, &execution).await;
+            }
+            result = select_mode_for_run(agent, &event_tx, &input, requested_mode, &execution) => result?,
         };
         let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
+        let mut observed_phase = execution.snapshot().phase;
+
         loop {
+            let snapshot = execution.snapshot();
+            if snapshot.phase != observed_phase {
+                observed_phase = snapshot.phase;
+                emit_agent_event(
+                    agent,
+                    &event_tx,
+                    SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)),
+                )
+                .await;
+            }
             apply_pending_steering(agent, &event_tx, &mut steering_rx).await?;
-            let Some(turn) = prepare_next_turn(
+            let Some((turn, request_kind)) = prepare_next_turn(
                 agent,
                 &event_tx,
                 &mut control_rx,
                 &run_cancel,
                 &graceful_cancel,
                 &mut state,
+                &execution,
             )
             .await?
             else {
                 break;
             };
 
-            let runtime_context = runtime_context(agent, turn);
-
-            let response = stream_model_turn(
+            let (mut response, request_kind) = stream_model_turn(
                 agent,
                 &event_tx,
                 &mut control_rx,
@@ -141,34 +205,90 @@ pub async fn run_agent_streaming(
                 &mut state.guidance,
                 &mut state.tool_state,
                 &state.selection,
-                runtime_context,
+                &execution,
+                request_kind,
                 &graceful_cancel,
             )
             .await?;
+            let snapshot = execution.snapshot();
+            if should_mark_response_deadline(&response, &snapshot) {
+                response = request::deadline_response(response);
+            }
+
+            if snapshot.phase != observed_phase {
+                observed_phase = snapshot.phase;
+                emit_agent_event(
+                    agent,
+                    &event_tx,
+                    SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)),
+                )
+                .await;
+            }
+
             let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
-            match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative)
-                .await?
+            let tool_calls_before = state.tool_calls.len();
+            match handle_stop_reason(
+                agent,
+                &event_tx,
+                &mut state,
+                turn,
+                &response,
+                &cumulative,
+                request_kind,
+                &execution,
+            )
+            .await?
             {
                 TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
                 TurnAction::Break => {
-                    if apply_pending_steering(agent, &event_tx, &mut steering_rx).await? {
+                    execution.record_tool_calls(
+                        state.tool_calls.len().saturating_sub(tool_calls_before),
+                    );
+                    if request_kind == ModelRequestKind::Ordinary
+                        && !execution.snapshot().work_cutoff_reached
+                        && apply_pending_steering(agent, &event_tx, &mut steering_rx).await?
+                    {
                         continue;
                     }
                     break;
                 }
             }
+            execution.record_tool_calls(state.tool_calls.len().saturating_sub(tool_calls_before));
         }
 
         history::emit_session_saved(agent, &event_tx).await?;
+        let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason);
         Ok(build_output(
             agent,
             state.last_stop_reason,
             state.turn,
             state.tool_calls,
+            execution.finish(terminal_cause),
         ))
     }
     .await;
-    lifecycle.finish(agent, &result).await?;
+
+    agent
+        .runtime
+        .tool_runtime
+        .terminate_shell_processes(agent.session_id())
+        .await;
+    let lifecycle_result = lifecycle.finish(agent, &result, &execution).await;
+    let terminal_summary = if lifecycle_result.is_err() {
+        execution.finish(ExecutionTerminalCause::Error)
+    } else {
+        result.as_ref().map_or_else(
+            |error| execution.finish(terminal_cause_for_error(error)),
+            |output| output.execution.clone(),
+        )
+    };
+    emit_agent_event(
+        agent,
+        &event_tx,
+        SessionEvent::Run(RunEvent::ExecutionFinished(terminal_summary)),
+    )
+    .await;
+    lifecycle_result?;
     if run_lifecycle_status(&result) == RunLifecycleStatus::Completed {
         // Preparation is best effort here; a later run retries from persisted history.
         let _ = agent
@@ -178,6 +298,21 @@ pub async fn run_agent_streaming(
             .await;
     }
     result
+}
+
+async fn emit_execution_error(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    execution: &ExecutionController,
+    error: &CerseiError,
+) {
+    let cause = terminal_cause_for_error(error);
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Run(RunEvent::ExecutionFinished(execution.finish(cause))),
+    )
+    .await;
 }
 
 async fn apply_pending_steering(
@@ -214,7 +349,11 @@ struct RunLifecycleScope {
 }
 
 impl RunLifecycleScope {
-    async fn start(agent: &Agent, input: &RunInput) -> Result<Self> {
+    async fn start(
+        agent: &Agent,
+        input: &RunInput,
+        execution: &ExecutionController,
+    ) -> Result<Self> {
         let command_id = input.prompt_command_id().map_or_else(
             || format!("prompt-{}", uuid::Uuid::new_v4()),
             ToOwned::to_owned,
@@ -229,6 +368,7 @@ impl RunLifecycleScope {
                     run_id.clone(),
                     RunLifecycleStatus::Started,
                     command_id.clone(),
+                    &execution.finish(ExecutionTerminalCause::Completed),
                 )),
             ],
         )
@@ -240,10 +380,19 @@ impl RunLifecycleScope {
         })
     }
 
-    async fn finish(&self, agent: &Agent, result: &Result<AgentOutput>) -> Result<()> {
+    async fn finish(
+        &self,
+        agent: &Agent,
+        result: &Result<AgentOutput>,
+        execution: &ExecutionController,
+    ) -> Result<()> {
         let status = run_lifecycle_status(result);
         let mut prompt = self.prompt.clone();
         prompt.status = prompt_command_terminal_status(result);
+        let summary = result.as_ref().map_or_else(
+            |error| execution.finish(terminal_cause_for_error(error)),
+            |output| output.execution.clone(),
+        );
         append_session_entries(
             agent,
             vec![
@@ -251,6 +400,7 @@ impl RunLifecycleScope {
                     self.run_id.clone(),
                     status,
                     self.prompt_command_id.clone(),
+                    &summary,
                 )),
                 SessionAppendItem::PromptCommand(prompt),
             ],
@@ -281,28 +431,87 @@ fn run_lifecycle_record(
     run_id: String,
     status: RunLifecycleStatus,
     prompt_command_id: String,
+    summary: &ExecutionSummary,
 ) -> SessionRunLifecycle {
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let started = status == RunLifecycleStatus::Started;
     SessionRunLifecycle {
         run_id,
         status,
-        prompt_command_id: Some(prompt_command_id),
-        started_at: (status == RunLifecycleStatus::Started).then(|| timestamp.clone()),
-        cancelled_at: (status == RunLifecycleStatus::Cancelled).then(|| timestamp.clone()),
-        completed_at: matches!(
-            status,
-            RunLifecycleStatus::Completed | RunLifecycleStatus::Errored
-        )
-        .then_some(timestamp),
+        prompt_command_id,
+        budget_source: summary.budget_source,
+        budget_limit_ms: summary.budget_limit_ms,
+        started_at: summary.started_at.clone(),
+        deadline_at: summary.deadline_at.clone(),
+        finished_at: (!started).then(utc_now),
+
+        terminal_cause: (!started).then_some(summary.terminal_cause),
+        final_phase: (!started).then_some(summary.final_phase),
+        consumed_ms: if started { 0 } else { summary.consumed_ms },
+        model_calls: if started { 0 } else { summary.model_calls },
+        tool_calls: if started { 0 } else { summary.tool_calls },
     }
+}
+
+async fn reconcile_interrupted_run(agent: &Agent) -> Result<()> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(());
+    };
+    let active_leaf = memory.active_leaf_target(session_id).await?;
+    let projection = memory.project_session(session_id, active_leaf).await?;
+    let Some(mut lifecycle) = projection
+        .run_lifecycle
+        .clone()
+        .filter(|run| run.status == RunLifecycleStatus::Started)
+    else {
+        return Ok(());
+    };
+    lifecycle.status = RunLifecycleStatus::Interrupted;
+
+    lifecycle.finished_at = Some(utc_now());
+    lifecycle.terminal_cause = Some(ExecutionTerminalCause::ParentCancelled);
+    lifecycle.final_phase = Some(lifecycle.final_phase.unwrap_or(
+        if lifecycle.budget_limit_ms.is_some() {
+            crate::ExecutionPhase::Explore
+        } else {
+            crate::ExecutionPhase::Unbounded
+        },
+    ));
+    append_session_entries(agent, vec![SessionAppendItem::RunLifecycle(lifecycle)]).await?;
+    Ok(())
+}
+
+fn terminal_cause_for_stop_reason(reason: &StopReason) -> ExecutionTerminalCause {
+    match reason {
+        StopReason::Cancelled => ExecutionTerminalCause::UserCancelled,
+        StopReason::Deadline => ExecutionTerminalCause::Deadline,
+        StopReason::Error | StopReason::ContentFilter => ExecutionTerminalCause::ProviderFailure,
+        StopReason::EndTurn
+        | StopReason::MaxTokens
+        | StopReason::ToolUse
+        | StopReason::StopSequence => ExecutionTerminalCause::Completed,
+    }
+}
+
+const fn terminal_cause_for_error(error: &CerseiError) -> ExecutionTerminalCause {
+    match error {
+        CerseiError::Cancelled => ExecutionTerminalCause::ParentCancelled,
+        CerseiError::Provider(_) => ExecutionTerminalCause::ProviderFailure,
+        _ => ExecutionTerminalCause::Error,
+    }
+}
+
+fn utc_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
     match result {
         Ok(output) if output.stop_reason == StopReason::Cancelled => RunLifecycleStatus::Cancelled,
-        Ok(output) if output.stop_reason == StopReason::MaxTurns => RunLifecycleStatus::Errored,
+        Ok(output) if output.stop_reason == StopReason::Deadline => RunLifecycleStatus::Deadline,
         Ok(_) => RunLifecycleStatus::Completed,
-        Err(CerseiError::Cancelled) => RunLifecycleStatus::Cancelled,
+        Err(CerseiError::Cancelled) => RunLifecycleStatus::Interrupted,
         Err(_) => RunLifecycleStatus::Errored,
     }
 }
@@ -310,7 +519,7 @@ fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
 fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> PromptCommandStatus {
     match result {
         Ok(output) if output.stop_reason == StopReason::Cancelled => PromptCommandStatus::Cancelled,
-        Ok(output) if output.stop_reason == StopReason::MaxTurns => PromptCommandStatus::Errored,
+        Ok(output) if output.stop_reason == StopReason::Deadline => PromptCommandStatus::Errored,
         Ok(_) => PromptCommandStatus::Completed,
         Err(CerseiError::Cancelled) => PromptCommandStatus::Cancelled,
         Err(_) => PromptCommandStatus::Errored,
@@ -321,6 +530,7 @@ async fn complete_cancelled_before_turn(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
+    execution: &ExecutionController,
 ) -> Result<AgentOutput> {
     configure_plan_artifact_for_run(agent, input);
     record_cancelled_turn_if_needed(agent, event_tx, 1).await?;
@@ -333,6 +543,7 @@ async fn complete_cancelled_before_turn(
         stop_reason: StopReason::Cancelled,
         turns: 1,
         tool_calls: Vec::new(),
+        execution: execution.finish(ExecutionTerminalCause::UserCancelled),
     })
 }
 
@@ -372,17 +583,6 @@ impl StreamingRunState {
         self.turn = self.turn.saturating_add(1);
         self.turn
     }
-
-    fn reached_hard_turn_limit(&self, agent: &Agent) -> bool {
-        agent
-            .model
-            .turn_limit
-            .is_some_and(|limit| self.turn >= limit.hard_limit())
-    }
-}
-
-fn runtime_context(agent: &Agent, turn: u32) -> runtime_awareness::RuntimePromptContext {
-    runtime_awareness::RuntimePromptContext::new(turn, agent.model.turn_limit)
 }
 
 fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
@@ -415,16 +615,19 @@ async fn select_mode_for_run(
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
     requested_mode: SessionMode,
+
+    execution: &ExecutionController,
 ) -> Result<ModeSelection> {
     if let Some((selection, origin)) = request_local_mode_selection(agent, input, requested_mode) {
         let (selection, origin) =
-            resolve_mode_candidates(agent, event_tx, input, selection, origin).await;
+            resolve_mode_candidates(agent, event_tx, input, selection, origin, execution).await;
         activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
         return Ok(selection);
     }
 
     if requested_mode == SessionMode::Build
-        && let Some(selection) = route_fresh_build_request(agent, event_tx, input).await?
+        && let Some(selection) =
+            route_fresh_build_request(agent, event_tx, input, execution).await?
     {
         return Ok(selection);
     }
@@ -448,14 +651,20 @@ async fn route_fresh_build_request(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
+    execution: &ExecutionController,
 ) -> Result<Option<ModeSelection>> {
     let Some(router) = &agent.router else {
         return Ok(None);
     };
     let messages = router_history_messages(agent, input);
-    let (selection, origin) = match router
-        .classify(input, &messages, agent.build_brainstorm_enabled())
-        .await
+    let (selection, origin) = match classify_mode(
+        router,
+        input,
+        &messages,
+        agent.build_brainstorm_enabled(),
+        execution,
+    )
+    .await
     {
         Ok(selection) => (selection, ModeSelectionOrigin::Router),
         Err(error) => {
@@ -470,6 +679,26 @@ async fn route_fresh_build_request(
     };
     activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
     Ok(Some(selection))
+}
+
+async fn classify_mode(
+    router: &crate::turn_mode::router::ModeRouter,
+    input: &RunInput,
+    messages: &[cersei_types::Message],
+    brainstorm_enabled: bool,
+    execution: &ExecutionController,
+) -> Result<ModeSelection> {
+    request::admit_provider_call(
+        execution,
+        execution.provider_grant(false),
+        router.classify(input, messages, brainstorm_enabled),
+    )
+    .await
+    .map_err(|boundary| {
+        CerseiError::Provider(format!(
+            "Mode router stopped at execution boundary: {boundary:?}"
+        ))
+    })?
 }
 
 fn router_history_messages(agent: &Agent, input: &RunInput) -> Vec<cersei_types::Message> {
@@ -518,6 +747,7 @@ async fn resolve_mode_candidates(
     input: &RunInput,
     candidates: ModeSelection,
     origin: ModeSelectionOrigin,
+    execution: &ExecutionController,
 ) -> (ModeSelection, ModeSelectionOrigin) {
     if candidates.single_mode().is_some() {
         return (candidates, origin);
@@ -530,9 +760,14 @@ async fn resolve_mode_candidates(
         && let Some(router) = &agent.router
     {
         let messages = router_history_messages(agent, input);
-        match router
-            .classify(input, &messages, agent.build_brainstorm_enabled())
-            .await
+        match classify_mode(
+            router,
+            input,
+            &messages,
+            agent.build_brainstorm_enabled(),
+            execution,
+        )
+        .await
         {
             Ok(selection)
                 if selection
@@ -667,12 +902,14 @@ async fn load_context_for_run(
     input: RunInput,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
+    execution: &ExecutionController,
 ) -> Result<RunInput> {
     history::load_session_history(agent, event_tx).await?;
+    reconcile_interrupted_run(agent).await?;
     agent
         .runtime
         .history_compression
-        .process_before_run(agent, event_tx, run_cancel, graceful_cancel)
+        .process_before_run(agent, event_tx, run_cancel, graceful_cancel, execution)
         .await?;
     let input = effective_input_for_run(agent, input);
     let user_message = reference_context::user_message_for_input(agent, &input)?;
@@ -687,16 +924,12 @@ async fn prepare_next_turn(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     state: &mut StreamingRunState,
-) -> Result<Option<u32>> {
-    if state.reached_hard_turn_limit(agent) {
-        state.last_stop_reason = StopReason::MaxTurns;
-        return Ok(None);
-    }
-
-    let turn = state.next_turn();
+    execution: &ExecutionController,
+) -> Result<Option<(u32, ModelRequestKind)>> {
     match cancel::poll_cancellation(control_rx, run_cancel, graceful_cancel) {
         Some(cancel::CancellationKind::Graceful) => {
             state.last_stop_reason = StopReason::Cancelled;
+            let turn = state.next_turn();
             record_cancelled_turn_if_needed(agent, event_tx, turn).await?;
             return Ok(None);
         }
@@ -707,6 +940,17 @@ async fn prepare_next_turn(
         return Err(CerseiError::Cancelled);
     }
 
+    if execution.snapshot().hard_deadline_reached {
+        agent
+            .runtime
+            .tool_runtime
+            .terminate_shell_processes(agent.session_id())
+            .await;
+        state.last_stop_reason = StopReason::Deadline;
+        return Ok(None);
+    }
+
+    let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
     tool_hooks::run_turn_start_hooks(
         agent,
@@ -715,7 +959,17 @@ async fn prepare_next_turn(
         current_cumulative_cost_usd(agent),
     )
     .await;
-    Ok(Some(turn))
+    let request_kind = if execution.snapshot().work_cutoff_reached {
+        agent
+            .runtime
+            .tool_runtime
+            .terminate_shell_processes(agent.session_id())
+            .await;
+        ModelRequestKind::Finalization
+    } else {
+        ModelRequestKind::Ordinary
+    };
+    Ok(Some((turn, request_kind)))
 }
 
 async fn record_cancelled_turn_if_needed(
@@ -918,12 +1172,23 @@ async fn process_active_checkpoint(
     event_tx: &mpsc::Sender<SessionEvent>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
+    execution: &ExecutionController,
+    _before_request_tokens: Option<u64>,
     cause: &str,
 ) -> Result<Option<crate::HistoryCompressionOutcome>> {
     match agent
         .runtime
         .history_compression
-        .process_active_run(agent, event_tx, run_cancel, graceful_cancel, cause)
+        .process_active_run(
+            agent,
+            crate::history_compression::ActiveCheckpointContext {
+                event_tx,
+                run_cancel,
+                graceful_cancel,
+                execution,
+                cause,
+            },
+        )
         .await
     {
         Ok(outcome) => Ok(Some(outcome)),
@@ -948,45 +1213,74 @@ async fn checkpoint_and_rebuild_after_overflow(
     turn: u32,
     tool_state: &mut ToolExecutionState,
     selection: &ModeSelection,
-    runtime_context: runtime_awareness::RuntimePromptContext,
-    request_guidance: &[RequestGuidance],
-    guidance_names: &[String],
+    execution: &ExecutionController,
+    request_kind: &mut ModelRequestKind,
+    request_guidance: &mut Vec<RequestGuidance>,
+    guidance_names: &mut Vec<String>,
+    before_request_tokens: u64,
+
     model: &str,
     error: &CerseiError,
 ) -> Result<Option<request::CompletionRequestBundle>> {
+    promote_to_finalization(execution, request_kind, request_guidance, guidance_names);
+
     let Some(outcome) = process_active_checkpoint(
         agent,
         event_tx,
         run_cancel,
         graceful_cancel,
+        execution,
+        Some(before_request_tokens),
         "provider context overflow",
     )
     .await?
     else {
         return Ok(None);
     };
-    if !matches!(outcome, crate::HistoryCompressionOutcome::Applied(_)) {
+    if !matches!(
+        outcome,
+        crate::HistoryCompressionOutcome::Applied(_)
+            | crate::HistoryCompressionOutcome::TimeUnavailable
+    ) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(model, &error);
         record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
+    let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied(_));
 
     let (mut request_bundle, analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
             request_guidance,
             selection,
-            Some(runtime_context),
+            execution,
+            *request_kind,
         )?;
     let context_window = agent.provider.context_window(&request_bundle.model);
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
+
+    if checkpoint_applied {
+        agent
+            .runtime
+            .history_compression
+            .emit_active_measurement(
+                agent,
+                event_tx,
+                "provider context overflow",
+                before_request_tokens,
+                input_tokens,
+                execution,
+            )
+            .await;
+    }
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(&request_bundle.model, &error);
         record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
+    clamp_finalization_output(&mut request_bundle, *request_kind);
     activate_request_frame(
         agent,
         event_tx,
@@ -995,10 +1289,22 @@ async fn checkpoint_and_rebuild_after_overflow(
         &request_bundle,
         &analysis,
         &mut context_outcome,
-        guidance_names.to_vec(),
+        guidance_names.clone(),
     )
     .await;
     Ok(Some(request_bundle))
+}
+
+fn clamp_finalization_output(
+    request_bundle: &mut request::CompletionRequestBundle,
+    request_kind: ModelRequestKind,
+) {
+    if request_kind == ModelRequestKind::Finalization {
+        request_bundle.request.max_tokens = request_bundle
+            .request
+            .max_tokens
+            .min(FINALIZATION_MAX_TOKENS);
+    }
 }
 
 #[expect(
@@ -1015,45 +1321,90 @@ async fn stream_model_turn(
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
     selection: &ModeSelection,
-    runtime_context: runtime_awareness::RuntimePromptContext,
+    execution: &ExecutionController,
+    mut request_kind: ModelRequestKind,
     graceful_cancel: &CancellationToken,
-) -> Result<CompletionResponse> {
-    let request_guidance = request::merge_request_guidance(agent, guidance.drain());
-    let guidance_names = guidance_trace_names(&request_guidance);
+) -> Result<(CompletionResponse, ModelRequestKind)> {
+    let mut request_guidance = request::merge_request_guidance(agent, guidance.drain());
+    if request_kind == ModelRequestKind::Finalization {
+        request_guidance.push(RequestGuidance::Finalization);
+    }
+    let mut guidance_names = guidance_trace_names(&request_guidance);
 
     let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &request_guidance,
             selection,
-            Some(runtime_context),
+            execution,
+            request_kind,
         )?;
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
     if graceful_cancel.is_cancelled() {
-        return Ok(request::cancelled_response(&request_bundle.model));
+        return Ok((
+            request::cancelled_response(&request_bundle.model),
+            request_kind,
+        ));
     }
 
     let mut context_window = agent.provider.context_window(&request_bundle.model);
+
+    let before_checkpoint_tokens = request_input_tokens(&request_bundle, &analysis);
     if request_needs_checkpoint(&request_bundle, &analysis, context_window) {
         let Some(outcome) = process_active_checkpoint(
             agent,
             event_tx,
             run_cancel,
             graceful_cancel,
+            execution,
+            Some(before_checkpoint_tokens),
             "assembled request pressure",
         )
         .await?
         else {
-            return Ok(request::cancelled_response(&request_bundle.model));
+            return Ok((
+                request::cancelled_response(&request_bundle.model),
+                request_kind,
+            ));
         };
         if matches!(outcome, crate::HistoryCompressionOutcome::Applied(_)) {
             (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 &request_guidance,
                 selection,
-                Some(runtime_context),
+                execution,
+                request_kind,
+            )?;
+            context_window = agent.provider.context_window(&request_bundle.model);
+
+            let after_checkpoint_tokens = request_input_tokens(&request_bundle, &analysis);
+            agent
+                .runtime
+                .history_compression
+                .emit_active_measurement(
+                    agent,
+                    event_tx,
+                    "assembled request pressure",
+                    before_checkpoint_tokens,
+                    after_checkpoint_tokens,
+                    execution,
+                )
+                .await;
+        } else if matches!(outcome, crate::HistoryCompressionOutcome::TimeUnavailable) {
+            promote_to_finalization(
+                execution,
+                &mut request_kind,
+                &mut request_guidance,
+                &mut guidance_names,
+            );
+            (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
+                agent,
+                &request_guidance,
+                selection,
+                execution,
+                request_kind,
             )?;
             context_window = agent.provider.context_window(&request_bundle.model);
         }
@@ -1065,6 +1416,7 @@ async fn stream_model_turn(
                 .to_string(),
         ));
     }
+    clamp_finalization_output(&mut request_bundle, request_kind);
     activate_request_frame(
         agent,
         event_tx,
@@ -1080,22 +1432,74 @@ async fn stream_model_turn(
     let mut retry_count = 0u32;
     let mut overflow_checkpoint_attempted = false;
     loop {
+        if execution.snapshot().hard_deadline_reached {
+            return Ok((
+                request::deadline_response(request::cancelled_response(&request_bundle.model)),
+                request_kind,
+            ));
+        }
         let attempt_error = match request::open_stream(
             agent,
             request_bundle.request.clone(),
             control_rx,
             run_cancel,
             graceful_cancel,
+            execution,
+            execution.provider_grant(request_kind == ModelRequestKind::Finalization),
         )
         .await
         {
             Ok(stream) => Ok(stream),
             Err(request::ModelAttemptError::Cancelled { graceful: true }) => {
-                return Ok(request::cancelled_response(&request_bundle.model));
+                return Ok((
+                    request::cancelled_response(&request_bundle.model),
+                    request_kind,
+                ));
             }
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
             }
+            Err(request::ModelAttemptError::Boundary { boundary, response }) => match boundary {
+                crate::execution::ExecutionBoundary::WorkCutoff => {
+                    promote_to_finalization(
+                        execution,
+                        &mut request_kind,
+                        &mut request_guidance,
+                        &mut guidance_names,
+                    );
+                    rebuild_retry_request(
+                        agent,
+                        event_tx,
+                        tool_state,
+                        turn,
+                        selection,
+                        execution,
+                        &mut request_kind,
+                        &mut request_guidance,
+                        &mut guidance_names,
+                        &mut request_bundle,
+                        &mut analysis,
+                        &mut context_outcome,
+                    )
+                    .await?;
+                    continue;
+                }
+                crate::execution::ExecutionBoundary::HardDeadline => {
+                    agent
+                        .runtime
+                        .tool_runtime
+                        .terminate_shell_processes(agent.session_id())
+                        .await;
+                    return Ok((
+                        response.unwrap_or_else(|| {
+                            request::deadline_response(request::cancelled_response(
+                                &request_bundle.model,
+                            ))
+                        }),
+                        request_kind,
+                    ));
+                }
+            },
             Err(request::ModelAttemptError::Failed(error)) => Err(error),
         };
 
@@ -1112,19 +1516,60 @@ async fn stream_model_turn(
                         turn,
                         tool_state,
                         selection,
-                        runtime_context,
-                        &request_guidance,
-                        &guidance_names,
+                        execution,
+                        &mut request_kind,
+                        &mut request_guidance,
+                        &mut guidance_names,
+                        request_input_tokens(&request_bundle, &analysis),
                         &request_bundle.model,
                         &error,
                     )
                     .await?
                     else {
-                        return Ok(request::cancelled_response(&request_bundle.model));
+                        return Ok((
+                            request::cancelled_response(&request_bundle.model),
+                            request_kind,
+                        ));
                     };
                     request_bundle = rebuilt_request;
                     continue;
                 }
+                if let Some(reason) =
+                    retry_refusal_reason(execution, request_kind, &error, retry_count)
+                {
+                    emit_status(agent, event_tx, &reason).await;
+                    let failed_response =
+                        request::provider_error_response(&request_bundle.model, &error);
+                    if request_kind == ModelRequestKind::Finalization {
+                        record_final_failed_attempt(agent, event_tx, turn, &failed_response)
+                            .await?;
+                        return Err(error);
+                    }
+                    let _ = persist_retry_failed_attempt(agent, &failed_response).await?;
+                    enter_finalization(
+                        &mut request_kind,
+                        &mut request_guidance,
+                        &mut guidance_names,
+                        Some(reason),
+                    );
+                    rebuild_retry_request(
+                        agent,
+                        event_tx,
+                        tool_state,
+                        turn,
+                        selection,
+                        execution,
+                        &mut request_kind,
+                        &mut request_guidance,
+                        &mut guidance_names,
+                        &mut request_bundle,
+                        &mut analysis,
+                        &mut context_outcome,
+                    )
+                    .await?;
+                    continue;
+                }
+
                 match handle_failed_provider_attempt(
                     agent,
                     event_tx,
@@ -1143,10 +1588,28 @@ async fn stream_model_turn(
                         if graceful_cancel.is_cancelled()
                             && !cancel::hard_cancelled(agent, run_cancel) =>
                     {
-                        return Ok(request::cancelled_response(&request_bundle.model));
+                        return Ok((
+                            request::cancelled_response(&request_bundle.model),
+                            request_kind,
+                        ));
                     }
                     Err(error) => return Err(error),
                 }
+                rebuild_retry_request(
+                    agent,
+                    event_tx,
+                    tool_state,
+                    turn,
+                    selection,
+                    execution,
+                    &mut request_kind,
+                    &mut request_guidance,
+                    &mut guidance_names,
+                    &mut request_bundle,
+                    &mut analysis,
+                    &mut context_outcome,
+                )
+                .await?;
                 continue;
             }
         };
@@ -1157,6 +1620,7 @@ async fn stream_model_turn(
             rx,
             accumulator,
             request::StreamRequestContext {
+                grant: execution.provider_grant(request_kind == ModelRequestKind::Finalization),
                 event_tx,
                 control_rx: &mut *control_rx,
                 run_cancel,
@@ -1177,14 +1641,44 @@ async fn stream_model_turn(
                     &response.usage,
                 )
                 .await;
-                return Ok(response);
+                return Ok((response, request_kind));
             }
             Err(request::ModelAttemptError::Cancelled { graceful: true }) => {
-                return Ok(request::cancelled_response(&request_bundle.model));
+                return Ok((
+                    request::cancelled_response(&request_bundle.model),
+                    request_kind,
+                ));
             }
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
             }
+            Err(request::ModelAttemptError::Boundary { boundary, response }) => match boundary {
+                crate::execution::ExecutionBoundary::WorkCutoff => {
+                    return Ok((
+                        response.unwrap_or_else(|| {
+                            request::cutoff_response(request::cancelled_response(
+                                &request_bundle.model,
+                            ))
+                        }),
+                        request_kind,
+                    ));
+                }
+                crate::execution::ExecutionBoundary::HardDeadline => {
+                    agent
+                        .runtime
+                        .tool_runtime
+                        .terminate_shell_processes(agent.session_id())
+                        .await;
+                    return Ok((
+                        response.unwrap_or_else(|| {
+                            request::deadline_response(request::cancelled_response(
+                                &request_bundle.model,
+                            ))
+                        }),
+                        request_kind,
+                    ));
+                }
+            },
             Err(request::ModelAttemptError::Failed(error)) => error,
         };
 
@@ -1198,17 +1692,57 @@ async fn stream_model_turn(
                 turn,
                 tool_state,
                 selection,
-                runtime_context,
-                &request_guidance,
-                &guidance_names,
+                execution,
+                &mut request_kind,
+                &mut request_guidance,
+                &mut guidance_names,
+                request_input_tokens(&request_bundle, &analysis),
                 &request_bundle.model,
                 &attempt_error,
             )
             .await?
             else {
-                return Ok(request::cancelled_response(&request_bundle.model));
+                return Ok((
+                    request::cancelled_response(&request_bundle.model),
+                    request_kind,
+                ));
             };
             request_bundle = rebuilt_request;
+            continue;
+        }
+
+        if let Some(reason) =
+            retry_refusal_reason(execution, request_kind, &attempt_error, retry_count)
+        {
+            emit_status(agent, event_tx, &reason).await;
+            let failed_response =
+                request::provider_error_response(&request_bundle.model, &attempt_error);
+            if request_kind == ModelRequestKind::Finalization {
+                record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+                return Err(attempt_error);
+            }
+            let _ = persist_retry_failed_attempt(agent, &failed_response).await?;
+            enter_finalization(
+                &mut request_kind,
+                &mut request_guidance,
+                &mut guidance_names,
+                Some(reason),
+            );
+            rebuild_retry_request(
+                agent,
+                event_tx,
+                tool_state,
+                turn,
+                selection,
+                execution,
+                &mut request_kind,
+                &mut request_guidance,
+                &mut guidance_names,
+                &mut request_bundle,
+                &mut analysis,
+                &mut context_outcome,
+            )
+            .await?;
             continue;
         }
 
@@ -1229,11 +1763,81 @@ async fn stream_model_turn(
             Err(CerseiError::Cancelled)
                 if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
             {
-                return Ok(request::cancelled_response(&request_bundle.model));
+                return Ok((
+                    request::cancelled_response(&request_bundle.model),
+                    request_kind,
+                ));
             }
             Err(error) => return Err(error),
         }
+        rebuild_retry_request(
+            agent,
+            event_tx,
+            tool_state,
+            turn,
+            selection,
+            execution,
+            &mut request_kind,
+            &mut request_guidance,
+            &mut guidance_names,
+            &mut request_bundle,
+            &mut analysis,
+            &mut context_outcome,
+        )
+        .await?;
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retry rebuild refreshes execution state and request accounting together"
+)]
+async fn rebuild_retry_request(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    tool_state: &mut ToolExecutionState,
+    turn: u32,
+    selection: &ModeSelection,
+    execution: &ExecutionController,
+    request_kind: &mut ModelRequestKind,
+    request_guidance: &mut Vec<RequestGuidance>,
+    guidance_names: &mut Vec<String>,
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &mut ContextAnalysis,
+    context_outcome: &mut super::context::ContextFrameOutcome,
+) -> Result<()> {
+    promote_to_finalization(execution, request_kind, request_guidance, guidance_names);
+    let (mut rebuilt, rebuilt_analysis, mut rebuilt_outcome) =
+        context_frame::build_analyzed_request(
+            agent,
+            request_guidance,
+            selection,
+            execution,
+            *request_kind,
+        )?;
+    let context_window = agent.provider.context_window(&rebuilt.model);
+    let input_tokens = request_input_tokens(&rebuilt, &rebuilt_analysis);
+    if !fit_request_output_budget(&mut rebuilt, input_tokens, context_window) {
+        return Err(CerseiError::Provider(
+            "Retry request exceeds the model context window".to_string(),
+        ));
+    }
+    clamp_finalization_output(&mut rebuilt, *request_kind);
+    activate_request_frame(
+        agent,
+        event_tx,
+        tool_state,
+        turn,
+        &rebuilt,
+        &rebuilt_analysis,
+        &mut rebuilt_outcome,
+        guidance_names.clone(),
+    )
+    .await;
+    *request_bundle = rebuilt;
+    *analysis = rebuilt_analysis;
+    *context_outcome = rebuilt_outcome;
+    Ok(())
 }
 
 #[expect(
@@ -1279,6 +1883,10 @@ async fn handle_failed_provider_attempt(
             Err(request::ModelAttemptError::Cancelled { graceful: false }) => {
                 return Err(CerseiError::Cancelled);
             }
+            Err(request::ModelAttemptError::Boundary { .. }) => {
+                unreachable!("retry waits do not carry execution grants")
+            }
+
             Err(request::ModelAttemptError::Failed(error)) => return Err(error),
         }
     }
@@ -1377,6 +1985,83 @@ async fn record_completed_model_turn(
     Ok(cumulative)
 }
 
+fn should_mark_response_deadline(
+    response: &CompletionResponse,
+    snapshot: &crate::ExecutionSnapshot,
+) -> bool {
+    snapshot.hard_deadline_reached && response.stop_reason != StopReason::Cancelled
+}
+
+fn retry_refusal_reason(
+    execution: &ExecutionController,
+    request_kind: ModelRequestKind,
+    error: &CerseiError,
+    retry_count: u32,
+) -> Option<String> {
+    if !error.is_retryable() || !request::can_retry_assistant(retry_count) {
+        return None;
+    }
+    let attempt = retry_count.saturating_add(1);
+    let delay = request::assistant_retry_wait_duration(error, attempt);
+    (!execution.retry_fits(request_kind == ModelRequestKind::Finalization, delay)).then(|| {
+        format!(
+            "Skipped provider retry {attempt}: its {}ms delay plus the minimum attempt allowance would cross the {} boundary.",
+            delay.as_millis(),
+            if request_kind == ModelRequestKind::Finalization {
+                "hard deadline"
+            } else {
+                "finalization reserve"
+            }
+        )
+    })
+}
+
+fn enter_finalization(
+    request_kind: &mut ModelRequestKind,
+    request_guidance: &mut Vec<RequestGuidance>,
+    guidance_names: &mut Vec<String>,
+    reason: Option<String>,
+) {
+    *request_kind = ModelRequestKind::Finalization;
+    request_guidance.push(RequestGuidance::Finalization);
+    if let Some(reason) = reason {
+        request_guidance.push(RequestGuidance::Custom(reason));
+    }
+    *guidance_names = guidance_trace_names(request_guidance);
+}
+
+fn promote_to_finalization(
+    execution: &ExecutionController,
+    request_kind: &mut ModelRequestKind,
+    request_guidance: &mut Vec<RequestGuidance>,
+    guidance_names: &mut Vec<String>,
+) {
+    if *request_kind == ModelRequestKind::Ordinary && execution.snapshot().work_cutoff_reached {
+        *request_kind = ModelRequestKind::Finalization;
+        request_guidance.push(RequestGuidance::Finalization);
+        *guidance_names = guidance_trace_names(request_guidance);
+    }
+}
+
+async fn record_cutoff_tool_results(agent: &Agent, response: &CompletionResponse) -> Result<()> {
+    let results = super::tool_events::tool_use_blocks(&response.message)
+        .into_iter()
+        .map(|(id, name, _)| {
+            cersei_types::Message::tool_result(
+                id,
+                name,
+                "Tool execution skipped because the run entered its finalization reserve.",
+                true,
+            )
+        })
+        .collect();
+    history::append_messages_and_pending_file_contexts(agent, results).await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stop handling coordinates the current response and mutable run state"
+)]
 async fn handle_stop_reason(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -1384,6 +2069,8 @@ async fn handle_stop_reason(
     turn: u32,
     response: &CompletionResponse,
     cumulative: &Usage,
+    request_kind: ModelRequestKind,
+    execution: &ExecutionController,
 ) -> Result<TurnAction> {
     state.last_stop_reason = response.stop_reason.clone();
 
@@ -1397,6 +2084,12 @@ async fn handle_stop_reason(
         }
         StopReason::ToolUse => {
             state.stop_policy.reset_max_tokens();
+            if request_kind == ModelRequestKind::Ordinary
+                && execution.snapshot().work_cutoff_reached
+            {
+                record_cutoff_tool_results(agent, response).await?;
+                return Ok(TurnAction::ContinueImmediately);
+            }
             tool_pipeline::execute_tool_calls(
                 agent,
                 &mut state.tool_state,
@@ -1407,10 +2100,16 @@ async fn handle_stop_reason(
                     turn,
                     cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
                     mode_selection: state.selection.clone(),
+
+                    request_kind,
+                    execution,
                 },
                 &mut state.guidance,
             )
             .await?;
+            if request_kind == ModelRequestKind::Finalization {
+                return Ok(TurnAction::Break);
+            }
             if StopPolicy::handle_after_tool_use(
                 agent,
                 &state.tool_calls,
@@ -1426,16 +2125,18 @@ async fn handle_stop_reason(
             Ok(TurnAction::ContinueAfterCompact)
         }
         StopReason::MaxTokens => {
+            if request_kind == ModelRequestKind::Finalization {
+                return Ok(TurnAction::Break);
+            }
             if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
                 return Ok(handle_terminal_stop());
             }
             Ok(TurnAction::ContinueAfterCompact)
         }
-        StopReason::MaxTurns
-        | StopReason::StopSequence
-        | StopReason::ContentFilter
-        | StopReason::Error => Ok(handle_terminal_stop()),
-        StopReason::Cancelled => Ok(TurnAction::Break),
+        StopReason::StopSequence | StopReason::ContentFilter | StopReason::Error => {
+            Ok(handle_terminal_stop())
+        }
+        StopReason::Cancelled | StopReason::Deadline => Ok(TurnAction::Break),
     }
 }
 

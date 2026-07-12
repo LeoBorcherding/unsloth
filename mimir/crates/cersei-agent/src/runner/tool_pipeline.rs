@@ -4,7 +4,11 @@ use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPr
 use cersei_types::{Message, Result};
 use tokio::sync::mpsc;
 
-use crate::{Agent, ToolCallRecord, events::SessionEvent, turn_mode::ModeSelection};
+use crate::{
+    Agent, ExecutionController, ToolCallRecord,
+    events::SessionEvent,
+    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+};
 
 use super::{
     guidance::GuidanceQueue,
@@ -16,10 +20,12 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
-pub(super) struct ToolExecutionRunContext {
+pub(super) struct ToolExecutionRunContext<'a> {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) mode_selection: ModeSelection,
+    pub(super) request_kind: ModelRequestKind,
+    pub(super) execution: &'a ExecutionController,
 }
 
 pub(super) async fn execute_tool_calls(
@@ -28,7 +34,7 @@ pub(super) async fn execute_tool_calls(
     response_message: &Message,
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
-    run_context: ToolExecutionRunContext,
+    run_context: ToolExecutionRunContext<'_>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     let tool_use_blocks = tool_use_blocks(response_message);
@@ -45,6 +51,13 @@ pub(super) async fn execute_tool_calls(
             message_count: msg_count,
             origin: ToolInvocationOrigin::Model,
             mode_selection: run_context.mode_selection,
+
+            request_kind: run_context.request_kind,
+
+            invocation_deadline: run_context
+                .execution
+                .tool_grant()
+                .map(|grant| cersei_tools::InvocationDeadline::new(grant.deadline)),
         },
     )
     .await;
@@ -93,6 +106,9 @@ pub(super) async fn execute_tool_once(
             mode_selection: ModeSelection::single(crate::turn_mode::TurnMode::Build(
                 crate::turn_mode::BuildSubmode::Code,
             )),
+            request_kind: ModelRequestKind::Ordinary,
+
+            invocation_deadline: None,
         },
     )
     .await;

@@ -19,7 +19,7 @@ mod tests {
     use serde_json::json;
     use std::sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
 
@@ -32,6 +32,12 @@ mod tests {
     struct TestReadTool;
 
     struct ToolCallIdTool;
+
+    struct PendingDeadlineTool;
+
+    struct CancellationObservingTool {
+        observed: Arc<AtomicBool>,
+    }
 
     #[derive(Clone)]
     struct CountingHook {
@@ -93,6 +99,10 @@ mod tests {
             message_count: 1,
             origin,
             mode_selection,
+
+            request_kind: crate::turn_mode::tool_policy::ModelRequestKind::Ordinary,
+
+            invocation_deadline: None,
         }
     }
 
@@ -177,6 +187,66 @@ mod tests {
     }
 
     #[async_trait]
+    impl Tool for PendingDeadlineTool {
+        fn name(&self) -> &'static str {
+            "PendingDeadline"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn description(&self) -> &'static str {
+            "Never completes without a runner deadline"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl Tool for CancellationObservingTool {
+        fn name(&self) -> &'static str {
+            "CancellationObserving"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn description(&self) -> &'static str {
+            "Observe runner grant cancellation"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            let observed = Arc::clone(&self.observed);
+            let cancel = ctx.cancel_token.clone();
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                observed.store(true, Ordering::SeqCst);
+            });
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
     impl Tool for ToolCallIdTool {
         fn name(&self) -> &'static str {
             "ToolCallId"
@@ -201,6 +271,102 @@ mod tests {
         async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
             ToolResult::success(ctx.tool_call_id.as_deref().unwrap_or("missing"))
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn generic_parallel_tools_share_and_obey_one_deadline() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(PendingDeadlineTool)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let deadline = cersei_tools::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let calls = vec![
+            (
+                "call-a".to_string(),
+                "PendingDeadline".to_string(),
+                json!({}),
+            ),
+            (
+                "call-b".to_string(),
+                "PendingDeadline".to_string(),
+                json!({}),
+            ),
+        ];
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        metadata.invocation_deadline = Some(deadline);
+
+        let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
+
+        assert_eq!(tokio::time::Instant::now(), deadline.instant());
+        assert!(
+            results
+                .iter()
+                .all(|result| { result.3.is_error && result.3.content.contains("work cutoff") })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn generic_tool_observes_child_cancellation_when_grant_expires() {
+        let observed = Arc::new(AtomicBool::new(false));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(CancellationObservingTool {
+                observed: Arc::clone(&observed),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let deadline = cersei_tools::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let calls = vec![(
+            "call".to_string(),
+            "CancellationObserving".to_string(),
+            json!({}),
+        )];
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        metadata.invocation_deadline = Some(deadline);
+
+        let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
+        tokio::task::yield_now().await;
+
+        assert!(results[0].3.content.contains("work cutoff"));
+        assert!(observed.load(Ordering::SeqCst));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn runner_preserves_shell_cutoff_metadata() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::shell::ShellTool)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let deadline = cersei_tools::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+        );
+        let calls = vec![(
+            "shell-call".to_string(),
+            cersei_tools::tool_names::SHELL.to_string(),
+            json!({ "command": "sleep 10", "timeout_seconds": 30 }),
+        )];
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        metadata.invocation_deadline = Some(deadline);
+
+        let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
+        let result = &results[0].3;
+        let shell = result.metadata.as_ref().expect("shell metadata");
+
+        assert!(result.content.contains("timed out"));
+        assert_eq!(shell["requestedTimeoutSeconds"], 30);
+        assert_eq!(shell["grantedTimeoutSeconds"], 2.0);
+        assert_eq!(shell["deadlineLimited"], true);
+        assert_eq!(shell["terminationReason"], "work_cutoff");
     }
 
     #[tokio::test]

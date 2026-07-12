@@ -8,7 +8,7 @@ use cersei_tools::Tool;
 
 use crate::{
     Agent, AgentIntegrations, CerseiError, ConversationState, Message, ModelSettings,
-    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, TurnLimit, Usage,
+    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, Usage,
     contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
@@ -69,7 +69,6 @@ impl Default for AgentBuilder {
             tools: Vec::new(),
             model: ModelSettings {
                 model: None,
-                turn_limit: None,
                 max_tokens: 16384,
                 temperature: None,
                 thinking_budget: None,
@@ -176,13 +175,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn model(mut self, m: impl Into<String>) -> Self {
         self.model.model = Some(m.into());
-        self
-    }
-
-    /// Applies a soft wrap-up boundary with a bounded grace allowance.
-    #[must_use]
-    pub fn turn_limit(mut self, limit: TurnLimit) -> Self {
-        self.model.turn_limit = Some(limit);
         self
     }
 

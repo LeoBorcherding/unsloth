@@ -492,6 +492,8 @@ mod tests {
             session_id: "session-a".to_string(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             tool_call_id: None,
+
+            invocation_deadline: None,
             tool_runtime: ToolRuntimeState::new(),
             extensions: Extensions::default(),
         }
