@@ -258,6 +258,7 @@ fn terminal_summary_line(
     let symbol = match snapshot.status {
         SubagentStatus::Completed => '✓',
         SubagentStatus::Failed => '✗',
+        SubagentStatus::Deadline => '◷',
         SubagentStatus::Stopped => '■',
         SubagentStatus::Queued | SubagentStatus::Running => '•',
     };

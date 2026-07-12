@@ -428,7 +428,9 @@ fn subagent_completion_lines(
     let show_preview = output_mode == ToolOutputMode::Full
         || matches!(
             completion.status(),
-            cersei_types::SubagentRunStatus::Failed | cersei_types::SubagentRunStatus::Stopped
+            cersei_types::SubagentRunStatus::Failed
+                | cersei_types::SubagentRunStatus::Deadline
+                | cersei_types::SubagentRunStatus::Stopped
         );
     if !show_preview {
         return lines;

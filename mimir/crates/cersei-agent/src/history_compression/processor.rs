@@ -220,10 +220,29 @@ async fn prepare_active_checkpoint(
 
 fn active_tool_round_cut(entries: &[ProjectedSessionEntry]) -> Option<usize> {
     let complete_rounds = complete_tool_rounds(entries);
-    let cut_round = complete_rounds
+    let default_cut = complete_rounds
         .len()
         .checked_sub(ACTIVE_RECENT_TOOL_ROUNDS.saturating_add(1))?;
+    let cut_round = complete_rounds
+        .iter()
+        .rposition(|(start, end)| round_has_images(entries, *start, *end))
+        .filter(|visual_round| *visual_round <= default_cut)
+        .and_then(|visual_round| visual_round.checked_sub(1))
+        .unwrap_or(default_cut);
     complete_rounds.get(cut_round).map(|(_, end)| *end)
+}
+
+fn round_has_images(entries: &[ProjectedSessionEntry], start: usize, end: usize) -> bool {
+    entries
+        .iter()
+        .take(end.saturating_add(1))
+        .skip(start)
+        .any(|entry| {
+            matches!(
+                entry.message(),
+                Message::ToolResult(result) if result.has_model_images()
+            )
+        })
 }
 
 fn complete_tool_rounds(entries: &[ProjectedSessionEntry]) -> Vec<(usize, usize)> {
@@ -681,7 +700,13 @@ impl HistoryProcessor {
                 kind,
                 represented_observation_sequence,
             } = prepared;
-            let mut messages = vec![Message::user(facts.render_for(trigger, kind))];
+            let checkpoint_text = facts.render_for(trigger, kind);
+            let checkpoint_details =
+                crate::runner::tool_output::checkpoint_artifact_details(&facts.artifacts);
+            let mut messages = vec![Message::user_with_details(
+                checkpoint_text,
+                checkpoint_details,
+            )];
             if trigger == SessionCompactionTrigger::Automatic {
                 messages.extend(observation_messages);
             }
@@ -797,7 +822,7 @@ struct CheckpointFacts {
     commands: Vec<CommandFact>,
     viewed_code: Vec<ViewedCodeFact>,
     changes: Vec<ChangeFact>,
-    artifacts: Vec<String>,
+    artifacts: Vec<crate::RawOutputArtifact>,
     subagents: Vec<SubagentFact>,
     tool_outcomes: Vec<ToolOutcomeFact>,
 }
@@ -1032,9 +1057,12 @@ impl CheckpointFacts {
             });
         }
         if let Some(artifact) = projection.raw_artifact.as_ref()
-            && !self.artifacts.contains(&artifact.path)
+            && !self
+                .artifacts
+                .iter()
+                .any(|existing| existing.path == artifact.path)
         {
-            self.artifacts.push(bounded(&artifact.path, FIELD_CHARS));
+            self.artifacts.push(artifact.clone());
         }
         if projection.retention.shell.is_none()
             && projection.retention.file_changes.is_empty()
@@ -1851,7 +1879,13 @@ mod tests {
         assert_eq!(facts.commands[0].command, "false");
         assert_eq!(facts.commands[0].exit_code, Some(1));
         assert_eq!(facts.commands[0].failures, ["command exited with status 1"]);
-        assert_eq!(facts.artifacts, ["artifacts/tool-output/ab/output.txt"]);
+        assert_eq!(facts.artifacts.len(), 1);
+        assert_eq!(
+            facts.artifacts[0].path,
+            "artifacts/tool-output/ab/output.txt"
+        );
+        assert_eq!(facts.artifacts[0].bytes, 14);
+        assert_eq!(facts.artifacts[0].publication_id, "artifact-1");
     }
 
     #[tokio::test]
@@ -2483,6 +2517,136 @@ mod tests {
             Message::tool_result("other-call", "read_file", "mismatched", false),
         );
         assert_eq!(active_tool_round_cut(&entries), None);
+    }
+    fn early_image_checkpoint_fixture() -> (Arc<SessionProjectionSnapshot>, crate::RawOutputArtifact)
+    {
+        use cersei_memory::{SessionLeafTarget, SessionTranscriptCounts};
+        use cersei_types::{ImageSource, ToolResultContent};
+
+        let artifact = crate::RawOutputArtifact {
+            path: "artifacts/tool-output/ab/image-observation.txt".to_string(),
+            sha256: "a".repeat(64),
+            bytes: 20_000,
+            publication_id: "image-observation".to_string(),
+        };
+        let projection = ToolOutputProjection {
+            display: crate::ToolDisplayProjection {
+                text: "image evidence ".repeat(1_000),
+                availability: crate::ToolDisplayAvailability::CanonicalMessage,
+            },
+            model_text: "image evidence ".repeat(1_000),
+            raw_artifact: Some(artifact.clone()),
+            reductions: Vec::new(),
+            retention: crate::ToolRetentionFacts {
+                shell: None,
+                source_reads: Vec::new(),
+                file_changes: Vec::new(),
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: false,
+                    retry_policy: "none".to_string(),
+                    critical_lines: Vec::new(),
+                },
+            },
+        };
+        let mut details = serde_json::Value::Null;
+        projection.write_to_details(&mut details);
+        let image_result = Message::tool_result_with_details(
+            "tool-0",
+            cersei_tools::tool_names::VIEW_IMAGE,
+            ToolResultContent::Blocks(vec![
+                ContentBlock::Text {
+                    text: projection.model_text.clone(),
+                    provider_metadata: ProviderMetadata::default(),
+                },
+                ContentBlock::Image {
+                    source: ImageSource::local_path("artifacts/screenshot.png", None),
+                },
+            ]),
+            false,
+            details,
+        );
+        let mut entries = vec![
+            projected_message("task", Message::user("inspect the screenshot")),
+            projected_message(
+                "call-0",
+                tool_call_message("tool-0", cersei_tools::tool_names::VIEW_IMAGE),
+            ),
+            projected_message("result-0", image_result),
+        ];
+        for index in 1..5 {
+            let call_id = format!("tool-{index}");
+            entries.push(projected_message(
+                &format!("call-{index}"),
+                tool_call_message(&call_id, "shell"),
+            ));
+            entries.push(projected_message(
+                &format!("result-{index}"),
+                Message::tool_result(
+                    &call_id,
+                    "shell",
+                    format!("textual observation {index} {}", "x".repeat(4_000)),
+                    false,
+                ),
+            ));
+        }
+        let model_messages = entries.iter().map(ProjectedSessionEntry::message).collect();
+        let snapshot = Arc::new(SessionProjectionSnapshot {
+            session_id: "early-image".to_string(),
+            generation: 1,
+            active_leaf: SessionLeafTarget::Entry("result-4".to_string()),
+            projected_entries: entries,
+            model_messages,
+            display_items: Vec::new(),
+            mode_selection: None,
+            plan_lifecycle: None,
+            latest_plan_lifecycle: None,
+            pending_prompt_commands: Vec::new(),
+            prompt_commands: Vec::new(),
+            run_lifecycles: Vec::new(),
+            latest_completed_run: None,
+            run_lifecycle: None,
+            file_context_records: Vec::new(),
+            transcript_counts: SessionTranscriptCounts::default(),
+        });
+        (snapshot, artifact)
+    }
+
+    #[tokio::test]
+    async fn early_image_round_prepares_reducing_checkpoint_with_recovery_artifact() {
+        let (snapshot, artifact) = early_image_checkpoint_fixture();
+        let current_chars = message_chars(snapshot.model_messages.iter().cloned());
+        let (summary, _) = summary_capture(Duration::ZERO, "image evidence retained");
+
+        let prepared = prepare_active_checkpoint(snapshot, &summary, &test_cancellation(), None)
+            .await
+            .expect("active checkpoint preparation should succeed")
+            .expect("the early image must not permanently block a legal checkpoint");
+        let checkpoint_text = prepared.facts.render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        );
+        let recovery_details =
+            crate::runner::tool_output::checkpoint_artifact_details(&prepared.facts.artifacts);
+        let candidate_chars = message_chars(
+            std::iter::once(Message::user_with_details(
+                checkpoint_text,
+                recovery_details.clone(),
+            ))
+            .chain(prepared.observation_messages.iter().cloned()),
+        );
+
+        assert!(candidate_chars < current_chars);
+        assert_eq!(prepared.source_boundary, "result-3");
+        assert_eq!(prepared.facts.artifacts, [artifact]);
+        assert_eq!(
+            recovery_details["checkpoint_artifacts"][0]["publication_id"],
+            "image-observation"
+        );
+        assert!(prepared.facts.tool_outcomes.iter().any(|outcome| {
+            outcome.tool == cersei_tools::tool_names::VIEW_IMAGE
+                && outcome.outcome.contains("image evidence")
+        }));
     }
 
     #[test]

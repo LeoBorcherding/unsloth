@@ -132,6 +132,8 @@ pub enum SubagentRunStatus {
     Completed,
     /// The subagent failed before returning a result.
     Failed,
+    /// The child exhausted its execution allocation.
+    Deadline,
     /// The user stopped the subagent.
     Stopped,
 }
@@ -145,6 +147,7 @@ impl SubagentRunStatus {
             Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::Deadline => "deadline",
             Self::Stopped => "stopped",
         }
     }
@@ -152,7 +155,10 @@ impl SubagentRunStatus {
     /// Returns whether the run has reached a terminal state.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Stopped)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped
+        )
     }
 }
 

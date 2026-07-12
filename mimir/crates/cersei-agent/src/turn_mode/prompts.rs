@@ -120,7 +120,7 @@ const ADVANCED_CHAT_WORKFLOW: &str = r"Workflow:
     - Reference relevant file paths and key snippets where helpful.
     - If information is missing, ask a focused clarifying question.
   4. Submit the answer in the final assistant response.
-Constraints: no project modifications; do not run tests, applications, or shell commands; no plan, no status updates.";
+Constraints: no project modifications; shell is only for non-mutating evidence such as Git status, diff, and history inspection; do not run tests or applications; no plan, no status updates.";
 
 pub(super) fn advanced_chat_workflow(_context: BuildWorkflowContext<'_>) -> String {
     ADVANCED_CHAT_WORKFLOW.to_string()
@@ -338,11 +338,12 @@ mod tests {
             brainstorm_spec_path: None,
             prompt: prompt_context(),
         });
-        assert!(!advanced.capabilities.tools.allows(
+        assert!(advanced.capabilities.tools.allows(
             cersei_tools::tool_names::SHELL,
             cersei_tools::PermissionLevel::Write,
         ));
-        assert!(advanced_workflow.contains("do not run tests, applications, or shell commands"));
+        assert!(advanced_workflow.contains("shell is only for non-mutating evidence"));
+        assert!(advanced_workflow.contains("do not run tests or applications"));
         assert!(!advanced_workflow.contains("unless explicitly requested"));
 
         let run_verify = super::super::spec::build_mode_spec(BuildSubmode::RunVerify);

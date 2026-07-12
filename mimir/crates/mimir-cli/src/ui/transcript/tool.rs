@@ -206,6 +206,7 @@ const fn subagent_status_icon(status: cersei_types::SubagentRunStatus) -> char {
         cersei_types::SubagentRunStatus::Running => '⠹',
         cersei_types::SubagentRunStatus::Completed => '✓',
         cersei_types::SubagentRunStatus::Failed => '✗',
+        cersei_types::SubagentRunStatus::Deadline => '◷',
         cersei_types::SubagentRunStatus::Stopped => '■',
     }
 }

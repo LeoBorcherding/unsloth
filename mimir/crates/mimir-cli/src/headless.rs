@@ -113,7 +113,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
             ExecutionBudgetSource::ConfiguredRoot,
         )
     });
-    let prompt = read_prompt(&args.prompt).await?;
     let config_store = crate::config::ConfigStore::from_env();
     let (mut session_config, _) = SessionConfig::new_with_launch_options(
         &config_store,
@@ -123,59 +122,29 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
-    let (credentials, _) = config_store.load_auth();
-    let connection =
-        default_headless_connection(&config_store, &mut session_config, &credentials).await?;
-    let classifier_connection =
-        match connection::classifier_connection(&connection, &session_config, &credentials) {
-            Ok(connection) => connection,
-            Err(error) => {
-                eprintln!("Config warning: classifier disabled: {error}");
-                None
+    let preparation = prepare_headless_run(&args, &config_store, &mut session_config);
+    let prepared = if let Some(window) = execution_window.as_ref() {
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(window.deadline()) => {
+                write_setup_deadline(args.output, &session_config)?;
+                return Err(eyre!("run deadline expired during headless setup"));
             }
-        };
-    let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let (builder, summary_warning) =
-        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
-    if let Some(warning) = summary_warning {
-        eprintln!("Config warning: {warning}");
-    }
-    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
-    let subagents = crate::subagents::runs::SubagentRuns::new(
-        session_config.id.clone(),
-        session_config.subagents.max_concurrent,
-        move |completion| {
-            let _ = completion_tx.send(completion);
-        },
-    );
-    for warning in
-        crate::subagents::runtime::configure(&subagents, &connection, &builder, &credentials, false)
-    {
-        eprintln!("Subagent configuration warning: {warning}");
-    }
-
-    let trace_recorder = AgentTraceRecorder::start(&session_config)?
-        .ok_or_else(|| eyre!("agent trace did not start"))?;
-    let session_memory = Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
-        session_config.dir.clone(),
-        &session_config.cwd,
-    ));
-
-    let agent = builder.build_parent(agent::ParentAgentBuild {
-        connection: &connection,
-        classifier_connection: classifier_connection.as_ref(),
-        mode: args.mode,
-        trace_recorder: Some(trace_recorder.clone()),
-        interactive: false,
-        session_memory: session_memory.clone(),
-        subagents: Some(subagents.clone()),
-    })?;
-
-    let mut session = MimirSession::new();
-    session.attach_agent(Arc::new(agent));
-    session.set_mode(args.mode);
-
-    let plan_store = PlanStore::for_cwd(&session_config.cwd);
+            result = preparation => result?,
+        }
+    } else {
+        preparation.await?
+    };
+    let HeadlessPreparation {
+        prompt,
+        connection,
+        trace_recorder,
+        session_memory,
+        mut session,
+        plan_store,
+        subagents,
+        mut completion_rx,
+    } = prepared;
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     output.write_start()?;
@@ -230,14 +199,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         }
     }
 
-    let summary = summary_record(
-        "run_complete",
-        &session_config,
-        args.mode,
-        &connection,
-        &state,
-    );
-    trace_recorder.record_run_complete(&summary);
+    let summary = summary_record(&session_config, args.mode, &connection, &state);
+    trace_recorder.record_run_finished(&summary);
     output.write_finish(&summary, &state)?;
     if let Some(error) = state.error() {
         return Err(eyre!(error.to_string()));
@@ -253,6 +216,87 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         eprintln!("Memory exit summary warning: {error}");
     }
     Ok(())
+}
+
+#[derive(Debug)]
+struct HeadlessPreparation {
+    prompt: String,
+    connection: Connection,
+    trace_recorder: AgentTraceRecorder,
+    session_memory: Arc<cersei_memory::JsonlSessionStore>,
+    session: MimirSession,
+    plan_store: PlanStore,
+    subagents: crate::subagents::runs::SubagentRuns,
+    completion_rx: mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
+}
+
+async fn prepare_headless_run(
+    args: &RunArgs,
+    config_store: &crate::config::ConfigStore,
+    session_config: &mut SessionConfig,
+) -> Result<HeadlessPreparation> {
+    let prompt = read_prompt(&args.prompt).await?;
+    let (credentials, _) = config_store.load_auth();
+    let connection =
+        default_headless_connection(config_store, session_config, &credentials).await?;
+    let classifier_connection =
+        match connection::classifier_connection(&connection, session_config, &credentials) {
+            Ok(connection) => connection,
+            Err(error) => {
+                eprintln!("Config warning: classifier disabled: {error}");
+                None
+            }
+        };
+    let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
+    let (builder, summary_warning) =
+        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
+    if let Some(warning) = summary_warning {
+        eprintln!("Config warning: {warning}");
+    }
+    let (completion_tx, completion_rx) = mpsc::unbounded_channel();
+    let subagents = crate::subagents::runs::SubagentRuns::new(
+        session_config.id.clone(),
+        session_config.subagents.max_concurrent,
+        move |completion| {
+            let _ = completion_tx.send(completion);
+        },
+    );
+    for warning in
+        crate::subagents::runtime::configure(&subagents, &connection, &builder, &credentials, false)
+    {
+        eprintln!("Subagent configuration warning: {warning}");
+    }
+
+    let trace_recorder = AgentTraceRecorder::start(session_config)?
+        .ok_or_else(|| eyre!("agent trace did not start"))?;
+    let session_memory = Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+        session_config.dir.clone(),
+        &session_config.cwd,
+    ));
+    let agent = builder.build_parent(agent::ParentAgentBuild {
+        connection: &connection,
+        classifier_connection: classifier_connection.as_ref(),
+        mode: args.mode,
+        trace_recorder: Some(trace_recorder.clone()),
+        interactive: false,
+        session_memory: session_memory.clone(),
+        subagents: Some(subagents.clone()),
+    })?;
+    let mut session = MimirSession::new();
+    session.attach_agent(Arc::new(agent));
+    session.set_mode(args.mode);
+    let plan_store = PlanStore::for_cwd(&session_config.cwd);
+
+    Ok(HeadlessPreparation {
+        prompt,
+        connection,
+        trace_recorder,
+        session_memory,
+        session,
+        plan_store,
+        subagents,
+        completion_rx,
+    })
 }
 
 async fn default_headless_connection(
@@ -896,6 +940,35 @@ async fn read_prompt(source: &PromptSource) -> Result<String> {
         return Err(eyre!("prompt must not be empty"));
     }
     Ok(prompt)
+}
+
+fn write_setup_deadline(format: OutputFormat, session: &SessionConfig) -> Result<()> {
+    let message = "run deadline expired during headless setup";
+    if format == OutputFormat::Text {
+        eprintln!("Error: {message}");
+        return Ok(());
+    }
+    let record = json!({
+        "schema": "mimir.run.v2",
+        "event": "run_finished",
+        "outcome": "error",
+        "session_id": &session.id,
+        "trace_path": path_string(session.trace_path()),
+        "error": message,
+        "execution": {
+            "terminal_cause": "deadline",
+            "stage": "setup"
+        }
+    });
+    let mut stdout = io::stdout().lock();
+    if format == OutputFormat::Json {
+        serde_json::to_writer_pretty(&mut stdout, &record)?;
+    } else {
+        serde_json::to_writer(&mut stdout, &record)?;
+    }
+    writeln!(stdout)?;
+    stdout.flush()?;
+    Ok(())
 }
 
 #[derive(Debug)]

@@ -57,7 +57,7 @@ impl HistoryCheckpointNotice {
 #[derive(Debug, Clone, Default)]
 pub struct HistoryCheckpointState {
     latest: Option<HistoryCheckpointNotice>,
-    projection_generation: Option<u64>,
+    projection_identity: Option<(String, u64, cersei_memory::SessionLeafTarget)>,
 }
 
 impl HistoryCheckpointState {
@@ -71,13 +71,15 @@ impl HistoryCheckpointState {
     }
 
     pub fn restore(&mut self, projection: &SessionProjectionSnapshot) {
-        if self
-            .projection_generation
-            .is_some_and(|generation| generation >= projection.generation)
-        {
+        let identity = (
+            projection.session_id.clone(),
+            projection.generation,
+            projection.active_leaf.clone(),
+        );
+        if self.projection_identity.as_ref() == Some(&identity) {
             return;
         }
-        self.projection_generation = Some(projection.generation);
+        self.projection_identity = Some(identity);
         self.latest = projection
             .display_items
             .iter()

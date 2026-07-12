@@ -15,7 +15,7 @@ const BUILTIN_AGENT_DESCRIPTION: &str =
 const BUILTIN_AGENT_INSTRUCTIONS: &str = "Use the available coding tools to investigate and implement the delegated task. Base decisions on current workspace evidence.";
 const BUILTIN_EXPLORE_DESCRIPTION: &str =
     "Explores the codebase and returns precise, read-only findings.";
-const BUILTIN_EXPLORE_INSTRUCTIONS: &str = "Explore the requested area without modifying files or external state. Trace relevant code paths, cite concrete files and symbols, and return a concise account of what you found.";
+const BUILTIN_EXPLORE_INSTRUCTIONS: &str = "Explore the requested area without modifying files or external state. You may use shell only for non-mutating evidence such as Git status, diff, and history inspection; do not run tests or applications. Trace relevant code paths, cite concrete files and symbols, and return a concise account of what you found.";
 
 /// Identifies where an agent definition came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +235,7 @@ fn builtin_explore() -> AgentDefinition {
         tool_names::GLOB,
         tool_names::GREP,
         tool_names::CODE_SEARCH,
+        tool_names::SHELL,
         tool_names::WEB_FETCH,
         tool_names::WEB_SEARCH,
         tool_names::MEMORY_READ,

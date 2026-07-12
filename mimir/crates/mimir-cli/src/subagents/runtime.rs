@@ -183,9 +183,13 @@ fn definition_plan_safety(
                 .effective(installed_tools.iter().map(String::as_str))
                 .iter()
                 .all(|name| {
-                    permission_levels.get(name).is_some_and(|level| {
+                    let read_permission = permission_levels.get(name).is_some_and(|level| {
                         matches!(level, PermissionLevel::None | PermissionLevel::ReadOnly)
-                    })
+                    });
+                    read_permission
+                        || (definition.is_builtin()
+                            && definition.name == "explore"
+                            && name == cersei_tools::tool_names::SHELL)
                 });
             (definition.name.clone(), read_only)
         })

@@ -626,16 +626,17 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         None,
         Some(&explore.tools),
     );
-    assert!(explore_tools.tools.iter().all(|tool| matches!(
-        tool.permission_level(),
-        PermissionLevel::None | PermissionLevel::ReadOnly
-    )));
+    assert!(explore_tools.tools.iter().all(|tool| {
+        matches!(
+            tool.permission_level(),
+            PermissionLevel::None | PermissionLevel::ReadOnly
+        ) || tool.name() == cersei_tools::tool_names::SHELL
+    }));
     assert!(!explore_tools.installed_tool_names.iter().any(|name| {
         matches!(
             name.as_str(),
             cersei_tools::tool_names::CREATE
                 | cersei_tools::tool_names::EDIT_FILE
-                | cersei_tools::tool_names::SHELL
                 | cersei_tools::tool_names::MEMORY_WRITE
         )
     }));

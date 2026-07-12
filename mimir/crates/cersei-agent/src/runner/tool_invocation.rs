@@ -107,30 +107,12 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         );
     }
 
-    if request
-        .tool_ctx
-        .invocation_deadline
-        .is_some_and(|deadline| deadline.remaining().is_zero())
-    {
-        return finish_tool_execution(
-            request,
-            executed_input,
-            ToolResult::error(
-                "Tool execution skipped because the run entered its finalization reserve",
-            ),
-            start,
-        );
+    if let Some(result) = invocation_preflight_error(
+        &request.tool_ctx,
+        "Tool execution skipped because its run deadline was reached",
+    ) {
+        return finish_tool_execution(request, executed_input, result, start);
     }
-
-    if request.tool_ctx.cancel_token.is_cancelled() {
-        return finish_tool_execution(
-            request,
-            executed_input,
-            ToolResult::error("Tool execution cancelled"),
-            start,
-        );
-    }
-
     if let Some(error) = tool_policy::model_plan_mode_input_error(
         request.origin,
         &request.tool_ctx,
@@ -165,11 +147,33 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     };
     executed_input = pre_hook_outcome.tool_input.clone();
 
+    if let Some(result) = invocation_preflight_error(
+        &request.tool_ctx,
+        "Tool execution stopped at its run deadline before invocation",
+    ) {
+        return finish_tool_execution(request, executed_input, result, start);
+    }
     let mut result = invoke_tool(agent, &request, tool, pre_hook_outcome.tool_input).await;
     let mut hook_context = pre_hook_outcome.context;
     hook_context.extend(run_post_tool_hooks(agent, &request, &executed_input, &result).await);
     result = with_hook_context(result, hook_context);
     finish_tool_execution(request, executed_input, result, start)
+}
+
+fn invocation_preflight_error(
+    tool_ctx: &ToolContext,
+    deadline_message: &'static str,
+) -> Option<ToolResult> {
+    if tool_ctx
+        .invocation_deadline
+        .is_some_and(|deadline| deadline.remaining().is_zero())
+    {
+        return Some(ToolResult::error(deadline_message));
+    }
+    tool_ctx
+        .cancel_token
+        .is_cancelled()
+        .then(|| ToolResult::error("Tool execution cancelled"))
 }
 
 fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn cersei_tools::Tool> {

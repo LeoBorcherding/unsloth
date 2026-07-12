@@ -136,12 +136,16 @@ pub(crate) enum SubagentStatus {
     Running,
     Completed,
     Failed,
+    Deadline,
     Stopped,
 }
 
 impl SubagentStatus {
     pub(crate) const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Stopped)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped
+        )
     }
 
     pub(crate) const fn label(self) -> &'static str {
@@ -150,6 +154,7 @@ impl SubagentStatus {
             Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::Deadline => "deadline",
             Self::Stopped => "stopped",
         }
     }
@@ -976,27 +981,47 @@ impl SubagentRuns {
         let result = self
             .drive_agent(generation, &run_id, agent, &launch, &mut commands, &cancel)
             .await;
+        self.finish_run(generation, &run_id, result, &launch, &session_id);
+    }
+
+    fn finish_run(
+        &self,
+        generation: u64,
+        run_id: &str,
+        result: DriveResult,
+        launch: &SubagentLaunch,
+        session_id: &str,
+    ) {
         match result {
             DriveResult::Completed(output) => {
                 self.finish_completed(
                     generation,
-                    &run_id,
+                    run_id,
                     output,
                     launch.run_in_background,
-                    &session_id,
+                    session_id,
                 );
             }
             DriveResult::Failed(error) => {
                 self.finish_failed(
                     generation,
-                    &run_id,
+                    run_id,
                     error,
                     launch.run_in_background,
-                    &session_id,
+                    session_id,
+                );
+            }
+            DriveResult::Deadline(error) => {
+                self.finish_deadline(
+                    generation,
+                    run_id,
+                    error,
+                    launch.run_in_background,
+                    session_id,
                 );
             }
             DriveResult::Stopped => {
-                self.finish_stopped(generation, &run_id, launch.run_in_background, &session_id);
+                self.finish_stopped(generation, run_id, launch.run_in_background, session_id);
             }
         }
     }
@@ -1055,6 +1080,12 @@ impl SubagentRuns {
                                 }
                                 return DriveResult::Completed(result);
                             }
+                            if output.stop_reason == StopReason::Deadline {
+                                return DriveResult::Deadline(
+                                    "Subagent execution allocation reached its deadline".to_string(),
+                                );
+                            }
+
                             let partial = output.message.display_text();
                             let partial = if partial.trim().is_empty()
                                 || contains_textual_tool_call(&partial)
@@ -1197,6 +1228,23 @@ impl SubagentRuns {
         self.finish(generation, run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Failed;
             record.snapshot.activity = "failed".to_string();
+            record.error = Some(error);
+        });
+    }
+
+    fn finish_deadline(
+        &self,
+        generation: u64,
+        run_id: &str,
+        error: String,
+        background: bool,
+        session_id: &str,
+    ) {
+        self.finish(generation, run_id, background, session_id, |record| {
+            record.snapshot.status = SubagentStatus::Deadline;
+            if !record.snapshot.activity.contains("deadline") {
+                record.snapshot.activity = "deadline".to_string();
+            }
             record.error = Some(error);
         });
     }
@@ -1349,9 +1397,9 @@ impl RunsState {
 }
 
 fn mark_expired(record: &mut RunRecord, stage: &str) {
-    record.snapshot.status = SubagentStatus::Stopped;
+    record.snapshot.status = SubagentStatus::Deadline;
     record.snapshot.remaining_after = Some(Duration::ZERO);
-    record.snapshot.activity = "expired".to_string();
+    record.snapshot.activity = format!("deadline expired {stage}");
     record.error = Some(format!("Subagent allocation expired {stage}"));
 }
 
@@ -1359,7 +1407,10 @@ const fn status_rank(status: SubagentStatus) -> u8 {
     match status {
         SubagentStatus::Running => 0,
         SubagentStatus::Queued => 1,
-        SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped => 2,
+        SubagentStatus::Completed
+        | SubagentStatus::Failed
+        | SubagentStatus::Deadline
+        | SubagentStatus::Stopped => 2,
     }
 }
 
@@ -1380,7 +1431,10 @@ pub(crate) fn completion_context(
     preview_chars: usize,
 ) -> Option<PromptCommandSubagentCompletion> {
     match outcome.snapshot.status {
-        SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped => {}
+        SubagentStatus::Completed
+        | SubagentStatus::Failed
+        | SubagentStatus::Deadline
+        | SubagentStatus::Stopped => {}
         SubagentStatus::Queued | SubagentStatus::Running => return None,
     }
     let full = outcome
@@ -1456,6 +1510,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
             SubagentStatus::Running => Self::Running,
             SubagentStatus::Completed => Self::Completed,
             SubagentStatus::Failed => Self::Failed,
+            SubagentStatus::Deadline => Self::Deadline,
             SubagentStatus::Stopped => Self::Stopped,
         }
     }
@@ -1464,6 +1519,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
 enum DriveResult {
     Completed(String),
     Failed(String),
+    Deadline(String),
     Stopped,
 }
 

@@ -41,6 +41,10 @@ pub(super) async fn execute_tool_calls(
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
 
     let msg_count = agent.conversation.messages.lock().len();
+    let invocation_deadline = run_context
+        .execution
+        .tool_grant(run_context.request_kind == ModelRequestKind::Finalization)
+        .map(|grant| cersei_tools::InvocationDeadline::new(grant.deadline));
     let results = run_tools_parallel(
         agent,
         &state.tool_ctx,
@@ -54,19 +58,19 @@ pub(super) async fn execute_tool_calls(
 
             request_kind: run_context.request_kind,
 
-            invocation_deadline: run_context
-                .execution
-                .tool_grant()
-                .map(|grant| cersei_tools::InvocationDeadline::new(grant.deadline)),
+            invocation_deadline,
         },
     )
     .await;
+    run_context.execution.record_tool_calls(results.len());
     let hook_context = run_post_tool_batch_hooks(
         agent,
         &results,
         run_context.turn,
         run_context.cumulative_cost_usd,
         msg_count,
+        invocation_deadline,
+        &state.tool_ctx.cancel_token,
     )
     .await;
     for context in hook_context {

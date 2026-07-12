@@ -314,7 +314,6 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     }
 
     let summary = summary_record(
-        "run_complete",
         &session,
         SessionMode::Plan,
         &test_connection("test", "model-a"),
@@ -322,7 +321,8 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     );
 
     assert_eq!(summary["schema"], "mimir.run.v2");
-    assert_eq!(summary["event"], "run_complete");
+    assert_eq!(summary["event"], "run_finished");
+    assert_eq!(summary["outcome"], "completed");
     assert_eq!(summary["mode"], "plan");
     assert_eq!(summary["provider"], "test/model-a");
     assert_eq!(summary["output_text"], "final");
@@ -376,7 +376,6 @@ async fn run_summary_uses_recorded_final_mode() {
         .expect("mode selection should record");
 
     let summary = summary_record(
-        "run_complete",
         &session,
         SessionMode::Build,
         &test_connection("test", "model-a"),
@@ -531,7 +530,6 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     }
 
     let summary = summary_record(
-        "run_complete",
         &session,
         SessionMode::Plan,
         &test_connection("test", "model-a"),

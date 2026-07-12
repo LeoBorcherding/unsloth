@@ -86,6 +86,8 @@ const BRAINSTORM_TOOLS: &[&str] = &[
     cersei_tools::tool_names::CREATE,
     cersei_tools::tool_names::EDIT_FILE,
 ];
+const ADVANCED_CHAT_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL];
+
 const RUN_VERIFY_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL];
 const FAST_CODE_EXCLUSIONS: &[&str] = &[cersei_tools::tool_names::UPDATE_STATUS];
 
@@ -121,7 +123,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
     BuildModeSpec {
         mode: BuildSubmode::AdvancedChat,
         title: "Advanced Chat",
-        router_trigger: "read-only project explanations, analysis, advice, option comparison, or codebase questions that require no command, test, or application execution",
+        router_trigger: "read-only project explanations, analysis, advice, option comparison, or codebase questions that may need non-mutating shell evidence but no tests or application execution",
         decision_priority: 20,
         code_task_candidate: false,
 
@@ -131,7 +133,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         },
         workflow: advanced_chat_workflow,
         capabilities: ModeCapabilities {
-            tools: ToolAccess::ReadOnly,
+            tools: ToolAccess::ReadOnlyPlus(ADVANCED_CHAT_TOOLS),
             writes: WriteBoundary::None,
         },
         response_rule: "Answer with the findings and cite relevant paths when useful. Do not claim implementation or verification.",

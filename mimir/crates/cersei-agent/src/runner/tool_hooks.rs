@@ -2,7 +2,8 @@ use cersei_hooks::{
     HookContext, HookDecision, HookEvent, HookModelMetadata, HookOutcome, HookToolResult,
     apply_input_update,
 };
-use cersei_tools::ToolResult;
+use cersei_tools::{InvocationDeadline, ToolResult};
+use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, context_analyzer::ContextAnalysis};
 use cersei_types::{StopReason, Usage};
@@ -168,7 +169,15 @@ pub(super) async fn run_pre_tool_hooks(
     hook_ctx.tool_name = Some(request.tool_name.clone());
     hook_ctx.tool_input = Some(request.tool_input.clone());
 
-    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    let outcome = match run_bounded_tool_hooks(agent, &hook_ctx, request).await {
+        HookRun::Completed(outcome) => outcome,
+        HookRun::Cancelled => return Err(ToolResult::error("Tool execution cancelled")),
+        HookRun::Deadline => {
+            return Err(ToolResult::error(
+                "Tool execution stopped at its run deadline before invocation",
+            ));
+        }
+    };
     match outcome.decision {
         HookDecision::Deny { reason } => Err(with_hook_context(
             ToolResult::error(format!("Blocked by hook: {reason}"))
@@ -208,7 +217,10 @@ pub(super) async fn run_post_tool_hooks(
     hook_ctx.tool_result = Some(result.content.clone());
     hook_ctx.tool_is_error = Some(result.is_error);
 
-    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    let HookRun::Completed(outcome) = run_bounded_tool_hooks(agent, &hook_ctx, request).await
+    else {
+        return Vec::new();
+    };
     warn_ignored_control("post-tool", HookEvent::PostToolUse, &outcome);
     outcome.context
 }
@@ -232,6 +244,8 @@ pub(super) async fn run_post_tool_batch_hooks(
     turn: u32,
     cumulative_cost_usd: f64,
     message_count: usize,
+    deadline: Option<InvocationDeadline>,
+    cancel: &CancellationToken,
 ) -> Vec<String> {
     if results.is_empty() {
         return Vec::new();
@@ -254,7 +268,52 @@ pub(super) async fn run_post_tool_batch_hooks(
         })
         .collect();
 
-    let outcome = cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await;
+    let HookRun::Completed(outcome) =
+        run_bounded_hooks(&agent.integrations.hooks, &hook_ctx, deadline, cancel).await
+    else {
+        return Vec::new();
+    };
     warn_ignored_control("post-tool-batch", HookEvent::PostToolBatch, &outcome);
     outcome.context
+}
+
+enum HookRun {
+    Completed(HookOutcome),
+    Cancelled,
+    Deadline,
+}
+
+async fn run_bounded_tool_hooks(
+    agent: &Agent,
+    context: &HookContext,
+    request: &ToolRunRequest,
+) -> HookRun {
+    run_bounded_hooks(
+        &agent.integrations.hooks,
+        context,
+        request.tool_ctx.invocation_deadline,
+        &request.tool_ctx.cancel_token,
+    )
+    .await
+}
+
+async fn run_bounded_hooks(
+    hooks: &[std::sync::Arc<dyn cersei_hooks::Hook>],
+    context: &HookContext,
+    deadline: Option<InvocationDeadline>,
+    cancel: &CancellationToken,
+) -> HookRun {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => HookRun::Cancelled,
+        () = wait_for_deadline(deadline) => HookRun::Deadline,
+        outcome = cersei_hooks::run_hooks(hooks, context) => HookRun::Completed(outcome),
+    }
+}
+
+async fn wait_for_deadline(deadline: Option<InvocationDeadline>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.instant()).await,
+        None => std::future::pending().await,
+    }
 }

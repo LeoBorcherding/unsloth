@@ -108,8 +108,8 @@ impl AgentTraceRecorder {
         self.record_internal("agent_rebuilt", &payload);
     }
 
-    pub fn record_run_complete(&self, payload: &Value) {
-        self.record_internal("run_complete", payload);
+    pub fn record_run_finished(&self, payload: &Value) {
+        self.record_internal("run_finished", payload);
     }
 
     fn record_internal(&self, event_name: &str, payload: &Value) {

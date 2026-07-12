@@ -133,11 +133,13 @@ mod tests {
         assert!(!visible(&selection, &read));
         assert!(!visible(&selection, &shell));
 
-        for submode in [BuildSubmode::AdvancedChat, BuildSubmode::Brainstorm] {
-            let selection = ModeSelection::single(TurnMode::Build(submode));
-            assert!(!visible(&selection, &shell));
-            assert!(visible(&selection, &read));
-        }
+        let advanced = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+        assert!(visible(&advanced, &shell));
+        assert!(visible(&advanced, &read));
+
+        let brainstorm = ModeSelection::single(TurnMode::Build(BuildSubmode::Brainstorm));
+        assert!(!visible(&brainstorm, &shell));
+        assert!(visible(&brainstorm, &read));
 
         let run_verify = ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify));
         assert!(!visible(&run_verify, &create));

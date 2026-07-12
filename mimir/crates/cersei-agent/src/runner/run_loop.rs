@@ -226,7 +226,6 @@ pub async fn run_agent_streaming(
             }
 
             let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
-            let tool_calls_before = state.tool_calls.len();
             match handle_stop_reason(
                 agent,
                 &event_tx,
@@ -241,9 +240,6 @@ pub async fn run_agent_streaming(
             {
                 TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
                 TurnAction::Break => {
-                    execution.record_tool_calls(
-                        state.tool_calls.len().saturating_sub(tool_calls_before),
-                    );
                     if request_kind == ModelRequestKind::Ordinary
                         && !execution.snapshot().work_cutoff_reached
                         && apply_pending_steering(agent, &event_tx, &mut steering_rx).await?
@@ -253,7 +249,6 @@ pub async fn run_agent_streaming(
                     break;
                 }
             }
-            execution.record_tool_calls(state.tool_calls.len().saturating_sub(tool_calls_before));
         }
 
         history::emit_session_saved(agent, &event_tx).await?;
@@ -478,7 +473,20 @@ async fn reconcile_interrupted_run(agent: &Agent) -> Result<()> {
             crate::ExecutionPhase::Unbounded
         },
     ));
-    append_session_entries(agent, vec![SessionAppendItem::RunLifecycle(lifecycle)]).await?;
+    let mut entries = vec![SessionAppendItem::RunLifecycle(lifecycle.clone())];
+    if let Some(mut command) = projection
+        .prompt_commands
+        .iter()
+        .find(|command| {
+            command.command_id == lifecycle.prompt_command_id
+                && command.status == PromptCommandStatus::Started
+        })
+        .cloned()
+    {
+        command.status = PromptCommandStatus::Cancelled;
+        entries.push(SessionAppendItem::PromptCommand(command));
+    }
+    append_session_entries(agent, entries).await?;
     Ok(())
 }
 
@@ -1128,6 +1136,7 @@ async fn activate_request_frame(
     context_outcome: &mut super::context::ContextFrameOutcome,
     guidance_names: Vec<String>,
 ) {
+    let analysis = authoritative_request_analysis(request_bundle, analysis);
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
@@ -1136,7 +1145,7 @@ async fn activate_request_frame(
         event_tx,
         turn,
         &request_bundle.request.messages,
-        analysis,
+        &analysis,
         &request_bundle.model,
     )
     .await;
@@ -1145,7 +1154,7 @@ async fn activate_request_frame(
         event_tx,
         turn,
         request_bundle.message_count,
-        analysis,
+        &analysis,
         guidance_names.clone(),
     )
     .await;
@@ -1155,10 +1164,25 @@ async fn activate_request_frame(
         &request_bundle.model,
         request_bundle.message_count,
         current_cumulative_cost_usd(agent),
-        analysis,
+        &analysis,
         guidance_names,
     )
     .await;
+}
+
+fn authoritative_request_analysis(
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+) -> ContextAnalysis {
+    let authoritative = request_input_tokens(request_bundle, analysis);
+    let mut adjusted = analysis.clone();
+    let observed_delta = authoritative.saturating_sub(adjusted.total_tokens);
+    adjusted.conversation_history_tokens = adjusted
+        .conversation_history_tokens
+        .saturating_add(observed_delta);
+    adjusted.active_input_tokens = adjusted.active_input_tokens.saturating_add(observed_delta);
+    adjusted.total_tokens = adjusted.total_tokens.saturating_add(observed_delta);
+    adjusted
 }
 
 fn context_overflow_without_checkpoint(error: &CerseiError) -> CerseiError {

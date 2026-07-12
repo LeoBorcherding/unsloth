@@ -253,7 +253,7 @@ mod tests {
                 .allows(cersei_tools::tool_names::READ_FILE)
         );
         assert!(
-            !catalog
+            catalog
                 .find("explore")
                 .unwrap()
                 .tools

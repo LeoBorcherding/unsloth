@@ -10,6 +10,10 @@ const CONTEXT_VIZ_BAR_WIDTH_TOKENS: u64 = 40;
 // compaction far earlier than provider-reported usage would.
 const APPROX_CHARS_PER_TOKEN: u64 = 4;
 
+// Provider image tokenization varies substantially. A fixed upper-biased estimate keeps context
+// pressure useful without coupling the core analyzer to provider or model naming conventions.
+const CONSERVATIVE_IMAGE_TOKENS: u64 = 8_192;
+
 // ─── Context categories ─────────────────────────────────────────────────────
 
 /// Token breakdown categories.
@@ -96,34 +100,41 @@ pub fn analyze_context(
 
     let mut conversation_tokens: u64 = 0;
     let mut tool_result_tokens: u64 = 0;
+    let mut attachment_tokens: u64 = 0;
     let mut active_input_tokens = system_prompt_tokens + tool_definitions_tokens;
-    let mut active_output_tokens = 0;
+    let mut active_output_tokens: u64 = 0;
 
     for msg in messages {
         if let Message::ToolResult(tool_result) = msg {
-            let tokens = estimate_tool_result_tokens(&tool_result.content);
-            tool_result_tokens += tokens;
-            active_input_tokens += tokens;
+            let (tokens, attachments) = estimate_tool_result_tokens(&tool_result.content);
+            tool_result_tokens = tool_result_tokens.saturating_add(tokens);
+            attachment_tokens = attachment_tokens.saturating_add(attachments);
+            active_input_tokens = active_input_tokens
+                .saturating_add(tokens)
+                .saturating_add(attachments);
             continue;
         }
 
-        let message_tokens = match msg.content() {
-            Some(MessageContent::Text(text)) => estimate_tokens(text),
-            Some(MessageContent::Blocks(blocks)) => {
-                blocks.iter().map(estimate_content_block_tokens).sum()
-            }
-            None => 0,
+        let (message_tokens, attachments) = match msg.content() {
+            Some(MessageContent::Text(text)) => (estimate_tokens(text), 0),
+            Some(MessageContent::Blocks(blocks)) => estimate_content_blocks(blocks),
+            None => (0, 0),
         };
-        conversation_tokens += message_tokens;
+        conversation_tokens = conversation_tokens.saturating_add(message_tokens);
+        attachment_tokens = attachment_tokens.saturating_add(attachments);
+        active_input_tokens = active_input_tokens.saturating_add(attachments);
         if matches!(msg.role(), Role::Assistant) {
-            active_output_tokens += message_tokens;
+            active_output_tokens = active_output_tokens.saturating_add(message_tokens);
         } else {
-            active_input_tokens += message_tokens;
+            active_input_tokens = active_input_tokens.saturating_add(message_tokens);
         }
     }
 
-    let total =
-        system_prompt_tokens + tool_definitions_tokens + conversation_tokens + tool_result_tokens;
+    let total = system_prompt_tokens
+        .saturating_add(tool_definitions_tokens)
+        .saturating_add(conversation_tokens)
+        .saturating_add(tool_result_tokens)
+        .saturating_add(attachment_tokens);
 
     // Compressibility: tool results are ~90% compressible, conversation is ~50%
     let compressibility = if total > 0 {
@@ -138,7 +149,7 @@ pub fn analyze_context(
         tool_definitions_tokens,
         conversation_history_tokens: conversation_tokens,
         tool_results_tokens: tool_result_tokens,
-        attachments_tokens: 0,
+        attachments_tokens: attachment_tokens,
         active_input_tokens,
         active_output_tokens,
         total_tokens: total,
@@ -146,11 +157,24 @@ pub fn analyze_context(
     }
 }
 
-fn estimate_tool_result_tokens(content: &ToolResultContent) -> u64 {
+fn estimate_tool_result_tokens(content: &ToolResultContent) -> (u64, u64) {
     match content {
-        ToolResultContent::Text(text) => estimate_tokens(text),
-        ToolResultContent::Blocks(blocks) => blocks.iter().map(estimate_content_block_tokens).sum(),
+        ToolResultContent::Text(text) => (estimate_tokens(text), 0),
+        ToolResultContent::Blocks(blocks) => estimate_content_blocks(blocks),
     }
+}
+
+fn estimate_content_blocks(blocks: &[ContentBlock]) -> (u64, u64) {
+    blocks.iter().fold((0u64, 0u64), |(text, images), block| {
+        if matches!(block, ContentBlock::Image { .. }) {
+            (text, images.saturating_add(CONSERVATIVE_IMAGE_TOKENS))
+        } else {
+            (
+                text.saturating_add(estimate_content_block_tokens(block)),
+                images,
+            )
+        }
+    })
 }
 
 fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {

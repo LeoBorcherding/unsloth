@@ -198,11 +198,16 @@ impl ExecutionController {
         }
     }
 
-    /// Grants ordinary tools a shared deadline that leaves cleanup before reserve.
+    /// Grants tools the boundary for their request kind.
+    ///
+    /// Ordinary tools stop before the finalization reserve. Finalization exposes only terminal
+    /// plan tools, which may use the protected reserve through the hard deadline.
     #[must_use]
-    pub(crate) fn tool_grant(&self) -> Option<RunnerGrant> {
-        let mut grant = self.provider_grant(false)?;
-        grant.deadline -= TOOL_CLEANUP_ALLOWANCE.min(percentage(self.total?, 90));
+    pub(crate) fn tool_grant(&self, finalization: bool) -> Option<RunnerGrant> {
+        let mut grant = self.provider_grant(finalization)?;
+        if !finalization {
+            grant.deadline -= TOOL_CLEANUP_ALLOWANCE.min(percentage(self.total?, 90));
+        }
         Some(grant)
     }
 
@@ -417,13 +422,16 @@ mod tests {
 
         let ordinary = controller.provider_grant(false).expect("ordinary grant");
         let finalization = controller.provider_grant(true).expect("finalization grant");
-        let tool = controller.tool_grant().expect("tool grant");
+        let tool = controller.tool_grant(false).expect("tool grant");
+        let terminal_tool = controller.tool_grant(true).expect("terminal tool grant");
 
         assert_eq!(ordinary.boundary, ExecutionBoundary::WorkCutoff);
         assert_eq!(
             ordinary.deadline,
             controller.started + Duration::from_secs(90)
         );
+        assert_eq!(terminal_tool, finalization);
+
         assert_eq!(finalization.boundary, ExecutionBoundary::HardDeadline);
         assert_eq!(
             finalization.deadline,

@@ -256,7 +256,6 @@ pub(in crate::headless) fn event_record(
 }
 
 pub(in crate::headless) fn summary_record(
-    event: &str,
     session: &SessionConfig,
     initial_mode: SessionMode,
     connection: &Connection,
@@ -267,22 +266,23 @@ pub(in crate::headless) fn summary_record(
     let run_stats = state.stats_summary(&final_text);
     let output = state.output();
 
-    let execution = output
-        .map(|output| &output.execution)
-        .or_else(|| state.execution());
-    let turns = output
-        .map(|output| {
-            run_stats
-                .observed_turns
-                .map_or(output.turns, |turns| output.turns.max(turns))
-        })
+    let execution = state
+        .execution()
+        .or_else(|| output.map(|output| &output.execution));
+    let turns = (state.total_turns() > 0)
+        .then_some(state.total_turns())
         .or(run_stats.observed_turns);
     let tool_call_count = output.map_or(state.tools().len(), |output| {
         output.tool_calls.len().max(state.tools().len())
     });
     json!({
         "schema": "mimir.run.v2",
-        "event": event,
+        "event": "run_finished",
+        "outcome": if state.error().is_some() || !state.is_complete() {
+            "error"
+        } else {
+            "completed"
+        },
         "session_id": &session.id,
         "mode": mode_name(mode),
         "provider": connection.display_label(),

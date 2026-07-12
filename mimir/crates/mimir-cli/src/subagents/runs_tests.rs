@@ -152,8 +152,8 @@ async fn queued_child_expiry_is_terminal_and_admission_continues() {
     );
 
     let expired = runs.wait(&expired_id).await.expect("expired outcome");
-    assert_eq!(expired.snapshot.status, SubagentStatus::Stopped);
-    assert_eq!(expired.snapshot.activity, "expired");
+    assert_eq!(expired.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(expired.snapshot.activity, "deadline expired while queued");
     assert!(
         expired
             .error
@@ -214,8 +214,8 @@ async fn child_expiring_during_builder_never_starts_and_notifies_once() {
     tokio::task::yield_now().await;
 
     let outcome = runs.wait(&run_id).await.expect("expired outcome");
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Stopped);
-    assert_eq!(outcome.snapshot.activity, "expired");
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(outcome.snapshot.activity, "deadline expired while building");
     assert_eq!(outcome.snapshot.turns, 0);
     assert!(
         outcome

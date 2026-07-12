@@ -430,7 +430,9 @@ pub(crate) struct EventRunState {
     text: String,
     output: Option<AgentOutput>,
 
-    execution: Option<cersei_agent::ExecutionSummary>,
+    latest_execution: Option<cersei_agent::ExecutionSummary>,
+    aggregate_execution: Option<cersei_agent::ExecutionSummary>,
+    total_turns: u32,
     usage: Option<Usage>,
     error: Option<String>,
     mode: Option<SessionMode>,
@@ -467,12 +469,14 @@ impl EventRunState {
                 self.usage = Some(usage.to_usage());
             }
             EventOutcome::ExecutionFinished(summary) => {
-                self.execution = Some(summary.clone());
+                self.latest_execution = Some(summary.clone());
             }
 
             EventOutcome::RunError(message) => self.error = Some(message.to_string()),
             EventOutcome::RunComplete(output) => {
                 self.usage = Some(output.usage.clone());
+                self.total_turns = self.total_turns.saturating_add(output.turns);
+                merge_execution_summary(&mut self.aggregate_execution, &output.execution);
                 self.output = Some(output.clone());
             }
             EventOutcome::ContentBlockStart { .. }
@@ -517,8 +521,15 @@ impl EventRunState {
         self.output.as_ref()
     }
     #[must_use]
-    pub(crate) const fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
-        self.execution.as_ref()
+    pub(crate) fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
+        self.aggregate_execution
+            .as_ref()
+            .or(self.latest_execution.as_ref())
+    }
+
+    #[must_use]
+    pub(crate) const fn total_turns(&self) -> u32 {
+        self.total_turns
     }
 
     #[must_use]
@@ -550,6 +561,25 @@ impl EventRunState {
     pub(crate) const fn is_complete(&self) -> bool {
         self.output.is_some()
     }
+}
+
+fn merge_execution_summary(
+    aggregate: &mut Option<cersei_agent::ExecutionSummary>,
+    incoming: &cersei_agent::ExecutionSummary,
+) {
+    let Some(current) = aggregate else {
+        *aggregate = Some(incoming.clone());
+        return;
+    };
+    current.consumed_ms = if current.started_at == incoming.started_at {
+        current.consumed_ms.max(incoming.consumed_ms)
+    } else {
+        current.consumed_ms.saturating_add(incoming.consumed_ms)
+    };
+    current.model_calls = current.model_calls.saturating_add(incoming.model_calls);
+    current.tool_calls = current.tool_calls.saturating_add(incoming.tool_calls);
+    current.terminal_cause = incoming.terminal_cause;
+    current.final_phase = incoming.final_phase;
 }
 
 #[derive(Debug, Clone)]

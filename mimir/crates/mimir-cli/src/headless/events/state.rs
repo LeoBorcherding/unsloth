@@ -99,6 +99,10 @@ impl RunState {
         self.run.execution()
     }
 
+    pub(in crate::headless) const fn total_turns(&self) -> u32 {
+        self.run.total_turns()
+    }
+
     pub(in crate::headless) fn usage(&self) -> Option<&cersei_types::Usage> {
         self.run.usage()
     }

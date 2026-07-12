@@ -139,21 +139,37 @@ fn prompt_command_entry(
 }
 
 #[test]
-fn prompt_command_without_subagent_context_defaults_fields() {
-    let command: SessionPromptCommand = serde_json::from_value(serde_json::json!({
+fn prompt_command_requires_all_strict_v6_context_fields() {
+    let value = serde_json::json!({
         "commandId": "prompt-1",
         "status": "queued",
         "text": "inspect this",
         "references": [],
         "skills": [],
+        "subagents": [],
+        "subagentCompletions": [],
         "images": [],
         "promptIntent": "fresh",
         "taskIntent": { "type": "auto_route" }
-    }))
-    .expect("prompt command without subagents should deserialize");
+    });
 
-    assert!(command.subagents.is_empty());
-    assert!(command.subagent_completions.is_empty());
+    for field in [
+        "references",
+        "skills",
+        "subagents",
+        "subagentCompletions",
+        "images",
+    ] {
+        let mut malformed = value.clone();
+        malformed
+            .as_object_mut()
+            .expect("fixture is an object")
+            .remove(field);
+        assert!(
+            serde_json::from_value::<SessionPromptCommand>(malformed).is_err(),
+            "missing {field} must be rejected"
+        );
+    }
 }
 
 #[test]

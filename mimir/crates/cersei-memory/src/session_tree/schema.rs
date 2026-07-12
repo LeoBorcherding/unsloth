@@ -616,15 +616,10 @@ pub struct SessionPromptCommand {
     pub command_id: String,
     pub status: PromptCommandStatus,
     pub text: String,
-    #[serde(default)]
     pub references: Vec<PromptCommandReference>,
-    #[serde(default)]
     pub skills: Vec<PromptCommandSkill>,
-    #[serde(default)]
     pub subagents: Vec<PromptCommandSubagentMention>,
-    #[serde(default)]
     pub subagent_completions: Vec<PromptCommandSubagentCompletion>,
-    #[serde(default)]
     pub images: Vec<PromptCommandImage>,
     pub prompt_intent: PromptIntent,
     pub task_intent: TaskIntent,

@@ -752,6 +752,20 @@ fn artifact_hint(artifact: &RawOutputArtifact) -> String {
     )
 }
 
+const CHECKPOINT_ARTIFACTS_DETAILS_KEY: &str = "checkpoint_artifacts";
+
+pub(crate) fn checkpoint_artifact_details(artifacts: &[RawOutputArtifact]) -> serde_json::Value {
+    serde_json::json!({ CHECKPOINT_ARTIFACTS_DETAILS_KEY: artifacts })
+}
+
+fn checkpoint_artifacts_from_details(details: &serde_json::Value) -> Vec<RawOutputArtifact> {
+    details
+        .get(CHECKPOINT_ARTIFACTS_DETAILS_KEY)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 
 fn runtime_artifact_hint(root: &Path, artifact: &RawOutputArtifact) -> Option<String> {
@@ -765,7 +779,7 @@ fn runtime_artifact_hint_at_root(
 ) -> Option<String> {
     let verified = verified_artifact(root, artifact)?;
     Some(format!(
-        "Full raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Recovery: use `rg` or `grep` on absolute path `{}` for exact details instead of loading the whole file.",
+        "Full raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Recovery: use `read_file` with the absolute path `{}` and a bounded line range, or `search_contents_by_grep` with that path for targeted details.",
         artifact.path,
         artifact.sha256,
         artifact.bytes,
@@ -793,19 +807,43 @@ pub(in crate::runner) fn hydrate_artifact_recovery_paths_from_filesystem(
         return;
     };
     for message in messages {
-        let cersei_types::Message::ToolResult(result) = message else {
-            continue;
-        };
-        let model_text = result.display_content_text();
-        let Some(projection) = ToolOutputProjection::from_details(&result.details, model_text)
-        else {
-            continue;
-        };
-        let runtime_text = projection.runtime_model_text(&filesystem.root);
-        if runtime_text == projection.model_text {
-            continue;
+        match message {
+            cersei_types::Message::ToolResult(result) => {
+                let model_text = result.display_content_text();
+                let Some(projection) =
+                    ToolOutputProjection::from_details(&result.details, model_text)
+                else {
+                    continue;
+                };
+                let runtime_text = projection.runtime_model_text(&filesystem.root);
+                if runtime_text != projection.model_text {
+                    replace_tool_result_text(
+                        &mut result.content,
+                        &projection.model_text,
+                        &runtime_text,
+                    );
+                }
+            }
+            cersei_types::Message::User(user) => {
+                let hints = checkpoint_artifacts_from_details(&user.details)
+                    .iter()
+                    .filter_map(|artifact| {
+                        runtime_artifact_hint_at_root(&filesystem.root, artifact)
+                    })
+                    .collect::<Vec<_>>();
+                if hints.is_empty() {
+                    continue;
+                }
+                let recovery = format!("\n\n## VERIFIED ARTIFACT RECOVERY\n{}", hints.join("\n"));
+                match &mut user.content {
+                    cersei_types::MessageContent::Text(text) => text.push_str(&recovery),
+                    cersei_types::MessageContent::Blocks(blocks) => {
+                        blocks.push(cersei_types::ContentBlock::ModelContext { text: recovery });
+                    }
+                }
+            }
+            cersei_types::Message::Assistant(_) | cersei_types::Message::System(_) => {}
         }
-        replace_tool_result_text(&mut result.content, &projection.model_text, &runtime_text);
     }
 }
 pub(crate) async fn mark_artifacts_durable(agent: &Agent, messages: &[cersei_types::Message]) {
@@ -1002,16 +1040,7 @@ pub(crate) async fn delete_session(agent: &Agent) -> cersei_types::Result<()> {
 fn artifact_references_from_messages(messages: &[cersei_types::Message]) -> HashSet<PathBuf> {
     messages
         .iter()
-        .filter_map(|message| match message {
-            cersei_types::Message::ToolResult(result) => {
-                ToolOutputProjection::from_details(&result.details, result.display_content_text())
-            }
-            cersei_types::Message::User(user) => {
-                ToolOutputProjection::from_details(&user.details, message.display_text())
-            }
-            cersei_types::Message::Assistant(_) | cersei_types::Message::System(_) => None,
-        })
-        .filter_map(|projection| projection.raw_artifact)
+        .flat_map(artifacts_from_message)
         .filter_map(|artifact| canonical_artifact_relative_path(&artifact).map(Path::to_path_buf))
         .collect()
 }
@@ -1021,21 +1050,34 @@ fn artifact_publications_from_messages(
 ) -> HashSet<(PathBuf, String)> {
     messages
         .iter()
-        .filter_map(|message| match message {
-            cersei_types::Message::ToolResult(result) => {
-                ToolOutputProjection::from_details(&result.details, result.display_content_text())
-            }
-            cersei_types::Message::User(user) => {
-                ToolOutputProjection::from_details(&user.details, message.display_text())
-            }
-            cersei_types::Message::Assistant(_) | cersei_types::Message::System(_) => None,
-        })
-        .filter_map(|projection| projection.raw_artifact)
+        .flat_map(artifacts_from_message)
         .filter_map(|artifact| {
             let path = canonical_artifact_relative_path(&artifact)?.to_path_buf();
             (!artifact.publication_id.is_empty()).then_some((path, artifact.publication_id))
         })
         .collect()
+}
+
+fn artifacts_from_message(message: &cersei_types::Message) -> Vec<RawOutputArtifact> {
+    match message {
+        cersei_types::Message::ToolResult(result) => {
+            ToolOutputProjection::from_details(&result.details, result.display_content_text())
+                .and_then(|projection| projection.raw_artifact)
+                .into_iter()
+                .collect()
+        }
+        cersei_types::Message::User(user) => {
+            let mut artifacts = checkpoint_artifacts_from_details(&user.details);
+            if let Some(artifact) =
+                ToolOutputProjection::from_details(&user.details, message.display_text())
+                    .and_then(|projection| projection.raw_artifact)
+            {
+                artifacts.push(artifact);
+            }
+            artifacts
+        }
+        cersei_types::Message::Assistant(_) | cersei_types::Message::System(_) => Vec::new(),
+    }
 }
 
 async fn prune_artifact_files(
