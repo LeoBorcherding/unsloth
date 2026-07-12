@@ -794,9 +794,52 @@ fn current_cumulative_cost_usd(agent: &Agent) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn request_input_tokens(
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+) -> u64 {
+    let Some((assistant_index, observed)) = request_bundle
+        .request
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| match message {
+            cersei_types::Message::Assistant(assistant) => assistant
+                .usage
+                .as_ref()
+                .map(cersei_types::Usage::observed_input_tokens)
+                .filter(|tokens| *tokens > 0)
+                .map(|tokens| (index, tokens)),
+            cersei_types::Message::User(_)
+            | cersei_types::Message::System(_)
+            | cersei_types::Message::ToolResult(_) => None,
+        })
+    else {
+        return analysis.total_tokens;
+    };
+
+    let mut prefix = request_bundle.request.clone();
+    prefix.messages.truncate(assistant_index);
+    let prefix_estimate = super::context_events::request_context_analysis(&prefix).total_tokens;
+    observed.saturating_add(analysis.total_tokens.saturating_sub(prefix_estimate))
+}
+
+fn request_needs_checkpoint(
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+    context_window: u64,
+) -> bool {
+    context_window > 0
+        && request_input_tokens(request_bundle, analysis)
+            .saturating_add(u64::from(request_bundle.request.max_tokens))
+            .saturating_add(CONTEXT_SAFETY_TOKENS)
+            > context_window
+}
+
 fn fit_request_output_budget(
     request_bundle: &mut request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
+    input_tokens: u64,
     context_window: u64,
 ) -> bool {
     if context_window == 0 {
@@ -804,7 +847,7 @@ fn fit_request_output_budget(
     }
 
     let available = context_window
-        .saturating_sub(analysis.total_tokens)
+        .saturating_sub(input_tokens)
         .saturating_sub(CONTEXT_SAFETY_TOKENS);
     let Ok(available) = u32::try_from(available) else {
         return true;
@@ -815,6 +858,147 @@ fn fit_request_output_budget(
 
     request_bundle.request.max_tokens = request_bundle.request.max_tokens.min(available);
     true
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "request activation emits one consistent frame to hooks, events, and the context ledger"
+)]
+async fn activate_request_frame(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    tool_state: &mut ToolExecutionState,
+    turn: u32,
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+    context_outcome: &mut super::context::ContextFrameOutcome,
+    guidance_names: Vec<String>,
+) {
+    tool_state
+        .context_ledger
+        .replace_with(std::mem::take(&mut context_outcome.ledger));
+    emit_context_snapshot(
+        agent,
+        event_tx,
+        turn,
+        &request_bundle.request.messages,
+        analysis,
+        &request_bundle.model,
+    )
+    .await;
+    emit_model_request_start(
+        agent,
+        event_tx,
+        turn,
+        request_bundle.message_count,
+        analysis,
+        guidance_names.clone(),
+    )
+    .await;
+    tool_hooks::run_before_model_request_hooks(
+        agent,
+        turn,
+        &request_bundle.model,
+        request_bundle.message_count,
+        current_cumulative_cost_usd(agent),
+        analysis,
+        guidance_names,
+    )
+    .await;
+}
+
+fn context_overflow_without_checkpoint(error: &CerseiError) -> CerseiError {
+    CerseiError::Provider(format!(
+        "Provider context overflow; no legal reducing active-run checkpoint is available: {error}"
+    ))
+}
+
+async fn process_active_checkpoint(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    cause: &str,
+) -> Result<Option<crate::HistoryCompressionOutcome>> {
+    match agent
+        .runtime
+        .history_compression
+        .process_active_run(agent, event_tx, run_cancel, graceful_cancel, cause)
+        .await
+    {
+        Ok(outcome) => Ok(Some(outcome)),
+        Err(CerseiError::Cancelled)
+            if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "overflow recovery needs the current request, cancellation, and event state"
+)]
+async fn checkpoint_and_rebuild_after_overflow(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    turn: u32,
+    tool_state: &mut ToolExecutionState,
+    selection: &ModeSelection,
+    runtime_context: runtime_awareness::RuntimePromptContext,
+    request_guidance: &[RequestGuidance],
+    guidance_names: &[String],
+    model: &str,
+    error: &CerseiError,
+) -> Result<Option<request::CompletionRequestBundle>> {
+    let Some(outcome) = process_active_checkpoint(
+        agent,
+        event_tx,
+        run_cancel,
+        graceful_cancel,
+        "provider context overflow",
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if !matches!(outcome, crate::HistoryCompressionOutcome::Applied(_)) {
+        let error = context_overflow_without_checkpoint(error);
+        let failed_response = request::provider_error_response(model, &error);
+        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        return Err(error);
+    }
+
+    let (mut request_bundle, analysis, mut context_outcome) =
+        context_frame::build_analyzed_request(
+            agent,
+            request_guidance,
+            selection,
+            Some(runtime_context),
+        )?;
+    let context_window = agent.provider.context_window(&request_bundle.model);
+    let input_tokens = request_input_tokens(&request_bundle, &analysis);
+    if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
+        let error = context_overflow_without_checkpoint(error);
+        let failed_response = request::provider_error_response(&request_bundle.model, &error);
+        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        return Err(error);
+    }
+    activate_request_frame(
+        agent,
+        event_tx,
+        tool_state,
+        turn,
+        &request_bundle,
+        &analysis,
+        &mut context_outcome,
+        guidance_names.to_vec(),
+    )
+    .await;
+    Ok(Some(request_bundle))
 }
 
 #[expect(
@@ -832,13 +1016,12 @@ async fn stream_model_turn(
     tool_state: &mut ToolExecutionState,
     selection: &ModeSelection,
     runtime_context: runtime_awareness::RuntimePromptContext,
-
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
     let request_guidance = request::merge_request_guidance(agent, guidance.drain());
     let guidance_names = guidance_trace_names(&request_guidance);
 
-    let (mut request_bundle, analysis, mut context_outcome) =
+    let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &request_guidance,
@@ -851,45 +1034,51 @@ async fn stream_model_turn(
     if graceful_cancel.is_cancelled() {
         return Ok(request::cancelled_response(&request_bundle.model));
     }
-    let context_window = agent.provider.context_window(&request_bundle.model);
-    if !fit_request_output_budget(&mut request_bundle, &analysis, context_window) {
+
+    let mut context_window = agent.provider.context_window(&request_bundle.model);
+    if request_needs_checkpoint(&request_bundle, &analysis, context_window) {
+        let Some(outcome) = process_active_checkpoint(
+            agent,
+            event_tx,
+            run_cancel,
+            graceful_cancel,
+            "assembled request pressure",
+        )
+        .await?
+        else {
+            return Ok(request::cancelled_response(&request_bundle.model));
+        };
+        if matches!(outcome, crate::HistoryCompressionOutcome::Applied(_)) {
+            (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
+                agent,
+                &request_guidance,
+                selection,
+                Some(runtime_context),
+            )?;
+            context_window = agent.provider.context_window(&request_bundle.model);
+        }
+    }
+    let input_tokens = request_input_tokens(&request_bundle, &analysis);
+    if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         return Err(CerseiError::Provider(
-            "Assembled request exceeds the model context window".to_string(),
+            "Assembled request exceeds the model context window and has no legal reducing active-run checkpoint"
+                .to_string(),
         ));
     }
-    tool_state
-        .context_ledger
-        .replace_with(std::mem::take(&mut context_outcome.ledger));
-    emit_context_snapshot(
+    activate_request_frame(
         agent,
         event_tx,
+        tool_state,
         turn,
-        &request_bundle.request.messages,
+        &request_bundle,
         &analysis,
-        &request_bundle.model,
-    )
-    .await;
-    emit_model_request_start(
-        agent,
-        event_tx,
-        turn,
-        request_bundle.message_count,
-        &analysis,
+        &mut context_outcome,
         guidance_names.clone(),
-    )
-    .await;
-    tool_hooks::run_before_model_request_hooks(
-        agent,
-        turn,
-        &request_bundle.model,
-        request_bundle.message_count,
-        current_cumulative_cost_usd(agent),
-        &analysis,
-        guidance_names,
     )
     .await;
 
     let mut retry_count = 0u32;
+    let mut overflow_checkpoint_attempted = false;
     loop {
         let attempt_error = match request::open_stream(
             agent,
@@ -913,6 +1102,29 @@ async fn stream_model_turn(
         let (rx, accumulator) = match attempt_error {
             Ok(stream) => stream,
             Err(error) => {
+                if error.is_context_limit() && !overflow_checkpoint_attempted {
+                    overflow_checkpoint_attempted = true;
+                    let Some(rebuilt_request) = checkpoint_and_rebuild_after_overflow(
+                        agent,
+                        event_tx,
+                        run_cancel,
+                        graceful_cancel,
+                        turn,
+                        tool_state,
+                        selection,
+                        runtime_context,
+                        &request_guidance,
+                        &guidance_names,
+                        &request_bundle.model,
+                        &error,
+                    )
+                    .await?
+                    else {
+                        return Ok(request::cancelled_response(&request_bundle.model));
+                    };
+                    request_bundle = rebuilt_request;
+                    continue;
+                }
                 match handle_failed_provider_attempt(
                     agent,
                     event_tx,
@@ -975,6 +1187,30 @@ async fn stream_model_turn(
             }
             Err(request::ModelAttemptError::Failed(error)) => error,
         };
+
+        if attempt_error.is_context_limit() && !overflow_checkpoint_attempted {
+            overflow_checkpoint_attempted = true;
+            let Some(rebuilt_request) = checkpoint_and_rebuild_after_overflow(
+                agent,
+                event_tx,
+                run_cancel,
+                graceful_cancel,
+                turn,
+                tool_state,
+                selection,
+                runtime_context,
+                &request_guidance,
+                &guidance_names,
+                &request_bundle.model,
+                &attempt_error,
+            )
+            .await?
+            else {
+                return Ok(request::cancelled_response(&request_bundle.model));
+            };
+            request_bundle = rebuilt_request;
+            continue;
+        }
 
         match handle_failed_provider_attempt(
             agent,

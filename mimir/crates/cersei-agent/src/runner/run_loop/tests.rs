@@ -189,6 +189,29 @@ struct ProgressThenRetryableStreamErrorProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
 }
+#[derive(Clone)]
+struct ContextOverflowCheckpointProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+    always_overflow: bool,
+}
+
+impl ContextOverflowCheckpointProvider {
+    fn new(always_overflow: bool) -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            always_overflow,
+        }
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
+}
 
 #[derive(Debug, Clone)]
 struct LifecycleHookRecord {
@@ -1128,6 +1151,40 @@ impl Provider for ProgressThenRetryableStreamErrorProvider {
                 "OpenAI-compatible stream timed out after 180s without provider data",
                 true,
             ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+#[async_trait]
+impl Provider for ContextOverflowCheckpointProvider {
+    fn name(&self) -> &'static str {
+        "context-overflow-checkpoint"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        1_000_000
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 || self.always_overflow {
+            Err(CerseiError::ProviderStatus {
+                status: 400,
+                message: "maximum context length exceeded".to_string(),
+            })
         } else {
             Ok(streaming_text_response(StopReason::EndTurn))
         }
@@ -2778,6 +2835,319 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
                         + snapshot.attachments_tokens
         )
     }));
+}
+
+fn checkpoint_tool_call(id: &str, name: &str) -> Message {
+    Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: serde_json::Value::Null,
+        provider_data: serde_json::Value::Null,
+        provider_metadata: cersei_types::ProviderMetadata::default(),
+    }])
+}
+
+fn active_checkpoint_history() -> Vec<Message> {
+    vec![
+        Message::user("preserve this active task exactly"),
+        checkpoint_tool_call("call-1", "read_file"),
+        Message::tool_result("call-1", "read_file", "old output ".repeat(20_000), false),
+        checkpoint_tool_call("call-2", "shell"),
+        Message::tool_result("call-2", "shell", "recent output ".repeat(20_000), false),
+    ]
+}
+
+async fn persist_active_checkpoint_history(
+    memory: &cersei_memory::InMemorySessionStore,
+    session_id: &str,
+    messages: &[Message],
+) {
+    let mut entries = vec![cersei_memory::SessionAppendItem::Message(
+        messages[0].clone(),
+    )];
+    entries.push(cersei_memory::SessionAppendItem::RunLifecycle(
+        test_run_lifecycle("active-run", cersei_memory::RunLifecycleStatus::Started),
+    ));
+    entries.extend(
+        messages[1..]
+            .iter()
+            .cloned()
+            .map(cersei_memory::SessionAppendItem::Message),
+    );
+    memory
+        .append_entries(
+            session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &entries,
+        )
+        .await
+        .expect("active checkpoint history should persist");
+}
+
+#[test]
+fn request_pressure_prefers_latest_provider_observed_input_usage() {
+    let mut request = CompletionRequest::new("model");
+    request.max_tokens = 16_000;
+    request.messages = vec![
+        Message::user("estimated prefix"),
+        Message::assistant_with_metadata(
+            MessageContent::Text("prior answer".to_string()),
+            MessageMetadata {
+                usage: Some(Usage {
+                    input_tokens: 200_000,
+                    ..Usage::default()
+                }),
+                ..MessageMetadata::default()
+            },
+        ),
+        Message::tool_result("call", "shell", "trailing output ".repeat(100), false),
+    ];
+    let bundle = request::CompletionRequestBundle {
+        message_count: request.messages.len(),
+        model: "model".to_string(),
+        request,
+    };
+    let analysis = crate::runner::context_events::request_context_analysis(&bundle.request);
+    let accounted = request_input_tokens(&bundle, &analysis);
+
+    assert!(accounted > 200_000);
+    assert!(accounted > analysis.total_tokens);
+    assert!(request_needs_checkpoint(
+        &bundle,
+        &analysis,
+        accounted + u64::from(bundle.request.max_tokens) + CONTEXT_SAFETY_TOKENS - 1,
+    ));
+}
+
+#[tokio::test]
+async fn provider_overflow_applies_one_checkpoint_and_rebuilds_request() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let provider = ContextOverflowCheckpointProvider::new(false);
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory, "overflow-checkpoint", &messages).await;
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .memory(memory.clone())
+        .session_id("overflow-checkpoint")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
+
+    let response = stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+        &mut tool_state,
+        &active_code_selection(),
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &graceful_cancel,
+    )
+    .await
+    .expect("checkpoint rebuild should recover provider overflow");
+
+    assert_eq!(response.stop_reason, StopReason::EndTurn);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let request_chars = |request: &CompletionRequest| {
+        request
+            .messages
+            .iter()
+            .map(Message::model_text)
+            .map(|text| text.chars().count())
+            .sum::<usize>()
+    };
+    assert!(request_chars(&requests[1]) < request_chars(&requests[0]));
+    assert_eq!(
+        memory
+            .load_transcript("overflow-checkpoint")
+            .expect("transcript should load")
+            .entries
+            .iter()
+            .filter(|entry| entry.compaction().is_some())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(cersei_memory::InMemorySessionStore::new())
+        .model("model")
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+
+    let graceful = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &run_cancel,
+        &graceful_cancel,
+        "test graceful cancellation",
+    )
+    .await
+    .expect("graceful cancellation should not be an error");
+    assert!(graceful.is_none());
+
+    let hard_cancel = CancellationToken::new();
+    let no_graceful_cancel = CancellationToken::new();
+    hard_cancel.cancel();
+    let hard = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &hard_cancel,
+        &no_graceful_cancel,
+        "test hard cancellation",
+    )
+    .await;
+    assert!(matches!(hard, Err(CerseiError::Cancelled)));
+}
+
+#[tokio::test]
+async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 120_000);
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory, "repeated-active", &messages).await;
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .memory(memory.clone())
+        .session_id("repeated-active")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
+
+    stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+        &mut tool_state,
+        &active_code_selection(),
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &graceful_cancel,
+    )
+    .await
+    .expect("assembled pressure should apply the first checkpoint");
+    assert_eq!(provider.requests().len(), 1);
+
+    let later_rounds = vec![
+        checkpoint_tool_call("call-3", "read_file"),
+        Message::tool_result("call-3", "read_file", "later old ".repeat(20_000), false),
+        checkpoint_tool_call("call-4", "shell"),
+        Message::tool_result("call-4", "shell", "later recent ".repeat(20_000), false),
+    ];
+    memory
+        .append_entries(
+            "repeated-active",
+            cersei_memory::SessionAppendParent::Active,
+            &later_rounds
+                .into_iter()
+                .map(cersei_memory::SessionAppendItem::Message)
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .expect("later tool rounds should persist");
+    let outcome = agent
+        .runtime
+        .history_compression
+        .process_active_run(
+            &agent,
+            &event_tx,
+            &run_cancel,
+            &graceful_cancel,
+            "later assembled request pressure",
+        )
+        .await
+        .expect("later active checkpoint should process");
+    assert!(matches!(
+        outcome,
+        crate::HistoryCompressionOutcome::Applied(_)
+    ));
+
+    let transcript = memory
+        .load_transcript("repeated-active")
+        .expect("transcript should load");
+    assert_eq!(
+        transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.compaction().is_some())
+            .count(),
+        2
+    );
+    let projection = memory
+        .project_session("repeated-active", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("projection should load");
+    assert!(projection.model_messages.iter().any(|message| {
+        message
+            .model_text()
+            .contains("preserve this active task exactly")
+    }));
+}
+
+#[tokio::test]
+async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let provider = ContextOverflowCheckpointProvider::new(true);
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory, "repeated-overflow", &messages).await;
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .memory(memory)
+        .session_id("repeated-overflow")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
+
+    let error = stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+        &mut tool_state,
+        &active_code_selection(),
+        runtime_awareness::RuntimePromptContext::new(1, agent.model.turn_limit),
+        &graceful_cancel,
+    )
+    .await
+    .expect_err("the second provider overflow should be terminal");
+
+    assert!(error.is_context_limit());
+    assert_eq!(provider.requests().len(), 2);
 }
 
 #[tokio::test]

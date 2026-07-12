@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use cersei_memory::{
-    CompletedRun, ProjectedSessionEntry, SessionAppendItem, SessionCompaction,
+    CompletedRun, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem, SessionCompaction,
     SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
     SessionRevisionAppendOutcome, SessionStore,
 };
@@ -54,6 +54,8 @@ const TOOL_SECTION_CHARS: usize = 10_000;
 const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
 const TRUNCATION_MARKER: &str = "...[truncated]";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
+const ACTIVE_CHECKPOINT_FOOTER: &str = "Before editing a previously viewed file, reread the affected path/range with include_anchors=true; checkpoint facts intentionally omit temporary anchor prefixes.\n";
+const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
 
 /// Prepares completed history in the background and applies it at a stable revision.
 #[derive(Debug, Default)]
@@ -78,12 +80,19 @@ impl Drop for PreparationTask {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckpointKind {
+    CompletedRun,
+    ActiveRun,
+}
+
 #[derive(Debug)]
 struct PreparedCheckpoint {
     source_revision: SessionRevision,
     source_boundary: String,
     observation_messages: Vec<Message>,
     facts: CheckpointFacts,
+    kind: CheckpointKind,
 }
 
 #[derive(Clone)]
@@ -140,7 +149,157 @@ async fn prepare_checkpoint(
         source_boundary: completed_run.source_boundary,
         observation_messages: completed_run.observation_messages,
         facts,
+        kind: CheckpointKind::CompletedRun,
     })
+}
+
+async fn prepare_active_checkpoint(
+    snapshot: Arc<SessionProjectionSnapshot>,
+    summary: &SummaryRuntime,
+    cancellation: &CompressionCancellation,
+) -> Result<Option<PreparedCheckpoint>> {
+    let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
+    let raw_start = snapshot
+        .projected_entries
+        .len()
+        .saturating_sub(raw_entries.len());
+    let Some(cut_index) = active_tool_round_cut(raw_entries) else {
+        return Ok(None);
+    };
+    facts
+        .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
+        .await?;
+    facts.ingest_subagents(&snapshot);
+    facts.limit();
+
+    let mut observation_messages =
+        preserved_active_observations(&snapshot.projected_entries[..raw_start]);
+    observation_messages.extend(
+        raw_entries[cut_index.saturating_add(1)..]
+            .iter()
+            .map(ProjectedSessionEntry::message),
+    );
+    let candidate_chars = message_chars(
+        std::iter::once(Message::user(facts.render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        )))
+        .chain(observation_messages.iter().cloned()),
+    );
+    let current_chars = message_chars(snapshot.model_messages.iter().cloned());
+    if candidate_chars >= current_chars {
+        return Ok(None);
+    }
+    cancellation.check()?;
+    Ok(Some(PreparedCheckpoint {
+        source_revision: snapshot.revision(),
+        source_boundary: raw_entries[cut_index].entry_id().to_string(),
+        observation_messages,
+        facts,
+        kind: CheckpointKind::ActiveRun,
+    }))
+}
+
+fn active_tool_round_cut(entries: &[ProjectedSessionEntry]) -> Option<usize> {
+    let complete_rounds = complete_tool_rounds(entries);
+    let cut_round = complete_rounds
+        .len()
+        .checked_sub(ACTIVE_RECENT_TOOL_ROUNDS.saturating_add(1))?;
+    complete_rounds.get(cut_round).map(|(_, end)| *end)
+}
+
+fn complete_tool_rounds(entries: &[ProjectedSessionEntry]) -> Vec<(usize, usize)> {
+    let mut complete_rounds = Vec::new();
+    let mut index = 0usize;
+    while index < entries.len() {
+        let message = entries[index].message();
+        let Message::Assistant(_) = &message else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        let calls = message
+            .get_tool_call_blocks()
+            .into_iter()
+            .filter_map(|block| match block {
+                cersei_types::ContentBlock::ToolCall { id, name, .. } => {
+                    Some((id.as_str(), name.as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if calls.is_empty() {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let mut end = index;
+        while let Some(Message::ToolResult(_)) = entries
+            .get(end.saturating_add(1))
+            .map(ProjectedSessionEntry::message)
+        {
+            end = end.saturating_add(1);
+        }
+        let results = entries
+            .iter()
+            .take(end.saturating_add(1))
+            .skip(index.saturating_add(1))
+            .filter_map(|entry| match entry.message() {
+                Message::ToolResult(result) => Some((result.tool_call_id, result.tool_name)),
+                Message::User(_) | Message::Assistant(_) | Message::System(_) => None,
+            })
+            .collect::<Vec<_>>();
+        if calls.len() == results.len()
+            && calls.iter().all(|call| {
+                results
+                    .iter()
+                    .filter(|result| result.0 == call.0 && result.1 == call.1)
+                    .count()
+                    == 1
+            })
+        {
+            complete_rounds.push((index, end));
+        }
+        index = end.saturating_add(1);
+    }
+    complete_rounds
+}
+
+fn preserved_active_observations(entries: &[ProjectedSessionEntry]) -> Vec<Message> {
+    let complete_rounds = complete_tool_rounds(entries);
+    let retained_rounds = complete_rounds
+        .len()
+        .saturating_sub(ACTIVE_RECENT_TOOL_ROUNDS);
+    let retained_rounds = &complete_rounds[retained_rounds..];
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            retained_rounds
+                .iter()
+                .any(|(start, end)| (*start..=*end).contains(&index))
+                .then(|| entry.message())
+                .or_else(|| preserved_active_user_message(entry))
+        })
+        .collect()
+}
+
+fn preserved_active_user_message(entry: &ProjectedSessionEntry) -> Option<Message> {
+    let message = entry.message();
+    let Message::User(user) = &message else {
+        return None;
+    };
+    if message.model_text().starts_with(CHECKPOINT_HEADER) {
+        return None;
+    }
+    ToolOutputProjection::from_details(&user.details, message.model_text())
+        .is_none()
+        .then_some(message)
+}
+
+fn message_chars(messages: impl IntoIterator<Item = Message>) -> usize {
+    messages
+        .into_iter()
+        .map(|message| message.model_text().chars().count())
+        .sum()
 }
 
 impl HistoryProcessor {
@@ -207,6 +366,7 @@ impl HistoryProcessor {
                 prepared,
                 SessionCompactionTrigger::Automatic,
                 &cancellation,
+                None,
             )
             .await
         {
@@ -220,6 +380,55 @@ impl HistoryProcessor {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Applies a reducing checkpoint at a persisted complete tool-round boundary.
+    pub(crate) async fn process_active_run(
+        &self,
+        agent: &Agent,
+        event_tx: &mpsc::Sender<SessionEvent>,
+        run_cancel: &CancellationToken,
+        graceful_cancel: &CancellationToken,
+        cause: &str,
+    ) -> Result<crate::HistoryCompressionOutcome> {
+        let Some(memory) = agent.integrations.memory.as_ref() else {
+            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
+        };
+        let cancellation =
+            CompressionCancellation::new(run_cancel, graceful_cancel, &agent.runtime.cancel_token);
+        cancellation.check()?;
+        let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        if !snapshot
+            .run_lifecycle
+            .as_ref()
+            .is_some_and(|run| run.status == RunLifecycleStatus::Started)
+        {
+            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
+        }
+        let Some(prepared) =
+            prepare_active_checkpoint(snapshot, &agent.runtime.summary, &cancellation).await?
+        else {
+            emit_checkpoint(
+                agent,
+                event_tx,
+                SessionCompactionTrigger::Automatic,
+                HistoryCheckpointPhase::Skipped,
+                Some(format!(
+                    "{cause}: no legal reducing complete tool-round cut"
+                )),
+            )
+            .await;
+            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
+        };
+        self.apply(
+            agent,
+            event_tx,
+            prepared,
+            SessionCompactionTrigger::Automatic,
+            &cancellation,
+            Some(cause.to_string()),
+        )
+        .await
     }
 
     /// Immediately compresses completed work while the agent is idle.
@@ -244,6 +453,7 @@ impl HistoryProcessor {
             prepared,
             SessionCompactionTrigger::Manual,
             &cancellation,
+            None,
         )
         .await
     }
@@ -302,13 +512,14 @@ impl HistoryProcessor {
         prepared: PreparedCheckpoint,
         trigger: SessionCompactionTrigger,
         cancellation: &CompressionCancellation,
+        cause: Option<String>,
     ) -> Result<crate::HistoryCompressionOutcome> {
         emit_checkpoint(
             agent,
             event_tx,
             trigger,
             HistoryCheckpointPhase::Running,
-            None,
+            cause,
         )
         .await;
         let result: Result<crate::HistoryCompressionOutcome> = async {
@@ -318,8 +529,9 @@ impl HistoryProcessor {
                 source_boundary,
                 observation_messages,
                 facts,
+                kind,
             } = prepared;
-            let mut messages = vec![Message::user(facts.render(trigger))];
+            let mut messages = vec![Message::user(facts.render_for(trigger, kind))];
             if trigger == SessionCompactionTrigger::Automatic {
                 messages.extend(observation_messages);
             }
@@ -746,9 +958,18 @@ impl CheckpointFacts {
         retain_tail(&mut self.tool_outcomes, TOOL_RESULTS);
     }
 
+    #[cfg(test)]
+
     fn render(&self, trigger: SessionCompactionTrigger) -> String {
+        self.render_for(trigger, CheckpointKind::CompletedRun)
+    }
+
+    fn render_for(&self, trigger: SessionCompactionTrigger, kind: CheckpointKind) -> String {
         let mut output = String::from(CHECKPOINT_HEADER);
-        output.push_str("\nDeterministic facts from completed tasks. Continue from them without treating this as a new user request.\n");
+        match kind {
+            CheckpointKind::CompletedRun => output.push_str("\nDeterministic facts from completed tasks. Continue from them without treating this as a new user request.\n"),
+            CheckpointKind::ActiveRun => output.push_str("\nDeterministic facts checkpointed during the active task. Continue the same task from these facts and the retained recent tool rounds.\n"),
+        }
         let tasks = selected_tasks(&self.tasks, trigger);
         push_task_section(&mut output, &tasks, TASK_SECTION_CHARS);
         push_json_section(
@@ -801,7 +1022,10 @@ impl CheckpointFacts {
             TOOL_SECTION_CHARS,
         );
         output.push_str(UNRESOLVED_FOOTER);
-        output
+        if kind == CheckpointKind::ActiveRun {
+            output.push_str(ACTIVE_CHECKPOINT_FOOTER);
+        }
+        strip_anchor_tokens(&output)
     }
 
     fn recover(text: &str) -> Self {
@@ -1159,7 +1383,7 @@ fn read_content(text: &str, path: &str, read_count: usize) -> String {
 fn sanitize_read_content(text: &str) -> String {
     text.lines()
         .filter(|line| !line.trim_start().starts_with("[File Hash:"))
-        .map(|line| line.split_once('§').map_or(line, |(_, content)| content))
+        .map(strip_anchor_tokens)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1172,8 +1396,37 @@ fn sanitize_factual_text(text: &str) -> String {
                 && !lower.contains("content fingerprint")
                 && !lower.trim_start().starts_with("[file hash:")
         })
+        .map(strip_anchor_tokens)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn strip_anchor_tokens(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(marker) = rest.find('§') {
+        let (before, after_marker) = rest.split_at(marker);
+        let token_start = before
+            .char_indices()
+            .rev()
+            .take_while(|(_, character)| character.is_ascii_alphabetic())
+            .last()
+            .map_or(before.len(), |(index, _)| index);
+        let token = &before[token_start..];
+        if token.starts_with(|character: char| character.is_ascii_uppercase())
+            && token
+                .chars()
+                .all(|character| character.is_ascii_alphabetic())
+        {
+            output.push_str(&before[..token_start]);
+        } else {
+            output.push_str(before);
+            output.push('§');
+        }
+        rest = &after_marker['§'.len_utf8()..];
+    }
+    output.push_str(rest);
+    output
 }
 
 fn bounded(text: &str, max_chars: usize) -> String {
@@ -1244,7 +1497,7 @@ mod tests {
 
     use async_trait::async_trait;
     use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{StopReason, StreamEvent};
+    use cersei_types::{ContentBlock, ProviderMetadata, StopReason, StreamEvent};
 
     #[derive(Clone)]
     struct SummaryCapture {
@@ -1949,6 +2202,127 @@ mod tests {
             recovered.changes.last().map(|change| change.path.as_str()),
             Some("newest-4.rs")
         );
+    }
+    fn projected_message(id: &str, message: Message) -> ProjectedSessionEntry {
+        ProjectedSessionEntry::Message(cersei_memory::ProjectedMessage {
+            entry_id: id.to_string(),
+            message,
+        })
+    }
+
+    fn tool_call_message(id: &str, name: &str) -> Message {
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments: serde_json::Value::Null,
+            provider_data: serde_json::Value::Null,
+            provider_metadata: ProviderMetadata::default(),
+        }])
+    }
+
+    #[test]
+    fn active_cut_skips_incomplete_tail_and_keeps_recent_complete_round() {
+        let mut entries = vec![
+            projected_message("task", Message::user("active task")),
+            projected_message("call-1", tool_call_message("tool-1", "read_file")),
+            projected_message(
+                "result-1",
+                Message::tool_result("tool-1", "read_file", "old result", false),
+            ),
+            projected_message("call-2", tool_call_message("tool-2", "shell")),
+            projected_message(
+                "result-2",
+                Message::tool_result("tool-2", "shell", "recent result", false),
+            ),
+        ];
+        assert_eq!(active_tool_round_cut(&entries), Some(2));
+
+        entries.push(projected_message(
+            "call-3",
+            tool_call_message("tool-3", "read_file"),
+        ));
+        assert_eq!(active_tool_round_cut(&entries), Some(2));
+
+        entries[2] = projected_message(
+            "wrong-result",
+            Message::tool_result("other-call", "read_file", "mismatched", false),
+        );
+        assert_eq!(active_tool_round_cut(&entries), None);
+    }
+
+    #[test]
+    fn repeated_active_checkpoint_retains_only_previous_recent_tool_round() {
+        let summary = Message::user(CheckpointFacts::default().render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        ));
+        let compaction = SessionCompaction {
+            trigger: SessionCompactionTrigger::Automatic,
+            source_revision: cersei_memory::SessionRevision::new(
+                1,
+                cersei_memory::SessionRevisionLeaf::entry("result-2"),
+            ),
+            source_boundary: "result-2".to_string(),
+            messages: Vec::new(),
+        };
+        let messages = vec![
+            summary,
+            Message::user("active task"),
+            tool_call_message("tool-1", "read_file"),
+            Message::tool_result("tool-1", "read_file", "older result", false),
+            tool_call_message("tool-2", "shell"),
+            Message::tool_result("tool-2", "shell", "previous recent result", false),
+        ];
+        let entries = messages
+            .into_iter()
+            .map(|message| {
+                ProjectedSessionEntry::Compaction(cersei_memory::ProjectedCompaction {
+                    entry_id: "checkpoint-1".to_string(),
+                    message,
+                    compaction: compaction.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let retained = preserved_active_observations(&entries);
+        let retained_text = retained
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(retained_text, ["active task", "", "previous recent result"]);
+        assert!(matches!(retained[1], Message::Assistant(_)));
+    }
+
+    #[test]
+    fn active_checkpoint_facts_remove_stale_anchors_and_require_reread() {
+        let facts = CheckpointFacts {
+            viewed_code: vec![ViewedCodeFact {
+                path: "src/lib.rs".to_string(),
+                start_line: Some(10),
+                end_line: Some(20),
+                lines: 11,
+                content: sanitize_read_content("Cedar§let value = 1;"),
+            }],
+            tool_outcomes: vec![ToolOutcomeFact {
+                tool: "search".to_string(),
+                failed: false,
+                outcome: sanitize_factual_text("Beacon§src/lib.rs:10-20"),
+            }],
+            ..CheckpointFacts::default()
+        };
+
+        let rendered = facts.render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        );
+
+        assert!(rendered.contains("src/lib.rs"));
+        assert!(rendered.contains("10"));
+        assert!(rendered.contains("20"));
+        assert!(!rendered.contains("Cedar§"));
+        assert!(!rendered.contains("Beacon§"));
+        assert!(rendered.contains("include_anchors=true"));
     }
 
     #[test]
