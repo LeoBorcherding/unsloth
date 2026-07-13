@@ -685,6 +685,15 @@ impl PlanLifecycleStatus {
     pub const fn is_active(self) -> bool {
         !matches!(self, Self::Completed | Self::Abandoned)
     }
+
+    /// Returns whether this plan may be refined in Plan Mode.
+    #[must_use]
+    pub const fn is_refinable(self) -> bool {
+        matches!(
+            self,
+            Self::Drafting | Self::ReviewPending | Self::SavedStopped | Self::Accepted
+        )
+    }
 }
 
 /// Persisted active-plan lifecycle entry.

@@ -323,6 +323,25 @@ fn terminal_plan_lifecycle_clears_active_plan() {
 }
 
 #[test]
+fn plan_lifecycle_refinement_states_match_the_harness_contract() {
+    for status in [
+        PlanLifecycleStatus::Drafting,
+        PlanLifecycleStatus::ReviewPending,
+        PlanLifecycleStatus::SavedStopped,
+        PlanLifecycleStatus::Accepted,
+    ] {
+        assert!(status.is_refinable(), "{status:?} should be refinable");
+    }
+    for status in [
+        PlanLifecycleStatus::Implementing,
+        PlanLifecycleStatus::Completed,
+        PlanLifecycleStatus::Abandoned,
+    ] {
+        assert!(!status.is_refinable(), "{status:?} should not be refinable");
+    }
+}
+
+#[test]
 fn latest_plan_lifecycle_preserves_terminal_status() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),

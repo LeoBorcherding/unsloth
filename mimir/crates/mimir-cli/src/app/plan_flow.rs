@@ -239,7 +239,6 @@ impl App {
                         self.state.set_status("Plan lifecycle save failed");
                     });
                 }
-                self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
                 self.state
                     .transcript
@@ -383,7 +382,12 @@ impl App {
             self.session.clear_plan_artifact();
             return;
         };
-        if !self.state.plan.review_is_pending() {
+        if !self
+            .state
+            .plan
+            .lifecycle()
+            .is_some_and(|lifecycle| lifecycle.status.is_refinable())
+        {
             self.session.clear_plan_artifact();
             return;
         }
@@ -408,6 +412,7 @@ impl App {
                 .await?;
         }
         self.state.plan.set_lifecycle(lifecycle);
+        self.sync_runtime_plan_artifact();
         Ok(())
     }
 }

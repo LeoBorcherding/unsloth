@@ -2733,7 +2733,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
 }
 
 #[test]
-fn plan_artifact_change_reloads_current_plan_from_disk() {
+fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -2751,7 +2751,7 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
     restore_plan_for_document(
         &mut app,
         &document,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        cersei_memory::PlanLifecycleStatus::SavedStopped,
     )
     .expect("saved plan should restore");
     let stale_document = PlanDocument::new(
@@ -2779,6 +2779,11 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
         .document()
         .expect("plan should remain loaded");
     assert!(document.markdown.contains("# Requirements\nEdited on disk"));
+    assert_eq!(
+        app.state.plan.lifecycle().map(|lifecycle| lifecycle.status),
+        Some(cersei_memory::PlanLifecycleStatus::SavedStopped)
+    );
+    assert_registered_plan_artifact(&app, document, &document.display_name());
     assert!(app.state.view.dirty);
 }
 

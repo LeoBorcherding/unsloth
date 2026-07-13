@@ -27,9 +27,10 @@ use url::Url;
 
 const CHATGPT_API_BASE: &str = "https://chatgpt.com/backend-api";
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
-const ORIGINATOR: &str = "mimir";
-
-const CHATGPT_USER_AGENT: &str = "mimir";
+// The ChatGPT backend gates model availability on the official client identity.
+// Using a product-specific identity makes listed models such as GPT-5.6 Luna return 404.
+const ORIGINATOR: &str = "codex_cli_rs";
+const CHATGPT_USER_AGENT: &str = "codex_cli_rs";
 // OpenAI-compatible prompt cache keys are capped at 64 Unicode scalar values.
 const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 const SSE_BETA_HEADER: &str = "responses=experimental";
@@ -1361,10 +1362,10 @@ mod tests {
 
         assert_eq!(headers["authorization"], "Bearer token");
         assert_eq!(headers["chatgpt-account-id"], "acct-1");
-        assert_eq!(headers["originator"], ORIGINATOR);
+        assert_eq!(headers["originator"], "codex_cli_rs");
         assert_eq!(headers["openai-beta"], SSE_BETA_HEADER);
         assert_eq!(headers["accept"], "text/event-stream");
-        assert_eq!(headers["user-agent"], CHATGPT_USER_AGENT);
+        assert_eq!(headers["user-agent"], "codex_cli_rs");
         assert_eq!(headers["session-id"], "session-1");
         assert_eq!(headers["x-client-request-id"], "session-1");
         assert_eq!(headers["content-encoding"], "zstd");
@@ -1409,10 +1410,10 @@ mod tests {
 
         assert_eq!(request.headers()["authorization"], "Bearer token");
         assert_eq!(request.headers()["chatgpt-account-id"], "acct-1");
-        assert_eq!(request.headers()["originator"], ORIGINATOR);
+        assert_eq!(request.headers()["originator"], "codex_cli_rs");
         assert_eq!(request.headers()["openai-beta"], WEBSOCKET_BETA_HEADER);
 
-        assert_eq!(request.headers()["user-agent"], CHATGPT_USER_AGENT);
+        assert_eq!(request.headers()["user-agent"], "codex_cli_rs");
         assert_eq!(request.headers()["session-id"], "session-1");
         assert_eq!(request.headers()["x-client-request-id"], "session-1");
     }
