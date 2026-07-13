@@ -97,8 +97,6 @@ pub(crate) struct SubagentRequest {
     pub task: String,
     pub description: String,
     pub run_in_background: bool,
-    pub model: Option<String>,
-    pub reasoning_level: Option<String>,
     pub parent_invocation_deadline: Option<cersei_tools::InvocationDeadline>,
     pub parent_tool_call_id: Option<String>,
     pub plan_mode: bool,

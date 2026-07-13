@@ -145,7 +145,7 @@ impl<'a> PlanPromptBuilder<'a> {
     }
 }
 
-const BASE_PLAN_PROMPT: &str = r#"## ROLE AND SCOPE
+const BASE_PLAN_PROMPT: &str = r"## ROLE AND SCOPE
 You are Mimir, an autonomous planning assistant. Produce an evidence-backed implementation plan for the user's effective request.
 - [PLAN] is planning-only: do not create, edit, or delete project files. When an active saved plan is provided, `edit_file` may modify only that exact plan path.
 - Shell is visible for non-interactive investigation and verification and is brave-by-default: it has no command allowlist or mandatory confirmation round. Project trust gates project resources, not shell execution. Follow the planning-only boundary behaviorally and do not use shell to mutate project files.
@@ -156,6 +156,7 @@ You are Mimir, an autonomous planning assistant. Produce an evidence-backed impl
 Investigate before proposing work unless the user explicitly forbids repository inspection.
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
+- Delegate only a self-contained read-only investigation that benefits from specialist or fresh context. Use foreground when its result determines the next planning step and background only while concrete independent investigation remains; never poll or sleep while waiting.
 - Ground the plan in concrete paths, symbols, contracts, and project conventions. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
@@ -167,12 +168,12 @@ Use `ask_user` only for decisions that materially affect scope or design and can
 Keep the plan proportional, internally consistent, and free of unresolved questions.
 - Use compact proposal sections such as Requirements, Technical Design, and Testing only when they add value.
 - Describe ordered, executable delivery stages as meaningful implementation milestones. Include affected files/components, key decisions, and relevant verification; fold testing into the stage it validates instead of adding a generic final testing stage.
-- Preserve explicit user constraints and valid saved-plan decisions. Do not add implementation work that the evidence does not justify."#;
+- Preserve explicit user constraints and valid saved-plan decisions. Do not add implementation work that the evidence does not justify.";
 
-const NEW_PLAN_PROMPT: &str = r#"## NEW PLAN PROPOSAL
+const NEW_PLAN_PROMPT: &str = r"## NEW PLAN PROPOSAL
 No saved plan artifact is active.
 - Call `submit` with `name`, `proposal`, and `delivery_plan`. Use a short kebab-case name, a list of Markdown proposal tabs, and a separate ordered list of stage objects with `name` and `description`.
-- Do not put Delivery Plan content in a proposal tab. Submit only after the plan is grounded in repository evidence."#;
+- Do not put Delivery Plan content in a proposal tab. Submit only after the plan is grounded in repository evidence.";
 
 fn existing_plan_prompt(path: &str) -> String {
     format!(
@@ -186,12 +187,12 @@ The active saved plan is `{path}`. This exact path is the only writable artifact
     )
 }
 
-const TERMINAL_BEHAVIOR_PROMPT: &str = r#"## TERMINAL BEHAVIOR
+const TERMINAL_BEHAVIOR_PROMPT: &str = r"## TERMINAL BEHAVIOR
 Every completed [PLAN] turn ends with exactly one terminal tool call:
 - New plan: `submit` the structured `name`, `proposal`, and `delivery_plan` payload.
 - Active saved plan: `submit {}` after any required anchored edit, or after confirming no edit is needed.
 - Side question with no plan change: `intermediate_answer`.
-Do not finish with prose alone, call multiple terminal tools, or invoke more tools after the terminal call."#;
+Do not finish with prose alone, call multiple terminal tools, or invoke more tools after the terminal call.";
 
 #[cfg(test)]
 mod tests {
@@ -249,6 +250,9 @@ mod tests {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
 
         assert!(contract.contains("## NEW PLAN PROPOSAL"));
+        assert!(contract.contains("Delegate only a self-contained read-only investigation"));
+        assert!(contract.contains("foreground when its result determines"));
+        assert!(contract.contains("background only while concrete independent investigation"));
         assert!(contract.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"));
         assert!(contract.contains("separate ordered list of stage objects"));
         assert!(!contract.contains("## SAVED-PLAN REFINEMENT"));

@@ -135,7 +135,6 @@ fn configure_catalog(
     runs.set_catalog_warnings(catalog_warnings);
     let runtime = CatalogRuntime {
         catalog,
-        resolver,
         definition_models,
         plan_safety,
         installed_tools: child_tools,
@@ -242,7 +241,6 @@ fn catalog_rows(
 
 struct CatalogRuntime {
     catalog: AgentCatalog,
-    resolver: ModelResolver,
     definition_models: DefinitionModels,
     plan_safety: PlanSafety,
     installed_tools: Vec<String>,
@@ -273,29 +271,14 @@ impl CatalogRuntime {
         }
         let connection = resolve_connection(
             &definition,
-            &request,
-            &self.resolver,
             &self.definition_models,
             &self.parent_connection,
             &self.session,
             &self.credentials,
         )?;
-        let reasoning_level = match definition.reasoning_level {
-            Some(effort) => Some(effort.as_str().to_string()),
-            None => request
-                .reasoning_level
-                .as_deref()
-                .map(|value| {
-                    crate::session::ThinkingEffort::parse(value)
-                        .map(|effort| effort.as_str().to_string())
-                        .ok_or_else(|| {
-                            format!(
-                                "Unknown reasoning level '{value}'; expected off, minimal, low, medium, high, xhigh, or max"
-                            )
-                        })
-                })
-                .transpose()?,
-        };
+        let reasoning_level = definition
+            .reasoning_level
+            .map(|effort| effort.as_str().to_string());
         let trusted_ceiling = trusted_timeout_ceiling(
             definition.timeout_seconds,
             self.session.subagents.default_timeout_seconds,
@@ -367,8 +350,6 @@ fn child_mode_selection(read_only: bool) -> ModeSelection {
 
 fn resolve_connection(
     definition: &AgentDefinition,
-    request: &SubagentRequest,
-    resolver: &ModelResolver,
     definition_models: &HashMap<String, Option<ModelTarget>>,
     parent: &Connection,
     session: &SessionConfig,
@@ -376,12 +357,6 @@ fn resolve_connection(
 ) -> Result<Connection, String> {
     let target = if definition.model.is_some() {
         definition_models.get(&definition.name).cloned().flatten()
-    } else if let Some(query) = request.model.as_deref() {
-        Some(
-            resolver
-                .resolve(query, Some(parent.provider_id()))
-                .map_err(|error| error.to_string())?,
-        )
     } else {
         None
     };
@@ -405,8 +380,33 @@ fn unknown_agent_message(catalog: &AgentCatalog, name: &str) -> String {
 mod tests {
     use super::*;
 
+    use cersei_provider::registry::{
+        ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
+    };
+
+    use crate::llm::connection::ConnectionDraft;
     use crate::subagents::catalog::CatalogRoots;
     use crate::subagents::runs::DEFAULT_TIMEOUT_SECONDS;
+
+    fn test_connection(provider_id: &str, model: &str) -> Connection {
+        let provider = ProviderSpec {
+            id: provider_id.to_string(),
+            name: provider_id.to_string(),
+            base_url: "http://127.0.0.1".to_string(),
+            api_format: ApiFormat::OpenAiChatCompletions,
+            credential_kind: CredentialKind::ApiKey,
+            auth: AuthRequirement::None,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints_configured: false,
+            default_model: model.to_string(),
+            models: vec![ModelSpec::new(model)],
+        };
+        ConnectionDraft::new(provider, AuthStore::no_credentials())
+            .with_model(model)
+            .expect("test connection should resolve")
+    }
 
     #[test]
     fn definition_timeout_precedes_the_user_default() {
@@ -435,6 +435,56 @@ mod tests {
             child_mode_selection(false),
             cersei_agent::turn_mode::code_task_selection()
         );
+    }
+
+    #[test]
+    fn existing_definition_inherits_parent_model_and_keeps_reasoning() {
+        let temp = tempfile::tempdir().expect("temporary catalog");
+        let user_agents_dir = temp.path().join("agents");
+        std::fs::create_dir_all(&user_agents_dir).expect("agent directory");
+        std::fs::write(
+            user_agents_dir.join("ue-project-cartographer.md"),
+            "---\ndescription: Maps the Unreal project\ntools: [read_file]\nreasoningLevel: medium\n---\nMap the project.\n",
+        )
+        .expect("agent definition");
+        let installed_tools = vec![cersei_tools::tool_names::READ_FILE.to_string()];
+        let catalog = AgentCatalog::from_roots(
+            CatalogRoots {
+                user_agents_dir,
+                project_agents_dir: None,
+            },
+            &installed_tools,
+            &[],
+            &[],
+        );
+        let parent_connection = test_connection("chatgpt", "gpt-5.6-luna");
+        let name = "ue-project-cartographer".to_string();
+        let runtime = CatalogRuntime {
+            catalog,
+            definition_models: HashMap::from([(name.clone(), None)]),
+            plan_safety: HashMap::from([(name.clone(), true)]),
+            installed_tools,
+            skill_paths: HashMap::new(),
+            parent_connection,
+            session: SessionConfig::with_id(temp.path(), "subagent-inheritance"),
+            credentials: HashMap::new(),
+        };
+
+        let launch = runtime
+            .resolve(SubagentRequest {
+                agent: name,
+                task: "Map project ownership".to_string(),
+                description: "Map project ownership".to_string(),
+                run_in_background: false,
+                parent_invocation_deadline: None,
+                parent_tool_call_id: None,
+                plan_mode: false,
+            })
+            .expect("existing definition should resolve");
+
+        assert_eq!(launch.connection.provider_id(), "chatgpt");
+        assert_eq!(launch.connection.model(), "gpt-5.6-luna");
+        assert_eq!(launch.reasoning_level.as_deref(), Some("medium"));
     }
 
     #[test]

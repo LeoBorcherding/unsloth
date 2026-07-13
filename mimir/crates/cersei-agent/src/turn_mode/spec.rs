@@ -86,9 +86,11 @@ const BRAINSTORM_TOOLS: &[&str] = &[
     cersei_tools::tool_names::CREATE,
     cersei_tools::tool_names::EDIT_FILE,
 ];
-const ADVANCED_CHAT_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL];
+// Mimir owns this gateway, but mode policy must expose it for live context and checks.
+const MCP_GATEWAY_TOOL: &str = "mcp";
+const ADVANCED_CHAT_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL, MCP_GATEWAY_TOOL];
 
-const RUN_VERIFY_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL];
+const RUN_VERIFY_TOOLS: &[&str] = &[cersei_tools::tool_names::SHELL, MCP_GATEWAY_TOOL];
 const FAST_CODE_EXCLUSIONS: &[&str] = &[cersei_tools::tool_names::UPDATE_STATUS];
 
 const NO_FALLBACK_INTENTS: &[PromptIntent] = &[];

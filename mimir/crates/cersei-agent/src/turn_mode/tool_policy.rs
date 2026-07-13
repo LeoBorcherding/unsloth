@@ -124,6 +124,10 @@ mod tests {
         let create = NamedTool::write(tool_names::CREATE);
         let read = NamedTool::read(tool_names::WEB_SEARCH);
         let shell = NamedTool::write(tool_names::SHELL);
+        let mcp = NamedTool {
+            name: "mcp",
+            permission: PermissionLevel::Execute,
+        };
         let visible = |selection: &ModeSelection, tool: &dyn Tool| {
             model_visible_tool(selection, tool, false, ModelRequestKind::Ordinary)
         };
@@ -132,19 +136,23 @@ mod tests {
         assert!(!visible(&selection, &create));
         assert!(!visible(&selection, &read));
         assert!(!visible(&selection, &shell));
+        assert!(!visible(&selection, &mcp));
 
         let advanced = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
         assert!(visible(&advanced, &shell));
         assert!(visible(&advanced, &read));
+        assert!(visible(&advanced, &mcp));
 
         let brainstorm = ModeSelection::single(TurnMode::Build(BuildSubmode::Brainstorm));
         assert!(!visible(&brainstorm, &shell));
         assert!(visible(&brainstorm, &read));
+        assert!(!visible(&brainstorm, &mcp));
 
         let run_verify = ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify));
         assert!(!visible(&run_verify, &create));
         assert!(visible(&run_verify, &read));
         assert!(visible(&run_verify, &shell));
+        assert!(visible(&run_verify, &mcp));
 
         for submode in [
             BuildSubmode::FastCode,

@@ -1505,7 +1505,7 @@ mod tests {
     }
 
     #[test]
-    fn run_verify_submode_exposes_reads_and_shell_only() {
+    fn run_verify_submode_exposes_reads_and_shell_without_source_writes() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 

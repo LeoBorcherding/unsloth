@@ -34,10 +34,7 @@ struct AgentInput {
     agent: String,
     task: String,
     description: String,
-    #[serde(default)]
     run_in_background: bool,
-    model: Option<String>,
-    reasoning_level: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,7 +157,7 @@ impl Tool for AgentTool {
     }
 
     fn description(&self) -> &'static str {
-        "Launch a fresh-context Mimir subagent for a complex, self-contained task. Use a short UI description. Choose background execution when the parent can make useful independent progress before needing the result; otherwise keep the foreground default. Parallel agents must work on independent, non-overlapping areas. Available built-ins are agent and explore; configured custom subagents may also be used."
+        "Launch a fresh-context Mimir subagent for a complex, self-contained task. Use foreground when the result gates the parent's next useful action and background when concrete independent work can continue. Parallel agents must work on independent, non-overlapping areas. Available built-ins are agent and explore; configured custom subagents may also be used."
     }
 
     fn input_schema(&self) -> Value {
@@ -181,19 +178,10 @@ impl Tool for AgentTool {
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "default": false,
-                    "description": "Return an ID immediately and notify this conversation on completion."
-                },
-                "model": {
-                    "type": "string",
-                    "description": "Optional configured model name or fuzzy model selector."
-                },
-                "reasoning_level": {
-                    "type": "string",
-                    "description": "Optional reasoning level when the agent definition does not pin one."
+                    "description": "Choose true to return an ID immediately while independent work continues, or false to wait for the result at this dependency boundary."
                 }
             },
-            "required": ["agent", "task", "description"],
+            "required": ["agent", "task", "description", "run_in_background"],
             "additionalProperties": false
         })
     }
@@ -206,12 +194,12 @@ impl Tool for AgentTool {
         explicit_contract(
             self,
             "Launch a fresh-context Mimir subagent.",
-            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Foreground is the default and waits for the complete result; use run_in_background=true only when the parent can continue useful independent work before needing it. Background completion arrives automatically, so never poll or sleep. If independent work is exhausted first and the next step depends on the child, one get_subagent_result call with wait=true is valid. Use explore for read-only investigation and agent for implementation. Parallel runs must own independent, non-overlapping work. Optional model and reasoning_level values apply only when the selected definition does not pin them. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
+            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context; keep small, tightly coupled, or rapidly iterative work in the parent. Choose foreground when the child's result determines the parent's next useful action. Choose background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently. Background completion arrives automatically, so never invent filler work, poll, or sleep while waiting. At a dependency boundary, one get_subagent_result call with wait=true is valid. Choose the best-matching existing definition; use built-in explore for read-only investigation or agent for implementation only when no configured specialist is a better match. The selected definition owns any model or reasoning override; otherwise the child inherits the parent's provider/model and session reasoning. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
             &[
-                r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow"}"#,
-                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true,"model":"sonnet"}"#,
+                r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow","run_in_background":false}"#,
+                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true}"#,
             ],
-            "If the agent name is unknown, choose one from the returned available list. If an explicit model cannot be resolved, use a configured suggestion or omit model to inherit the parent model. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and wait for the completion notification instead of launching it again.",
+            "If the agent name is unknown, choose one from the returned available list. Do not add launch-time model or reasoning fields; select an existing configured definition and let Mimir resolve its settings. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and wait for the completion notification instead of launching it again.",
         )
     }
 
@@ -237,8 +225,6 @@ impl Tool for AgentTool {
             task: input.task,
             description: input.description,
             run_in_background: input.run_in_background,
-            model: input.model,
-            reasoning_level: input.reasoning_level,
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
             plan_mode: ctx.tool_runtime.is_plan_mode(&ctx.session_id),
@@ -529,19 +515,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_input_rejects_stale_model_selected_timeout() {
+    fn agent_input_rejects_launch_owned_configuration() {
+        for (field, value) in [
+            ("model", json!("sonnet")),
+            ("reasoning_level", json!("high")),
+            ("timeout_seconds", json!(120)),
+        ] {
+            let mut input = json!({
+                "agent": "explore",
+                "task": "Trace the runtime budget path.",
+                "description": "Trace runtime budget",
+                "run_in_background": false,
+            });
+            input[field] = value;
+            assert!(
+                serde_json::from_value::<AgentInput>(input).is_err(),
+                "{field} must remain definition-owned"
+            );
+        }
+
+        let schema = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {})).input_schema();
+        for field in ["model", "reasoning_level", "timeout_seconds"] {
+            assert!(schema.pointer(&format!("/properties/{field}")).is_none());
+        }
+    }
+
+    #[test]
+    fn agent_input_requires_an_explicit_execution_choice() {
         let input = json!({
             "agent": "explore",
             "task": "Trace the runtime budget path.",
             "description": "Trace runtime budget",
-            "timeout_seconds": 120,
         });
 
         assert!(serde_json::from_value::<AgentInput>(input).is_err());
+        let schema = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {})).input_schema();
+        let required = schema["required"]
+            .as_array()
+            .expect("agent schema should declare required fields");
+        assert!(required.contains(&json!("run_in_background")));
         assert!(
-            AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {}))
-                .input_schema()
-                .pointer("/properties/timeout_seconds")
+            schema
+                .pointer("/properties/run_in_background/default")
                 .is_none()
         );
     }
@@ -578,9 +593,18 @@ mod tests {
         let launch = &contracts[AGENT_TOOL_NAME];
         assert!(launch.usage.contains("fresh conversation"));
         assert!(launch.usage.contains("same working tree"));
-        assert!(launch.usage.contains("never poll or sleep"));
+        assert!(
+            launch
+                .usage
+                .contains("never invent filler work, poll, or sleep")
+        );
         assert!(launch.usage.contains("one get_subagent_result call"));
         assert!(launch.usage.contains("integration reserve"));
+        assert!(launch.usage.contains("Choose foreground when"));
+        assert!(launch.usage.contains("Choose background when"));
+        assert!(launch.usage.contains("concrete independent work"));
+        assert!(!launch.usage.contains("Foreground is the default"));
+        assert!(!launch.usage.contains("cost"));
 
         let result = &contracts[GET_SUBAGENT_RESULT_TOOL_NAME];
         assert!(result.usage.contains("full retained output"));

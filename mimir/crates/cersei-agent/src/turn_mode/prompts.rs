@@ -21,6 +21,15 @@ pub fn build_mode_contract(
         brainstorm_spec_path,
         prompt: context,
     });
+    let subagents = if spec
+        .capabilities
+        .tools
+        .allows("agent", cersei_tools::PermissionLevel::Execute)
+    {
+        SUBAGENT_GUIDANCE
+    } else {
+        ""
+    };
     let handoff = if spec.handoff_modes.is_empty() {
         String::new()
     } else {
@@ -34,14 +43,17 @@ pub fn build_mode_contract(
         )
     };
     format!(
-        "[{}] - {}\nTrigger: {}\n{}{}",
+        "[{}] - {}\nTrigger: {}\n{}{}{}",
         spec.mode.mode_id(),
         spec.title,
         spec.router_trigger,
         workflow,
+        subagents,
         handoff
     )
 }
+
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context. Keep small, tightly coupled, or rapidly iterative work in the parent. Use foreground when the child's result determines the parent's next useful action. Use background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently; never invent filler work, poll, or sleep while waiting.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -221,8 +233,8 @@ Constraints:
 }
 
 const RUN_VERIFY_WORKFLOW: &str = r"Workflow:
-  1. Define the run(s) needed: app start, specific tests, or short commands.
-  2. Execute and capture stdout/stderr/exit codes, and any key logs.
+  1. Define the run(s) needed: app start, specific tests, MCP/tool calls, or short commands.
+  2. Execute and capture tool results, stdout/stderr/exit codes, and any key logs.
   3. Analyze outputs:
     - If the request is to run a simple, self-contained command (for example, pwd, ls, date) or to execute a simple action without clear next steps, no further analysis is needed; proceed directly to the final response.
     - Otherwise, identify whether code changes are necessary and report the evidence without editing the project.
@@ -356,6 +368,28 @@ mod tests {
             cersei_tools::tool_names::SHELL,
             cersei_tools::PermissionLevel::Write,
         ));
+    }
+
+    #[test]
+    fn delegation_guidance_matches_agent_tool_visibility() {
+        for spec in super::super::spec::BUILD_MODE_SPECS {
+            let rendered = build_mode_contract(spec.mode, None, prompt_context());
+            let agent_visible = spec
+                .capabilities
+                .tools
+                .allows("agent", cersei_tools::PermissionLevel::Execute);
+
+            assert_eq!(rendered.contains("Subagents:"), agent_visible);
+        }
+
+        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+        assert!(code.contains("Keep small, tightly coupled"));
+        assert!(code.contains("Use foreground when"));
+        assert!(code.contains("Use background when"));
+        assert!(code.contains("concrete independent work"));
+        assert!(code.contains("never invent filler work, poll, or sleep"));
+        assert!(!code.contains("cost"));
+        assert!(!code.contains("Foreground is the default"));
     }
 
     #[test]
