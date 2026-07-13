@@ -487,6 +487,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
         tool.restored_display_source,
         Some(cersei_agent::RestoredToolDisplaySource::RawArtifact)
     );
+    assert_eq!(tool.restored_artifact_path.as_deref(), Some(full.as_path()));
     assert_eq!(tool.model_compactions.len(), 1);
 
     std::fs::remove_file(full).unwrap();
@@ -497,10 +498,72 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
         tool.restored_display_source,
         Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
     );
+    assert!(tool.restored_artifact_path.is_none());
     assert_eq!(
         tool.output_projection.as_ref().unwrap().model_text,
         "reduced model"
     );
+}
+
+#[test]
+fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
+    use std::fmt::Write as _;
+
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let raw = "live raw tool output";
+    let digest = Sha256::digest(raw.as_bytes()).iter().fold(
+        String::with_capacity(64),
+        |mut output, byte| {
+            write!(&mut output, "{byte:02x}").unwrap();
+            output
+        },
+    );
+    let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
+    let full = temp.path().join(&relative);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(&full, raw).unwrap();
+    let mut details = serde_json::Value::Null;
+    persisted_projection(
+        raw,
+        "reduced model output",
+        Some(cersei_agent::RawOutputArtifact {
+            path: relative,
+            sha256: digest,
+            bytes: u64::try_from(raw.len()).unwrap(),
+            publication_id: String::new(),
+        }),
+    )
+    .write_to_details(&mut details);
+
+    let update = ToolFinishedUpdate::from_event(
+        "tool-live",
+        cersei_tools::tool_names::SHELL,
+        raw,
+        false,
+        ToolOutputProfile::Generic,
+        ToolPresentation::new(ToolDisplayKind::Shell),
+        None,
+    )
+    .with_persisted_details(&details, "reduced model output", Some(temp.path()));
+    assert_eq!(
+        update.restored_artifact_path.as_deref(),
+        Some(full.as_path())
+    );
+
+    std::fs::write(&full, "corrupt").unwrap();
+    let update = ToolFinishedUpdate::from_event(
+        "tool-live",
+        cersei_tools::tool_names::SHELL,
+        raw,
+        false,
+        ToolOutputProfile::Generic,
+        ToolPresentation::new(ToolDisplayKind::Shell),
+        None,
+    )
+    .with_persisted_details(&details, "reduced model output", Some(temp.path()));
+    assert!(update.restored_artifact_path.is_none());
 }
 
 #[test]

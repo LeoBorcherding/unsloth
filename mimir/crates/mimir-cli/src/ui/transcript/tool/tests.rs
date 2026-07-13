@@ -635,6 +635,7 @@ fn full_output_keeps_artifact_compaction_note_compact() {
     let artifact_path =
         "artifacts/tool-output/ab/abcdef0123456789abcdef0123456789abcdef0123456789.txt";
     let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("short"));
+    tool.restored_artifact_path = Some(artifact_path.into());
     tool.add_model_compaction(
         ToolResultCompaction::new(
             ToolResultCompactionStage::OutputCap,
@@ -2332,4 +2333,24 @@ fn full_output_gets_clipped_footer_at_guardrail() {
             .iter()
             .any(|line| line.contains("output clipped for terminal"))
     );
+}
+
+#[test]
+fn clipped_full_output_shows_verified_raw_artifact_path() {
+    let artifact_path = "/tmp/mimir/raw-output.txt";
+    let mut tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "",
+        Some(&"x".repeat(FULL_MAX_CHARS + 1)),
+    );
+    tool.restored_artifact_path = Some(artifact_path.into());
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line.contains("full raw output")));
+    assert!(rendered.iter().any(|line| line.contains(artifact_path)));
 }

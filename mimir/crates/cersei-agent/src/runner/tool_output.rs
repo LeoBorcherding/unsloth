@@ -320,6 +320,7 @@ pub enum RestoredToolDisplaySource {
 pub struct RestoredToolDisplay {
     pub text: String,
     pub source: RestoredToolDisplaySource,
+    pub artifact_path: Option<PathBuf>,
 }
 
 impl ToolOutputProjection {
@@ -391,22 +392,26 @@ impl ToolOutputProjection {
     ) -> RestoredToolDisplay {
         if self.display.availability == ToolDisplayAvailability::RawArtifactPreferred
             && let (Some(root), Some(artifact)) = (artifact_root, self.raw_artifact.as_ref())
-            && let Some(text) = read_verified_artifact_at_root(root, artifact)
+            && let Some(VerifiedArtifact { path, bytes }) = verified_artifact(root, artifact)
+            && let Ok(text) = String::from_utf8(bytes)
         {
             return RestoredToolDisplay {
                 text,
                 source: RestoredToolDisplaySource::RawArtifact,
+                artifact_path: Some(path),
             };
         }
         if self.display.availability == ToolDisplayAvailability::Persisted {
             return RestoredToolDisplay {
                 text: self.display.text.clone(),
                 source: RestoredToolDisplaySource::PersistedDisplay,
+                artifact_path: None,
             };
         }
         RestoredToolDisplay {
             text: self.model_text.clone(),
             source: RestoredToolDisplaySource::ModelProjection,
+            artifact_path: None,
         }
     }
 
@@ -1420,6 +1425,7 @@ fn read_verified_artifact(root: &Path, artifact: &RawOutputArtifact) -> Option<S
     read_verified_artifact_at_root(&root, artifact)
 }
 
+#[cfg(test)]
 fn read_verified_artifact_at_root(
     root: &ContainedDir,
     artifact: &RawOutputArtifact,
@@ -2355,6 +2361,7 @@ mod tests {
         let restored = persisted.restored_display_text(Some(new_root.path()));
         assert_eq!(restored.text, raw);
         assert_eq!(restored.source, RestoredToolDisplaySource::RawArtifact);
+        assert_eq!(restored.artifact_path.as_deref(), Some(new_path.as_path()));
 
         let mut messages = vec![cersei_types::Message::tool_result_with_details(
             "tool-1",
@@ -2375,6 +2382,7 @@ mod tests {
             hash_mismatch.source,
             RestoredToolDisplaySource::ModelProjection
         );
+        assert!(hash_mismatch.artifact_path.is_none());
 
         let mut hash_corrupted_messages = vec![cersei_types::Message::tool_result_with_details(
             "tool-hash-corrupted",
@@ -2398,6 +2406,7 @@ mod tests {
             byte_mismatch.source,
             RestoredToolDisplaySource::ModelProjection
         );
+        assert!(byte_mismatch.artifact_path.is_none());
         let mut size_corrupted_messages = vec![cersei_types::Message::tool_result_with_details(
             "tool-size-corrupted",
             cersei_tools::tool_names::WEB_FETCH,

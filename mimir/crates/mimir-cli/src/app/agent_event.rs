@@ -190,6 +190,7 @@ impl App {
 
     fn handle_tool_finished(&mut self, tool: ToolFinished<'_>) {
         let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
+        let artifact_root = self.session_config.tool_output_artifact_dir().ok();
         let update = ToolFinishedUpdate::from_event(
             tool.id,
             tool.name,
@@ -199,7 +200,7 @@ impl App {
             tool.presentation.clone(),
             Some(tool.duration),
         )
-        .with_persisted_details(tool.details, tool.model_result);
+        .with_persisted_details(tool.details, tool.model_result, artifact_root.as_deref());
         self.state.finish_tool(&update);
         if refresh_status {
             self.refresh_status_from_session();

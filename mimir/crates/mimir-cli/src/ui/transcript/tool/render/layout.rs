@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -253,8 +255,29 @@ pub(in crate::ui::transcript::tool) fn tool_truncation_line() -> Line<'static> {
     tool_footer_line("ctrl+t to see the full output")
 }
 
-pub(in crate::ui::transcript::tool) fn tool_clipped_line() -> Line<'static> {
-    tool_footer_line("output clipped for terminal")
+pub(in crate::ui::transcript::tool) fn tool_clipped_lines(
+    artifact_path: Option<&Path>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let Some(path) = artifact_path else {
+        return vec![tool_footer_line("output clipped for terminal")];
+    };
+    let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
+        return vec![tool_footer_line("output clipped for terminal")];
+    };
+    let text = format!("output clipped; full raw output: {}", path.display());
+    wrap::adaptive_wrap_line(
+        &Line::from(Span::styled(text, theme::muted_style())),
+        &WrapOptions::new(content_width),
+    )
+    .into_iter()
+    .map(|line| {
+        prefixed_line(
+            Span::styled(TOOL_FOOTER_PREFIX, theme::block_border_style()),
+            line,
+        )
+    })
+    .collect()
 }
 
 pub(in crate::ui::transcript::tool) fn tool_footer_line(text: &str) -> Line<'static> {

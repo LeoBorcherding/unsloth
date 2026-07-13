@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cersei_agent::events::ToolResultCompaction;
@@ -168,6 +168,7 @@ pub struct ToolCall {
 
     pub output_projection: Option<ToolOutputProjection>,
     pub restored_display_source: Option<RestoredToolDisplaySource>,
+    pub restored_artifact_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,6 +256,7 @@ pub(crate) struct ToolFinishedUpdate {
 
     pub(crate) output_projection: Option<ToolOutputProjection>,
     pub(crate) restored_display_source: Option<RestoredToolDisplaySource>,
+    pub(crate) restored_artifact_path: Option<PathBuf>,
     pub(crate) model_compactions: Vec<ToolResultCompaction>,
 }
 
@@ -373,6 +375,7 @@ impl ToolCall {
 
             output_projection: None,
             restored_display_source: None,
+            restored_artifact_path: None,
         }
     }
 
@@ -406,6 +409,7 @@ impl ToolCall {
 
             output_projection: None,
             restored_display_source: None,
+            restored_artifact_path: None,
         }
     }
 
@@ -430,6 +434,8 @@ impl ToolCall {
 
         self.output_projection.clone_from(&update.output_projection);
         self.restored_display_source = update.restored_display_source;
+        self.restored_artifact_path
+            .clone_from(&update.restored_artifact_path);
         for compaction in &update.model_compactions {
             self.add_model_compaction(compaction.clone());
         }
@@ -513,6 +519,7 @@ impl ToolFinishedUpdate {
 
             output_projection: None,
             restored_display_source: None,
+            restored_artifact_path: None,
             model_compactions: Vec::new(),
         }
     }
@@ -521,11 +528,15 @@ impl ToolFinishedUpdate {
         mut self,
         details: &Value,
         model_text: impl Into<String>,
+        artifact_root: Option<&Path>,
     ) -> Self {
         self.transcript_group_id = transcript_group_id_from_details(details);
         self.context_visibility = context_visibility_from_details(details);
 
         if let Some(projection) = ToolOutputProjection::from_details(details, model_text) {
+            self.restored_artifact_path = projection
+                .restored_display_text(artifact_root)
+                .artifact_path;
             self.model_compactions = projection
                 .reductions
                 .iter()
@@ -1088,6 +1099,10 @@ fn apply_tool_result_message(
     let output = restored
         .as_ref()
         .map_or_else(|| message.display_text(), |display| display.text.clone());
+    let restored_display_source = restored.as_ref().map(|display| display.source);
+    let restored_artifact_path = restored
+        .as_ref()
+        .and_then(|display| display.artifact_path.clone());
     tool.finish(&ToolFinishedUpdate {
         id: tool_result.tool_call_id.clone(),
         name: tool.name.clone(),
@@ -1117,7 +1132,8 @@ fn apply_tool_result_message(
                 .collect()
         }),
         output_projection: projection,
-        restored_display_source: restored.map(|display| display.source),
+        restored_display_source,
+        restored_artifact_path,
     });
 }
 

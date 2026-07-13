@@ -9,7 +9,7 @@ mod shell;
 pub(super) use body::tool_output_lines;
 pub(super) use file_change::file_change_lead_lines;
 pub(super) use layout::{
-    tool_clipped_line, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
+    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
     tool_truncation_line,
 };
 pub(super) use search::search_result_output_lines;

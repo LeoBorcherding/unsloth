@@ -20,9 +20,9 @@ use presentation::{
 };
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, shell_command_header_lines, tool_activity_lines, tool_clipped_line,
-    tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
-    tool_truncation_line,
+    shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
+    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
+    tool_output_lines, tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
@@ -80,7 +80,10 @@ pub(super) fn tool_lines(
     if body.truncated {
         lines.push(tool_truncation_line());
     } else if body.clipped {
-        lines.push(tool_clipped_line());
+        lines.extend(tool_clipped_lines(
+            tool.restored_artifact_path.as_deref(),
+            width,
+        ));
     }
 
     if body.visibility_notes {
@@ -233,7 +236,10 @@ fn append_tool_detail_lines(
     if body.truncated {
         lines.push(tool_truncation_line());
     } else if body.clipped {
-        lines.push(tool_clipped_line());
+        lines.extend(tool_clipped_lines(
+            tool.restored_artifact_path.as_deref(),
+            width,
+        ));
     }
 
     if body.visibility_notes {
