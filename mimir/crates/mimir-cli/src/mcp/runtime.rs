@@ -316,6 +316,7 @@ struct ServerState {
     config: ServerConfig,
     connection: tokio::sync::Mutex<Option<Arc<Connected>>>,
     connect_lock: tokio::sync::Mutex<()>,
+    request_lock: Option<tokio::sync::Mutex<()>>,
     failure: Mutex<Option<ConnectionFailure>>,
     tools: Arc<Mutex<Option<Vec<Tool>>>>,
     retired: AtomicBool,
@@ -328,11 +329,15 @@ struct ConnectionFailure {
 
 impl ServerState {
     fn new(name: String, config: ServerConfig) -> Self {
+        let request_lock = config
+            .serialize_requests
+            .then(|| tokio::sync::Mutex::new(()));
         Self {
             name,
             config,
             connection: tokio::sync::Mutex::new(None),
             connect_lock: tokio::sync::Mutex::new(()),
+            request_lock,
             failure: Mutex::new(None),
             tools: Arc::new(Mutex::new(None)),
             retired: AtomicBool::new(false),
@@ -440,9 +445,11 @@ impl ServerState {
         let progress = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::clone(&self.tools), Arc::clone(&progress));
         let connect = self.open(events.clone(), lifetime.clone());
+        let mut remember_failure = true;
         let result = tokio::select! {
             result = connect => result,
             () = cancel.cancelled() => {
+                remember_failure = false;
                 lifetime.cancel();
                 Err(format!("MCP server `{}` connection cancelled", self.name))
             }
@@ -454,7 +461,9 @@ impl ServerState {
         let running = match result {
             Ok(running) => running,
             Err(error) => {
-                self.set_failure(error.clone());
+                if remember_failure {
+                    self.set_failure(error.clone());
+                }
                 return Err(error);
             }
         };
@@ -603,6 +612,7 @@ impl ServerState {
                 self.name
             ));
         }
+        let _request = self.request_guard(&ctx.cancel_token, deadline).await?;
         let task = tokio::spawn(run_request(
             Arc::clone(client),
             request,
@@ -621,6 +631,25 @@ impl ServerState {
             self.evict_if_closed(client).await;
         }
         result
+    }
+
+    async fn request_guard(
+        &self,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, String> {
+        let Some(lock) = &self.request_lock else {
+            return Ok(None);
+        };
+        tokio::select! {
+            guard = lock.lock() => Ok(Some(guard)),
+            () = cancel.cancelled() => {
+                Err(format!("MCP request to `{}` was cancelled", self.name))
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                Err(format!("MCP request to `{}` exceeded its deadline", self.name))
+            }
+        }
     }
 
     async fn tools(&self, ctx: &cersei_tools::ToolContext) -> Result<Vec<Tool>, String> {
@@ -1084,6 +1113,7 @@ mod tests {
                 connect_timeout: Duration::from_millis(150),
                 request_timeout: Duration::from_secs(1),
                 allow_in_plan_mode: false,
+                serialize_requests: false,
             },
         ));
         let connect_server = Arc::clone(&server);
@@ -1106,6 +1136,114 @@ mod tests {
         assert!(server.retired.load(Ordering::Acquire));
         assert!(server.connection.lock().await.is_none());
         listener_task.abort();
+    }
+
+    #[tokio::test]
+    async fn cancelled_initialize_does_not_poison_the_shared_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let address = listener.local_addr().expect("listener address");
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let listener_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let _ = accepted_tx.send(());
+            let mut buffer = [0_u8; 1024];
+            while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}
+        });
+        let server = Arc::new(ServerState::new(
+            "cancelled".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Http {
+                    url: format!("http://{address}/mcp"),
+                    headers: BTreeMap::new(),
+                },
+                connect_timeout: Duration::from_secs(1),
+                request_timeout: Duration::from_secs(1),
+                allow_in_plan_mode: false,
+                serialize_requests: false,
+            },
+        ));
+        let cancel = CancellationToken::new();
+        let connect_server = Arc::clone(&server);
+        let connect_cancel = cancel.clone();
+        let connect = tokio::spawn(async move {
+            connect_server
+                .connect_bounded(&connect_cancel, Duration::from_secs(1), false)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), accepted_rx)
+            .await
+            .expect("server was contacted")
+            .expect("accept signal");
+
+        cancel.cancel();
+        let result = connect.await.expect("connect task joined");
+        let Err(error) = result else {
+            panic!("connect should be cancelled")
+        };
+
+        assert!(error.contains("connection cancelled"));
+        assert!(lock(&server.failure).is_none());
+        listener_task.abort();
+    }
+
+    #[tokio::test]
+    async fn serialized_request_queue_cancels_without_blocking_the_next_call() {
+        let server = Arc::new(ServerState::new(
+            "serialized".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Stdio {
+                    command: "unused".to_string(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    cwd: None,
+                },
+                connect_timeout: Duration::from_secs(1),
+                request_timeout: Duration::from_secs(1),
+                allow_in_plan_mode: false,
+                serialize_requests: true,
+            },
+        ));
+        let first_cancel = CancellationToken::new();
+        let first = server
+            .request_guard(
+                &first_cancel,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .expect("first request slot");
+        let queued_cancel = CancellationToken::new();
+        let queued_server = Arc::clone(&server);
+        let queued_token = queued_cancel.clone();
+        let queued = tokio::spawn(async move {
+            queued_server
+                .request_guard(
+                    &queued_token,
+                    tokio::time::Instant::now() + Duration::from_secs(1),
+                )
+                .await
+                .map(drop)
+        });
+        tokio::task::yield_now().await;
+        assert!(!queued.is_finished());
+
+        queued_cancel.cancel();
+        let error = queued
+            .await
+            .expect("queued request joined")
+            .expect_err("queued request should cancel");
+        assert!(error.contains("was cancelled"));
+        drop(first);
+
+        let next_cancel = CancellationToken::new();
+        let next = server
+            .request_guard(
+                &next_cancel,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await;
+        assert!(next.is_ok());
     }
 
     #[test]
@@ -1195,6 +1333,7 @@ mod tests {
                     connect_timeout: Duration::from_secs(1),
                     request_timeout: Duration::from_secs(1),
                     allow_in_plan_mode: false,
+                    serialize_requests: false,
                 },
             ))
         };

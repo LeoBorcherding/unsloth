@@ -15,6 +15,7 @@ pub(super) struct ServerConfig {
     pub(super) connect_timeout: Duration,
     pub(super) request_timeout: Duration,
     pub(super) allow_in_plan_mode: bool,
+    pub(super) serialize_requests: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -196,6 +197,7 @@ fn parse_server(
         "connectTimeoutMs",
         "requestTimeoutMs",
         "allowInPlanMode",
+        "serializeRequests",
     ]);
     let unknown = raw
         .keys()
@@ -258,12 +260,17 @@ fn parse_server(
         MAX_REQUEST_TIMEOUT,
     )?;
     reject_wrong_type(raw, "allowInPlanMode", Value::is_boolean)?;
+    reject_wrong_type(raw, "serializeRequests", Value::is_boolean)?;
     Ok(Some(ServerConfig {
         transport,
         connect_timeout,
         request_timeout,
         allow_in_plan_mode: raw
             .get("allowInPlanMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        serialize_requests: raw
+            .get("serializeRequests")
             .and_then(Value::as_bool)
             .unwrap_or(false),
     }))
@@ -560,6 +567,32 @@ mod tests {
             panic!("wrong type should fail")
         };
         assert!(error.contains("allowInPlanMode"));
+    }
+
+    #[test]
+    fn request_serialization_is_explicit_and_defaults_off() {
+        let default = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "command": "mcp-server"
+        }))
+        .expect("object");
+        let enabled = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "command": "mcp-server",
+            "serializeRequests": true
+        }))
+        .expect("object");
+
+        assert!(
+            !parse_server("default", &default, &mut Vec::new())
+                .expect("valid")
+                .expect("enabled")
+                .serialize_requests
+        );
+        assert!(
+            parse_server("serialized", &enabled, &mut Vec::new())
+                .expect("valid")
+                .expect("enabled")
+                .serialize_requests
+        );
     }
 
     #[test]
