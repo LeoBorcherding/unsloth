@@ -23,7 +23,10 @@ use crate::{
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
 use super::{
-    cancel, context_events::emit_agent_event, execution_state, tool_invocation::tool_presentation,
+    cancel,
+    context_events::{emit_agent_event, emit_model_response_start},
+    execution_state,
+    tool_invocation::tool_presentation,
 };
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
@@ -32,6 +35,13 @@ const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
 const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const CACHE_FAMILY_VERSION: u32 = 2;
+
+/// Maximum silence allowed while opening or consuming one model response.
+///
+/// This matches the built-in providers' idle policy, but lives above every
+/// provider so custom implementations cannot bypass it. It is terminal rather
+/// than retryable so the timeout cannot be multiplied by assistant retries.
+pub(super) const MODEL_PROGRESS_TIMEOUT: Duration = Duration::from_mins(3);
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -43,6 +53,7 @@ pub(super) struct StreamRequestContext<'a> {
     pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
     pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
     pub(super) grant: Option<crate::execution::RunnerGrant>,
+    pub(super) turn: u32,
 
     pub(super) run_cancel: &'a CancellationToken,
     pub(super) graceful_cancel: &'a CancellationToken,
@@ -59,6 +70,7 @@ pub(super) enum ModelAttemptError {
         boundary: crate::execution::ExecutionBoundary,
         response: Option<CompletionResponse>,
     },
+    Stalled(CerseiError),
     Failed(CerseiError),
 }
 
@@ -258,6 +270,9 @@ pub(super) async fn open_stream(
                     && !cancel::hard_cancelled(agent, run_cancel),
             });
         }
+        () = tokio::time::sleep(MODEL_PROGRESS_TIMEOUT) => {
+            return Err(model_stalled("provider setup"));
+        }
         result = admit_provider_call(execution, grant, agent.provider.complete(request)) => {
             match result {
                 Ok(result) => result,
@@ -373,11 +388,14 @@ pub(super) async fn collect_stream_response(
         event_tx,
         control_rx,
         grant,
+        turn,
 
         run_cancel,
         graceful_cancel,
         model,
     } = context;
+    let mut response_started = false;
+    let mut progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
 
     loop {
         if cancel::hard_cancelled(agent, run_cancel) {
@@ -412,23 +430,38 @@ pub(super) async fn collect_stream_response(
                 run_cancel.cancel();
                 return Err(ModelAttemptError::Cancelled { graceful: false });
             }
+            () = tokio::time::sleep_until(progress_deadline) => {
+                return Err(model_stalled("response stream"));
+            }
             boundary = wait_for_grant(grant) => {
                 let mut stream_finished = false;
                 loop {
                     match rx.try_recv() {
                         Ok(event) => {
                             accumulator.process_event(event.clone());
+                            let response_start = response_start_for_event(
+                                &event,
+                                turn,
+                                model,
+                                &mut progress_deadline,
+                                response_started,
+                            );
                             match process_stream_event_bounded(
                                 agent,
                                 event_tx,
                                 &event,
+                                response_start,
+                                progress_deadline,
                                 grant,
                                 run_cancel,
                                 graceful_cancel,
                             )
                             .await
                             {
-                                Ok(()) | Err(ModelAttemptError::Boundary { .. }) => {}
+                                Ok(()) => {
+                                    response_started |= response_start.is_some();
+                                }
+                                Err(ModelAttemptError::Boundary { .. }) => {}
                                 Err(ModelAttemptError::Cancelled { graceful: true }) => {
                                     return accumulator
                                         .into_cancelled_response(model)
@@ -466,17 +499,28 @@ pub(super) async fn collect_stream_response(
                 };
 
                 accumulator.process_event(event.clone());
+                let response_start = response_start_for_event(
+                    &event,
+                    turn,
+                    model,
+                    &mut progress_deadline,
+                    response_started,
+                );
                 match process_stream_event_bounded(
                     agent,
                     event_tx,
                     &event,
+                    response_start,
+                    progress_deadline,
                     grant,
                     run_cancel,
                     graceful_cancel,
                 )
                 .await
                 {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        response_started |= response_start.is_some();
+                    }
                     Err(ModelAttemptError::Cancelled { graceful: true }) => {
                         return accumulator
                             .into_cancelled_response(model)
@@ -509,6 +553,8 @@ async fn process_stream_event_bounded(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     event: &ProviderStreamEvent,
+    response_start: Option<(u32, &str)>,
+    progress_deadline: tokio::time::Instant,
     grant: Option<crate::execution::RunnerGrant>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -526,17 +572,51 @@ async fn process_stream_event_bounded(
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
             })
         }
+        () = tokio::time::sleep_until(progress_deadline) => {
+            Err(model_stalled("event delivery"))
+        }
         boundary = wait_for_grant(grant) => {
             Err(ModelAttemptError::Boundary {
                 boundary,
                 response: None,
             })
         }
-        result = process_stream_event(agent, event_tx, event) => {
+        result = async {
+            if let Some((turn, model)) = response_start {
+                emit_model_response_start(agent, event_tx, turn, model).await;
+            }
+            process_stream_event(agent, event_tx, event).await
+        } => {
             result.map_err(ModelAttemptError::Failed)
         }
     }
 }
+
+fn response_start_for_event<'a>(
+    event: &ProviderStreamEvent,
+    turn: u32,
+    model: &'a str,
+    progress_deadline: &mut tokio::time::Instant,
+    response_started: bool,
+) -> Option<(u32, &'a str)> {
+    if matches!(
+        event,
+        ProviderStreamEvent::Ping | ProviderStreamEvent::Error { .. }
+    ) {
+        return None;
+    }
+
+    *progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
+    (!response_started).then_some((turn, model))
+}
+
+fn model_stalled(stage: &str) -> ModelAttemptError {
+    ModelAttemptError::Stalled(CerseiError::Provider(format!(
+        "Model {stage} made no progress for {} seconds",
+        MODEL_PROGRESS_TIMEOUT.as_secs()
+    )))
+}
+
 async fn process_stream_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,

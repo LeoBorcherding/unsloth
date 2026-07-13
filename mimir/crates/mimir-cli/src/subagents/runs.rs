@@ -1042,12 +1042,19 @@ impl SubagentRuns {
             .with_skills(launch.preloaded_skills.iter().cloned())
             .with_execution_window(launch.allocation.window().clone());
         let mut stream = agent.run_stream(input);
+        let deadline = launch.allocation.window().deadline();
         loop {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
                     stream.cancel();
                     return DriveResult::Stopped;
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    stream.cancel();
+                    return DriveResult::Deadline(
+                        "Subagent execution allocation reached its deadline".to_string(),
+                    );
                 }
                 command = commands.recv() => {
                     if let Some(RunCommand::Steer(message)) = command
@@ -1120,6 +1127,12 @@ impl SubagentRuns {
                 record.snapshot.turns = record.snapshot.turns.saturating_add(1);
                 record.snapshot.activity = "thinking".to_string();
             }
+            SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted { .. }) => {
+                record.snapshot.activity = "waiting for model".to_string();
+            }
+            SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted { .. }) => {
+                record.snapshot.activity = "model responding".to_string();
+            }
             SessionEvent::Tool(cersei_agent::ToolEvent::Started {
                 input,
                 presentation,
@@ -1181,6 +1194,10 @@ impl SubagentRuns {
 
             SessionEvent::Run(RunEvent::Status(status)) => {
                 record.snapshot.activity.clone_from(status);
+            }
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
+                record.snapshot.activity =
+                    format!("model retry {}/{}", retry.attempt, retry.max_attempts);
             }
             _ => {}
         });

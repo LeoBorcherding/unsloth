@@ -229,6 +229,102 @@ async fn child_expiring_during_builder_never_starts_and_notifies_once() {
     assert!(completion_rx.try_recv().is_err(), "expiry must notify once");
 }
 
+#[tokio::test(start_paused = true)]
+async fn running_child_deadline_is_terminal_even_while_provider_is_pending() {
+    let runs = SubagentRuns::new("running-deadline-session", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let run_id = runs
+        .launch(launch("pending provider deadline", false, 1))
+        .expect("run should launch");
+
+    while observed_provider.call_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+
+    let outcome = runs.wait(&run_id).await.expect("deadline outcome");
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(outcome.snapshot.activity, "deadline");
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("execution allocation reached its deadline"))
+    );
+}
+
+#[test]
+fn model_lifecycle_events_replace_stale_subagent_activity() {
+    let runs = SubagentRuns::new("model-activity-session", 1, |_| {});
+    let mut snapshot = running_snapshot("model-activity", true);
+    snapshot.activity = "guidance queued".to_string();
+    runs.insert_snapshot_for_test(snapshot);
+
+    runs.observe_event(
+        0,
+        "model-activity",
+        &SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted {
+            turn: 2,
+            message_count: 4,
+            token_estimate: 100,
+            system_prompt_tokens: 20,
+            tool_definitions_tokens: 10,
+            conversation_history_tokens: 60,
+            tool_results_tokens: 10,
+            attachments_tokens: 0,
+            request_local_guidance: Vec::new(),
+        }),
+    );
+    assert_eq!(
+        runs.snapshot("model-activity")
+            .expect("running snapshot")
+            .activity,
+        "waiting for model"
+    );
+
+    runs.observe_event(
+        0,
+        "model-activity",
+        &SessionEvent::Run(cersei_agent::RunEvent::ModelRetryScheduled(
+            cersei_agent::events::ModelRetryScheduled {
+                attempt: 2,
+                max_attempts: 3,
+                delay: Duration::from_secs(4),
+                retry_after: None,
+                reason: "provider idle".to_string(),
+                removed_from_active_context: true,
+            },
+        )),
+    );
+    assert_eq!(
+        runs.snapshot("model-activity")
+            .expect("running snapshot")
+            .activity,
+        "model retry 2/3"
+    );
+
+    runs.observe_event(
+        0,
+        "model-activity",
+        &SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted {
+            turn: 2,
+            model: "test-model".to_string(),
+        }),
+    );
+    assert_eq!(
+        runs.snapshot("model-activity")
+            .expect("running snapshot")
+            .activity,
+        "model responding"
+    );
+}
+
 type BuildStart = (String, bool, oneshot::Sender<()>);
 
 #[derive(Clone)]

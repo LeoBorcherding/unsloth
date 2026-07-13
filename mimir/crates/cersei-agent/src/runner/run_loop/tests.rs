@@ -5269,6 +5269,172 @@ async fn provider_setup_stall_stops_at_work_cutoff() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unbounded_provider_setup_stall_is_terminal() {
+    let agent = Agent::builder()
+        .provider(PendingProvider::default())
+        .build()
+        .expect("agent should build");
+    let execution = ExecutionController::new(None);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let result = request::open_stream(
+        &agent,
+        empty_completion_request(),
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        None,
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+        panic!("provider setup should stop after the progress timeout");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("provider setup made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+    assert_eq!(execution.snapshot().model_calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_silent_model_stream_is_not_retried() {
+    let provider = OpenPendingStreamProvider::default();
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .build()
+        .expect("agent should build");
+    let started = tokio::time::Instant::now();
+
+    let error = run_agent(&agent, RunInput::new("wait for a silent model"))
+        .await
+        .expect_err("silent model stream should terminate");
+
+    assert!(
+        error
+            .to_string()
+            .contains("response stream made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+    assert_eq!(provider.calls(), 1, "inactivity must bypass model retries");
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_pings_do_not_extend_model_progress_timeout() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(4);
+    let (stream_tx, stream_rx) = mpsc::channel(4);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let ping_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_mins(1)).await;
+            stream_tx
+                .send(StreamEvent::Ping)
+                .await
+                .expect("stream remains open before timeout");
+        }
+        pending::<()>().await;
+    });
+
+    let result = request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 7,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    ping_task.abort();
+    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+        panic!("provider pings must not count as model progress");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("response stream made no progress")
+    );
+    assert!(
+        event_rx.try_recv().is_err(),
+        "pings must not announce a model response"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_event_delivery_stall_is_terminal() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    event_tx
+        .send(SessionEvent::Stream(
+            crate::events::StreamEvent::ContentBlockStop { index: 99 },
+        ))
+        .await
+        .expect("event channel should accept its first event");
+    let (stream_tx, stream_rx) = mpsc::channel(1);
+    stream_tx
+        .send(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+        .await
+        .expect("provider event should send");
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let result = request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 1,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+        panic!("blocked event delivery should stop after the progress timeout");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("event delivery made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
 async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -5319,6 +5485,7 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
             grant: Some(grant),
             event_tx: &event_tx,
             control_rx: &mut control_rx,
+            turn: 1,
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
@@ -5378,6 +5545,7 @@ async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
             grant: Some(grant),
             event_tx: &event_tx,
             control_rx: &mut control_rx,
+            turn: 1,
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
@@ -5513,6 +5681,7 @@ async fn closed_control_channel_cancels_stream_collection() {
                 grant: None,
                 event_tx: &event_tx,
                 control_rx: &mut control_rx,
+                turn: 1,
                 run_cancel: &run_cancel,
                 graceful_cancel: &graceful_cancel,
                 model: "test-model",
@@ -5609,6 +5778,7 @@ async fn stream_collection_forwards_block_events_in_order() {
             grant: None,
             event_tx: &event_tx,
             control_rx: &mut control_rx,
+            turn: 9,
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
@@ -5617,13 +5787,19 @@ async fn stream_collection_forwards_block_events_in_order() {
     .await
     .expect("stream should collect");
 
+    let mut response_starts = Vec::new();
     let mut forwarded = Vec::new();
     while let Ok(event) = event_rx.try_recv() {
-        if let SessionEvent::Stream(event) = event {
-            forwarded.push(event);
+        match event {
+            SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => {
+                response_starts.push((turn, model));
+            }
+            SessionEvent::Stream(event) => forwarded.push(event),
+            _ => {}
         }
     }
 
+    assert_eq!(response_starts, vec![(9, "test-model".to_string())]);
     assert_eq!(forwarded.len(), 9);
     assert!(matches!(
         &forwarded[0],
@@ -5705,6 +5881,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
             grant: None,
             event_tx: &event_tx,
             control_rx: &mut control_rx,
+            turn: 1,
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",

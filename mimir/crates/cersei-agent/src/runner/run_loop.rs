@@ -24,9 +24,9 @@ use cersei_types::{PromptIntent, TaskIntent};
 use super::{
     cancel::{self, ActiveRunGuard},
     context_events::{
-        emit_agent_event, emit_context_snapshot, emit_model_request_start,
-        emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
-        record_model_response, record_model_response_as_distinct_turn,
+        emit_agent_event, emit_context_snapshot, emit_model_request_start, emit_status,
+        emit_turn_complete, emit_turn_start, record_model_response,
+        record_model_response_as_distinct_turn,
     },
     context_frame,
     guidance::GuidanceQueue,
@@ -1524,6 +1524,12 @@ async fn stream_model_turn(
                     ));
                 }
             },
+            Err(request::ModelAttemptError::Stalled(error)) => {
+                let failed_response =
+                    request::provider_error_response(&request_bundle.model, &error);
+                record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+                return Err(error);
+            }
             Err(request::ModelAttemptError::Failed(error)) => Err(error),
         };
 
@@ -1637,8 +1643,6 @@ async fn stream_model_turn(
                 continue;
             }
         };
-        emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
-
         let attempt_error = match request::collect_stream_response(
             agent,
             rx,
@@ -1647,6 +1651,7 @@ async fn stream_model_turn(
                 grant: execution.provider_grant(request_kind == ModelRequestKind::Finalization),
                 event_tx,
                 control_rx: &mut *control_rx,
+                turn,
                 run_cancel,
                 graceful_cancel,
                 model: &request_bundle.model,
@@ -1703,6 +1708,12 @@ async fn stream_model_turn(
                     ));
                 }
             },
+            Err(request::ModelAttemptError::Stalled(error)) => {
+                let failed_response =
+                    request::provider_error_response(&request_bundle.model, &error);
+                record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+                return Err(error);
+            }
             Err(request::ModelAttemptError::Failed(error)) => error,
         };
 
@@ -1910,6 +1921,7 @@ async fn handle_failed_provider_attempt(
             Err(request::ModelAttemptError::Boundary { .. }) => {
                 unreachable!("retry waits do not carry execution grants")
             }
+            Err(request::ModelAttemptError::Stalled(error)) => return Err(error),
 
             Err(request::ModelAttemptError::Failed(error)) => return Err(error),
         }
