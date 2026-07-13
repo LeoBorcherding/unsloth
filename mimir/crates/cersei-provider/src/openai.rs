@@ -184,9 +184,16 @@ impl Provider for OpenAiChatCompletions {
 
         let req = req_builder.json(&body).build().map_err(CerseiError::Http)?;
 
-        stream::spawn(self.client.clone(), req, tx);
-
-        Ok(CompletionStream::new(rx))
+        let client = self.client.clone();
+        Ok(CompletionStream::spawned(
+            rx,
+            |transport_cancel| async move {
+                tokio::select! {
+                    () = transport_cancel.cancelled() => {}
+                    () = stream::run(client, req, tx) => {}
+                }
+            },
+        ))
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {

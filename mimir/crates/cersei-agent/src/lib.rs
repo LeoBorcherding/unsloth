@@ -339,6 +339,8 @@ impl Agent {
         let runner_cancel = graceful_cancel.clone();
 
         tokio::spawn(async move {
+            // Keep terminal state deliverable even when stream deltas fill the queue.
+            let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::run_agent_streaming(
                 &agent,
                 input,
@@ -352,7 +354,9 @@ impl Agent {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
                 Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
             };
-            let _ = event_tx.send(event).await;
+            if let Some(terminal) = terminal {
+                terminal.send(event);
+            }
         });
 
         AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
@@ -382,6 +386,7 @@ impl Agent {
         let runner_cancel = graceful_cancel.clone();
 
         tokio::spawn(async move {
+            let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::navigate_tree_streaming(
                 &agent,
                 event_tx.clone(),
@@ -396,7 +401,9 @@ impl Agent {
                     events::TreeNavigationOutcome::Failed(e.to_string()),
                 )),
             };
-            let _ = event_tx.send(event).await;
+            if let Some(terminal) = terminal {
+                terminal.send(event);
+            }
         });
 
         AgentStream::new(event_rx, control_tx, None, graceful_cancel)

@@ -471,8 +471,7 @@ impl HistoryProcessor {
                     )),
                     Some(&diagnostics),
                     true,
-                )
-                .await;
+                );
                 return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
             }
         };
@@ -548,8 +547,7 @@ impl HistoryProcessor {
                 )),
                 Some(diagnostics),
                 true,
-            )
-            .await;
+            );
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
         self.apply(
@@ -565,8 +563,7 @@ impl HistoryProcessor {
     }
 
     /// Emits accurate request-token diagnostics after an active checkpoint rebuild.
-    pub(crate) async fn emit_active_measurement(
-        &self,
+    pub(crate) fn emit_active_measurement(
         agent: &Agent,
         event_tx: &mpsc::Sender<SessionEvent>,
         cause: &str,
@@ -577,7 +574,7 @@ impl HistoryProcessor {
         emit(
             agent,
             event_tx,
-            SessionEvent::Context(ContextEvent::CheckpointMeasurement(
+            &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
                 HistoryCheckpointMeasurement {
                     trigger: SessionCompactionTrigger::Automatic,
                     cause: cause.to_string(),
@@ -586,8 +583,7 @@ impl HistoryProcessor {
                     execution: execution.snapshot(),
                 },
             )),
-        )
-        .await;
+        );
     }
 
     /// Immediately compresses completed work while the agent is idle.
@@ -688,8 +684,7 @@ impl HistoryProcessor {
             cause,
             diagnostics,
             false,
-        )
-        .await;
+        );
         let result: Result<crate::HistoryCompressionOutcome> = async {
             cancellation.check()?;
             let PreparedCheckpoint {
@@ -732,8 +727,7 @@ impl HistoryProcessor {
                     Some("session revision or active leaf changed".to_string()),
                     diagnostics,
                     true,
-                )
-                .await;
+                );
                 return Ok(crate::HistoryCompressionOutcome::SessionChanged);
             }
             let projection = load_snapshot(memory(agent)?, agent.session_id()).await?;
@@ -765,14 +759,12 @@ impl HistoryProcessor {
                 None,
                 diagnostics,
                 true,
-            )
-            .await;
+            );
             emit(
                 agent,
                 event_tx,
-                SessionEvent::Context(ContextEvent::Projection(Arc::clone(&projection))),
-            )
-            .await;
+                &SessionEvent::Context(ContextEvent::Projection(Arc::clone(&projection))),
+            );
 
             Ok(crate::HistoryCompressionOutcome::Applied(projection))
         }
@@ -786,8 +778,7 @@ impl HistoryProcessor {
                 Some(error.to_string()),
                 diagnostics,
                 true,
-            )
-            .await;
+            );
         }
         result
     }
@@ -1659,7 +1650,7 @@ struct ActiveCheckpointDiagnostics<'a> {
     execution: &'a ExecutionController,
 }
 
-async fn emit_checkpoint_with_diagnostics(
+fn emit_checkpoint_with_diagnostics(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     trigger: SessionCompactionTrigger,
@@ -1674,15 +1665,14 @@ async fn emit_checkpoint_with_diagnostics(
     emit(
         agent,
         event_tx,
-        SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+        &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
             trigger,
             phase,
             reason,
             duration_ms,
             execution: diagnostics.map(|value| value.execution.snapshot()),
         })),
-    )
-    .await;
+    );
 }
 fn emit_checkpoint_now(
     agent: &Agent,
@@ -1707,9 +1697,9 @@ fn emit_checkpoint_now(
     agent.emit(&event);
 }
 
-async fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: &SessionEvent) {
+    let _ = event_tx.try_send(event.clone());
+    agent.emit(event);
 }
 
 #[cfg(test)]
@@ -1822,6 +1812,40 @@ mod tests {
     fn test_cancellation() -> CompressionCancellation {
         let token = CancellationToken::new();
         CompressionCancellation::new(&token, &token, &token)
+    }
+
+    #[test]
+    fn checkpoint_diagnostics_do_not_block_on_a_full_event_queue() {
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .build()
+            .expect("agent should build");
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        event_tx
+            .try_send(SessionEvent::Run(crate::events::RunEvent::Status(
+                "queued".to_string(),
+            )))
+            .expect("event queue should fill");
+
+        emit(
+            &agent,
+            &event_tx,
+            &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+                trigger: SessionCompactionTrigger::Automatic,
+                phase: HistoryCheckpointPhase::Running,
+                reason: None,
+                duration_ms: None,
+                execution: None,
+            })),
+        );
+
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(SessionEvent::Run(crate::events::RunEvent::Status(status)))
+                if status == "queued"
+        ));
+        assert!(event_rx.try_recv().is_err());
     }
 
     #[tokio::test]

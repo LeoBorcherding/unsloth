@@ -8,33 +8,35 @@ use cersei_types::{StopReason, StreamEvent, Usage};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
+use crate::STREAM_IDLE_TIMEOUT;
 
-pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
-    tokio::spawn(async move {
-        match client.execute(req).await {
-            Ok(response) => {
-                if !response.status().is_success() {
-                    crate::provider_http::send_http_error(
-                        &tx,
-                        response,
-                        crate::provider_http::provider_response_failure,
-                    )
-                    .await;
-                    return;
-                }
+pub(crate) async fn run(
+    client: reqwest::Client,
+    req: reqwest::Request,
+    tx: mpsc::Sender<StreamEvent>,
+) {
+    let Some(response) =
+        crate::provider_http::execute_stream_request(&client, req, &tx, "GoogleGenerativeAi").await
+    else {
+        return;
+    };
+    if !response.status().is_success() {
+        crate::provider_http::send_http_error(
+            &tx,
+            response,
+            crate::provider_http::provider_response_failure,
+        )
+        .await;
+        return;
+    }
 
-                let _ = tx
-                    .send(StreamEvent::MessageStart {
-                        id: String::new(),
-                        model: String::new(),
-                    })
-                    .await;
-                parse_response(response, tx).await;
-            }
-            Err(error) => crate::provider_http::send_network_error(&tx, error).await,
-        }
-    });
+    let _ = tx
+        .send(StreamEvent::MessageStart {
+            id: String::new(),
+            model: String::new(),
+        })
+        .await;
+    parse_response(response, tx).await;
 }
 
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {

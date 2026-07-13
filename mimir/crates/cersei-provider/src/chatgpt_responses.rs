@@ -26,7 +26,6 @@ use tokio_tungstenite::{
 use url::Url;
 
 const CHATGPT_API_BASE: &str = "https://chatgpt.com/backend-api";
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 // The ChatGPT backend gates model availability on the official client identity.
 // Using a product-specific identity makes listed models such as GPT-5.6 Luna return 404.
 const ORIGINATOR: &str = "codex_cli_rs";
@@ -206,29 +205,23 @@ impl Provider for ChatGptResponses {
         {
             use_websocket = false;
         }
+        let mut existing_session = None;
         let active_session_key = if let Some(key) = &session_key
             && use_websocket
         {
             let mut active_sessions = self.active_websocket_sessions.lock().await;
-            if active_sessions.insert(key.clone()) {
-                Some(key.clone())
-            } else {
+            if active_sessions.contains(key) {
                 use_websocket = false;
                 None
-            }
-        } else {
-            None
-        };
-        let mut existing_session = if use_websocket {
-            if let Some(key) = &session_key {
+            } else {
                 let now = Instant::now();
                 let mut sessions = self.websocket_sessions.lock().await;
                 prune_expired_websocket_sessions(&mut sessions, now);
-                sessions
+                existing_session = sessions
                     .remove(key)
-                    .filter(|session| !session.is_expired(now))
-            } else {
-                None
+                    .filter(|session| !session.is_expired(now));
+                active_sessions.insert(key.clone());
+                Some(key.clone())
             }
         } else {
             None
@@ -242,29 +235,44 @@ impl Provider for ChatGptResponses {
             body.clone()
         };
 
-        if use_websocket {
-            spawn_with_websocket_fallback(ChatGptWebSocketRun {
-                client: self.client.clone(),
-                ws_url,
-                ws_headers,
-                websocket_body,
-                full_body: body,
-                use_cached_context,
-                session_key,
-                active_session_key,
-                session_created_at,
-                existing_session,
-                sessions: Arc::clone(&self.websocket_sessions),
-                active_sessions: Arc::clone(&self.active_websocket_sessions),
-                failed_sessions: Arc::clone(&self.failed_websocket_sessions),
-                parse_options,
-                sse_req,
-                tx,
-            });
-        } else {
-            tokio::spawn(run_sse(self.client.clone(), sse_req, tx, parse_options));
-        }
-        Ok(CompletionStream::new(rx))
+        let client = self.client.clone();
+        let sessions = Arc::clone(&self.websocket_sessions);
+        let active_sessions = Arc::clone(&self.active_websocket_sessions);
+        let failed_sessions = Arc::clone(&self.failed_websocket_sessions);
+        Ok(CompletionStream::spawned(
+            rx,
+            move |transport_cancel| async move {
+                if use_websocket {
+                    Box::pin(run_with_websocket_fallback(
+                        ChatGptWebSocketRun {
+                            client,
+                            ws_url,
+                            ws_headers,
+                            websocket_body,
+                            full_body: body,
+                            use_cached_context,
+                            session_key,
+                            active_session_key,
+                            session_created_at,
+                            existing_session,
+                            sessions,
+                            active_sessions,
+                            failed_sessions,
+                            parse_options,
+                            sse_req,
+                            tx,
+                        },
+                        transport_cancel,
+                    ))
+                    .await;
+                } else {
+                    tokio::select! {
+                        () = transport_cancel.cancelled() => {}
+                        () = run_sse(client, sse_req, tx, parse_options) => {}
+                    }
+                }
+            },
+        ))
     }
 }
 
@@ -690,7 +698,14 @@ fn chatgpt_websocket_request_id(session_id: Option<&str>) -> String {
     session_id.map_or_else(|| format!("mimir-{}", uuid::Uuid::new_v4()), str::to_string)
 }
 
-fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "WebSocket completion, fallback, and session cleanup form one lifecycle"
+)]
+async fn run_with_websocket_fallback(
+    run: ChatGptWebSocketRun,
+    cancel: tokio_util::sync::CancellationToken,
+) {
     let ChatGptWebSocketRun {
         client,
         ws_url,
@@ -709,7 +724,7 @@ fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
         sse_req,
         tx,
     } = run;
-    tokio::spawn(async move {
+    let operation = async {
         match run_websocket(
             ws_url,
             ws_headers,
@@ -721,7 +736,7 @@ fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
         .await
         {
             Ok(outcome) => {
-                if let Some(key) = session_key {
+                if let Some(key) = &session_key {
                     let continuation = use_cached_context
                         .then(|| {
                             outcome
@@ -735,7 +750,7 @@ fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
                         .flatten();
                     let now = Instant::now();
                     sessions.lock().await.insert(
-                        key,
+                        key.clone(),
                         ChatGptWebSocketSession {
                             socket: outcome.socket,
                             continuation,
@@ -781,10 +796,20 @@ fn spawn_with_websocket_fallback(run: ChatGptWebSocketRun) {
                 send_websocket_stream_error(&tx, &failure.to_string()).await;
             }
         }
-        if let Some(key) = active_session_key {
-            active_sessions.lock().await.remove(&key);
+    };
+    let cancelled = tokio::select! {
+        () = cancel.cancelled() => true,
+        () = operation => false,
+    };
+    if cancelled {
+        mark_websocket_session_failed(&failed_sessions, session_key.as_ref()).await;
+        if let Some(key) = &session_key {
+            sessions.lock().await.remove(key);
         }
-    });
+    }
+    if let Some(key) = active_session_key {
+        active_sessions.lock().await.remove(&key);
+    }
 }
 async fn mark_websocket_session_failed(
     failed_sessions: &Arc<Mutex<HashSet<String>>>,
@@ -808,11 +833,17 @@ async fn run_websocket(
     } else {
         connect_chatgpt_websocket(&url, &headers).await?
     };
-    socket
-        .send(WsMessage::Text(
-            websocket_create_message(body).to_string().into(),
-        ))
+    let create = socket.send(WsMessage::Text(
+        websocket_create_message(body).to_string().into(),
+    ));
+    tokio::time::timeout(STREAM_IDLE_TIMEOUT, create)
         .await
+        .map_err(|_| {
+            WebSocketFailure::before_start(format!(
+                "ChatGPT WebSocket request timed out after {}s",
+                STREAM_IDLE_TIMEOUT.as_secs()
+            ))
+        })?
         .map_err(|error| WebSocketFailure::before_start(error.to_string()))?;
 
     let mut state = OpenAiResponsesStreamState::with_parse_options(parse_options);
@@ -1069,32 +1100,33 @@ async fn run_sse(
     tx: mpsc::Sender<StreamEvent>,
     parse_options: OpenAiResponsesParseOptions,
 ) {
-    match client.execute(req).await {
-        Ok(response) => {
-            if !response.status().is_success() {
-                crate::provider_http::send_http_error(
-                    &tx,
-                    response,
-                    crate::provider_http::provider_response_failure,
-                )
-                .await;
-                return;
-            }
-            parse_byte_stream_with_options(
-                response.bytes_stream(),
-                tx,
-                STREAM_IDLE_TIMEOUT,
-                parse_options,
-            )
-            .await;
-        }
-        Err(error) => crate::provider_http::send_network_error(&tx, error).await,
+    let Some(response) =
+        crate::provider_http::execute_stream_request(&client, req, &tx, "ChatGPT SSE").await
+    else {
+        return;
+    };
+    if !response.status().is_success() {
+        crate::provider_http::send_http_error(
+            &tx,
+            response,
+            crate::provider_http::provider_response_failure,
+        )
+        .await;
+        return;
     }
+    parse_byte_stream_with_options(
+        response.bytes_stream(),
+        tx,
+        STREAM_IDLE_TIMEOUT,
+        parse_options,
+    )
+    .await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     #[test]
     fn resolves_chatgpt_endpoint_from_base_url() {
@@ -1460,5 +1492,101 @@ mod tests {
 
         assert_eq!(failed.code.as_deref(), Some("usage_limit_reached"));
         assert_eq!(failed.message, "usage limit");
+    }
+
+    #[tokio::test]
+    async fn dropping_stream_releases_and_disables_active_websocket_session() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("test listener should have an address");
+
+        let provider = ChatGptResponses::builder()
+            .auth(Auth::Bearer("test-token".to_string()))
+            .account_id(Some("test-account".to_string()))
+            .base_url(format!("http://{address}"))
+            .build()
+            .expect("test provider should build");
+        let session_key = "drop-active-session".to_string();
+        let mut request = CompletionRequest::new("gpt-test");
+        request.options.cache_hints.provider_session_id = Some(session_key.clone());
+        request.options.openai.oauth_transport = Some(OpenAiOauthTransport::WebSocketCached);
+
+        let stream = provider
+            .complete(request)
+            .await
+            .expect("test completion should start");
+        assert!(
+            provider
+                .active_websocket_sessions
+                .lock()
+                .await
+                .contains(&session_key)
+        );
+
+        drop(stream);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let active = provider.active_websocket_sessions.lock().await;
+                if !active.contains(&session_key) {
+                    break;
+                }
+                drop(active);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled WebSocket session should be released promptly");
+
+        assert!(
+            provider
+                .failed_websocket_sessions
+                .lock()
+                .await
+                .contains(&session_key),
+            "a cancelled WebSocket must force the retry onto SSE"
+        );
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn cancelling_setup_does_not_leak_active_websocket_session() {
+        let provider = Arc::new(
+            ChatGptResponses::builder()
+                .auth(Auth::Bearer("test-token".to_string()))
+                .account_id(Some("test-account".to_string()))
+                .build()
+                .expect("test provider should build"),
+        );
+        let sessions = provider.websocket_sessions.lock().await;
+        let session_key = "cancelled-setup".to_string();
+        let mut request = CompletionRequest::new("gpt-test");
+        request.options.cache_hints.provider_session_id = Some(session_key.clone());
+        request.options.openai.oauth_transport = Some(OpenAiOauthTransport::WebSocketCached);
+
+        let running_provider = Arc::clone(&provider);
+        let completion = tokio::spawn(async move { running_provider.complete(request).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while provider.active_websocket_sessions.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("completion should reach WebSocket session setup");
+
+        completion.abort();
+        let _ = completion.await;
+        drop(sessions);
+
+        assert!(
+            !provider
+                .active_websocket_sessions
+                .lock()
+                .await
+                .contains(&session_key),
+            "cancelling setup must not reserve the session key"
+        );
     }
 }

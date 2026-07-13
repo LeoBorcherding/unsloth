@@ -13,7 +13,6 @@ const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const ANTHROPIC_BETA_HEADER: &str =
     "interleaved-thinking-2025-04-14,token-efficient-tools-2025-02-19";
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
 // ─── AnthropicMessages provider ──────────────────────────────────────────────────────
 
@@ -171,29 +170,39 @@ impl Provider for AnthropicMessages {
 
         let request = req_builder.json(&body).build().map_err(CerseiError::Http)?;
         let client = self.client.clone();
-
-        // Spawn SSE consumer
-        tokio::spawn(async move {
-            match client.execute(request).await {
-                Ok(response) => {
-                    if !response.status().is_success() {
-                        crate::provider_http::send_http_error(
-                            &tx,
-                            response,
-                            crate::provider_http::provider_response_failure,
-                        )
-                        .await;
-                        return;
-                    }
-
-                    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
+        Ok(CompletionStream::spawned(
+            rx,
+            |transport_cancel| async move {
+                tokio::select! {
+                    () = transport_cancel.cancelled() => {}
+                    () = run_stream_request(client, request, tx) => {}
                 }
-                Err(error) => crate::provider_http::send_network_error(&tx, error).await,
-            }
-        });
-
-        Ok(CompletionStream::new(rx))
+            },
+        ))
     }
+}
+
+async fn run_stream_request(
+    client: reqwest::Client,
+    request: reqwest::Request,
+    tx: mpsc::Sender<StreamEvent>,
+) {
+    let Some(response) =
+        crate::provider_http::execute_stream_request(&client, request, &tx, "Anthropic").await
+    else {
+        return;
+    };
+    if !response.status().is_success() {
+        crate::provider_http::send_http_error(
+            &tx,
+            response,
+            crate::provider_http::provider_response_failure,
+        )
+        .await;
+        return;
+    }
+
+    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 async fn parse_response_with_idle_timeout(

@@ -38,7 +38,7 @@ pub(super) async fn execute_tool_calls(
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     let tool_use_blocks = tool_use_blocks(response_message);
-    emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
+    emit_tool_starts(agent, event_tx, &tool_use_blocks).await?;
 
     let msg_count = agent.conversation.messages.lock().len();
     let invocation_deadline = run_context

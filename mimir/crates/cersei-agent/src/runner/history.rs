@@ -23,7 +23,7 @@ pub(super) async fn load_session_history(
         session_id,
         message_count: count,
     });
-    let _ = event_tx.send(event.clone()).await;
+    let _ = event_tx.try_send(event.clone());
     agent.emit(&event);
     Ok(())
 }
@@ -96,20 +96,16 @@ fn restore_read_file_hashes(agent: &Agent, session_id: &str, messages: &[Message
     }
 }
 
-pub(super) async fn emit_session_saved(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-) -> Result<()> {
+pub(super) fn emit_session_saved(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>) {
     let Some(session_id) = &agent.conversation.session_id else {
-        return Ok(());
+        return;
     };
 
     let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
         session_id: session_id.clone(),
     });
-    let _ = event_tx.send(event.clone()).await;
+    let _ = event_tx.try_send(event.clone());
     agent.emit(&event);
-    Ok(())
 }
 
 pub(super) async fn append_messages_with_outcome(

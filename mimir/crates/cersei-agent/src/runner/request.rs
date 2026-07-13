@@ -1,8 +1,10 @@
 use std::{fmt::Write as _, time::Duration};
 
-use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
+use cersei_provider::{
+    CompletionRequest, CompletionResponse, CompletionStream, PromptCacheHints, StreamAccumulator,
+};
 use cersei_types::{
-    CerseiError, Message, MessageContent, MessageMetadata, Result, StopReason,
+    CerseiError, Message, MessageContent, MessageMetadata, ProviderFailure, Result, StopReason,
     StreamEvent as ProviderStreamEvent, Usage,
 };
 use sha2::{Digest, Sha256};
@@ -24,24 +26,25 @@ use crate::{
 use super::guidance::GuidanceQueue;
 use super::{
     cancel,
-    context_events::{emit_agent_event, emit_model_response_start},
+    context_events::{EVENT_DELIVERY_TIMEOUT, emit_agent_event, emit_model_response_start},
     execution_state,
     tool_invocation::tool_presentation,
 };
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
-const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
+pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
+pub(super) const SILENT_ATTEMPT_MAX_RETRIES: u32 = 1;
 const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const CACHE_FAMILY_VERSION: u32 = 2;
 
 /// Maximum silence allowed while opening or consuming one model response.
 ///
-/// This matches the built-in providers' idle policy, but lives above every
-/// provider so custom implementations cannot bypass it. It is terminal rather
-/// than retryable so the timeout cannot be multiplied by assistant retries.
-pub(super) const MODEL_PROGRESS_TIMEOUT: Duration = Duration::from_mins(3);
+/// This exceeds the built-in providers' five-minute transport idle timeout so
+/// their retryable failure wins first. It remains a last-resort bound for
+/// custom providers and transports that never terminate.
+pub(super) const MODEL_PROGRESS_TIMEOUT: Duration = Duration::from_mins(10);
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -70,8 +73,11 @@ pub(super) enum ModelAttemptError {
         boundary: crate::execution::ExecutionBoundary,
         response: Option<CompletionResponse>,
     },
-    Stalled(CerseiError),
-    Failed(CerseiError),
+    EventDelivery(CerseiError),
+    Failed {
+        error: CerseiError,
+        semantic_output: bool,
+    },
 }
 
 #[cfg(test)]
@@ -237,8 +243,7 @@ pub(super) async fn open_stream(
     graceful_cancel: &CancellationToken,
     execution: &crate::ExecutionController,
     grant: Option<crate::execution::RunnerGrant>,
-) -> std::result::Result<(mpsc::Receiver<ProviderStreamEvent>, StreamAccumulator), ModelAttemptError>
-{
+) -> std::result::Result<(CompletionStream, StreamAccumulator), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(ModelAttemptError::Cancelled { graceful: false });
     }
@@ -271,7 +276,7 @@ pub(super) async fn open_stream(
             });
         }
         () = tokio::time::sleep(MODEL_PROGRESS_TIMEOUT) => {
-            return Err(model_stalled("provider setup"));
+            return Err(model_stalled("provider setup", false));
         }
         result = admit_provider_call(execution, grant, agent.provider.complete(request)) => {
             match result {
@@ -287,8 +292,11 @@ pub(super) async fn open_stream(
     };
 
     complete_result
-        .map(|stream| (stream.into_receiver(), StreamAccumulator::new()))
-        .map_err(ModelAttemptError::Failed)
+        .map(|stream| (stream, StreamAccumulator::new()))
+        .map_err(|error| ModelAttemptError::Failed {
+            error,
+            semantic_output: false,
+        })
 }
 
 pub(super) async fn admit_provider_call<T, F>(
@@ -380,7 +388,7 @@ pub(super) fn provider_error_response(model: &str, error: &CerseiError) -> Compl
 )]
 pub(super) async fn collect_stream_response(
     agent: &Agent,
-    mut rx: mpsc::Receiver<ProviderStreamEvent>,
+    mut rx: CompletionStream,
     mut accumulator: StreamAccumulator,
     context: StreamRequestContext<'_>,
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
@@ -395,6 +403,7 @@ pub(super) async fn collect_stream_response(
         model,
     } = context;
     let mut response_started = false;
+    let mut semantic_output = false;
     let mut progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
 
     loop {
@@ -415,7 +424,10 @@ pub(super) async fn collect_stream_response(
                 }
                 return accumulator
                     .into_cancelled_response(model)
-                    .map_err(ModelAttemptError::Failed);
+                    .map_err(|error| ModelAttemptError::Failed {
+                        error,
+                        semantic_output,
+                    });
             }
             control = control_rx.recv() => {
                 if matches!(control, Some(AgentControl::Cancel)) {
@@ -425,13 +437,16 @@ pub(super) async fn collect_stream_response(
                     }
                     return accumulator
                         .into_cancelled_response(model)
-                        .map_err(ModelAttemptError::Failed);
+                        .map_err(|error| ModelAttemptError::Failed {
+                            error,
+                            semantic_output,
+                        });
                 }
                 run_cancel.cancel();
                 return Err(ModelAttemptError::Cancelled { graceful: false });
             }
             () = tokio::time::sleep_until(progress_deadline) => {
-                return Err(model_stalled("response stream"));
+                return Err(model_stalled("response stream", semantic_output));
             }
             boundary = wait_for_grant(grant) => {
                 let mut stream_finished = false;
@@ -446,26 +461,31 @@ pub(super) async fn collect_stream_response(
                                 &mut progress_deadline,
                                 response_started,
                             );
+                            let event_is_semantic = semantic_output || event_commits_output(&event);
                             match process_stream_event_bounded(
                                 agent,
                                 event_tx,
                                 &event,
                                 response_start,
-                                progress_deadline,
                                 grant,
                                 run_cancel,
                                 graceful_cancel,
+                                event_is_semantic,
                             )
                             .await
                             {
                                 Ok(()) => {
                                     response_started |= response_start.is_some();
+                                    semantic_output = event_is_semantic;
                                 }
                                 Err(ModelAttemptError::Boundary { .. }) => {}
                                 Err(ModelAttemptError::Cancelled { graceful: true }) => {
                                     return accumulator
                                         .into_cancelled_response(model)
-                                        .map_err(ModelAttemptError::Failed);
+                                        .map_err(|error| ModelAttemptError::Failed {
+                                            error,
+                                            semantic_output,
+                                        });
                                 }
                                 Err(error) => return Err(error),
                             }
@@ -480,11 +500,17 @@ pub(super) async fn collect_stream_response(
                 if stream_finished {
                     return accumulator
                         .into_response()
-                        .map_err(ModelAttemptError::Failed);
+                        .map_err(|error| ModelAttemptError::Failed {
+                            error,
+                            semantic_output,
+                        });
                 }
                 let response = accumulator
                     .into_cancelled_response(model)
-                    .map_err(ModelAttemptError::Failed)?;
+                    .map_err(|error| ModelAttemptError::Failed {
+                        error,
+                        semantic_output,
+                    })?;
                 return Err(ModelAttemptError::Boundary {
                     boundary,
                     response: Some(match boundary {
@@ -506,30 +532,38 @@ pub(super) async fn collect_stream_response(
                     &mut progress_deadline,
                     response_started,
                 );
+                let event_is_semantic = semantic_output || event_commits_output(&event);
                 match process_stream_event_bounded(
                     agent,
                     event_tx,
                     &event,
                     response_start,
-                    progress_deadline,
                     grant,
                     run_cancel,
                     graceful_cancel,
+                    event_is_semantic,
                 )
                 .await
                 {
                     Ok(()) => {
                         response_started |= response_start.is_some();
+                        semantic_output = event_is_semantic;
                     }
                     Err(ModelAttemptError::Cancelled { graceful: true }) => {
                         return accumulator
                             .into_cancelled_response(model)
-                            .map_err(ModelAttemptError::Failed);
+                            .map_err(|error| ModelAttemptError::Failed {
+                                error,
+                                semantic_output,
+                            });
                     }
                     Err(ModelAttemptError::Boundary { boundary, .. }) => {
                         let response = accumulator
                             .into_cancelled_response(model)
-                            .map_err(ModelAttemptError::Failed)?;
+                            .map_err(|error| ModelAttemptError::Failed {
+                                error,
+                                semantic_output,
+                            })?;
                         return Err(ModelAttemptError::Boundary {
                             boundary,
                             response: Some(match boundary {
@@ -546,18 +580,25 @@ pub(super) async fn collect_stream_response(
 
     accumulator
         .into_response()
-        .map_err(ModelAttemptError::Failed)
+        .map_err(|error| ModelAttemptError::Failed {
+            error,
+            semantic_output,
+        })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded event delivery needs explicit stream, deadline, and cancellation state"
+)]
 async fn process_stream_event_bounded(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     event: &ProviderStreamEvent,
     response_start: Option<(u32, &str)>,
-    progress_deadline: tokio::time::Instant,
     grant: Option<crate::execution::RunnerGrant>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
+    semantic_output: bool,
 ) -> std::result::Result<(), ModelAttemptError> {
     tokio::select! {
         biased;
@@ -572,8 +613,11 @@ async fn process_stream_event_bounded(
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
             })
         }
-        () = tokio::time::sleep_until(progress_deadline) => {
-            Err(model_stalled("event delivery"))
+        () = tokio::time::sleep(EVENT_DELIVERY_TIMEOUT) => {
+            Err(ModelAttemptError::EventDelivery(CerseiError::Other(anyhow::anyhow!(
+                    "Agent event delivery made no progress for {} seconds",
+                    EVENT_DELIVERY_TIMEOUT.as_secs()
+            ))))
         }
         boundary = wait_for_grant(grant) => {
             Err(ModelAttemptError::Boundary {
@@ -587,7 +631,10 @@ async fn process_stream_event_bounded(
             }
             process_stream_event(agent, event_tx, event).await
         } => {
-            result.map_err(ModelAttemptError::Failed)
+            result.map_err(|error| ModelAttemptError::Failed {
+                error,
+                semantic_output,
+            })
         }
     }
 }
@@ -606,15 +653,41 @@ fn response_start_for_event<'a>(
         return None;
     }
 
-    *progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
+    if event_commits_output(event) {
+        *progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
+    }
     (!response_started).then_some((turn, model))
 }
 
-fn model_stalled(stage: &str) -> ModelAttemptError {
-    ModelAttemptError::Stalled(CerseiError::Provider(format!(
-        "Model {stage} made no progress for {} seconds",
-        MODEL_PROGRESS_TIMEOUT.as_secs()
-    )))
+pub(super) fn event_commits_output(event: &ProviderStreamEvent) -> bool {
+    match event {
+        ProviderStreamEvent::TextDelta { text, .. } => !text.is_empty(),
+        ProviderStreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
+        ProviderStreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
+        ProviderStreamEvent::ContentBlockStart { block_type, .. } => block_type == "tool_use",
+        ProviderStreamEvent::MessageDelta { stop_reason, .. } => stop_reason.is_some(),
+        ProviderStreamEvent::MessageStop => true,
+        ProviderStreamEvent::MessageStart { .. }
+        | ProviderStreamEvent::ThinkingSignatureDelta { .. }
+        | ProviderStreamEvent::ContentBlockStop { .. }
+        | ProviderStreamEvent::Error { .. }
+        | ProviderStreamEvent::Ping => false,
+    }
+}
+
+fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {
+    ModelAttemptError::Failed {
+        error: CerseiError::ProviderStream {
+            failure: ProviderFailure::retryable(
+                format!(
+                    "Model {stage} made no progress for {} seconds",
+                    MODEL_PROGRESS_TIMEOUT.as_secs()
+                ),
+                None,
+            ),
+        },
+        semantic_output,
+    }
 }
 
 async fn process_stream_event(
@@ -880,6 +953,7 @@ pub(super) async fn wait_before_assistant_retry(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     retry_count: u32,
+    max_retries: u32,
     error: &CerseiError,
     removed_from_active_context: bool,
 ) -> std::result::Result<(), ModelAttemptError> {
@@ -893,10 +967,10 @@ pub(super) async fn wait_before_assistant_retry(
     tracing::warn!(
         error = %error,
         retry_count,
-        max_retries = ASSISTANT_RETRY_MAX_RETRIES,
+        max_retries,
         retry_delay_ms = delay.as_millis(),
         removed_from_active_context,
-        "model attempt failed with retryable provider error; retrying assistant turn"
+        "model attempt failed; retrying assistant turn"
     );
     emit_agent_event(
         agent,
@@ -904,7 +978,7 @@ pub(super) async fn wait_before_assistant_retry(
         SessionEvent::Run(crate::events::RunEvent::ModelRetryScheduled(
             crate::events::ModelRetryScheduled {
                 attempt: retry_count,
-                max_attempts: ASSISTANT_RETRY_MAX_RETRIES,
+                max_attempts: max_retries,
                 delay,
                 retry_after: error.retry_after(),
                 reason: error.to_string(),

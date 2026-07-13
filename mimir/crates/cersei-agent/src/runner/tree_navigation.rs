@@ -165,10 +165,6 @@ struct SummaryNavigation<'a> {
     custom_instructions: Option<String>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "navigation keeps cancellation, optional summarization, and projection commit in one ordered flow"
-)]
 async fn navigate_with_summary(
     input: SummaryNavigation<'_>,
 ) -> Result<Arc<SessionProjectionSnapshot>> {
@@ -224,7 +220,7 @@ async fn navigate_with_summary(
         .await;
     }
 
-    emit_status(event_tx, "Summarizing branch").await;
+    emit_status(event_tx, "Summarizing branch");
     let result = tokio::select! {
         result = branch_summary::summarize_branch(
             &agent.runtime.summary,
@@ -271,7 +267,7 @@ async fn navigate_with_summary(
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
     replace_agent_projection(agent, &projection).await?;
-    emit_status(event_tx, "Tree branch selected").await;
+    emit_status(event_tx, "Tree branch selected");
     Ok(projection)
 }
 
@@ -350,10 +346,8 @@ fn format_branch_summary(result: &branch_summary::BranchSummaryResult) -> String
     summary
 }
 
-async fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str) {
-    let _ = event_tx
-        .send(SessionEvent::Run(RunEvent::Status(status.to_string())))
-        .await;
+fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str) {
+    let _ = event_tx.try_send(SessionEvent::Run(RunEvent::Status(status.to_string())));
 }
 
 #[cfg(test)]
@@ -365,6 +359,22 @@ mod tests {
     use cersei_types::{Message, StopReason, StreamEvent as ProviderStreamEvent, Usage};
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
+
+    #[test]
+    fn navigation_status_does_not_block_on_a_full_event_queue() {
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        event_tx
+            .try_send(SessionEvent::Run(RunEvent::Status("queued".to_string())))
+            .expect("event queue should fill");
+
+        emit_status(&event_tx, "Tree branch selected");
+
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "queued"
+        ));
+        assert!(event_rx.try_recv().is_err());
+    }
 
     #[derive(Clone)]
     struct SummaryProvider {

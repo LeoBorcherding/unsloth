@@ -10,6 +10,7 @@ description = "Provider trait and built-in LLM providers for the Mimir runtime"
 cersei-types = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

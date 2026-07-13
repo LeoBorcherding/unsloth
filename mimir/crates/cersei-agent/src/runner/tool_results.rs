@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei_tools::{ToolPresentation, ToolResult};
-use cersei_types::{ContentBlock, Message, Result, ToolResultContent};
+use cersei_types::{CerseiError, ContentBlock, Message, Result, ToolResultContent};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
-    context_events::emit_agent_event,
+    context_events::{emit_agent_event, emit_required_agent_event},
     execution_state,
     guidance::GuidanceQueue,
     history,
@@ -31,6 +31,7 @@ pub(super) async fn record_tool_results(
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     let mut result_blocks = Vec::new();
+    let mut event_delivery_error = None;
     let transcript_group_id = transcript_group_id(agent);
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
@@ -42,9 +43,10 @@ pub(super) async fn record_tool_results(
                 .await;
 
         for reduction in &projection.reductions {
-            emit_agent_event(
+            emit_completed_tool_event(
                 agent,
                 event_tx,
+                &mut event_delivery_error,
                 SessionEvent::Tool(ToolEvent::ResultCompacted(
                     crate::events::ToolResultCompaction::from_reduction(
                         &tool_id,
@@ -76,12 +78,13 @@ pub(super) async fn record_tool_results(
             &details,
             &result,
             duration,
+            &mut event_delivery_error,
         )
         .await;
         if let Some(event) =
             plan_event_after_tool_end(agent, state, &tool_name, &tool_id, &result, &details)
         {
-            emit_agent_event(agent, event_tx, event).await;
+            emit_completed_tool_event(agent, event_tx, &mut event_delivery_error, event).await;
         }
 
         tool_calls.push(ToolCallRecord {
@@ -112,7 +115,21 @@ pub(super) async fn record_tool_results(
         .context_ledger
         .ingest_visible_tool_result_round(&result_blocks, &state.tool_ctx.working_dir);
 
-    history::append_messages_and_pending_file_contexts(agent, result_blocks).await
+    history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
+    event_delivery_error.map_or(Ok(()), Err)
+}
+
+async fn emit_completed_tool_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    delivery_error: &mut Option<CerseiError>,
+    event: SessionEvent,
+) {
+    if delivery_error.is_some() {
+        emit_agent_event(agent, event_tx, event).await;
+    } else if let Err(error) = emit_required_agent_event(agent, event_tx, event).await {
+        *delivery_error = Some(error);
+    }
 }
 
 fn model_visible_tool_result_content(
@@ -191,6 +208,7 @@ async fn emit_tool_end(
     details: &serde_json::Value,
     result: &ToolResult,
     duration: Duration,
+    event_delivery_error: &mut Option<CerseiError>,
 ) {
     let event = SessionEvent::Tool(ToolEvent::Finished {
         name: tool_name.to_string(),
@@ -204,7 +222,7 @@ async fn emit_tool_end(
         presentation: completed_tool_presentation(result),
         duration,
     });
-    emit_agent_event(agent, event_tx, event).await;
+    emit_completed_tool_event(agent, event_tx, event_delivery_error, event).await;
 }
 fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
     result
@@ -216,10 +234,96 @@ fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use cersei_memory::{InMemorySessionStore, SessionStore as _};
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{
         FileChangeFile, FileChangeProfile, FileChangeStatus, RuntimeObservationKind,
-        ToolOutputProfile,
+        ToolDisplayKind, ToolOutputProfile,
     };
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Clone)]
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            1_024
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> Result<CompletionStream> {
+            unreachable!("the persistence regression does not call the provider")
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn event_timeout_persists_completed_tool_result_before_failing_run() {
+        let memory = InMemorySessionStore::new();
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .memory(memory.clone())
+            .session_id("event-delivery-timeout")
+            .build()
+            .expect("agent should build");
+        let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
+        let (event_tx, _event_rx) = mpsc::channel(1);
+        event_tx
+            .send(SessionEvent::Run(crate::events::RunEvent::Status(
+                "queued".to_string(),
+            )))
+            .await
+            .expect("event queue should fill");
+        let mut tool_calls = Vec::new();
+        let mut guidance = GuidanceQueue::new();
+        let started = tokio::time::Instant::now();
+
+        let error = record_tool_results(
+            &agent,
+            &mut state,
+            &event_tx,
+            &mut tool_calls,
+            vec![(
+                "tool-1".to_string(),
+                "test_tool".to_string(),
+                serde_json::Value::Null,
+                ToolResult::success("completed side effect")
+                    .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic)),
+                Duration::from_millis(5),
+            )],
+            &mut guidance,
+        )
+        .await
+        .expect_err("blocked required event delivery should fail the run");
+
+        assert!(
+            error
+                .to_string()
+                .contains("event delivery made no progress")
+        );
+        assert_eq!(
+            started.elapsed(),
+            super::super::context_events::EVENT_DELIVERY_TIMEOUT
+        );
+        assert_eq!(tool_calls.len(), 1);
+        let persisted = memory
+            .load("event-delivery-timeout")
+            .await
+            .expect("completed tool result should be persisted");
+        assert!(persisted.iter().any(|message| {
+            message
+                .as_tool_result()
+                .is_some_and(|result| result.tool_call_id == "tool-1")
+        }));
+    }
 
     #[test]
     fn file_change_observation_uses_typed_profile() {

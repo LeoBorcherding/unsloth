@@ -1,4 +1,4 @@
-use cersei_types::{ContentBlock, Message};
+use cersei_types::{ContentBlock, Message, Result};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::{
-    context_events::emit_agent_event,
+    context_events::emit_required_agent_event,
     tool_invocation::{ToolUseBlock, tool_presentation},
 };
 
@@ -37,7 +37,7 @@ pub(super) async fn emit_tool_starts(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_use_blocks: &[ToolUseBlock],
-) {
+) -> Result<()> {
     for (tool_id, tool_name, tool_input) in tool_use_blocks {
         let event = SessionEvent::Tool(ToolEvent::Started {
             name: tool_name.clone(),
@@ -45,6 +45,7 @@ pub(super) async fn emit_tool_starts(
             input: tool_input.clone(),
             presentation: tool_presentation(agent, tool_name, tool_input),
         });
-        emit_agent_event(agent, event_tx, event).await;
+        emit_required_agent_event(agent, event_tx, event).await?;
     }
+    Ok(())
 }

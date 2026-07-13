@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use cersei_provider::{CompletionRequest, CompletionResponse};
-use cersei_types::{Message, Result, StopReason, ToolResultContent, Usage};
-use tokio::sync::mpsc;
+use cersei_types::{CerseiError, Message, Result, StopReason, ToolResultContent, Usage};
+use tokio::sync::mpsc::{self, error::SendTimeoutError};
 
 use super::history;
 use crate::{
@@ -13,6 +13,8 @@ use crate::{
         UsageEvent,
     },
 };
+
+pub(super) const EVENT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) async fn emit_turn_start(
     agent: &Agent,
@@ -198,8 +200,28 @@ pub(super) async fn emit_agent_event(
     event_tx: &mpsc::Sender<SessionEvent>,
     event: SessionEvent,
 ) {
-    let _ = event_tx.send(event.clone()).await;
+    let _ = event_tx.try_send(event.clone());
     agent.emit(&event);
+}
+
+pub(super) async fn emit_required_agent_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: SessionEvent,
+) -> Result<()> {
+    let delivery = event_tx
+        .send_timeout(event.clone(), EVENT_DELIVERY_TIMEOUT)
+        .await;
+    agent.emit(&event);
+    delivery.map_err(|error| match error {
+        SendTimeoutError::Timeout(_) => CerseiError::Other(anyhow::anyhow!(
+            "Agent event delivery made no progress for {} seconds",
+            EVENT_DELIVERY_TIMEOUT.as_secs()
+        )),
+        SendTimeoutError::Closed(_) => {
+            CerseiError::Other(anyhow::anyhow!("Agent event stream closed during delivery"))
+        }
+    })
 }
 
 pub(super) async fn record_model_response(

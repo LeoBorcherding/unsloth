@@ -13,8 +13,6 @@ const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 // OpenAI Responses rejects smaller output budgets.
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS: u32 = 16;
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
-
 /// OpenAI Responses API provider.
 pub struct OpenAiResponses {
     auth: Auth,
@@ -118,8 +116,16 @@ impl Provider for OpenAiResponses {
         }
         let req = req_builder.json(&body).build().map_err(CerseiError::Http)?;
 
-        spawn(self.client.clone(), req, tx, OpenAiResponsesParseOptions);
-        Ok(CompletionStream::new(rx))
+        let client = self.client.clone();
+        Ok(CompletionStream::spawned(
+            rx,
+            |transport_cancel| async move {
+                tokio::select! {
+                    () = transport_cancel.cancelled() => {}
+                    () = run(client, req, tx, OpenAiResponsesParseOptions) => {}
+                }
+            },
+        ))
     }
 }
 
@@ -338,29 +344,27 @@ fn reasoning_effort(
     thinking_level_map?.map(effort)
 }
 
-fn spawn(
+async fn run(
     client: reqwest::Client,
     req: reqwest::Request,
     tx: mpsc::Sender<StreamEvent>,
     options: OpenAiResponsesParseOptions,
 ) {
-    tokio::spawn(async move {
-        match client.execute(req).await {
-            Ok(response) => {
-                if !response.status().is_success() {
-                    crate::provider_http::send_http_error(
-                        &tx,
-                        response,
-                        crate::provider_http::provider_response_failure,
-                    )
-                    .await;
-                    return;
-                }
-                parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT, options).await;
-            }
-            Err(error) => crate::provider_http::send_network_error(&tx, error).await,
-        }
-    });
+    let Some(response) =
+        crate::provider_http::execute_stream_request(&client, req, &tx, "OpenAI Responses").await
+    else {
+        return;
+    };
+    if !response.status().is_success() {
+        crate::provider_http::send_http_error(
+            &tx,
+            response,
+            crate::provider_http::provider_response_failure,
+        )
+        .await;
+        return;
+    }
+    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT, options).await;
 }
 
 async fn parse_response_with_idle_timeout(

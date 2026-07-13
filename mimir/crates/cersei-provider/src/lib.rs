@@ -42,7 +42,15 @@ mod tool_names;
 
 use async_trait::async_trait;
 use cersei_types::*;
+use std::{future::Future, time::Duration};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// Maximum provider silence before a streaming transport is abandoned.
+///
+/// Five minutes matches the provider clients Mimir interoperates with while
+/// remaining shorter than the harness's last-resort progress watchdog.
+pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Protocol-specific provider adapters.
 pub mod adapters {
@@ -450,17 +458,31 @@ pub struct ProviderCapabilities {
 /// A streaming response from a provider. Wraps a channel of StreamEvents.
 pub struct CompletionStream {
     rx: mpsc::Receiver<StreamEvent>,
+    cancel: Option<CancellationToken>,
 }
 
 impl CompletionStream {
     pub fn new(rx: mpsc::Receiver<StreamEvent>) -> Self {
-        Self { rx }
+        Self { rx, cancel: None }
+    }
+
+    pub(crate) fn spawned<F, Fut>(rx: mpsc::Receiver<StreamEvent>, transport: F) -> Self
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let cancel = CancellationToken::new();
+        tokio::spawn(transport(cancel.clone()));
+        Self {
+            rx,
+            cancel: Some(cancel),
+        }
     }
 
     /// Consume the stream and collect into a complete response.
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
-        while let Some(event) = self.rx.recv().await {
+        while let Some(event) = self.recv().await {
             if let StreamEvent::Error { failure } = &event {
                 return Err(CerseiError::ProviderStream {
                     failure: failure.clone(),
@@ -471,15 +493,29 @@ impl CompletionStream {
         acc.into_response()
     }
 
-    /// Access the underlying receiver for real-time event processing.
-    pub fn into_receiver(self) -> mpsc::Receiver<StreamEvent> {
-        self.rx
+    /// Receives the next provider event.
+    pub async fn recv(&mut self) -> Option<StreamEvent> {
+        self.rx.recv().await
+    }
+
+    /// Attempts to receive the next provider event without waiting.
+    pub fn try_recv(&mut self) -> std::result::Result<StreamEvent, mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+
+impl Drop for CompletionStream {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
     }
 }
 
 #[cfg(test)]
 mod completion_stream_tests {
     use super::*;
+    use tokio::sync::oneshot;
 
     #[tokio::test]
     async fn collect_preserves_stream_error_retryability() {
@@ -501,5 +537,37 @@ mod completion_stream_tests {
             CerseiError::ProviderStream { failure }
                 if failure.message == "stream stalled" && failure.is_retryable()
         ));
+    }
+
+    #[tokio::test]
+    async fn drop_cancels_owned_transport() {
+        struct DropSignal(Option<oneshot::Sender<()>>);
+
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let (_tx, rx) = mpsc::channel(1);
+        let (started_tx, started_rx) = oneshot::channel();
+        let (dropped_tx, dropped_rx) = oneshot::channel();
+        let stream = CompletionStream::spawned(rx, |transport_cancel| async move {
+            let _drop_signal = DropSignal(Some(dropped_tx));
+            let _ = started_tx.send(());
+            transport_cancel.cancelled().await;
+        });
+
+        started_rx
+            .await
+            .expect("owned transport should start before stream drop");
+        drop(stream);
+
+        tokio::time::timeout(Duration::from_secs(1), dropped_rx)
+            .await
+            .expect("owned transport should be cancelled promptly")
+            .expect("drop signal should remain connected");
     }
 }

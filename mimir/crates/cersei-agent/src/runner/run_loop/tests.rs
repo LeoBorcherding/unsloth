@@ -16,11 +16,12 @@ use cersei_provider::{
 };
 use cersei_types::{
     CerseiError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
-    PlanTab, Role, StreamEvent, ThinkingKind, classify_provider_stream_failure,
+    PlanTab, ProviderFailure, Role, StreamEvent, ThinkingKind, classify_provider_stream_failure,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
 
+use super::super::context_events;
 use super::*;
 
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
@@ -346,6 +347,15 @@ struct OpenPendingStreamProvider {
 }
 
 #[derive(Clone, Default)]
+struct SilentThenSuccessProvider {
+    calls: Arc<AtomicUsize>,
+    open_streams: Arc<Mutex<Vec<mpsc::Sender<StreamEvent>>>>,
+}
+
+#[derive(Clone, Default)]
+struct BurstStreamProvider;
+
+#[derive(Clone, Default)]
 struct ControlledToolThenPendingProvider {
     calls: Arc<AtomicUsize>,
 }
@@ -651,6 +661,12 @@ impl OpenPendingStreamProvider {
     }
 }
 
+impl SilentThenSuccessProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
 impl FastToolThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -934,6 +950,90 @@ impl Provider for OpenPendingStreamProvider {
             .lock()
             .expect("stream capture mutex should not be poisoned")
             .push(tx);
+        Ok(CompletionStream::new(rx))
+    }
+}
+
+#[async_trait]
+impl Provider for SilentThenSuccessProvider {
+    fn name(&self) -> &'static str {
+        "silent-then-success"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            let (tx, rx) = mpsc::channel(16);
+            self.open_streams
+                .lock()
+                .expect("stream capture mutex should not be poisoned")
+                .push(tx);
+            Ok(CompletionStream::new(rx))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for BurstStreamProvider {
+    fn name(&self) -> &'static str {
+        "burst-stream"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "text".to_string(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            for _ in 0..600 {
+                let _ = tx
+                    .send(StreamEvent::TextDelta {
+                        index: 0,
+                        text: "x".to_string(),
+                    })
+                    .await;
+            }
+            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: None,
+                })
+                .await;
+            let _ = tx.send(StreamEvent::MessageStop).await;
+        });
         Ok(CompletionStream::new(rx))
     }
 }
@@ -1380,7 +1480,7 @@ impl Provider for RetryableStreamErrorProvider {
             .push(request);
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if call_index == 0 {
-            Ok(streaming_error_response(
+            Ok(streaming_start_then_error_response(
                 "HTTP 520: {\"error\":{\"message\":\"Provider returned error\"}}",
             ))
         } else {
@@ -1531,9 +1631,15 @@ fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> Compl
     CompletionStream::new(rx)
 }
 
-fn streaming_error_response(message: &'static str) -> CompletionStream {
+fn streaming_start_then_error_response(message: &'static str) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "capture".to_string(),
+            })
+            .await;
         let _ = tx
             .send(StreamEvent::Error {
                 failure: classify_provider_stream_failure(message, true, None),
@@ -4091,19 +4197,18 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let first_state = requests[0].request_context.as_deref().unwrap_or_default();
     let retry_state = requests[1].request_context.as_deref().unwrap_or_default();
     assert!(first_state.contains("0s elapsed"));
-    assert!(retry_state.contains("2s elapsed"));
-    assert_ne!(first_state, retry_state);
+    assert_eq!(first_state, retry_state);
     assert!(events.iter().any(|event| {
         matches!(
             event,
             SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
-                if retry.attempt == 1 && retry.max_attempts == 3 && !retry.removed_from_active_context
+                if retry.attempt == 1 && retry.max_attempts == 1 && !retry.removed_from_active_context
         )
     }));
     let retries = handler_retries.lock().unwrap();
     assert_eq!(retries.len(), 1);
     assert_eq!(retries[0].attempt, 1);
-    assert_eq!(retries[0].max_attempts, 3);
+    assert_eq!(retries[0].max_attempts, 1);
     assert!(!retries[0].removed_from_active_context);
     assert!(events.iter().any(|event| {
         matches!(
@@ -4157,7 +4262,7 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
 }
 
 #[tokio::test]
-async fn retry_budget_exhaustion_persists_final_failed_attempt() {
+async fn silent_stream_error_is_retried_once_then_persisted() {
     let memory = cersei_memory::InMemorySessionStore::new();
     let provider = AlwaysRetryableStreamErrorProvider::default();
     let captured = provider.clone();
@@ -4182,14 +4287,14 @@ async fn retry_budget_exhaustion_persists_final_failed_attempt() {
         .expect_err("retry budget should eventually surface provider failure");
 
     assert!(matches!(error, CerseiError::ProviderStream { .. }));
-    assert_eq!(captured.requests().len(), 4);
+    assert_eq!(captured.requests().len(), 2);
     {
         let retries = retries.lock().unwrap();
-        assert_eq!(retries.len(), 3);
+        assert_eq!(retries.len(), 1);
         assert!(
             retries
                 .iter()
-                .all(|retry| retry.max_attempts == 3 && retry.removed_from_active_context)
+                .all(|retry| retry.max_attempts == 1 && retry.removed_from_active_context)
         );
     }
 
@@ -4210,7 +4315,7 @@ async fn retry_budget_exhaustion_persists_final_failed_attempt() {
 }
 
 #[tokio::test]
-async fn retryable_stream_error_after_model_progress_retries_from_last_committed_state() {
+async fn retryable_stream_error_after_model_progress_is_not_retried() {
     let provider = ProgressThenRetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
@@ -4222,40 +4327,23 @@ async fn retryable_stream_error_after_model_progress_retries_from_last_committed
 
     let events = collect_stream_events(agent, "hello").await;
 
-    assert_eq!(captured.requests().len(), 2);
+    assert_eq!(captured.requests().len(), 1);
     assert!(events.iter().any(|event| {
         matches!(
             event,
             SessionEvent::Stream(crate::events::StreamEvent::TextDelta { text, .. }) if text == "partial"
         )
     }));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
-                if retry.attempt == 1 && retry.max_attempts == 3
-        )
-    }));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Run(RunEvent::Complete(output))
-                if output.stop_reason == StopReason::EndTurn
-        )
-    }));
     assert!(
-        !events
+        events
             .iter()
             .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
     );
-
-    let retry_request = captured.requests().pop().expect("retry request captured");
     assert!(
-        retry_request
-            .messages
+        !events
             .iter()
-            .all(|message| !message.display_text().contains("partial")),
-        "failed partial assistant output must not be replayed in active model context"
+            .any(|event| matches!(event, SessionEvent::Run(RunEvent::ModelRetryScheduled(_)))),
+        "an emitted partial response must never be replayed"
     );
 }
 
@@ -5291,9 +5379,14 @@ async fn unbounded_provider_setup_stall_is_terminal() {
     )
     .await;
 
-    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
         panic!("provider setup should stop after the progress timeout");
     };
+    assert!(!semantic_output);
     assert!(
         error
             .to_string()
@@ -5304,7 +5397,7 @@ async fn unbounded_provider_setup_stall_is_terminal() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unbounded_silent_model_stream_is_not_retried() {
+async fn silent_model_stream_is_retried_once_then_terminates() {
     let provider = OpenPendingStreamProvider::default();
     let agent = Agent::builder()
         .provider(provider.clone())
@@ -5321,8 +5414,65 @@ async fn unbounded_silent_model_stream_is_not_retried() {
             .to_string()
             .contains("response stream made no progress")
     );
-    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
-    assert_eq!(provider.calls(), 1, "inactivity must bypass model retries");
+    assert_eq!(
+        started.elapsed(),
+        request::MODEL_PROGRESS_TIMEOUT
+            .saturating_mul(2)
+            .saturating_add(Duration::from_secs(2))
+    );
+    assert_eq!(provider.calls(), 2, "silence gets exactly one retry");
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_model_stream_retry_can_recover() {
+    let provider = SilentThenSuccessProvider::default();
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .build()
+        .expect("agent should build");
+    let started = tokio::time::Instant::now();
+
+    let output = run_agent(&agent, RunInput::new("retry a silent model"))
+        .await
+        .expect("one silent attempt should be retried");
+
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
+    assert_eq!(output.text(), "answer");
+    assert_eq!(provider.calls(), 2);
+    assert_eq!(
+        started.elapsed(),
+        request::MODEL_PROGRESS_TIMEOUT.saturating_add(Duration::from_secs(2))
+    );
+}
+
+#[test]
+fn replay_safety_ignores_empty_envelopes_but_commits_model_output() {
+    assert!(!request::event_commits_output(&StreamEvent::MessageStart {
+        id: "message-1".to_string(),
+        model: "test-model".to_string(),
+    }));
+    assert!(!request::event_commits_output(&StreamEvent::TextDelta {
+        index: 0,
+        text: String::new(),
+    }));
+    assert!(!request::event_commits_output(&StreamEvent::MessageDelta {
+        stop_reason: None,
+        usage: Some(Usage::default()),
+    }));
+    assert!(request::event_commits_output(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    }));
+    assert!(request::event_commits_output(
+        &StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".to_string(),
+            id: Some("call-1".to_string()),
+            name: Some("Read".to_string()),
+            provider_data: serde_json::Value::Null,
+        }
+    ));
+    assert!(request::event_commits_output(&StreamEvent::MessageStop));
 }
 
 #[tokio::test(start_paused = true)]
@@ -5349,7 +5499,7 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
 
     let result = request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: None,
@@ -5364,9 +5514,14 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
     .await;
 
     ping_task.abort();
-    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
         panic!("provider pings must not count as model progress");
     };
+    assert!(!semantic_output);
     assert!(
         error
             .to_string()
@@ -5376,6 +5531,172 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
         event_rx.try_recv().is_err(),
         "pings must not announce a model response"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (stream_tx, stream_rx) = mpsc::channel(4);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let frame_task = tokio::spawn(async move {
+        stream_tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "test-model".to_string(),
+            })
+            .await
+            .expect("stream remains open before timeout");
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_mins(4)).await;
+            stream_tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: None,
+                    usage: Some(Usage::default()),
+                })
+                .await
+                .expect("stream remains open before timeout");
+        }
+        pending::<()>().await;
+    });
+    let started = tokio::time::Instant::now();
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 7,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    frame_task.abort();
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
+        panic!("non-output frames must not count as model progress");
+    };
+    assert!(!semantic_output);
+    assert!(
+        error
+            .to_string()
+            .contains("response stream made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+}
+
+#[tokio::test]
+async fn non_streaming_run_drains_large_event_burst() {
+    let agent = Agent::builder()
+        .provider(BurstStreamProvider)
+        .build()
+        .expect("agent should build");
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_agent(&agent, RunInput::new("stream many deltas")),
+    )
+    .await
+    .expect("non-streaming event delivery must not fill its internal channel")
+    .expect("burst response should complete");
+
+    assert_eq!(output.text().len(), 600);
+}
+
+#[tokio::test(start_paused = true)]
+async fn streaming_backpressure_still_delivers_terminal_error() {
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(BurstStreamProvider)
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("stream without a reader"));
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+
+    tokio::time::advance(context_events::EVENT_DELIVERY_TIMEOUT).await;
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut terminal_error = None;
+    for _ in 0..520 {
+        let event = next_stream_event(&mut stream, "backpressure terminal event").await;
+        if let SessionEvent::Run(RunEvent::Error(error)) = event {
+            terminal_error = Some(error);
+            break;
+        }
+    }
+    assert!(
+        terminal_error
+            .as_deref()
+            .is_some_and(|error| error.contains("event delivery made no progress")),
+        "backpressure must end with the reserved terminal event"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn required_event_backpressure_fails_before_reserved_terminal_delivery() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(2);
+    let terminal = event_tx
+        .clone()
+        .reserve_owned()
+        .await
+        .expect("terminal capacity should be reserved");
+    event_tx
+        .send(SessionEvent::Run(RunEvent::Status("queued".to_string())))
+        .await
+        .expect("remaining event capacity should fill");
+    let started = tokio::time::Instant::now();
+
+    let error = context_events::emit_required_agent_event(
+        &agent,
+        &event_tx,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-1".to_string(),
+            plan: expected_plan_proposal(),
+        }),
+    )
+    .await
+    .expect_err("required event delivery must not be silently dropped");
+    assert!(
+        error
+            .to_string()
+            .contains("event delivery made no progress")
+    );
+    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
+
+    terminal.send(SessionEvent::Run(RunEvent::Error(error.to_string())));
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SessionEvent::Run(RunEvent::Status(status))) if status == "queued"
+    ));
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SessionEvent::Run(RunEvent::Error(error)))
+            if error.contains("event delivery made no progress")
+    ));
 }
 
 #[tokio::test(start_paused = true)]
@@ -5409,7 +5730,7 @@ async fn unbounded_event_delivery_stall_is_terminal() {
 
     let result = request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: None,
@@ -5423,7 +5744,7 @@ async fn unbounded_event_delivery_stall_is_terminal() {
     )
     .await;
 
-    let Err(request::ModelAttemptError::Stalled(error)) = result else {
+    let Err(request::ModelAttemptError::EventDelivery(error)) = result else {
         panic!("blocked event delivery should stop after the progress timeout");
     };
     assert!(
@@ -5431,7 +5752,7 @@ async fn unbounded_event_delivery_stall_is_terminal() {
             .to_string()
             .contains("event delivery made no progress")
     );
-    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
 }
 
 #[tokio::test(start_paused = true)]
@@ -5479,7 +5800,7 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
 
     let result = request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: Some(grant),
@@ -5539,7 +5860,7 @@ async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
 
     let result = request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: Some(grant),
@@ -5572,16 +5893,30 @@ async fn retry_refusal_reports_finalization_boundary() {
     let execution = ExecutionController::new(Some(&window));
     tokio::time::advance(Duration::from_secs(84)).await;
 
-    let reason = retry_refusal_reason(
-        &execution,
-        ModelRequestKind::Ordinary,
-        &CerseiError::Provider("HTTP 503: overloaded".to_string()),
-        0,
-    )
-    .expect("retry should be refused");
+    let error = CerseiError::Provider("HTTP 503: overloaded".to_string());
+    let plan = retry_plan(&error, false, 0, false).expect("provider error should be retryable");
+    let reason = retry_refusal_reason(&execution, ModelRequestKind::Ordinary, &error, plan)
+        .expect("retry should be refused");
 
     assert!(reason.contains("Skipped provider retry 1"));
     assert!(reason.contains("finalization reserve"));
+
+    let silent_error = CerseiError::ProviderStream {
+        failure: ProviderFailure::retryable("stream stalled", None),
+    };
+    let silent_plan = retry_plan(&silent_error, false, 3, false)
+        .expect("silent retry budget must be independent");
+    assert!(matches!(silent_plan.request, RetryRequest::Unchanged));
+    assert!(
+        retry_refusal_reason(
+            &execution,
+            ModelRequestKind::Ordinary,
+            &silent_error,
+            silent_plan,
+        )
+        .is_some(),
+        "silent retries must still honor the execution boundary"
+    );
 }
 
 #[tokio::test]
@@ -5675,7 +6010,7 @@ async fn closed_control_channel_cancels_stream_collection() {
         Duration::from_millis(200),
         request::collect_stream_response(
             &agent,
-            stream_rx,
+            CompletionStream::new(stream_rx),
             StreamAccumulator::new(),
             request::StreamRequestContext {
                 grant: None,
@@ -5772,7 +6107,7 @@ async fn stream_collection_forwards_block_events_in_order() {
 
     request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: None,
@@ -5875,7 +6210,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
 
     let result = request::collect_stream_response(
         &agent,
-        stream_rx,
+        CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: None,
