@@ -162,6 +162,24 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingS
                 theme::tool_activity_detail_style(),
             ));
         }
+        ToolHeadingSummary::McpInvocation(invocation) => {
+            spans.push(Span::styled(" ", theme::muted_style()));
+            spans.push(Span::styled(
+                invocation.server.clone(),
+                theme::tool_name_style(),
+            ));
+            spans.push(Span::styled(".", theme::body_style()));
+            spans.push(Span::styled(
+                invocation.tool.clone(),
+                theme::tool_name_style(),
+            ));
+            spans.push(Span::styled("(", theme::body_style()));
+            spans.push(Span::styled(
+                invocation.arguments.clone(),
+                theme::muted_style(),
+            ));
+            spans.push(Span::styled(")", theme::body_style()));
+        }
     }
 }
 

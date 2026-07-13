@@ -7,7 +7,7 @@ const SUMMARY_INPUT_HARD_CAP_CHARS: usize = 24_000;
 const SUMMARY_REQUEST_OVERHEAD_TOKENS: u64 = 256;
 const CONSERVATIVE_CHARS_PER_TOKEN: u64 = 2;
 
-use cersei_provider::{CompletionRequest, CompletionResponse, Provider};
+use cersei_provider::{CompletionRequest, CompletionResponse, Provider, ProviderOptions};
 use cersei_types::Result;
 
 /// Resolved provider, model, identity, and output bound for summary requests.
@@ -17,6 +17,7 @@ pub(crate) struct SummaryRuntime {
     _provider_id: String,
     model: String,
     max_output_tokens: Option<u32>,
+    options: ProviderOptions,
 }
 
 impl SummaryRuntime {
@@ -25,12 +26,14 @@ impl SummaryRuntime {
         provider_id: String,
         model: String,
         max_output_tokens: Option<u32>,
+        options: ProviderOptions,
     ) -> Self {
         Self {
             provider,
             _provider_id: provider_id,
             model,
             max_output_tokens: max_output_tokens.filter(|tokens| *tokens > 0),
+            options,
         }
     }
 
@@ -58,6 +61,10 @@ impl SummaryRuntime {
     ) -> Result<CompletionResponse> {
         request.model.clone_from(&self.model);
         request.max_tokens = self.bounded_max_tokens(request.max_tokens);
+        if let Some(effort) = self.options.reasoning_effort {
+            request.options.reasoning_effort = Some(effort);
+            request.options.thinking_budget = self.options.thinking_budget;
+        }
         crate::collect_completion(self.provider.as_ref(), request).await
     }
 }
@@ -66,12 +73,18 @@ impl SummaryRuntime {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_provider::{CompletionStream, ProviderCapabilities};
+    use cersei_provider::{
+        CompletionStream, OpenAiReasoningSummary, ProviderCapabilities, registry::ReasoningEffort,
+    };
+    use std::sync::Mutex;
 
-    struct NoopProvider;
+    #[derive(Default)]
+    struct TestProvider {
+        request: Mutex<Option<CompletionRequest>>,
+    }
 
     #[async_trait]
-    impl Provider for NoopProvider {
+    impl Provider for TestProvider {
         fn name(&self) -> &'static str {
             "noop"
         }
@@ -84,17 +97,20 @@ mod tests {
             ProviderCapabilities::default()
         }
 
-        async fn complete(&self, _: CompletionRequest) -> Result<CompletionStream> {
-            unreachable!("token-bound tests do not call the provider")
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            *self.request.lock().expect("request lock should not poison") = Some(request);
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(CompletionStream::new(rx))
         }
     }
 
     fn runtime(max_output_tokens: Option<u32>) -> SummaryRuntime {
         SummaryRuntime::new(
-            Arc::new(NoopProvider),
+            Arc::new(TestProvider::default()),
             "summary".to_string(),
             "summary-model".to_string(),
             max_output_tokens,
+            ProviderOptions::default(),
         )
     }
 
@@ -114,5 +130,46 @@ mod tests {
     fn unknown_or_zero_cap_preserves_summary_target() {
         assert_eq!(runtime(None).bounded_max_tokens(512), 512);
         assert_eq!(runtime(Some(0)).bounded_max_tokens(512), 512);
+    }
+
+    #[tokio::test]
+    async fn reasoning_override_preserves_unowned_request_options() {
+        let provider = Arc::new(TestProvider::default());
+        let options = ProviderOptions {
+            thinking_budget: Some(4_096),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            ..ProviderOptions::default()
+        };
+        let runtime = SummaryRuntime::new(
+            provider.clone(),
+            "summary".to_string(),
+            "summary-model".to_string(),
+            None,
+            options,
+        );
+        let mut request = CompletionRequest::new("main-model");
+        request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Detailed);
+
+        runtime
+            .complete(request)
+            .await
+            .expect("summary request should complete");
+
+        let request = provider
+            .request
+            .lock()
+            .expect("request lock should not poison")
+            .clone()
+            .expect("provider should capture request");
+        assert_eq!(request.model, "summary-model");
+        assert_eq!(request.options.thinking_budget, Some(4_096));
+        assert_eq!(
+            request.options.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
+        assert_eq!(
+            request.options.openai.reasoning_summary,
+            Some(OpenAiReasoningSummary::Detailed)
+        );
     }
 }

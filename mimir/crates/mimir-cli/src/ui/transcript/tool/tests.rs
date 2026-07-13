@@ -151,6 +151,46 @@ fn image_view_presentation_drives_active_and_success_labels() {
 }
 
 #[test]
+fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
+    let input = json!({
+        "action": "call_tool",
+        "server": "ue-mcp",
+        "tool": "blueprint",
+        "arguments": { "asset": "Hero" }
+    });
+    let presentation =
+        crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty()).presentation(&input);
+    let completed =
+        tool_with_input_presentation("mcp", presentation.clone(), input.clone(), Some("compiled"));
+    let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview);
+
+    assert_eq!(
+        line_text(&completed_lines[0]),
+        "● Called ue-mcp.blueprint({\"asset\":\"Hero\"})"
+    );
+    assert_eq!(
+        span_fg(&completed_lines[0], "ue-mcp"),
+        theme::tool_name_style().fg
+    );
+    assert_eq!(
+        span_fg(&completed_lines[0], "blueprint"),
+        theme::tool_name_style().fg
+    );
+    assert_eq!(
+        span_fg(&completed_lines[0], r#"{"asset":"Hero"}"#),
+        theme::muted_style().fg
+    );
+    assert_eq!(
+        span_fg(&completed_lines[1], "compiled"),
+        theme::muted_style().fg
+    );
+
+    let running = ToolCall::running("mcp-2", "mcp", &input, presentation);
+    let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview);
+    assert!(line_text(&running_lines[0]).starts_with("● Calling ue-mcp.blueprint("));
+}
+
+#[test]
 fn interrupted_and_missing_metadata_tools_never_render_as_success() {
     let mut interrupted = ToolCall::running(
         "shell-1",

@@ -34,6 +34,27 @@ impl McpTool {
         }
     }
 
+    pub(crate) fn presentation_for_input(input: &Value) -> ToolPresentation {
+        let action = input
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("request");
+        let server = input.get("server").and_then(Value::as_str);
+        let tool = input.get("tool").and_then(Value::as_str);
+        let summary = match (server, tool) {
+            (Some(server), Some(tool)) => format!("{server}.{tool}"),
+            (Some(server), None) => format!("{server}: {action}"),
+            _ => action.to_string(),
+        };
+        ToolPresentation::new(ToolDisplayKind::Mcp)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Called MCP")
+                    .error("MCP call failed"),
+            )
+            .with_summary(summary)
+    }
+
     #[must_use]
     pub(crate) fn with_servers(mut self, servers: BTreeSet<String>) -> Self {
         self.servers = Some(servers);
@@ -279,28 +300,11 @@ impl Tool for McpTool {
     }
 
     fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Generic
+        ToolDisplayKind::Mcp
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        let action = input
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("request");
-        let server = input.get("server").and_then(Value::as_str);
-        let tool = input.get("tool").and_then(Value::as_str);
-        let summary = match (server, tool) {
-            (Some(server), Some(tool)) => format!("{server}.{tool}"),
-            (Some(server), None) => format!("{server}: {action}"),
-            _ => action.to_string(),
-        };
-        ToolPresentation::new(ToolDisplayKind::Generic)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Called MCP")
-                    .error("MCP call failed"),
-            )
-            .with_summary(summary)
+        Self::presentation_for_input(input)
     }
 
     fn description(&self) -> &'static str {

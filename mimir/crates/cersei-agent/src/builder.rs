@@ -19,6 +19,7 @@ pub struct AgentBuilder {
     summary_provider_id: Option<String>,
     summary_model: Option<String>,
     summary_max_output_tokens: Option<u32>,
+    summary_options: cersei_provider::ProviderOptions,
     execution_provider_id: Option<String>,
     router: Option<ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
@@ -64,6 +65,7 @@ impl Default for AgentBuilder {
             summary_provider_id: None,
             summary_model: None,
             summary_max_output_tokens: None,
+            summary_options: cersei_provider::ProviderOptions::default(),
             execution_provider_id: None,
             router: None,
             tools: Vec::new(),
@@ -113,7 +115,7 @@ impl AgentBuilder {
         self
     }
 
-    /// Uses a resolved shared provider and model for all generated summaries.
+    /// Uses a resolved provider, model, and options for all generated summaries.
     #[must_use]
     pub fn shared_summary_provider(
         mut self,
@@ -121,11 +123,13 @@ impl AgentBuilder {
         provider_id: impl Into<String>,
         model: impl Into<String>,
         max_output_tokens: Option<u32>,
+        options: cersei_provider::ProviderOptions,
     ) -> Self {
         self.summary_provider = Some(provider);
         self.summary_provider_id = Some(provider_id.into());
         self.summary_model = Some(model.into());
         self.summary_max_output_tokens = max_output_tokens;
+        self.summary_options = options;
         self
     }
 
@@ -136,14 +140,15 @@ impl AgentBuilder {
         self
     }
 
-    /// Attaches a separate shared provider and model for lightweight mode routing.
+    /// Attaches a provider, model, and options for lightweight mode routing.
     #[must_use]
     pub fn mode_router(
         mut self,
         provider: impl Provider + 'static,
         model: impl Into<String>,
+        options: cersei_provider::ProviderOptions,
     ) -> Self {
-        self.router = Some(ModeRouter::new(Arc::new(provider), model));
+        self.router = Some(ModeRouter::new(Arc::new(provider), model, options));
         self
     }
 
@@ -377,6 +382,7 @@ impl AgentBuilder {
             summary_provider_id,
             summary_model,
             self.summary_max_output_tokens,
+            self.summary_options,
         ));
 
         let working_dir = self

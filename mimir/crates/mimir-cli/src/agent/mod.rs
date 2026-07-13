@@ -269,12 +269,30 @@ impl MimirAgentBuilder {
         } else {
             Arc::clone(&provider)
         };
+        let summary_options = reasoning_options_for_connection(
+            summary_connection,
+            summary_provider.capabilities(summary_connection.model()),
+            self.explicit_summary_connection.as_ref().and_then(|_| {
+                session
+                    .summary_model
+                    .as_ref()
+                    .and_then(|settings| settings.thinking_effort)
+            }),
+        );
 
         let classifier_router = classifier_connection
             .map(|connection| {
-                connection
-                    .build_provider()
-                    .map(|provider| (connection, provider))
+                connection.build_provider().map(|provider| {
+                    let options = reasoning_options_for_connection(
+                        connection,
+                        provider.capabilities(connection.model()),
+                        session
+                            .classifier
+                            .as_ref()
+                            .and_then(|settings| settings.thinking_effort),
+                    );
+                    (connection, provider, options)
+                })
             })
             .transpose()?;
         let model = connection.model();
@@ -303,6 +321,7 @@ impl MimirAgentBuilder {
                 summary_connection.provider_id(),
                 summary_connection.model(),
                 summary_connection.max_output_tokens(),
+                summary_options,
             )
             .model(model)
             .tools(toolset.tools)
@@ -337,11 +356,14 @@ impl MimirAgentBuilder {
             builder = builder.max_tokens(tokens);
         }
 
-        if let Some((classifier_connection, classifier_provider)) = classifier_router {
+        if let Some((classifier_connection, classifier_provider, classifier_options)) =
+            classifier_router
+        {
             builder = builder
                 .mode_router(
                     classifier_provider,
                     classifier_connection.model().to_string(),
+                    classifier_options,
                 )
                 .cache_environment_bit(
                     "classifier_provider_id",
@@ -387,19 +409,39 @@ fn with_reasoning_limits(
     capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,
 ) -> cersei_agent::AgentBuilder {
-    let thinking_effort = requested_effort
-        .unwrap_or(session.thinking_effort)
-        .clamp_for_model(
-            capabilities.thinking,
-            connection.resolved().model.thinking_level_map.as_ref(),
-        );
-    if capabilities.thinking {
-        builder = builder.reasoning_effort(thinking_effort.reasoning_effort());
+    let options = reasoning_options_for_connection(
+        connection,
+        capabilities,
+        Some(requested_effort.unwrap_or(session.thinking_effort)),
+    );
+    if let Some(effort) = options.reasoning_effort {
+        builder = builder.reasoning_effort(effort);
     }
-    if let Some(tokens) = thinking_budget_for_capabilities(thinking_effort, capabilities) {
+    if let Some(tokens) = options.thinking_budget {
         builder = builder.thinking_budget(tokens);
     }
     builder
+}
+
+fn reasoning_options_for_connection(
+    connection: &Connection,
+    capabilities: ProviderCapabilities,
+    requested_effort: Option<crate::session::ThinkingEffort>,
+) -> cersei_provider::ProviderOptions {
+    let Some(requested_effort) = requested_effort else {
+        return cersei_provider::ProviderOptions::default();
+    };
+    let thinking_effort = requested_effort.clamp_for_model(
+        capabilities.thinking,
+        connection.resolved().model.thinking_level_map.as_ref(),
+    );
+    cersei_provider::ProviderOptions {
+        thinking_budget: thinking_effort.thinking_budget_tokens(),
+        reasoning_effort: capabilities
+            .thinking
+            .then_some(thinking_effort.reasoning_effort()),
+        ..cersei_provider::ProviderOptions::default()
+    }
 }
 
 fn with_hooks_and_trace(
@@ -429,15 +471,4 @@ fn with_hooks_and_trace(
 pub(crate) fn guideline_context(cwd: &Path) -> String {
     let files = cersei_memory::instructions::load_all_instruction_files(cwd);
     cersei_memory::instructions::build_instruction_prompt(&files)
-}
-
-fn thinking_budget_for_capabilities(
-    effort: crate::session::ThinkingEffort,
-    capabilities: ProviderCapabilities,
-) -> Option<u32> {
-    if capabilities.thinking {
-        effort.thinking_budget_tokens()
-    } else {
-        None
-    }
 }

@@ -243,7 +243,7 @@ fn summary_model_settings_parse_and_survive_unrelated_save() {
     let store = ConfigStore::from_env();
     fs::write(
         store.settings_path(),
-        r#"{"summaryModel":{"provider":"openai","model":"gpt-summary"},"unrelated":{"kept":true}}"#,
+        r#"{"summaryModel":{"provider":"openai","model":"gpt-summary","thinkingEffort":"medium"},"unrelated":{"kept":true}}"#,
     )
     .expect("settings should be written");
 
@@ -252,6 +252,7 @@ fn summary_model_settings_parse_and_survive_unrelated_save() {
     let summary = settings.summary_model.expect("summary model should parse");
     assert_eq!(summary.provider, "openai");
     assert_eq!(summary.model, "gpt-summary");
+    assert_eq!(summary.thinking_effort, Some(ThinkingEffort::Medium));
 
     store
         .save_global_thinking_effort(ThinkingEffort::Low)
@@ -262,9 +263,67 @@ fn summary_model_settings_parse_and_survive_unrelated_save() {
     .expect("settings should remain valid JSON");
     assert_eq!(
         saved["summaryModel"],
-        serde_json::json!({"provider":"openai","model":"gpt-summary"})
+        serde_json::json!({
+            "provider":"openai",
+            "model":"gpt-summary",
+            "thinkingEffort":"medium"
+        })
     );
     assert_eq!(saved["unrelated"]["kept"], true);
+}
+
+#[test]
+fn classifier_thinking_effort_loads_from_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"classifier":{"provider":"chatgpt","model":"gpt-5.6-luna","thinkingEffort":"medium"}}"#,
+    )
+    .expect("settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let classifier = settings.classifier.expect("classifier should parse");
+    assert_eq!(classifier.provider.as_deref(), Some("chatgpt"));
+    assert_eq!(classifier.model, "gpt-5.6-luna");
+    assert_eq!(classifier.thinking_effort, Some(ThinkingEffort::Medium));
+}
+
+#[test]
+fn null_role_clears_and_malformed_role_preserves_inherited_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"classifier":{"model":"global-classifier","thinkingEffort":"low"},"summaryModel":{"provider":"openai","model":"global-summary","thinkingEffort":"high"}}"#,
+    )
+    .expect("global settings should be written");
+    fs::write(
+        project_settings_path(&cwd),
+        r#"{"classifier":null,"summaryModel":{"provider":"openai"}}"#,
+    )
+    .expect("project settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(settings.classifier.is_none());
+    let summary = settings
+        .summary_model
+        .expect("malformed project override should preserve global summary settings");
+    assert_eq!(summary.model, "global-summary");
+    assert_eq!(summary.thinking_effort, Some(ThinkingEffort::High));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("summaryModel.model is required"));
 }
 
 #[test]
@@ -837,6 +896,37 @@ fn local_models_json_overrides_catalog_model_metadata() {
             .and_then(|map| map.map(cersei_provider::registry::ReasoningEffort::XHigh))
             .as_deref(),
         Some("xhigh")
+    );
+}
+
+#[test]
+fn local_model_row_patches_only_matching_catalog_model() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"chatgpt":{"models":{"gpt-5.6-luna":{"limit":{"context":272000}}}}}}"#,
+    )
+    .expect("partial model row should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let chatgpt = &settings.custom_providers["chatgpt"];
+    let luna = chatgpt
+        .model("gpt-5.6-luna")
+        .expect("patched model should remain available");
+    assert_eq!(luna.context_window, Some(272_000));
+    assert!(luna.capabilities.thinking);
+    assert!(luna.thinking_level_map.is_some());
+    assert_eq!(
+        chatgpt
+            .model("gpt-5.6-sol")
+            .and_then(|model| model.context_window),
+        Some(372_000)
     );
 }
 

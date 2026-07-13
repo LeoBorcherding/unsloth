@@ -78,10 +78,6 @@ impl Connection {
         &self.resolved
     }
 
-    pub fn configured_context_window_tokens(&self) -> Option<u64> {
-        self.resolved.context_window()
-    }
-
     pub fn max_output_tokens(&self) -> Option<u32> {
         self.resolved.max_output_tokens()
     }
@@ -643,6 +639,7 @@ mod tests {
         config.summary_model = Some(crate::session::SummaryModelSettings {
             provider: "summary-provider".to_string(),
             model: "summary-model".to_string(),
+            thinking_effort: None,
         });
         let auth = HashMap::<String, ProviderCredential>::new();
         let main = connection_for_saved_model("openai", "custom-default", &config, &auth)
@@ -666,6 +663,7 @@ mod tests {
         config.summary_model = Some(crate::session::SummaryModelSettings {
             provider: "missing-provider".to_string(),
             model: "missing-model".to_string(),
+            thinking_effort: None,
         });
         let auth = HashMap::<String, ProviderCredential>::new();
 

@@ -162,6 +162,92 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
 }
 
 #[test]
+fn turns_from_messages_restores_structured_mcp_invocation() {
+    let arguments = serde_json::json!({
+        "action": "call_tool",
+        "server": "ue-mcp",
+        "tool": "project",
+        "arguments": { "action": "get_status" }
+    });
+    let presentation = crate::mcp::McpTool::presentation_for_input(&arguments);
+    let mut details = serde_json::Value::Null;
+    presentation.write_to_details(&mut details);
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "mcp-1".to_string(),
+            name: crate::mcp::TOOL_NAME.to_string(),
+            arguments,
+            provider_data: serde_json::Value::Null,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        }]),
+        Message::tool_result_with_details(
+            "mcp-1",
+            crate::mcp::TOOL_NAME,
+            ToolResultContent::Text("connected".to_string()),
+            false,
+            details,
+        ),
+    ]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    let invocation = tool
+        .input
+        .mcp_invocation
+        .as_ref()
+        .expect("MCP invocation should restore from persisted arguments");
+    assert_eq!(invocation.server, "ue-mcp");
+    assert_eq!(invocation.tool, "project");
+    assert_eq!(invocation.arguments, r#"{"action":"get_status"}"#);
+    assert_eq!(tool.presentation.display_kind, ToolDisplayKind::Mcp);
+}
+
+#[test]
+fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
+    let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        id: "mcp-1".to_string(),
+        name: crate::mcp::TOOL_NAME.to_string(),
+        arguments: serde_json::json!({
+            "action": "call_tool",
+            "server": "ue-mcp",
+            "tool": "project",
+            "arguments": null
+        }),
+        provider_data: serde_json::Value::Null,
+        provider_metadata: cersei_types::ProviderMetadata::default(),
+    }])]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    let invocation = tool
+        .input
+        .mcp_invocation
+        .as_ref()
+        .expect("dangling MCP invocation should retain typed input");
+    assert_eq!(tool.status, ToolStatus::Interrupted);
+    assert_eq!(tool.presentation.display_kind, ToolDisplayKind::Mcp);
+    assert_eq!(invocation.server, "ue-mcp");
+    assert_eq!(invocation.tool, "project");
+    assert_eq!(invocation.arguments, "{}");
+}
+
+#[test]
+fn mcp_invocation_argument_preview_is_bounded() {
+    let input = ToolInput::from_arguments(&serde_json::json!({
+        "action": "call_tool",
+        "server": "ue-mcp",
+        "tool": "editor",
+        "arguments": { "script": "x".repeat(400) }
+    }));
+    let preview = &input
+        .mcp_invocation
+        .expect("MCP invocation should parse")
+        .arguments;
+
+    assert!(preview.chars().count() <= 200);
+    assert!(preview.ends_with("..."));
+    assert!(!preview.contains(&"x".repeat(300)));
+}
+
+#[test]
 fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "read-1".to_string(),

@@ -811,6 +811,7 @@ fn preparing_tool_has_display(tool: &ToolCall) -> bool {
     }
     match tool.presentation.display_kind {
         ToolDisplayKind::Generic => !tool.name.is_empty(),
+        ToolDisplayKind::Mcp => tool.input.mcp_invocation.is_some(),
         ToolDisplayKind::Agent => has_text(Some(&tool.input.summary)),
         ToolDisplayKind::Shell => has_text(tool.input.command.as_deref()),
         ToolDisplayKind::ImageView => has_text(tool.input.path.as_deref()),

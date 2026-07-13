@@ -551,6 +551,7 @@ mod tests {
                     "summary-provider",
                     "summary-model",
                     None,
+                    cersei_provider::ProviderOptions::default(),
                 )
                 .memory(memory)
                 .session_id("tree-session")

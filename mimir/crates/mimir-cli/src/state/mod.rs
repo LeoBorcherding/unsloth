@@ -27,8 +27,8 @@ pub(crate) use conversation::PlanPreviewSection;
 #[cfg(test)]
 pub(crate) use conversation::ThinkingPart;
 pub(crate) use conversation::{
-    DirectShellMessageDetails, SubagentToolInput, ToolFinishedUpdate, ToolStartedUpdate,
-    shell_transcript_output,
+    DirectShellMessageDetails, McpInvocation, SubagentToolInput, ToolFinishedUpdate,
+    ToolStartedUpdate, shell_transcript_output,
 };
 pub use conversation::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolContextVisibility, ToolContextVisibilityState,

@@ -2647,7 +2647,11 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .memory(memory)
             .session_id("persisted-chat-session")
             .build()
@@ -2689,7 +2693,11 @@ async fn mode_router_obeys_work_cutoff_and_counts_admitted_call() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router, "router-model")
+            .mode_router(
+                router,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .build()
             .expect("agent should build"),
     );
@@ -2746,7 +2754,11 @@ async fn continuation_reuses_persisted_mode_selection_without_router() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .memory(memory)
             .session_id("continue-chat-session")
             .build()
@@ -2786,7 +2798,11 @@ async fn continuation_without_persisted_mode_defaults_without_router() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .build()
             .expect("agent should build"),
     );
@@ -2819,7 +2835,11 @@ async fn ask_mode_selects_chat_modes_without_router() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .build()
             .expect("agent should build"),
     );
@@ -2936,6 +2956,7 @@ async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
         .mode_router(
             StaticTextProvider::new("MODE: [RUN_VERIFY]"),
             "router-model",
+            cersei_provider::ProviderOptions::default(),
         )
         .tool(cersei_tools::file_create::CreateFileTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
@@ -2981,7 +3002,11 @@ async fn routed_code_candidates_keep_write_tools_visible() {
     ]);
     let agent = Agent::builder()
         .provider(provider)
-        .mode_router(StaticTextProvider::new("MODE: [CODE]"), "router-model")
+        .mode_router(
+            StaticTextProvider::new("MODE: [CODE]"),
+            "router-model",
+            cersei_provider::ProviderOptions::default(),
+        )
         .tool(cersei_tools::file_create::CreateFileTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
         .build()
@@ -3016,7 +3041,15 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
         Agent::builder()
             .provider(provider)
             .tool(cersei_tools::status_update::StatusUpdateTool)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions {
+                    thinking_budget: Some(1_234),
+                    reasoning_effort: Some(cersei_provider::registry::ReasoningEffort::Medium),
+                    ..cersei_provider::ProviderOptions::default()
+                },
+            )
             .build()
             .expect("agent should build"),
     );
@@ -3027,6 +3060,11 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
 
     assert_eq!(router_requests.len(), 1);
     assert_eq!(requests.len(), 1);
+    assert_eq!(router_requests[0].options.thinking_budget, Some(1_234));
+    assert_eq!(
+        router_requests[0].options.reasoning_effort,
+        Some(cersei_provider::registry::ReasoningEffort::Medium)
+    );
     let router_user_message = router_requests[0].messages[0].display_text();
     assert!(router_user_message.contains("## CURRENT USER REQUEST\nimplement the feature"));
     assert!(router_user_message.contains("Current mode: none"));
@@ -3064,7 +3102,11 @@ async fn router_failure_records_default_mode_origin() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .mode_router(router_provider, "router-model")
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .build()
             .expect("agent should build"),
     );
@@ -3591,6 +3633,7 @@ async fn active_checkpoint_stops_at_work_cutoff() {
             "summary",
             "summary-model",
             Some(512),
+            cersei_provider::ProviderOptions::default(),
         )
         .memory(memory)
         .session_id("checkpoint-timeout")
@@ -4999,7 +5042,11 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
     let agent = Arc::new(
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
-            .mode_router(router_provider.clone(), "router-model")
+            .mode_router(
+                router_provider.clone(),
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
             .memory(memory.clone())
             .session_id("stream-cancel-router")
             .build()

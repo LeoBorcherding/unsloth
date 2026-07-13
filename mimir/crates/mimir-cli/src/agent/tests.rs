@@ -21,7 +21,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    MimirAgentBuilder, ParentAgentBuild, thinking_budget_for_capabilities,
+    MimirAgentBuilder, ParentAgentBuild, reasoning_options_for_connection,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
 };
 
@@ -131,33 +131,42 @@ fn configured_custom_model_context_window_comes_from_connection() {
 }
 
 #[test]
-fn thinking_effort_off_does_not_set_budget() {
-    let capabilities = ProviderCapabilities {
-        thinking: true,
-        ..Default::default()
-    };
-
-    assert_eq!(
-        thinking_budget_for_capabilities(ThinkingEffort::Off, capabilities),
-        None
+fn role_reasoning_options_are_clamped_for_the_selected_model() {
+    let mut session = SessionConfig::with_id(".", "reasoning-session");
+    let mut provider = custom_provider(
+        "reasoning-provider",
+        "Reasoning Provider",
+        "http://127.0.0.1:9/v1",
+        "reasoning-model",
+        128_000,
     );
-}
+    provider.models[0].capabilities.thinking = true;
+    provider.models[0].thinking_level_map =
+        Some(cersei_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]));
+    session
+        .custom_providers
+        .insert(provider.id.clone(), provider);
+    let connection = connection_for_saved_model(
+        "reasoning-provider",
+        "reasoning-model",
+        &session,
+        &HashMap::<String, ProviderCredential>::new(),
+    )
+    .expect("reasoning model should resolve");
 
-#[test]
-fn thinking_effort_sets_budget_only_when_supported() {
-    let supported = ProviderCapabilities {
-        thinking: true,
-        ..Default::default()
-    };
-    let unsupported = ProviderCapabilities::default();
+    let options = reasoning_options_for_connection(
+        &connection,
+        connection.resolved().capabilities(),
+        Some(ThinkingEffort::Medium),
+    );
 
     assert_eq!(
-        thinking_budget_for_capabilities(ThinkingEffort::High, supported),
-        Some(cersei_agent::EffortLevel::High.thinking_budget_tokens())
+        options.reasoning_effort,
+        Some(cersei_provider::registry::ReasoningEffort::High)
     );
     assert_eq!(
-        thinking_budget_for_capabilities(ThinkingEffort::High, unsupported),
-        None
+        options.thinking_budget,
+        ThinkingEffort::High.thinking_budget_tokens()
     );
 }
 
@@ -227,6 +236,18 @@ fn summary_integration_fixture(
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "summary-session");
     session.dir = temp.path().join("sessions");
+    let mut summary_provider = custom_provider_with_cap(
+        "summary-provider",
+        "Summary Provider",
+        "http://127.0.0.1:9/summary",
+        "summary-model",
+        300_000,
+        Some(333),
+    );
+    summary_provider.models[0].capabilities.thinking = true;
+    summary_provider.models[0].thinking_level_map = Some(
+        cersei_provider::registry::ThinkingLevelMap::from_effort_values(["low", "medium", "high"]),
+    );
     for provider in [
         custom_provider_with_cap(
             "parent-provider",
@@ -244,14 +265,7 @@ fn summary_integration_fixture(
             200_000,
             Some(222),
         ),
-        custom_provider_with_cap(
-            "summary-provider",
-            "Summary Provider",
-            "http://127.0.0.1:9/summary",
-            "summary-model",
-            300_000,
-            Some(333),
-        ),
+        summary_provider,
     ] {
         session
             .custom_providers
@@ -324,6 +338,7 @@ fn build_summary_parent_and_child(
 #[derive(Clone, Default)]
 struct SummaryCaptureProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    thinking: bool,
 }
 
 impl SummaryCaptureProvider {
@@ -333,11 +348,16 @@ impl SummaryCaptureProvider {
             .expect("summary request lock poisoned")
             .clone()
     }
+
+    fn with_thinking(mut self) -> Self {
+        self.thinking = true;
+        self
+    }
 }
 
 #[async_trait]
 impl Provider for SummaryCaptureProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "summary-capture"
     }
 
@@ -349,6 +369,7 @@ impl Provider for SummaryCaptureProvider {
         ProviderCapabilities {
             streaming: true,
             tool_use: true,
+            thinking: self.thinking,
             ..ProviderCapabilities::default()
         }
     }
@@ -419,6 +440,12 @@ fn assert_main_and_summary_requests(
     assert_eq!(requests[0].max_tokens, max_tokens);
     assert_eq!(requests[1].model, model);
     assert_eq!(requests[1].max_tokens, max_tokens);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.options.reasoning_effort.is_none()
+                && request.options.thinking_budget.is_none())
+    );
 }
 
 #[tokio::test]
@@ -446,6 +473,7 @@ async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
     let invalid = crate::session::SummaryModelSettings {
         provider: "missing-provider".to_string(),
         model: "missing-model".to_string(),
+        thinking_effort: Some(ThinkingEffort::Medium),
     };
     let (_temp, session, parent_connection, child_connection, builder, warning) =
         summary_integration_fixture(Some(invalid));
@@ -475,13 +503,14 @@ async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_di
     let explicit = crate::session::SummaryModelSettings {
         provider: "summary-provider".to_string(),
         model: "summary-model".to_string(),
+        thinking_effort: Some(ThinkingEffort::Medium),
     };
     let (_temp, session, parent_connection, child_connection, builder, warning) =
         summary_integration_fixture(Some(explicit));
     assert!(warning.is_none());
     let parent_provider = SummaryCaptureProvider::default();
     let child_provider = SummaryCaptureProvider::default();
-    let summary_provider = SummaryCaptureProvider::default();
+    let summary_provider = SummaryCaptureProvider::default().with_thinking();
     let builder = builder
         .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
         .with_provider_override("child-provider", Arc::new(child_provider.clone()))
@@ -507,6 +536,10 @@ async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_di
             .iter()
             .all(|request| { request.model == "summary-model" && request.max_tokens == 333 })
     );
+    assert!(summary_requests.iter().all(|request| {
+        request.options.reasoning_effort == Some(cersei_provider::registry::ReasoningEffort::Medium)
+            && request.options.thinking_budget == ThinkingEffort::Medium.thinking_budget_tokens()
+    }));
 }
 
 #[test]

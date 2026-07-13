@@ -698,10 +698,6 @@ fn chatgpt_websocket_request_id(session_id: Option<&str>) -> String {
     session_id.map_or_else(|| format!("mimir-{}", uuid::Uuid::new_v4()), str::to_string)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "WebSocket completion, fallback, and session cleanup form one lifecycle"
-)]
 async fn run_with_websocket_fallback(
     run: ChatGptWebSocketRun,
     cancel: tokio_util::sync::CancellationToken,
@@ -801,11 +797,8 @@ async fn run_with_websocket_fallback(
         () = cancel.cancelled() => true,
         () = operation => false,
     };
-    if cancelled {
-        mark_websocket_session_failed(&failed_sessions, session_key.as_ref()).await;
-        if let Some(key) = &session_key {
-            sessions.lock().await.remove(key);
-        }
+    if cancelled && let Some(key) = &session_key {
+        sessions.lock().await.remove(key);
     }
     if let Some(key) = active_session_key {
         active_sessions.lock().await.remove(&key);
@@ -1495,7 +1488,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_stream_releases_and_disables_active_websocket_session() {
+    async fn dropping_stream_releases_websocket_session_without_disabling_cache() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
@@ -1541,12 +1534,12 @@ mod tests {
         .expect("cancelled WebSocket session should be released promptly");
 
         assert!(
-            provider
+            !provider
                 .failed_websocket_sessions
                 .lock()
                 .await
                 .contains(&session_key),
-            "a cancelled WebSocket must force the retry onto SSE"
+            "local cancellation must not disable future WebSocket cache attempts"
         );
         drop(listener);
     }

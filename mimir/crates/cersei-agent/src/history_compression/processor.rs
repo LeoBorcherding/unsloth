@@ -1806,6 +1806,7 @@ mod tests {
                 "summary-connection".to_string(),
                 "summary-model".to_string(),
                 Some(512),
+                ProviderOptions::default(),
             ),
             provider,
         )
@@ -2012,6 +2013,7 @@ mod tests {
             "summary-connection".to_string(),
             "summary-model".to_string(),
             Some(512),
+            ProviderOptions::default(),
         );
         let jobs = (0..8)
             .map(|index| (format!("job-{index} {}", "x".repeat(200)), true))
@@ -2040,6 +2042,7 @@ mod tests {
             "summary-connection".to_string(),
             "summary-model".to_string(),
             Some(512),
+            ProviderOptions::default(),
         );
         let response = "provider failure detail ".repeat(100);
         assert_eq!(

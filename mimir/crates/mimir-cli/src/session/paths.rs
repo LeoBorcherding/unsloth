@@ -26,6 +26,7 @@ pub(crate) fn tool_output_artifact_dir(
 pub struct ClassifierSettings {
     pub provider: Option<String>,
     pub model: String,
+    pub thinking_effort: Option<ThinkingEffort>,
 }
 
 /// Optional dedicated model settings for automatic history summarization.
@@ -33,6 +34,7 @@ pub struct ClassifierSettings {
 pub struct SummaryModelSettings {
     pub provider: String,
     pub model: String,
+    pub thinking_effort: Option<ThinkingEffort>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

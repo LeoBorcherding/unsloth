@@ -209,8 +209,16 @@ pub struct ToolInput {
     pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
     pub subagent: Option<SubagentToolInput>,
+    pub mcp_invocation: Option<McpInvocation>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpInvocation {
+    pub server: String,
+    pub tool: String,
+    pub arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1015,9 +1023,13 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 ..
             } => parts.push(TurnPart::Tool(ToolCall::running(
                 id,
-                name,
+                &name,
                 &arguments,
-                ToolPresentation::default(),
+                if name == crate::mcp::TOOL_NAME {
+                    crate::mcp::McpTool::presentation_for_input(&arguments)
+                } else {
+                    ToolPresentation::default()
+                },
             ))),
             ContentBlock::Image { .. }
             | ContentBlock::DisplayText { .. }

@@ -2,7 +2,7 @@ use cersei_tools::ToolResultState;
 use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
-use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
+use crate::state::{McpInvocation, SubagentToolInput, ToolCall, ToolStatus};
 use crate::ui::subagents::{
     display_agent_name, presentation_identity, presentation_label, presentation_metric_candidates,
 };
@@ -55,6 +55,10 @@ impl ToolHeading {
     fn with_quoted_summary(self, summary: Option<&str>) -> Self {
         self.with_summary(summary.map(ToolHeadingSummary::quoted))
     }
+
+    fn with_mcp_invocation(self, invocation: Option<&McpInvocation>) -> Self {
+        self.with_summary(invocation.cloned().map(ToolHeadingSummary::McpInvocation))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +71,7 @@ pub(super) enum ToolHeadingSummary {
     Colon(String),
     Inline(String),
     Quoted(String),
+    McpInvocation(McpInvocation),
 }
 
 impl ToolHeadingSummary {
@@ -117,6 +122,9 @@ pub(super) fn tool_transcript_view(
         ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => {
             ToolHeading::plain(exploration_title(tool.status))
         }
+        ToolDisplayKind::Mcp if tool.input.mcp_invocation.is_some() => mcp_heading(tool),
+        ToolDisplayKind::Mcp => ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
+            .with_colon_summary(non_empty_summary(tool)),
         ToolDisplayKind::Shell | ToolDisplayKind::Generic => {
             ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
                 .with_colon_summary(non_empty_summary(tool))
@@ -152,6 +160,17 @@ pub(super) fn tool_transcript_view(
         detail_policy,
         grouping,
     }
+}
+
+fn mcp_heading(tool: &ToolCall) -> ToolHeading {
+    let title = match tool.status {
+        ToolStatus::Preparing | ToolStatus::Running => "Calling",
+        ToolStatus::Done => "Called",
+        ToolStatus::Error => "MCP call failed",
+        ToolStatus::Interrupted => "MCP call interrupted",
+        ToolStatus::MetadataUnavailable => "MCP call metadata unavailable",
+    };
+    ToolHeading::plain(title).with_mcp_invocation(tool.input.mcp_invocation.as_ref())
 }
 fn image_heading(tool: &ToolCall) -> ToolHeading {
     let title = match tool.status {
@@ -332,6 +351,7 @@ fn detail_policy(
             ToolDetailPolicy::Hidden
         }
         ToolDisplayKind::Generic
+        | ToolDisplayKind::Mcp
         | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
         | ToolDisplayKind::ImageView
@@ -380,6 +400,7 @@ pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> Standal
             .map_or(StandaloneLead::None, StandaloneLead::Text),
         ToolDisplayKind::ImageView
         | ToolDisplayKind::Generic
+        | ToolDisplayKind::Mcp
         | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
         | ToolDisplayKind::FileContentSearch

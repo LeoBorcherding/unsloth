@@ -1,6 +1,6 @@
 //! Lightweight mode router for fresh Build requests.
 
-use cersei_provider::{CompletionRequest, Provider};
+use cersei_provider::{CompletionRequest, Provider, ProviderOptions};
 use cersei_types::{
     BuildSubmode, Message, ModeSelection, Result, TurnMode, text::truncate_end_with_marker,
 };
@@ -18,15 +18,21 @@ const ROUTER_MAX_TOKENS: u32 = 128;
 pub struct ModeRouter {
     provider: Arc<dyn Provider>,
     model: String,
+    options: ProviderOptions,
 }
 
 impl ModeRouter {
     /// Creates a mode router.
     #[must_use]
-    pub fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        model: impl Into<String>,
+        options: ProviderOptions,
+    ) -> Self {
         Self {
             provider,
             model: model.into(),
+            options,
         }
     }
 
@@ -68,7 +74,7 @@ impl ModeRouter {
                 max_tokens: ROUTER_MAX_TOKENS,
                 temperature: Some(0.0),
                 stop_sequences: Vec::new(),
-                options: cersei_provider::ProviderOptions::default(),
+                options: self.options.clone(),
             },
         )
         .await?;

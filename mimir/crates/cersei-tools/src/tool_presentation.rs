@@ -134,6 +134,7 @@ pub enum ToolDisplayKind {
     UserRequest,
     Web,
     Agent,
+    Mcp,
 }
 
 impl ToolDisplayKind {
@@ -151,6 +152,7 @@ impl ToolDisplayKind {
             Self::Plan => "planning",
             Self::UserRequest => "waiting for input",
             Self::Agent => "delegating",
+            Self::Mcp => "calling MCP tool",
             Self::Generic => "using tool",
         }
     }
@@ -170,7 +172,8 @@ impl ToolDisplayKind {
             | Self::Plan
             | Self::UserRequest
             | Self::Web
-            | Self::Agent => None,
+            | Self::Agent
+            | Self::Mcp => None,
         };
         match (self, count) {
             (Self::FileChange, Some(count)) if count > 1 => {

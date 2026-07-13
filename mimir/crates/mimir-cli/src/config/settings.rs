@@ -45,13 +45,7 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
         settings.hidden_models = parse_hidden_models(hidden_models);
     }
-    if let Some(classifier) = value.get("classifier") {
-        settings.classifier = parse_classifier_settings(classifier, warnings);
-    }
-
-    if let Some(summary_model) = value.get("summaryModel") {
-        settings.summary_model = parse_summary_model_settings(summary_model, warnings);
-    }
+    apply_role_model_settings(settings, value, warnings);
     if let Some(enabled) = value.get("brainstormModeEnabled").and_then(Value::as_bool) {
         settings.brainstorm_mode_enabled = enabled;
     }
@@ -108,6 +102,27 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     }
 }
 
+fn apply_role_model_settings(
+    settings: &mut MimirSettings,
+    value: &Value,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(classifier) = value.get("classifier") {
+        if classifier.is_null() {
+            settings.classifier = None;
+        } else if let Some(classifier) = parse_classifier_settings(classifier, warnings) {
+            settings.classifier = Some(classifier);
+        }
+    }
+    if let Some(summary_model) = value.get("summaryModel") {
+        if summary_model.is_null() {
+            settings.summary_model = None;
+        } else if let Some(summary_model) = parse_summary_model_settings(summary_model, warnings) {
+            settings.summary_model = Some(summary_model);
+        }
+    }
+}
+
 fn non_empty_string(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -151,7 +166,12 @@ fn parse_classifier_settings(
         );
         return None;
     };
-    Some(ClassifierSettings { provider, model })
+    let thinking_effort = parse_role_thinking_effort(object, "classifier", warnings);
+    Some(ClassifierSettings {
+        provider,
+        model,
+        thinking_effort,
+    })
 }
 
 fn parse_summary_model_settings(
@@ -171,5 +191,28 @@ fn parse_summary_model_settings(
         warnings.push("Ignoring summaryModel settings: summaryModel.model is required".to_string());
         return None;
     };
-    Some(SummaryModelSettings { provider, model })
+    let thinking_effort = parse_role_thinking_effort(object, "summaryModel", warnings);
+    Some(SummaryModelSettings {
+        provider,
+        model,
+        thinking_effort,
+    })
+}
+
+fn parse_role_thinking_effort(
+    object: &serde_json::Map<String, Value>,
+    role: &str,
+    warnings: &mut Vec<String>,
+) -> Option<ThinkingEffort> {
+    let value = object.get("thinkingEffort")?;
+    if value.is_null() {
+        return None;
+    }
+    let effort = value.as_str().and_then(ThinkingEffort::parse);
+    if effort.is_none() {
+        warnings.push(format!(
+            "Ignoring {role}.thinkingEffort: expected off, minimal, low, medium, high, xhigh, max, or null"
+        ));
+    }
+    effort
 }
