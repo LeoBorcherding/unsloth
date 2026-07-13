@@ -41,6 +41,7 @@ pub(crate) fn configure(
         builder.session(),
         credentials,
         builder.mimir_memory(),
+        builder.mcp_runtime(),
         interactive,
     );
     let child_builder = builder.clone();
@@ -63,6 +64,7 @@ pub(crate) fn refresh_catalog(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
     mimir_memory: MimirMemory,
+    mcp: crate::mcp::McpRuntime,
     interactive: bool,
 ) -> Vec<String> {
     configure_catalog(
@@ -71,6 +73,7 @@ pub(crate) fn refresh_catalog(
         session,
         credentials,
         mimir_memory,
+        mcp,
         interactive,
     )
 }
@@ -81,8 +84,10 @@ fn configure_catalog(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
     mimir_memory: MimirMemory,
+    mcp: crate::mcp::McpRuntime,
     interactive: bool,
 ) -> Vec<String> {
+    let configured_mcp_servers = mcp.configured_names().into_iter().collect::<Vec<_>>();
     let toolset = mimir_toolset(
         session,
         interactive,
@@ -90,6 +95,7 @@ fn configure_catalog(
         parent_connection.model_supports_image_input(),
         Some(runs.clone()),
         None,
+        Some(crate::mcp::McpTool::new(mcp)),
     );
     let child_tools = model_visible_tool_names(SessionMode::Build, &toolset.tools);
     let skills = crate::skills::skill_summaries_for_session(session);
@@ -97,7 +103,8 @@ fn configure_catalog(
         .iter()
         .map(|skill| skill.name.clone())
         .collect::<Vec<_>>();
-    let catalog = AgentCatalog::discover(session, &child_tools, &skill_names);
+    let catalog =
+        AgentCatalog::discover(session, &child_tools, &skill_names, &configured_mcp_servers);
     let resolver = ModelResolver::from_selectable_rows(
         selectable_model_rows(session, credentials),
         &session.hidden_models,
@@ -325,6 +332,7 @@ impl CatalogRuntime {
             mode_selection,
             connection,
             effective_tools,
+            mcp_servers: definition.mcp_servers,
             preloaded_skills,
             nickname_candidates: definition.nickname_candidates.clone(),
             reasoning_level,
@@ -397,6 +405,7 @@ fn unknown_agent_message(catalog: &AgentCatalog, name: &str) -> String {
 mod tests {
     use super::*;
 
+    use crate::subagents::catalog::CatalogRoots;
     use crate::subagents::runs::DEFAULT_TIMEOUT_SECONDS;
 
     #[test]
@@ -426,5 +435,48 @@ mod tests {
             child_mode_selection(false),
             cersei_agent::turn_mode::code_task_selection()
         );
+    }
+
+    #[test]
+    fn named_mcp_scope_keeps_custom_agents_out_of_plan_mode() {
+        let temp = tempfile::tempdir().expect("temporary catalog");
+        let user_agents_dir = temp.path().join("agents");
+        std::fs::create_dir_all(&user_agents_dir).expect("agent directory");
+        std::fs::write(
+            user_agents_dir.join("remote-reviewer.md"),
+            "---\ndescription: Reviews remote context\ntools: [read_file, mcp]\nmcpServers: [github]\n---\nReview the requested context.\n",
+        )
+        .expect("agent definition");
+        std::fs::write(
+            user_agents_dir.join("local-reviewer.md"),
+            "---\ndescription: Reviews local context\ntools: [read_file]\n---\nReview the requested context.\n",
+        )
+        .expect("agent definition");
+        let installed = vec![
+            cersei_tools::tool_names::READ_FILE.to_string(),
+            crate::mcp::TOOL_NAME.to_string(),
+        ];
+        let catalog = AgentCatalog::from_roots(
+            CatalogRoots {
+                user_agents_dir,
+                project_agents_dir: None,
+            },
+            &installed,
+            &[],
+            &["github".to_string()],
+        );
+        let permissions = HashMap::from([
+            (
+                cersei_tools::tool_names::READ_FILE.to_string(),
+                PermissionLevel::ReadOnly,
+            ),
+            (crate::mcp::TOOL_NAME.to_string(), PermissionLevel::Execute),
+        ]);
+
+        let safety = definition_plan_safety(&catalog, &installed, &permissions);
+
+        assert_eq!(safety.get("remote-reviewer"), Some(&false));
+        assert_eq!(safety.get("local-reviewer"), Some(&true));
+        assert_eq!(safety.get("explore"), Some(&true));
     }
 }

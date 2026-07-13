@@ -37,6 +37,17 @@ ratatui = { version = "0.30.2", default-features = false, features = [
     "underline-color",
 ] }
 reqwest = { workspace = true }
+rmcp = { version = "2.2.0", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "which-command",
+] }
+process-wrap = { version = "9.1.0", default-features = false, features = [
+    "job-object",
+    "process-group",
+    "tokio1",
+] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
@@ -60,6 +71,7 @@ image = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 urlencoding = { workspace = true }
+dirs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

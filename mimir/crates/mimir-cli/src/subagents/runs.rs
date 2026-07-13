@@ -114,6 +114,7 @@ pub(crate) struct SubagentLaunch {
     pub mode_selection: ModeSelection,
     pub connection: Connection,
     pub effective_tools: Vec<String>,
+    pub mcp_servers: super::definition::McpServerScope,
     pub preloaded_skills: Vec<RunSkill>,
     pub nickname_candidates: Vec<String>,
     pub reasoning_level: Option<String>,

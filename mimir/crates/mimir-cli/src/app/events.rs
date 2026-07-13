@@ -86,6 +86,15 @@ pub enum AppEvent {
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     },
 
+    McpCommandFinished {
+        request_id: u64,
+        session_id: String,
+        action: &'static str,
+        reload_catalog: bool,
+        warnings: Vec<String>,
+        result: Result<Vec<crate::mcp::McpServerStatus>, String>,
+    },
+
     ChatGptOAuthDeviceCodeStarted {
         request_id: u64,
         info: DeviceCodeInfo,

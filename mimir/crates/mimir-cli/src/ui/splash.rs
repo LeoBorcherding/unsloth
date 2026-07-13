@@ -194,7 +194,10 @@ fn blank_line() -> Line<'static> {
 
 fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    if info.context_labels().is_empty() && info.skill_names().is_empty() {
+    if info.context_labels().is_empty()
+        && info.skill_names().is_empty()
+        && info.mcp_server_names().is_empty()
+    {
         return lines;
     }
     lines.push(blank_line());
@@ -210,6 +213,15 @@ fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'
     if !info.skill_names().is_empty() {
         lines.push(section_line("[Skills]"));
         lines.extend(item_lines(&info.skill_names().join(", "), width));
+    }
+    if (!info.context_labels().is_empty() || !info.skill_names().is_empty())
+        && !info.mcp_server_names().is_empty()
+    {
+        lines.push(blank_line());
+    }
+    if !info.mcp_server_names().is_empty() {
+        lines.push(section_line("[MCP]"));
+        lines.extend(item_lines(&info.mcp_server_names().join(", "), width));
     }
     lines
 }
@@ -325,6 +337,19 @@ mod tests {
                 .into_iter()
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
+            Vec::new(),
+        )
+    }
+
+    fn splash_info_with_mcp(mcp_server_names: Vec<&str>) -> StartupSplashInfo {
+        StartupSplashInfo::new(
+            Path::new("/workspace/project").to_path_buf(),
+            Vec::new(),
+            Vec::new(),
+            mcp_server_names
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
         )
     }
 
@@ -436,5 +461,19 @@ mod tests {
 
         assert!(!text.contains("[Context]"));
         assert!(!text.contains("[Skills]"));
+        assert!(!text.contains("[MCP]"));
+    }
+
+    #[test]
+    fn startup_splash_lists_sorted_mcp_servers_without_connecting() {
+        let info = splash_info_with_mcp(vec!["github", "filesystem", "github"]);
+
+        let lines = startup_splash_transcript_lines(&info, None, 120);
+        let mcp_index = line_index(&lines, "[MCP]");
+
+        assert_eq!(
+            line_text(&lines[mcp_index + 1]).trim(),
+            "filesystem, github"
+        );
     }
 }

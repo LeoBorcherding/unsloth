@@ -143,6 +143,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         mut session,
         plan_store,
         subagents,
+        mcp,
         mut completion_rx,
     } = prepared;
     let mut state = RunState::new();
@@ -202,6 +203,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let summary = summary_record(&session_config, args.mode, &connection, &state);
     trace_recorder.record_run_finished(&summary);
     output.write_finish(&summary, &state)?;
+    mcp.shutdown().await;
     if let Some(error) = state.error() {
         return Err(eyre!(error.to_string()));
     }
@@ -227,6 +229,7 @@ struct HeadlessPreparation {
     session: MimirSession,
     plan_store: PlanStore,
     subagents: crate::subagents::runs::SubagentRuns,
+    mcp: crate::mcp::McpRuntime,
     completion_rx: mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
 }
 
@@ -248,8 +251,20 @@ async fn prepare_headless_run(
             }
         };
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let (builder, summary_warning) =
-        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
+    let (mcp, mcp_warnings) = crate::mcp::McpRuntime::load(
+        config_store.agent_dir(),
+        &session_config.cwd,
+        session_config.project_trusted,
+    );
+    for warning in mcp_warnings {
+        eprintln!("MCP configuration warning: {warning}");
+    }
+    let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
+        session_config.clone(),
+        mimir_memory,
+        mcp.clone(),
+        &credentials,
+    );
     if let Some(warning) = summary_warning {
         eprintln!("Config warning: {warning}");
     }
@@ -295,6 +310,7 @@ async fn prepare_headless_run(
         session,
         plan_store,
         subagents,
+        mcp,
         completion_rx,
     })
 }
@@ -434,8 +450,12 @@ pub(crate) async fn run_memory_exit_summary(args: &MemoryExitSummaryArgs) -> Res
     let connection =
         default_headless_connection(&config_store, &mut session_config, &credentials).await?;
     let mimir_memory = cersei_memory::MimirMemory::for_agent_dir(config_store.agent_dir())?;
-    let (builder, summary_warning) =
-        agent::MimirAgentBuilder::for_session(session_config.clone(), mimir_memory, &credentials);
+    let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
+        session_config.clone(),
+        mimir_memory,
+        crate::mcp::McpRuntime::empty(),
+        &credentials,
+    );
     if let Some(warning) = summary_warning {
         eprintln!("Config warning: {warning}");
     }
@@ -914,6 +934,7 @@ fn contract_dump_tools(
         false,
         Some(subagents),
         None,
+        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
     )
     .tools)
 }

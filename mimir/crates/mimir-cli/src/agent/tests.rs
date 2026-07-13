@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -89,7 +89,15 @@ fn mimir_toolset_for_test(
     session: &SessionConfig,
     interactive: bool,
 ) -> super::tools::MimirToolset {
-    mimir_toolset(session, interactive, test_mimir_memory(), false, None, None)
+    mimir_toolset(
+        session,
+        interactive,
+        test_mimir_memory(),
+        false,
+        None,
+        None,
+        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
+    )
 }
 
 fn test_mimir_memory() -> MimirMemory {
@@ -176,7 +184,11 @@ async fn built_mimir_agent_records_tools() {
         .expect("trace should start")
         .expect("trace should be enabled");
 
-    let builder = MimirAgentBuilder::new(session.clone(), test_mimir_memory());
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        test_mimir_memory(),
+        crate::mcp::McpRuntime::empty(),
+    );
     let _agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -252,8 +264,12 @@ fn summary_integration_fixture(
             .expect("parent connection should resolve");
     let child = connection_for_saved_model("child-provider", "child-model", &session, &credentials)
         .expect("child connection should resolve");
-    let (builder, warning) =
-        MimirAgentBuilder::for_session(session.clone(), test_mimir_memory(), &credentials);
+    let (builder, warning) = MimirAgentBuilder::for_session(
+        session.clone(),
+        test_mimir_memory(),
+        crate::mcp::McpRuntime::empty(),
+        &credentials,
+    );
     (temp, session, parent, child, builder, warning)
 }
 
@@ -288,6 +304,7 @@ fn build_summary_parent_and_child(
                 mode_selection: cersei_agent::turn_mode::code_task_selection(),
                 connection: child_connection,
                 effective_tools: Vec::new(),
+                mcp_servers: crate::subagents::definition::McpServerScope::None,
                 preloaded_skills: Vec::new(),
                 nickname_candidates: vec!["Child".to_string()],
                 reasoning_level: None,
@@ -576,7 +593,15 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
-    let toolset = mimir_toolset(&session, true, test_mimir_memory(), false, Some(runs), None);
+    let toolset = mimir_toolset(
+        &session,
+        true,
+        test_mimir_memory(),
+        false,
+        Some(runs),
+        None,
+        None,
+    );
 
     for name in [
         crate::subagents::definition::AGENT_TOOL_NAME,
@@ -598,6 +623,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         true,
         None,
         Some(&general.tools),
+        None,
     );
     assert!(
         general_tools
@@ -625,6 +651,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         true,
         None,
         Some(&explore.tools),
+        None,
     );
     assert!(explore_tools.tools.iter().all(|tool| {
         matches!(
@@ -640,6 +667,31 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
                 | cersei_tools::tool_names::MEMORY_WRITE
         )
     }));
+}
+
+#[test]
+fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let builder = MimirAgentBuilder::new(
+        session,
+        test_mimir_memory(),
+        crate::mcp::McpRuntime::empty(),
+    );
+    let scope =
+        crate::subagents::definition::McpServerScope::Named(BTreeSet::from(
+            ["missing".to_string()],
+        ));
+
+    let result = builder.mcp_tool(&scope);
+
+    assert!(result.is_err());
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unconfigured MCP server(s): missing")
+    );
 }
 
 #[test]
@@ -686,7 +738,15 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let interactive = mimir_toolset_for_test(&session, true);
     let headless = mimir_toolset_for_test(&session, false);
-    let vision = mimir_toolset(&session, true, test_mimir_memory(), true, None, None);
+    let vision = mimir_toolset(
+        &session,
+        true,
+        test_mimir_memory(),
+        true,
+        None,
+        None,
+        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
+    );
 
     let interactive_names = interactive
         .tools
@@ -720,6 +780,7 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         cersei_tools::tool_names::MEMORY_WRITE,
         cersei_tools::tool_names::MEMORY_READ,
         cersei_tools::tool_names::SKILL,
+        crate::mcp::TOOL_NAME,
     ]
     .iter()
     .map(|name| (*name).to_string())

@@ -1,5 +1,6 @@
 use super::memory_tools::{MemoryReadTool, MemoryWriteTool};
 
+use crate::mcp::McpTool;
 use crate::session::SessionConfig;
 use crate::subagents::{definition::ToolPolicy, runs::SubagentRuns, tools as subagent_tools};
 use cersei_agent::{
@@ -22,6 +23,7 @@ pub(crate) fn mimir_toolset(
     model_supports_images: bool,
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&ToolPolicy>,
+    mcp_tool: Option<McpTool>,
 ) -> MimirToolset {
     let mut tools = vec![
         Box::new(cersei_tools::file_read::ReadFileTool) as Box<dyn cersei_tools::Tool>,
@@ -64,6 +66,9 @@ pub(crate) fn mimir_toolset(
             Box::new(subagent_tools::GetSubagentResultTool::new(runs.clone())),
             Box::new(subagent_tools::SendSubagentMessageTool::new(runs)),
         ]);
+    }
+    if let Some(tool) = mcp_tool {
+        tools.push(Box::new(tool));
     }
     if let Some(policy) = tool_policy {
         tools.retain(|tool| policy.allows(tool.name()));

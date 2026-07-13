@@ -55,11 +55,13 @@ impl AgentCatalog {
         session: &SessionConfig,
         known_tools: &[String],
         known_skills: &[String],
+        known_mcp_servers: &[String],
     ) -> Self {
         Self::from_roots(
             CatalogRoots::for_session(session),
             known_tools,
             known_skills,
+            known_mcp_servers,
         )
     }
 
@@ -67,12 +69,15 @@ impl AgentCatalog {
         roots: CatalogRoots,
         known_tools: &[String],
         known_skills: &[String],
+        known_mcp_servers: &[String],
     ) -> Self {
         let known_tools = known_tools.iter().cloned().collect::<BTreeSet<_>>();
         let known_skills = known_skills.iter().cloned().collect::<BTreeSet<_>>();
+        let known_mcp_servers = known_mcp_servers.iter().cloned().collect::<BTreeSet<_>>();
         let validation = DefinitionValidation {
-            known_tools: &known_tools,
-            known_skills: &known_skills,
+            tools: &known_tools,
+            skills: &known_skills,
+            mcp_servers: &known_mcp_servers,
         };
         let mut warnings = Vec::new();
         let mut custom = BTreeMap::<String, AgentDefinition>::new();
@@ -205,7 +210,8 @@ mod tests {
     use super::*;
     use crate::session::ThinkingEffort;
     use crate::subagents::definition::{
-        AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, McpServerScope,
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME,
     };
 
     fn roots(temp: &tempfile::TempDir, include_project: bool) -> CatalogRoots {
@@ -221,10 +227,15 @@ mod tests {
             cersei_tools::tool_names::GREP,
             cersei_tools::tool_names::SUBMIT,
             cersei_tools::tool_names::SHELL,
+            crate::mcp::TOOL_NAME,
         ]
         .into_iter()
         .map(str::to_string)
         .collect()
+    }
+
+    fn known_mcp_servers() -> Vec<String> {
+        ["docs", "github"].into_iter().map(str::to_string).collect()
     }
 
     fn write_definition(directory: &Path, file: &str, markdown: &str) {
@@ -235,7 +246,12 @@ mod tests {
     #[test]
     fn catalog_always_contains_agent_and_explore() {
         let temp = tempfile::tempdir().unwrap();
-        let catalog = AgentCatalog::from_roots(roots(&temp, false), &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(
+            roots(&temp, false),
+            &known_tools(),
+            &[],
+            &known_mcp_servers(),
+        );
 
         assert_eq!(
             catalog
@@ -259,6 +275,14 @@ mod tests {
                 .tools
                 .allows(cersei_tools::tool_names::SHELL)
         );
+        assert_eq!(
+            catalog.find("agent").unwrap().mcp_servers,
+            McpServerScope::All
+        );
+        assert_eq!(
+            catalog.find("explore").unwrap().mcp_servers,
+            McpServerScope::None
+        );
     }
 
     #[test]
@@ -276,7 +300,7 @@ mod tests {
             "---\ndescription: Project reviewer\n---\nReview this project.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
         let reviewer = catalog.find("reviewer").unwrap();
 
         assert_eq!(reviewer.description, "Project reviewer");
@@ -295,7 +319,8 @@ mod tests {
             "---\ndescription: Project only\n---\nExplore the project.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(untrusted_roots, &known_tools(), &[]);
+        let catalog =
+            AgentCatalog::from_roots(untrusted_roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("project-only").is_none());
     }
@@ -307,10 +332,15 @@ mod tests {
         write_definition(
             &roots.user_agents_dir,
             "reviewer.md",
-            "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\ndisallowedTools:\n  - shell\nmodel: sonnet\nreasoningLevel: medium\ntimeoutSeconds: 720\nskills:\n  - rust-review\nnicknameCandidates:\n  - Scout\n  - Sentry\n---\nReview the requested code and cite findings.\n",
+            "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\n  - mcp\ndisallowedTools:\n  - shell\nmcpServers:\n  - github\n  - docs\nmodel: sonnet\nreasoningLevel: medium\ntimeoutSeconds: 720\nskills:\n  - rust-review\nnicknameCandidates:\n  - Scout\n  - Sentry\n---\nReview the requested code and cite findings.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &["rust-review".to_string()]);
+        let catalog = AgentCatalog::from_roots(
+            roots,
+            &known_tools(),
+            &["rust-review".to_string()],
+            &known_mcp_servers(),
+        );
         let reviewer = catalog.find("code-reviewer").unwrap();
 
         assert_eq!(reviewer.model.as_deref(), Some("sonnet"));
@@ -320,6 +350,82 @@ mod tests {
         assert_eq!(reviewer.nickname_candidates, ["Scout", "Sentry"]);
         assert!(reviewer.tools.allows(cersei_tools::tool_names::READ_FILE));
         assert!(!reviewer.tools.allows(cersei_tools::tool_names::SHELL));
+        assert_eq!(
+            reviewer.mcp_servers,
+            McpServerScope::Named(BTreeSet::from(["docs".to_string(), "github".to_string(),]))
+        );
+    }
+
+    #[test]
+    fn custom_agents_without_named_servers_cannot_use_mcp() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "implicit.md",
+            "---\ndescription: Has implicit tools\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "empty.md",
+            "---\ndescription: Has an empty MCP scope\nmcpServers: []\ntools: [read_file, mcp]\n---\nDo work.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+
+        for name in ["implicit", "empty"] {
+            let definition = catalog.find(name).unwrap();
+            assert_eq!(definition.mcp_servers, McpServerScope::None);
+            assert!(!definition.tools.allows(crate::mcp::TOOL_NAME));
+        }
+    }
+
+    #[test]
+    fn named_mcp_servers_require_the_gateway_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "missing-mcp.md",
+            "---\ndescription: Omits the gateway\nmcpServers: [github]\ntools: [read_file]\n---\nDo work.\n",
+        );
+        write_definition(
+            &roots.user_agents_dir,
+            "denied-mcp.md",
+            "---\ndescription: Denies the gateway\nmcpServers: [github]\ndisallowedTools: [mcp]\n---\nDo work.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+
+        assert!(catalog.find("missing-mcp").is_none());
+        assert!(catalog.find("denied-mcp").is_none());
+        assert_eq!(catalog.warnings().len(), 2);
+        assert!(catalog.warnings().iter().all(|warning| {
+            warning
+                .message
+                .contains("mcpServers requires the mcp tool to be enabled")
+        }));
+    }
+
+    #[test]
+    fn unknown_named_mcp_server_rejects_the_definition_with_a_warning() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "missing-server.md",
+            "---\ndescription: Uses an absent server\nmcpServers: [gitub]\ntools: [mcp]\n---\nDo work.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+
+        assert!(catalog.find("missing-server").is_none());
+        assert_eq!(catalog.warnings().len(), 1);
+        assert!(
+            catalog.warnings()[0]
+                .message
+                .contains("unknown MCP servers: gitub")
+        );
     }
 
     #[test]
@@ -332,7 +438,7 @@ mod tests {
             "---\ndescription: Reviews focused changes\neffort: high\n---\nReview the requested code.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("reviewer").is_none());
         assert_eq!(catalog.warnings().len(), 1);
@@ -369,7 +475,7 @@ mod tests {
             "---\ndescription: Missing skill\nskills: [not-installed]\n---\nDo work.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert_eq!(catalog.definitions().len(), 2);
         assert_eq!(catalog.warnings().len(), 5);
@@ -416,7 +522,7 @@ mod tests {
             "---\ndescription: Attempts recursive delegation\ntools: [agent, ask_user, get_subagent_result, send_subagent_message]\n---\nDelegate the requested task.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
         let unrestricted = catalog.find("unrestricted").unwrap();
         for parent_control in [
             cersei_tools::tool_names::ASK_USER,
@@ -449,7 +555,7 @@ mod tests {
             "---\ndescription: Project reviewer\ntools: [missing]\n---\nReview from project config.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[]);
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert_eq!(
             catalog.find("reviewer").unwrap().description,

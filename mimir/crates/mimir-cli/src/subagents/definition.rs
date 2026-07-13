@@ -41,6 +41,14 @@ pub(crate) struct ToolPolicy {
     denied: BTreeSet<String>,
 }
 
+/// Limits which configured MCP servers a child agent can access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpServerScope {
+    None,
+    All,
+    Named(BTreeSet<String>),
+}
+
 impl ToolPolicy {
     pub(crate) fn all_except(denied: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
@@ -86,6 +94,7 @@ pub(crate) struct AgentDefinition {
     pub(crate) description: String,
     pub(crate) instructions: String,
     pub(crate) tools: ToolPolicy,
+    pub(crate) mcp_servers: McpServerScope,
     pub(crate) model: Option<String>,
     pub(crate) reasoning_level: Option<ThinkingEffort>,
     pub(crate) timeout_seconds: Option<NonZeroU64>,
@@ -115,6 +124,8 @@ struct DiskFrontmatter {
     #[serde(default)]
     disallowed_tools: Vec<String>,
     #[serde(default)]
+    mcp_servers: Vec<String>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     reasoning_level: Option<String>,
@@ -127,8 +138,9 @@ struct DiskFrontmatter {
 }
 
 pub(super) struct DefinitionValidation<'a> {
-    pub(super) known_tools: &'a BTreeSet<String>,
-    pub(super) known_skills: &'a BTreeSet<String>,
+    pub(super) tools: &'a BTreeSet<String>,
+    pub(super) skills: &'a BTreeSet<String>,
+    pub(super) mcp_servers: &'a BTreeSet<String>,
 }
 
 pub(super) fn parse_definition(
@@ -177,7 +189,32 @@ pub(super) fn parse_definition(
     let allowed = normalize_names(frontmatter.tools, "tools")?;
     let mut denied =
         normalize_names(Some(frontmatter.disallowed_tools), "disallowedTools")?.unwrap_or_default();
-    validate_tools(allowed.as_ref(), &denied, validation.known_tools)?;
+    validate_tools(allowed.as_ref(), &denied, validation.tools)?;
+    let mcp_servers =
+        normalize_names(Some(frontmatter.mcp_servers), "mcpServers")?.unwrap_or_default();
+    let missing_mcp_servers = mcp_servers
+        .difference(validation.mcp_servers)
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing_mcp_servers.is_empty() {
+        return Err(format!(
+            "unknown MCP servers: {}",
+            missing_mcp_servers.join(", ")
+        ));
+    }
+    let mcp_servers = if mcp_servers.is_empty() {
+        denied.insert(crate::mcp::TOOL_NAME.to_string());
+        McpServerScope::None
+    } else {
+        let mcp_allowed = !denied.contains(crate::mcp::TOOL_NAME)
+            && allowed
+                .as_ref()
+                .is_none_or(|allowed| allowed.contains(crate::mcp::TOOL_NAME));
+        if !mcp_allowed {
+            return Err("mcpServers requires the mcp tool to be enabled".to_string());
+        }
+        McpServerScope::Named(mcp_servers)
+    };
     for tool in always_denied_tools() {
         denied.insert(tool.to_string());
     }
@@ -185,7 +222,7 @@ pub(super) fn parse_definition(
     let skills = normalize_names(Some(frontmatter.skills), "skills")?.unwrap_or_default();
     let missing_skills = skills
         .iter()
-        .filter(|skill| !validation.known_skills.contains(*skill))
+        .filter(|skill| !validation.skills.contains(*skill))
         .cloned()
         .collect::<Vec<_>>();
     if !missing_skills.is_empty() {
@@ -203,6 +240,7 @@ pub(super) fn parse_definition(
         description,
         instructions,
         tools,
+        mcp_servers,
         model,
         reasoning_level,
         timeout_seconds,
@@ -218,6 +256,7 @@ fn builtin_agent() -> AgentDefinition {
         description: BUILTIN_AGENT_DESCRIPTION.to_string(),
         instructions: BUILTIN_AGENT_INSTRUCTIONS.to_string(),
         tools: ToolPolicy::all_except(always_denied_tools()),
+        mcp_servers: McpServerScope::All,
         model: None,
         reasoning_level: None,
         timeout_seconds: None,
@@ -248,6 +287,7 @@ fn builtin_explore() -> AgentDefinition {
         description: BUILTIN_EXPLORE_DESCRIPTION.to_string(),
         instructions: BUILTIN_EXPLORE_INSTRUCTIONS.to_string(),
         tools: ToolPolicy::only(allowed, always_denied_tools()),
+        mcp_servers: McpServerScope::None,
         model: None,
         reasoning_level: None,
         timeout_seconds: None,

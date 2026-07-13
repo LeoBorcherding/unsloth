@@ -898,6 +898,9 @@ fn startup_splash_signature(app: &App) -> u64 {
     app.startup_splash_info().cwd().hash(&mut hasher);
     app.startup_splash_info().context_labels().hash(&mut hasher);
     app.startup_splash_info().skill_names().hash(&mut hasher);
+    app.startup_splash_info()
+        .mcp_server_names()
+        .hash(&mut hasher);
     app.footer_model_name().hash(&mut hasher);
     hasher.finish()
 }

@@ -15,6 +15,7 @@ pub enum CommandId {
     Effort,
 
     Memory,
+    Mcp,
     Quit,
     Help,
 }
@@ -71,6 +72,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Memory,
         name: "/memory",
         description: "[stats|search] Inspect durable memory diagnostics",
+    },
+    CommandItem {
+        id: CommandId::Mcp,
+        name: "/mcp",
+        description: "[reload|reconnect [server]] Inspect MCP servers",
     },
     CommandItem {
         id: CommandId::Compress,
@@ -217,7 +223,7 @@ fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init | CommandId::Plan | CommandId::Memory | CommandId::Effort
+        CommandId::Init | CommandId::Plan | CommandId::Memory | CommandId::Mcp | CommandId::Effort
     )
 }
 
@@ -256,9 +262,27 @@ fn command_is_inline(command: CommandId) -> bool {
             | CommandId::Plan
             | CommandId::Compress
             | CommandId::Memory
+            | CommandId::Mcp
             | CommandId::Quit
             | CommandId::Effort
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCommand {
+    Status,
+    Reload,
+    Reconnect(Option<String>),
+}
+
+pub fn parse_mcp_command(tail: &str) -> Result<McpCommand, &'static str> {
+    let mut parts = tail.split_whitespace();
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => Ok(McpCommand::Status),
+        (Some("reload"), None, None) => Ok(McpCommand::Reload),
+        (Some("reconnect"), server, None) => Ok(McpCommand::Reconnect(server.map(str::to_string))),
+        _ => Err("Usage: /mcp [reload|reconnect [server]]"),
+    }
 }
 
 fn command_name_matches_filter(command: CommandItem, filter: &str) -> bool {
@@ -349,6 +373,32 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Memory);
         assert!(commands[0].description.contains("[stats|search]"));
+    }
+
+    #[test]
+    fn mcp_command_advertises_and_parses_subcommands() {
+        let commands = filtered_commands("mcp");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Mcp);
+        assert!(
+            commands[0]
+                .description
+                .contains("[reload|reconnect [server]]")
+        );
+        assert_eq!(inline_command_id("/mcp"), Some(CommandId::Mcp));
+        assert_eq!(parse_mcp_command(""), Ok(McpCommand::Status));
+        assert_eq!(parse_mcp_command("reload"), Ok(McpCommand::Reload));
+        assert_eq!(
+            parse_mcp_command("reconnect github"),
+            Ok(McpCommand::Reconnect(Some("github".to_string())))
+        );
+        assert_eq!(
+            parse_mcp_command("reconnect"),
+            Ok(McpCommand::Reconnect(None))
+        );
+        assert!(parse_mcp_command("reload github").is_err());
+        assert!(parse_mcp_command("unknown").is_err());
     }
 
     #[test]

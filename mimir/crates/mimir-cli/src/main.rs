@@ -12,6 +12,7 @@ mod events;
 mod file_reference;
 mod headless;
 mod llm;
+mod mcp;
 mod observability;
 
 mod oauth;

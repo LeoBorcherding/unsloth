@@ -17,6 +17,7 @@ use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
+use crate::mcp::McpRuntime;
 use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
 use crate::session::{MimirSession, SessionConfig};
@@ -53,14 +54,23 @@ pub(crate) struct StartupSplashInfo {
     cwd: PathBuf,
     context_labels: Vec<String>,
     skill_names: Vec<String>,
+    mcp_server_names: Vec<String>,
 }
 
 impl StartupSplashInfo {
-    pub(crate) fn new(cwd: PathBuf, context_labels: Vec<String>, skill_names: Vec<String>) -> Self {
+    pub(crate) fn new(
+        cwd: PathBuf,
+        context_labels: Vec<String>,
+        skill_names: Vec<String>,
+        mut mcp_server_names: Vec<String>,
+    ) -> Self {
+        mcp_server_names.sort_unstable();
+        mcp_server_names.dedup();
         Self {
             cwd,
             context_labels,
             skill_names,
+            mcp_server_names,
         }
     }
 
@@ -75,13 +85,24 @@ impl StartupSplashInfo {
     pub(crate) fn skill_names(&self) -> &[String] {
         &self.skill_names
     }
+
+    pub(crate) fn mcp_server_names(&self) -> &[String] {
+        &self.mcp_server_names
+    }
+
+    fn set_mcp_server_names(&mut self, names: impl IntoIterator<Item = String>) {
+        self.mcp_server_names = names.into_iter().collect();
+        self.mcp_server_names.sort_unstable();
+        self.mcp_server_names.dedup();
+    }
 }
 
-fn startup_splash_info(session_config: &SessionConfig) -> StartupSplashInfo {
+fn startup_splash_info(session_config: &SessionConfig, mcp: &McpRuntime) -> StartupSplashInfo {
     StartupSplashInfo::new(
         session_config.cwd.clone(),
         startup_context_labels(&session_config.cwd),
         crate::skills::skill_names_for_session(session_config),
+        mcp.configured_names().into_iter().collect(),
     )
 }
 
@@ -164,6 +185,7 @@ pub struct App {
     memory: JsonlSessionStore,
 
     mimir_memory: MimirMemory,
+    mcp: McpRuntime,
     config_store: ConfigStore,
     plan_store: PlanStore,
     plan_watcher: PlanArtifactWatcher,
@@ -188,6 +210,7 @@ pub struct App {
     pending_agent_rebuild: Option<AgentRebuildState>,
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
+    pending_mcp_command: Option<PendingMcpCommand>,
 
     pending_compression: Option<PendingCompression>,
 
@@ -211,6 +234,11 @@ enum AgentRebuildState {
 struct PendingShellCommand {
     request_id: u64,
     command: String,
+}
+#[derive(Debug)]
+struct PendingMcpCommand {
+    request_id: u64,
+    session_id: String,
 }
 #[derive(Debug)]
 struct PendingCompression {
@@ -355,7 +383,9 @@ impl App {
         if let Some(warning) = Self::apply_configured_theme(&mut session_config) {
             warnings.push(warning);
         }
-        let mut app = Self::from_session_config_with_store(events, session_config, config_store);
+        let (mut app, mcp_warnings) =
+            Self::from_session_config_with_store(events, session_config, config_store);
+        warnings.extend(mcp_warnings);
         app.provider_credentials = provider_credentials;
         #[cfg(not(test))]
         app.show_startup_warning(warnings);
@@ -368,12 +398,12 @@ impl App {
     fn new_with_events(events: EventHandler) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
-        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
+        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test()).0
     }
 
     #[cfg(test)]
     fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
-        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
+        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test()).0
     }
 
     fn apply_configured_theme(session_config: &mut SessionConfig) -> Option<String> {
@@ -389,14 +419,22 @@ impl App {
         events: EventHandler,
         mut session_config: SessionConfig,
         config_store: ConfigStore,
-    ) -> Self {
+    ) -> (Self, Vec<String>) {
         let _ = Self::apply_configured_theme(&mut session_config);
 
         let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
 
         let mimir_memory = MimirMemory::for_agent_dir(config_store.agent_dir())
             .expect("Mimir memory database should open");
-        let startup_splash = startup_splash_info(&session_config);
+        #[cfg(test)]
+        let (mcp, mcp_warnings) = (McpRuntime::empty(), Vec::new());
+        #[cfg(not(test))]
+        let (mcp, mcp_warnings) = McpRuntime::load(
+            config_store.agent_dir(),
+            &session_config.cwd,
+            session_config.project_trusted,
+        );
+        let startup_splash = startup_splash_info(&session_config, &mcp);
         let event_sender = events.sender();
         let subagents = crate::subagents::runs::SubagentRuns::new(
             session_config.id.clone(),
@@ -410,7 +448,7 @@ impl App {
                 ));
             },
         );
-        Self {
+        let app = Self {
             state: AppState::for_session(&session_config.id),
             session: MimirSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
@@ -420,6 +458,7 @@ impl App {
             memory,
 
             mimir_memory,
+            mcp,
             config_store,
             connected_provider: None,
             connected_model_supports_thinking: false,
@@ -442,6 +481,7 @@ impl App {
             pending_agent_rebuild: None,
             pending_session_resume: None,
             pending_shell_command: None,
+            pending_mcp_command: None,
 
             pending_compression: None,
 
@@ -452,7 +492,8 @@ impl App {
             pending_chatgpt_oauth: None,
 
             catalog_refresh: None,
-        }
+        };
+        (app, mcp_warnings)
     }
 
     pub(super) fn trusted_project_overrides_default_model(
@@ -554,6 +595,7 @@ impl App {
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             self.session_config.clone(),
             self.mimir_memory.clone(),
+            self.mcp.clone(),
             &self.provider_credentials,
         );
         if let Some(warning) = summary_warning {
@@ -755,6 +797,7 @@ impl App {
             task.cancellation.cancel();
             let _ = task.handle.await;
         }
+        self.mcp.shutdown().await;
         result
     }
 
@@ -930,6 +973,23 @@ impl App {
 
             AppEvent::ModelsDevCatalogRefreshed { result } => {
                 self.handle_models_dev_catalog_refreshed(result).await;
+            }
+            AppEvent::McpCommandFinished {
+                request_id,
+                session_id,
+                action,
+                reload_catalog,
+                warnings,
+                result,
+            } => {
+                self.handle_mcp_command_finished(
+                    request_id,
+                    &session_id,
+                    action,
+                    reload_catalog,
+                    warnings,
+                    result,
+                );
             }
             AppEvent::ProviderReachabilityResolved {
                 provider_id,

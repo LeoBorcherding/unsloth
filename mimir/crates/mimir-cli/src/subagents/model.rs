@@ -410,6 +410,7 @@ mod tests {
             description: "Reviews code".to_string(),
             instructions: "Review it.".to_string(),
             tools: ToolPolicy::all_except(std::iter::empty::<String>()),
+            mcp_servers: crate::subagents::definition::McpServerScope::None,
             model: Some("missing-model".to_string()),
             reasoning_level: None,
             timeout_seconds: None,

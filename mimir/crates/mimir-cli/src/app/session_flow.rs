@@ -204,7 +204,7 @@ impl App {
         }
     }
 
-    fn reconfigure_subagents(&mut self) -> Option<Vec<String>> {
+    pub(super) fn reconfigure_subagents(&mut self) -> Option<Vec<String>> {
         let connection = self.connected_provider.as_ref()?;
         let warnings = crate::subagents::runtime::refresh_catalog(
             &self.subagents,
@@ -212,6 +212,7 @@ impl App {
             &self.session_config,
             &self.provider_credentials,
             self.mimir_memory.clone(),
+            self.mcp.clone(),
             true,
         );
         self.refresh_agents_overlay();
@@ -337,12 +338,14 @@ impl App {
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
         let mimir_memory = self.mimir_memory.clone();
+        let mcp = self.mcp.clone();
         let subagents = self.subagents.clone();
         let provider_credentials = self.provider_credentials.clone();
         let sender = self.events.sender();
         let (builder, summary_warning) = crate::agent::MimirAgentBuilder::for_session(
             session_config,
             mimir_memory,
+            mcp,
             &provider_credentials,
         );
         if let Some(warning) = summary_warning {
@@ -534,6 +537,7 @@ impl App {
 
         self.clear_stream_control();
         self.pending_session_resume = None;
+        self.pending_mcp_command = None;
 
         self.cancel_pending_compression();
         self.session.detach_agent();
@@ -676,6 +680,7 @@ impl App {
 
         self.clear_stream_control();
         self.session.hard_cancel();
+        self.pending_mcp_command = None;
 
         self.cancel_pending_compression();
         self.session.clear_plan_artifact();
@@ -835,6 +840,7 @@ impl App {
 
         self.clear_stream_control();
         self.session.hard_cancel();
+        self.pending_mcp_command = None;
 
         self.cancel_pending_compression();
         self.session.clear_plan_artifact();

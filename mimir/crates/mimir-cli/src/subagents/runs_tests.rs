@@ -602,6 +602,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         mode_selection: cersei_agent::turn_mode::code_task_selection(),
         connection: test_connection(),
         effective_tools: Vec::new(),
+        mcp_servers: crate::subagents::definition::McpServerScope::None,
         preloaded_skills: Vec::new(),
         nickname_candidates: Vec::new(),
         reasoning_level: None,
@@ -777,8 +778,12 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         .expect("test memory should open");
     let connection = test_connection();
     let provider = ReleasingCaptureProvider::default();
-    let builder = MimirAgentBuilder::new(session.clone(), memory.clone())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        memory.clone(),
+        crate::mcp::McpRuntime::empty(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -880,8 +885,12 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
 
     let mut invalid_session = session;
     invalid_session.id = "../invalid-parent".to_string();
-    let failing_builder = MimirAgentBuilder::new(invalid_session.clone(), memory)
-        .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
+    let failing_builder = MimirAgentBuilder::new(
+        invalid_session.clone(),
+        memory,
+        crate::mcp::McpRuntime::empty(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
     let failing_runs = SubagentRuns::new("failed-widget", 1, |_| {});
     crate::subagents::runtime::configure(
         &failing_runs,

@@ -8,10 +8,11 @@ mod tests;
 use crate::config::ConfigStore;
 
 use crate::llm::connection::Connection;
+use crate::mcp::{McpRuntime, McpTool};
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use crate::subagents::{
-    definition::ToolPolicy,
+    definition::{McpServerScope, ToolPolicy},
     runs::{SubagentBuildRequest, SubagentRuns},
 };
 
@@ -33,6 +34,7 @@ pub(crate) struct MimirAgentBuilder {
 
     summary_provider: Arc<std::sync::OnceLock<Arc<dyn cersei_provider::Provider>>>,
     mimir_memory: MimirMemory,
+    mcp: McpRuntime,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn cersei_provider::Provider>>,
 }
@@ -47,7 +49,7 @@ impl std::fmt::Debug for MimirAgentBuilder {
 }
 
 impl MimirAgentBuilder {
-    pub(crate) fn new(session: SessionConfig, mimir_memory: MimirMemory) -> Self {
+    pub(crate) fn new(session: SessionConfig, mimir_memory: MimirMemory, mcp: McpRuntime) -> Self {
         let artifact_sessions = session.dir.join("artifacts").join("sessions");
         if let Err(error) =
             cersei_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
@@ -65,6 +67,7 @@ impl MimirAgentBuilder {
 
             summary_provider: Arc::new(std::sync::OnceLock::new()),
             mimir_memory,
+            mcp,
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
         }
@@ -73,6 +76,7 @@ impl MimirAgentBuilder {
     pub(crate) fn for_session(
         session: SessionConfig,
         mimir_memory: MimirMemory,
+        mcp: McpRuntime,
         credentials: &std::collections::HashMap<
             String,
             cersei_provider::registry::ProviderCredential,
@@ -80,7 +84,7 @@ impl MimirAgentBuilder {
     ) -> (Self, Option<String>) {
         let (explicit_summary_connection, warning) =
             crate::llm::connection::configured_summary_connection(&session, credentials);
-        let mut builder = Self::new(session, mimir_memory);
+        let mut builder = Self::new(session, mimir_memory, mcp);
         builder.explicit_summary_connection = explicit_summary_connection;
         (builder, warning)
     }
@@ -102,6 +106,10 @@ impl MimirAgentBuilder {
         self.mimir_memory.clone()
     }
 
+    pub(crate) fn mcp_runtime(&self) -> McpRuntime {
+        self.mcp.clone()
+    }
+
     pub(crate) fn build_parent(
         &self,
         request: ParentAgentBuild<'_>,
@@ -115,6 +123,7 @@ impl MimirAgentBuilder {
             session_memory: request.session_memory,
             subagents: request.subagents,
             tool_policy: None,
+            mcp_tool: Some(McpTool::new(self.mcp.clone())),
             role_prompt: None,
             thinking_effort: None,
             artifact_dir: self.session.tool_output_artifact_dir()?,
@@ -135,6 +144,7 @@ impl MimirAgentBuilder {
             .as_deref()
             .and_then(crate::session::ThinkingEffort::parse);
         let policy = ToolPolicy::only(launch.effective_tools, std::iter::empty::<String>());
+        let mcp_tool = self.mcp_tool(&launch.mcp_servers)?;
         let role_prompt = subagent_role_prompt(&launch.role_prompt, &launch.mode_selection);
         self.build(AgentBuild {
             connection: &launch.connection,
@@ -145,11 +155,32 @@ impl MimirAgentBuilder {
             session_memory: Arc::new(InMemorySessionStore::new()),
             subagents: None,
             tool_policy: Some(&policy),
+            mcp_tool,
             role_prompt: Some(&role_prompt),
             thinking_effort,
             artifact_dir,
             session_id: run_id,
         })
+    }
+
+    fn mcp_tool(&self, scope: &McpServerScope) -> color_eyre::Result<Option<McpTool>> {
+        match scope {
+            McpServerScope::None => Ok(None),
+            McpServerScope::All => Ok(Some(McpTool::new(self.mcp.clone()))),
+            McpServerScope::Named(names) => {
+                let configured = self.mcp.configured_names();
+                let unknown = names.difference(&configured).cloned().collect::<Vec<_>>();
+                if !unknown.is_empty() {
+                    return Err(color_eyre::eyre::eyre!(
+                        "subagent references unconfigured MCP server(s): {}",
+                        unknown.join(", ")
+                    ));
+                }
+                Ok(Some(
+                    McpTool::new(self.mcp.clone()).with_servers(names.clone()),
+                ))
+            }
+        }
     }
 }
 
@@ -172,6 +203,7 @@ struct AgentBuild<'a> {
     session_memory: Arc<dyn SessionStore>,
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&'a ToolPolicy>,
+    mcp_tool: Option<McpTool>,
     role_prompt: Option<&'a str>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
     artifact_dir: std::path::PathBuf,
@@ -202,6 +234,7 @@ impl MimirAgentBuilder {
             session_memory,
             subagents,
             tool_policy,
+            mcp_tool,
             role_prompt,
             thinking_effort,
             artifact_dir,
@@ -247,6 +280,7 @@ impl MimirAgentBuilder {
         let model = connection.model();
         let capabilities = provider.capabilities(model);
         let tool_runtime = cersei_tools::ToolRuntimeState::new();
+        let mcp_tool = mcp_tool.map(|tool| tool.with_vision_support(capabilities.vision));
         let toolset = mimir_toolset(
             session,
             interactive,
@@ -254,6 +288,7 @@ impl MimirAgentBuilder {
             capabilities.vision,
             subagents,
             tool_policy,
+            mcp_tool,
         );
         let guideline_context = guideline_context(&session.cwd);
         let available_tools = model_visible_tool_names(mode, &toolset.tools);

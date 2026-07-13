@@ -151,7 +151,7 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     if slash_command_tail_for_id(&text, CommandId::Compress).is_some() {
         return Some(OverlayEffect::SubmitRawPrompt(text));
     }
-    if [CommandId::Memory, CommandId::Effort]
+    if [CommandId::Memory, CommandId::Mcp, CommandId::Effort]
         .into_iter()
         .any(|command| slash_command_tail_for_id(&text, command).is_some())
     {
@@ -174,6 +174,7 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Compress) => OverlayEffect::SubmitRawPrompt("/compress".to_string()),
 
         Some(CommandId::Memory) => OverlayEffect::SubmitRawPrompt("/memory".to_string()),
+        Some(CommandId::Mcp) => OverlayEffect::SubmitRawPrompt("/mcp".to_string()),
         Some(CommandId::Effort) => OverlayEffect::SubmitRawPrompt("/effort".to_string()),
         Some(CommandId::Quit) => OverlayEffect::Quit,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
@@ -636,6 +637,20 @@ mod tests {
     }
 
     #[test]
+    fn command_menu_submits_mcp_subcommand_from_inline_filter() {
+        let mut commands = CommandPalette::inline();
+        commands.filter.insert_str("mcp reconnect github");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(
+            effect,
+            OverlayEffect::SubmitRawPrompt("/mcp reconnect github".to_string())
+        );
+    }
+
+    #[test]
     fn command_palette_dispatches_selected_command_as_effect() {
         let mut overlay = Overlay::Commands(Box::new(CommandPalette::dialog()));
 
@@ -656,6 +671,17 @@ mod tests {
             effect,
             OverlayEffect::SubmitRawPrompt("/compress".to_string())
         );
+    }
+
+    #[test]
+    fn command_palette_dispatches_mcp_command_as_canonical_prompt() {
+        let mut commands = CommandPalette::dialog();
+        commands.filter.insert_str("mcp");
+        let mut overlay = Overlay::Commands(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(effect, OverlayEffect::SubmitRawPrompt("/mcp".to_string()));
     }
 
     #[test]

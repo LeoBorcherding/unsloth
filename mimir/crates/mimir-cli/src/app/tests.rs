@@ -373,6 +373,7 @@ fn attach_recording_agent(
         false,
         None,
         None,
+        None,
     )
     .tools;
     let agent = cersei_agent::Agent::builder()
@@ -1083,6 +1084,58 @@ async fn slash_quit_exits_after_shutdown_event() {
     app.handle_app_event(AppEvent::Quit).await.unwrap();
 
     assert!(app.state.view.should_quit);
+}
+
+#[tokio::test]
+async fn slash_mcp_status_delivers_a_terminal_app_event() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/mcp"));
+    let event = app.events.next().await.unwrap();
+    let Event::App(AppEvent::McpCommandFinished {
+        request_id,
+        session_id,
+        action,
+        reload_catalog,
+        warnings,
+        result,
+    }) = event
+    else {
+        panic!("expected MCP completion event");
+    };
+    assert!(warnings.is_empty());
+    assert!(result.as_ref().is_ok_and(Vec::is_empty));
+
+    app.handle_app_event(AppEvent::McpCommandFinished {
+        request_id,
+        session_id,
+        action,
+        reload_catalog,
+        warnings,
+        result,
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.state.view.status, "MCP status");
+}
+
+#[tokio::test]
+async fn stale_mcp_completion_does_not_update_a_new_session() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/mcp"));
+    let Event::App(completion @ AppEvent::McpCommandFinished { .. }) =
+        app.events.next().await.unwrap()
+    else {
+        panic!("expected MCP completion event");
+    };
+    app.start_new_session().unwrap();
+    let status = app.state.view.status.clone();
+
+    app.handle_app_event(completion).await.unwrap();
+
+    assert_eq!(app.state.view.status, status);
+    assert!(app.state.transcript.turns.is_empty());
 }
 
 #[tokio::test]

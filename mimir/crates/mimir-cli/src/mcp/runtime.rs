@@ -1,0 +1,1056 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use process_wrap::tokio::CommandWrap;
+#[cfg(windows)]
+use process_wrap::tokio::JobObject;
+#[cfg(unix)]
+use process_wrap::tokio::ProcessGroup;
+use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest,
+    ListResourceTemplatesRequest, ListResourceTemplatesResult, ListResourcesRequest,
+    ListResourcesResult, ListToolsRequest, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult,
+    ResourceContents, ServerResult, Tool,
+};
+use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
+use rmcp::transport::{
+    StreamableHttpClientTransport, TokioChildProcess,
+    streamable_http_client::StreamableHttpClientTransportConfig, which_command,
+};
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
+use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
+
+use super::config::{self, ConfigSource, ServerConfig, TransportConfig};
+
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(5);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_DISCOVERY_PAGES: usize = 100;
+const MAX_DISCOVERED_TOOLS: usize = 10_000;
+const MAX_SERVER_INSTRUCTIONS_CHARS: usize = 4_000;
+const MAX_LIFECYCLE_CONCURRENCY: usize = 8;
+const RECONNECT_ALL_TIMEOUT: Duration = Duration::from_mins(1);
+const SHUTDOWN_ALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpConnectionState {
+    Disconnected,
+    Connected,
+    Failed,
+}
+
+impl McpConnectionState {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disconnected => "disconnected",
+            Self::Connected => "connected",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerStatus {
+    pub(crate) name: String,
+    pub(crate) transport: &'static str,
+    pub(crate) state: McpConnectionState,
+    pub(crate) tool_count: Option<usize>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct McpRuntime {
+    inner: Arc<RuntimeInner>,
+}
+
+impl std::fmt::Debug for McpRuntime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = self.configured_names();
+        formatter
+            .debug_struct("McpRuntime")
+            .field("configured_servers", &names)
+            .finish_non_exhaustive()
+    }
+}
+
+struct RuntimeInner {
+    source: Option<ConfigSource>,
+    servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
+}
+
+impl Default for McpRuntime {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl McpRuntime {
+    #[must_use]
+    pub(crate) fn empty() -> Self {
+        Self {
+            inner: Arc::new(RuntimeInner {
+                source: None,
+                servers: RwLock::new(BTreeMap::new()),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn load(
+        agent_dir: impl Into<std::path::PathBuf>,
+        cwd: impl Into<std::path::PathBuf>,
+        project_trusted: bool,
+    ) -> (Self, Vec<String>) {
+        let source = ConfigSource {
+            agent_dir: agent_dir.into(),
+            cwd: cwd.into(),
+            project_trusted,
+        };
+        let loaded = config::load(&source);
+        let servers = loaded
+            .servers
+            .into_iter()
+            .map(|(name, config)| (name.clone(), Arc::new(ServerState::new(name, config))))
+            .collect();
+        (
+            Self {
+                inner: Arc::new(RuntimeInner {
+                    source: Some(source),
+                    servers: RwLock::new(servers),
+                }),
+            },
+            loaded.warnings,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn configured_names(&self) -> BTreeSet<String> {
+        read_lock(&self.inner.servers).keys().cloned().collect()
+    }
+
+    pub(crate) fn status(&self) -> Vec<McpServerStatus> {
+        let servers = read_lock(&self.inner.servers)
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        servers.into_iter().map(|server| server.status()).collect()
+    }
+
+    pub(crate) async fn reload(&self) -> Vec<String> {
+        let Some(source) = &self.inner.source else {
+            return vec!["This MCP runtime has no configuration source".to_string()];
+        };
+        let loaded = config::load(source);
+        let mut removed = Vec::new();
+        {
+            let mut current = write_lock(&self.inner.servers);
+            let mut next = BTreeMap::new();
+            for (name, config) in loaded.servers {
+                if let Some(existing) = current.remove(&name) {
+                    if existing.config == config {
+                        next.insert(name, existing);
+                    } else {
+                        removed.push(existing);
+                        next.insert(name.clone(), Arc::new(ServerState::new(name, config)));
+                    }
+                } else {
+                    next.insert(name.clone(), Arc::new(ServerState::new(name, config)));
+                }
+            }
+            removed.extend(current.values().cloned());
+            *current = next;
+        }
+        retire_all(removed).await;
+        loaded.warnings
+    }
+
+    pub(crate) async fn reconnect(
+        &self,
+        server: Option<&str>,
+    ) -> Result<Vec<McpServerStatus>, String> {
+        let servers = if let Some(name) = server {
+            vec![self.server(name)?]
+        } else {
+            read_lock(&self.inner.servers).values().cloned().collect()
+        };
+        tokio::time::timeout(RECONNECT_ALL_TIMEOUT, reconnect_all(&servers))
+            .await
+            .map_err(|_| "MCP reconnect exceeded its 60-second deadline".to_string())??;
+        Ok(servers.into_iter().map(|server| server.status()).collect())
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let servers = read_lock(&self.inner.servers)
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        retire_all(servers).await;
+    }
+
+    pub(super) fn server_exists(&self, name: &str) -> bool {
+        read_lock(&self.inner.servers).contains_key(name)
+    }
+
+    pub(super) async fn connect_for_tool(
+        &self,
+        name: &str,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<McpServerStatus, String> {
+        let server = self.server(name)?;
+        server
+            .connect_with_deadline(&ctx.cancel_token, ctx.invocation_deadline, false)
+            .await?;
+        Ok(server.status())
+    }
+
+    pub(super) async fn tools(
+        &self,
+        name: &str,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<Vec<Tool>, String> {
+        let server = self.server(name)?;
+        server.tools(ctx).await
+    }
+
+    pub(super) async fn instructions(&self, name: &str) -> Option<String> {
+        let server = self.server(name).ok()?;
+        let client = server.connected().await?;
+        let instructions = client.peer.peer_info()?.instructions.clone()?;
+        Some(truncate_chars(instructions, MAX_SERVER_INSTRUCTIONS_CHARS))
+    }
+
+    pub(super) async fn call_tool(
+        &self,
+        server_name: &str,
+        tool_name: String,
+        arguments: Map<String, Value>,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<CallToolResult, String> {
+        let server = self.server(server_name)?;
+        let client = server.client(ctx).await?;
+        let params = CallToolRequestParams::new(tool_name).with_arguments(arguments);
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        let result = server.request(&client, request, ctx).await?;
+        match result {
+            ServerResult::CallToolResult(result) => Ok(result),
+            _ => Err("MCP server returned an unexpected tool response".to_string()),
+        }
+    }
+
+    pub(super) async fn list_resources(
+        &self,
+        name: &str,
+        cursor: Option<String>,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<ListResourcesResult, String> {
+        let server = self.server(name)?;
+        let client = server.client(ctx).await?;
+        let params = PaginatedRequestParams::default().with_cursor(cursor);
+        let request = ClientRequest::ListResourcesRequest(ListResourcesRequest::with_param(params));
+        match server.request(&client, request, ctx).await? {
+            ServerResult::ListResourcesResult(result) => Ok(result),
+            _ => Err("MCP server returned an unexpected resources response".to_string()),
+        }
+    }
+
+    pub(super) async fn list_resource_templates(
+        &self,
+        name: &str,
+        cursor: Option<String>,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<ListResourceTemplatesResult, String> {
+        let server = self.server(name)?;
+        let client = server.client(ctx).await?;
+        let params = PaginatedRequestParams::default().with_cursor(cursor);
+        let request = ClientRequest::ListResourceTemplatesRequest(
+            ListResourceTemplatesRequest::with_param(params),
+        );
+        match server.request(&client, request, ctx).await? {
+            ServerResult::ListResourceTemplatesResult(result) => Ok(result),
+            _ => Err("MCP server returned an unexpected resource-template response".to_string()),
+        }
+    }
+
+    pub(super) async fn read_resource(
+        &self,
+        name: &str,
+        uri: String,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<ReadResourceResult, String> {
+        let server = self.server(name)?;
+        let client = server.client(ctx).await?;
+        let request = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(
+            ReadResourceRequestParams::new(uri),
+        ));
+        match server.request(&client, request, ctx).await? {
+            ServerResult::ReadResourceResult(result) => Ok(result),
+            _ => Err("MCP server returned an unexpected resource response".to_string()),
+        }
+    }
+
+    fn server(&self, name: &str) -> Result<Arc<ServerState>, String> {
+        read_lock(&self.inner.servers)
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("Unknown MCP server `{name}`"))
+    }
+}
+
+struct ServerState {
+    name: String,
+    config: ServerConfig,
+    connection: tokio::sync::Mutex<Option<Arc<Connected>>>,
+    connect_lock: tokio::sync::Mutex<()>,
+    failure: Mutex<Option<ConnectionFailure>>,
+    tools: Arc<Mutex<Option<Vec<Tool>>>>,
+    retired: AtomicBool,
+}
+
+struct ConnectionFailure {
+    at: Instant,
+    error: String,
+}
+
+impl ServerState {
+    fn new(name: String, config: ServerConfig) -> Self {
+        Self {
+            name,
+            config,
+            connection: tokio::sync::Mutex::new(None),
+            connect_lock: tokio::sync::Mutex::new(()),
+            failure: Mutex::new(None),
+            tools: Arc::new(Mutex::new(None)),
+            retired: AtomicBool::new(false),
+        }
+    }
+
+    fn status(&self) -> McpServerStatus {
+        let connected = self
+            .connection
+            .try_lock()
+            .ok()
+            .and_then(|connection| connection.clone())
+            .is_some_and(|connection| !connection.peer.is_transport_closed());
+        let failure = lock(&self.failure);
+        let (state, error) = if connected {
+            (McpConnectionState::Connected, None)
+        } else if let Some(failure) = failure.as_ref() {
+            (McpConnectionState::Failed, Some(failure.error.clone()))
+        } else {
+            (McpConnectionState::Disconnected, None)
+        };
+        McpServerStatus {
+            name: self.name.clone(),
+            transport: self.config.transport.label(),
+            state,
+            tool_count: lock(&self.tools).as_ref().map(Vec::len),
+            error,
+        }
+    }
+
+    async fn client(&self, ctx: &cersei_tools::ToolContext) -> Result<Arc<Connected>, String> {
+        self.connect_with_deadline(&ctx.cancel_token, ctx.invocation_deadline, false)
+            .await
+    }
+
+    async fn connect_with_deadline(
+        &self,
+        cancel: &CancellationToken,
+        invocation_deadline: Option<cersei_tools::InvocationDeadline>,
+        bypass_cooldown: bool,
+    ) -> Result<Arc<Connected>, String> {
+        let timeout = invocation_deadline.map_or(self.config.connect_timeout, |deadline| {
+            self.config.connect_timeout.min(deadline.remaining())
+        });
+        if timeout.is_zero() {
+            return Err(format!(
+                "MCP server `{}` connection deadline expired",
+                self.name
+            ));
+        }
+        self.connect_bounded(cancel, timeout, bypass_cooldown).await
+    }
+
+    async fn connect_bounded(
+        &self,
+        cancel: &CancellationToken,
+        timeout: Duration,
+        bypass_cooldown: bool,
+    ) -> Result<Arc<Connected>, String> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(format!(
+                "MCP server `{}` is no longer configured",
+                self.name
+            ));
+        }
+        if let Some(client) = self.connected().await {
+            return Ok(client);
+        }
+        if !bypass_cooldown && let Some(error) = self.recent_failure() {
+            return Err(error);
+        }
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        let _connect = tokio::select! {
+            guard = self.connect_lock.lock() => guard,
+            () = cancel.cancelled() => {
+                return Err(format!("MCP server `{}` connection cancelled", self.name));
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(format!("MCP server `{}` connection timed out", self.name));
+            }
+        };
+        if self.retired.load(Ordering::Acquire) {
+            return Err(format!(
+                "MCP server `{}` is no longer configured",
+                self.name
+            ));
+        }
+        if let Some(client) = self.connected().await {
+            return Ok(client);
+        }
+        if !bypass_cooldown && let Some(error) = self.recent_failure() {
+            return Err(error);
+        }
+
+        self.open_connected(cancel, deadline).await
+    }
+
+    async fn open_connected(
+        &self,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<Connected>, String> {
+        let lifetime = CancellationToken::new();
+        let events = ClientEvents::new(Arc::clone(&self.tools));
+        let connect = self.open(events.clone(), lifetime.clone());
+        let result = tokio::select! {
+            result = connect => result,
+            () = cancel.cancelled() => {
+                lifetime.cancel();
+                Err(format!("MCP server `{}` connection cancelled", self.name))
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                lifetime.cancel();
+                Err(format!("MCP server `{}` connection timed out", self.name))
+            }
+        };
+        let running = match result {
+            Ok(running) => running,
+            Err(error) => {
+                self.set_failure(error.clone());
+                return Err(error);
+            }
+        };
+        let client = Arc::new(Connected::new(running));
+        if self.retired.load(Ordering::Acquire) {
+            client.close().await;
+            return Err(format!(
+                "MCP server `{}` is no longer configured",
+                self.name
+            ));
+        }
+        *self.connection.lock().await = Some(Arc::clone(&client));
+        self.clear_failure();
+        Ok(client)
+    }
+
+    async fn reconnect(&self) -> Result<(), String> {
+        let cancel = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + self.config.connect_timeout + SHUTDOWN_TIMEOUT;
+        let _connect = tokio::select! {
+            guard = self.connect_lock.lock() => guard,
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(format!("MCP server `{}` reconnect timed out", self.name));
+            }
+        };
+        if self.retired.load(Ordering::Acquire) {
+            return Err(format!(
+                "MCP server `{}` is no longer configured",
+                self.name
+            ));
+        }
+        if let Some(client) = self.connection.lock().await.take() {
+            client.close().await;
+        }
+        *lock(&self.tools) = None;
+        self.clear_failure();
+        self.open_connected(&cancel, deadline).await.map(|_| ())
+    }
+
+    async fn open(
+        &self,
+        events: ClientEvents,
+        lifetime: CancellationToken,
+    ) -> Result<RunningService<RoleClient, ClientEvents>, String> {
+        match &self.config.transport {
+            TransportConfig::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let mut command = which_command(command)
+                    .map_err(|error| self.error_message("could not start", error))?;
+                command.args(args).envs(env);
+                if let Some(cwd) = cwd {
+                    command.current_dir(cwd);
+                }
+                let mut command = CommandWrap::from(command);
+                #[cfg(unix)]
+                command.wrap(ProcessGroup::leader());
+                #[cfg(windows)]
+                command.wrap(JobObject);
+                let transport = TokioChildProcess::new(command)
+                    .map_err(|error| self.error_message("could not start", error))?;
+                events
+                    .serve_with_ct(transport, lifetime)
+                    .await
+                    .map_err(|error| self.error_message("initialization failed", error))
+            }
+            TransportConfig::Http { url, headers } => {
+                let headers = parse_headers(headers)
+                    .map_err(|error| format!("MCP server `{}` {error}", self.name))?;
+                let config = StreamableHttpClientTransportConfig::with_uri(url.clone())
+                    .custom_headers(headers)
+                    .reinit_on_expired_session(false);
+                let transport = StreamableHttpClientTransport::from_config(config);
+                events
+                    .serve_with_ct(transport, lifetime)
+                    .await
+                    .map_err(|error| self.error_message("initialization failed", error))
+            }
+        }
+    }
+
+    async fn connected(&self) -> Option<Arc<Connected>> {
+        let mut connection = self.connection.lock().await;
+        if connection
+            .as_ref()
+            .is_some_and(|client| client.peer.is_transport_closed())
+        {
+            connection.take();
+        }
+        connection.clone()
+    }
+
+    async fn disconnect(&self) {
+        let _connect = self.connect_lock.lock().await;
+        let client = self.connection.lock().await.take();
+        if let Some(client) = client {
+            client.close().await;
+        }
+        *lock(&self.tools) = None;
+    }
+
+    async fn evict_if_closed(&self, client: &Arc<Connected>) {
+        if !client.peer.is_transport_closed() {
+            return;
+        }
+        self.evict(client).await;
+    }
+
+    async fn evict(&self, client: &Arc<Connected>) {
+        let removed = {
+            let mut connection = self.connection.lock().await;
+            if connection
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, client))
+            {
+                connection.take()
+            } else {
+                None
+            }
+        };
+        if let Some(client) = removed {
+            client.close().await;
+        }
+    }
+
+    async fn request(
+        &self,
+        client: &Arc<Connected>,
+        request: ClientRequest,
+        ctx: &cersei_tools::ToolContext,
+    ) -> Result<ServerResult, String> {
+        let started = tokio::time::Instant::now();
+        let deadline =
+            ctx.invocation_deadline
+                .map_or(started + self.config.request_timeout, |invocation| {
+                    invocation
+                        .instant()
+                        .min(started + self.config.request_timeout)
+                });
+        if deadline <= started {
+            return Err(format!(
+                "MCP request to `{}` exceeded its deadline",
+                self.name
+            ));
+        }
+        let task = tokio::spawn(run_request(
+            client.peer.clone(),
+            request,
+            ctx.cancel_token.clone(),
+            deadline,
+            self.name.clone(),
+            self.config.transport.clone(),
+        ));
+        let result = task
+            .await
+            .map_err(|error| format!("MCP request task failed: {error}"))?;
+        if result.is_err() && self.config.transport.is_http() {
+            self.evict(client).await;
+        } else if result.is_err() {
+            self.evict_if_closed(client).await;
+        }
+        result
+    }
+
+    async fn tools(&self, ctx: &cersei_tools::ToolContext) -> Result<Vec<Tool>, String> {
+        if let Some(tools) = lock(&self.tools).clone() {
+            return Ok(tools);
+        }
+        let client = self.client(ctx).await?;
+        let mut tools = Vec::new();
+        let mut cursor = None;
+        let mut seen = BTreeSet::new();
+        for _ in 0..MAX_DISCOVERY_PAGES {
+            let params = PaginatedRequestParams::default().with_cursor(cursor.clone());
+            let request = ClientRequest::ListToolsRequest(ListToolsRequest::with_param(params));
+            let result = self.request(&client, request, ctx).await?;
+            let ServerResult::ListToolsResult(ListToolsResult {
+                tools: page,
+                next_cursor,
+                ..
+            }) = result
+            else {
+                return Err("MCP server returned an unexpected tools response".to_string());
+            };
+            tools.extend(page);
+            if tools.len() > MAX_DISCOVERED_TOOLS {
+                return Err(format!(
+                    "MCP server `{}` exceeds the {MAX_DISCOVERED_TOOLS}-tool discovery limit",
+                    self.name
+                ));
+            }
+            let Some(next) = next_cursor else {
+                *lock(&self.tools) = Some(tools.clone());
+                return Ok(tools);
+            };
+            if !seen.insert(next.clone()) {
+                return Err(format!(
+                    "MCP server `{}` repeated a tools pagination cursor",
+                    self.name
+                ));
+            }
+            cursor = Some(next);
+        }
+        Err(format!(
+            "MCP server `{}` exceeds the {MAX_DISCOVERY_PAGES}-page discovery limit",
+            self.name
+        ))
+    }
+
+    fn recent_failure(&self) -> Option<String> {
+        lock(&self.failure)
+            .as_ref()
+            .filter(|failure| failure.at.elapsed() < FAILURE_COOLDOWN)
+            .map(|failure| failure.error.clone())
+    }
+
+    fn set_failure(&self, error: String) {
+        *lock(&self.failure) = Some(ConnectionFailure {
+            at: Instant::now(),
+            error,
+        });
+    }
+
+    fn clear_failure(&self) {
+        *lock(&self.failure) = None;
+    }
+
+    fn error_message(&self, context: &str, error: impl std::fmt::Display) -> String {
+        let error = self.config.transport.redact_error(error);
+        format!("MCP server `{}` {context}: {error}", self.name)
+    }
+}
+
+struct Connected {
+    peer: rmcp::Peer<RoleClient>,
+    running: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientEvents>>>,
+}
+
+impl Connected {
+    fn new(running: RunningService<RoleClient, ClientEvents>) -> Self {
+        Self {
+            peer: running.peer().clone(),
+            running: tokio::sync::Mutex::new(Some(running)),
+        }
+    }
+
+    async fn close(&self) {
+        if let Some(mut running) = self.running.lock().await.take() {
+            let _ = running.close_with_timeout(SHUTDOWN_TIMEOUT).await;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ClientEvents {
+    tools: Arc<Mutex<Option<Vec<Tool>>>>,
+}
+
+impl ClientEvents {
+    fn new(tools: Arc<Mutex<Option<Vec<Tool>>>>) -> Self {
+        Self { tools }
+    }
+}
+
+impl ClientHandler for ClientEvents {
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        tracing::debug!(
+            name: "mcp.request.progress",
+            mcp_progress = params.progress,
+            mcp_total = params.total,
+            "MCP request progress"
+        );
+    }
+
+    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        *lock(&self.tools) = None;
+    }
+}
+
+async fn run_request(
+    peer: rmcp::Peer<RoleClient>,
+    request: ClientRequest,
+    cancel: CancellationToken,
+    deadline: tokio::time::Instant,
+    server: String,
+    transport: TransportConfig,
+) -> Result<ServerResult, String> {
+    let send = peer.send_cancellable_request(request, PeerRequestOptions::default());
+    tokio::pin!(send);
+    let handle = tokio::select! {
+        result = &mut send => result.map_err(|error| {
+            let error = transport.redact_error(error);
+            format!("MCP request to `{server}` failed: {error}")
+        })?,
+        () = cancel.cancelled() => {
+            return Err(format!("MCP request to `{server}` was cancelled"));
+        }
+        () = tokio::time::sleep_until(deadline) => {
+            return Err(format!("MCP request to `{server}` exceeded its deadline"));
+        }
+    };
+    let mut handle = RequestGuard::new(handle);
+    let response = tokio::select! {
+        response = &mut handle.handle_mut().rx => Some(response),
+        () = cancel.cancelled() => {
+            handle.set_reason("Mimir tool call cancelled");
+            None
+        },
+        () = tokio::time::sleep_until(deadline) => {
+            handle.set_reason("Mimir tool call deadline exceeded");
+            None
+        },
+    };
+    match response {
+        Some(response) => {
+            handle.disarm();
+            response
+                .map_err(|_| format!("MCP server `{server}` closed the request"))?
+                .map_err(|error| {
+                    let error = transport.redact_error(error);
+                    format!("MCP request to `{server}` failed: {error}")
+                })
+        }
+        None if cancel.is_cancelled() => Err(format!("MCP request to `{server}` was cancelled")),
+        None => Err(format!("MCP request to `{server}` exceeded its deadline")),
+    }
+}
+
+struct RequestGuard {
+    handle: Option<rmcp::service::RequestHandle<RoleClient>>,
+    reason: &'static str,
+}
+
+impl RequestGuard {
+    fn new(handle: rmcp::service::RequestHandle<RoleClient>) -> Self {
+        Self {
+            handle: Some(handle),
+            reason: "Mimir stopped waiting for the MCP request",
+        }
+    }
+
+    fn handle_mut(&mut self) -> &mut rmcp::service::RequestHandle<RoleClient> {
+        self.handle.as_mut().expect("request guard is armed")
+    }
+
+    fn set_reason(&mut self, reason: &'static str) {
+        self.reason = reason;
+    }
+
+    fn disarm(&mut self) {
+        self.handle.take();
+    }
+}
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let reason = self.reason;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                handle.cancel(Some(reason.to_string())),
+            )
+            .await;
+        });
+    }
+}
+
+fn parse_headers(
+    headers: &BTreeMap<String, String>,
+) -> Result<HashMap<HeaderName, HeaderValue>, String> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| format!("has an invalid HTTP header name `{name}`"))?;
+            let value = HeaderValue::from_str(value)
+                .map_err(|_| "has an invalid HTTP header value".to_string())?;
+            Ok((name, value))
+        })
+        .collect()
+}
+
+fn truncate_chars(mut value: String, maximum: usize) -> String {
+    let Some((byte, _)) = value.char_indices().nth(maximum) else {
+        return value;
+    };
+    value.truncate(byte);
+    value.push_str("\n[server instructions truncated]");
+    value
+}
+
+pub(super) fn resource_contents_text(contents: &[ResourceContents]) -> String {
+    contents
+        .iter()
+        .map(|content| match content {
+            ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                ..
+            } => format!(
+                "Resource: {uri}\nContent-Type: {}\n\n{text}",
+                mime_type.as_deref().unwrap_or("text/plain")
+            ),
+            ResourceContents::BlobResourceContents {
+                uri,
+                mime_type,
+                blob,
+                ..
+            } => format!(
+                "Resource: {uri}\nContent-Type: {}\n\n[base64 data: {} characters]",
+                mime_type.as_deref().unwrap_or("application/octet-stream"),
+                blob.len()
+            ),
+            _ => "[unsupported MCP resource content]".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n")
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+async fn retire_all(servers: Vec<Arc<ServerState>>) {
+    for server in &servers {
+        server.retired.store(true, Ordering::Release);
+    }
+    let _ = tokio::time::timeout(
+        SHUTDOWN_ALL_TIMEOUT,
+        run_lifecycle_tasks(servers, |server| async move {
+            server.disconnect().await;
+        }),
+    )
+    .await;
+}
+
+async fn reconnect_all(servers: &[Arc<ServerState>]) -> Result<(), String> {
+    let mut pending = servers.iter().cloned();
+    let mut tasks = tokio::task::JoinSet::new();
+    for server in pending.by_ref().take(MAX_LIFECYCLE_CONCURRENCY) {
+        tasks.spawn(async move {
+            let name = server.name.clone();
+            (name, server.reconnect().await)
+        });
+    }
+    let mut failures = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok((_, Ok(()))) => {}
+            Ok((name, Err(error))) => failures.push((name, error)),
+            Err(error) => failures.push(("<task>".to_string(), error.to_string())),
+        }
+        if let Some(server) = pending.next() {
+            tasks.spawn(async move {
+                let name = server.name.clone();
+                (name, server.reconnect().await)
+            });
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        failures.sort_by(|left, right| left.0.cmp(&right.0));
+        let details = failures
+            .iter()
+            .map(|(name, error)| format!("{name}: {error}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        Err(format!(
+            "MCP reconnect failed for {} server(s): {details}",
+            failures.len()
+        ))
+    }
+}
+
+async fn run_lifecycle_tasks<I, F, Fut>(servers: I, operation: F)
+where
+    I: IntoIterator<Item = Arc<ServerState>>,
+    F: Fn(Arc<ServerState>) -> Fut + Copy + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let mut pending = servers.into_iter();
+    let mut tasks = tokio::task::JoinSet::new();
+    for server in pending.by_ref().take(MAX_LIFECYCLE_CONCURRENCY) {
+        tasks.spawn(operation(server));
+    }
+    while tasks.join_next().await.is_some() {
+        if let Some(server) = pending.next() {
+            tasks.spawn(operation(server));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn retirement_during_hung_initialize_cannot_install_a_late_client() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let address = listener.local_addr().expect("listener address");
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let listener_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let _ = accepted_tx.send(());
+            let mut buffer = [0_u8; 1024];
+            while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}
+        });
+        let server = Arc::new(ServerState::new(
+            "hung".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Http {
+                    url: format!("http://{address}/mcp"),
+                    headers: BTreeMap::new(),
+                },
+                connect_timeout: Duration::from_millis(150),
+                request_timeout: Duration::from_secs(1),
+            },
+        ));
+        let connect_server = Arc::clone(&server);
+        let connect = tokio::spawn(async move {
+            connect_server
+                .connect_bounded(&CancellationToken::new(), Duration::from_millis(150), false)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), accepted_rx)
+            .await
+            .expect("server was contacted")
+            .expect("accept signal");
+
+        retire_all(vec![Arc::clone(&server)]).await;
+        let result = tokio::time::timeout(Duration::from_secs(1), connect)
+            .await
+            .expect("connect returned")
+            .expect("connect task joined");
+        assert!(result.is_err());
+        assert!(server.retired.load(Ordering::Acquire));
+        assert!(server.connection.lock().await.is_none());
+        listener_task.abort();
+    }
+
+    #[test]
+    fn server_instructions_are_bounded_on_character_boundaries() {
+        let instructions = format!("{}x", "a".repeat(MAX_SERVER_INSTRUCTIONS_CHARS));
+        let truncated = truncate_chars(instructions, MAX_SERVER_INSTRUCTIONS_CHARS);
+        assert!(truncated.ends_with("[server instructions truncated]"));
+        assert_eq!(
+            truncated.lines().next().unwrap_or_default().chars().count(),
+            MAX_SERVER_INSTRUCTIONS_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_all_attempts_every_server_and_aggregates_failures() {
+        let server = |name: &str| {
+            Arc::new(ServerState::new(
+                name.to_string(),
+                ServerConfig {
+                    transport: TransportConfig::Stdio {
+                        command: format!("mimir-missing-mcp-{name}-8ac7"),
+                        args: Vec::new(),
+                        env: BTreeMap::new(),
+                        cwd: None,
+                    },
+                    connect_timeout: Duration::from_secs(1),
+                    request_timeout: Duration::from_secs(1),
+                },
+            ))
+        };
+        let first = server("first");
+        let second = server("second");
+        let error = reconnect_all(&[Arc::clone(&first), Arc::clone(&second)])
+            .await
+            .expect_err("both reconnects should fail");
+        assert!(error.contains("first:"));
+        assert!(error.contains("second:"));
+        assert!(lock(&first.failure).is_some());
+        assert!(lock(&second.failure).is_some());
+    }
+}

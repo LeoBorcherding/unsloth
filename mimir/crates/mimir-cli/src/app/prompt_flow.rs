@@ -1,5 +1,7 @@
 use crate::app::events::AppEvent;
-use crate::commands::{CommandId, inline_command_id, slash_command_tail_for_id};
+use crate::commands::{
+    CommandId, McpCommand, inline_command_id, parse_mcp_command, slash_command_tail_for_id,
+};
 use crate::state::{InputMode, SubmittedPrompt};
 use std::fmt::Write as _;
 
@@ -628,6 +630,11 @@ impl App {
                     slash_command_tail_for_id(trimmed, CommandId::Memory).unwrap_or_default();
                 self.handle_memory_command(command);
             }
+            CommandId::Mcp => {
+                let command =
+                    slash_command_tail_for_id(trimmed, CommandId::Mcp).unwrap_or_default();
+                self.handle_mcp_command(command);
+            }
             CommandId::Plan => {
                 let plan_prompt =
                     slash_command_tail_for_id(trimmed, CommandId::Plan).unwrap_or_default();
@@ -655,6 +662,88 @@ impl App {
             }
         }
         true
+    }
+
+    fn handle_mcp_command(&mut self, command: &str) {
+        let command = match parse_mcp_command(command) {
+            Ok(command) => command,
+            Err(message) => {
+                self.state.push_system(message);
+                self.state.set_status("MCP command rejected");
+                return;
+            }
+        };
+        let request_id = self.next_background_request_id();
+        let session_id = self.session_config.id.clone();
+        self.pending_mcp_command = Some(super::PendingMcpCommand {
+            request_id,
+            session_id: session_id.clone(),
+        });
+        let mcp = self.mcp.clone();
+        let sender = self.events.sender();
+        self.state.set_status("MCP");
+        tokio::spawn(async move {
+            let (action, reload_catalog, warnings, result) = match command {
+                McpCommand::Status => ("MCP status", false, Vec::new(), Ok(mcp.status())),
+                McpCommand::Reload => {
+                    let warnings = mcp.reload().await;
+                    ("MCP reloaded", true, warnings, Ok(mcp.status()))
+                }
+                McpCommand::Reconnect(server) => (
+                    "MCP reconnected",
+                    false,
+                    Vec::new(),
+                    mcp.reconnect(server.as_deref()).await,
+                ),
+            };
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::McpCommandFinished {
+                    request_id,
+                    session_id,
+                    action,
+                    reload_catalog,
+                    warnings,
+                    result,
+                },
+            ));
+        });
+    }
+
+    pub(super) fn handle_mcp_command_finished(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        action: &'static str,
+        reload_catalog: bool,
+        mut warnings: Vec<String>,
+        result: Result<Vec<crate::mcp::McpServerStatus>, String>,
+    ) {
+        let current = self.pending_mcp_command.as_ref().is_some_and(|pending| {
+            pending.request_id == request_id && pending.session_id == session_id
+        });
+        if !current || self.session_config.id != session_id {
+            return;
+        }
+        self.pending_mcp_command = None;
+        self.startup_splash
+            .set_mcp_server_names(self.mcp.configured_names());
+        if reload_catalog && let Some(subagent_warnings) = self.reconfigure_subagents() {
+            warnings.extend(subagent_warnings);
+        }
+        match result {
+            Ok(statuses) => {
+                let mut message = format_mcp_statuses(&statuses);
+                if !warnings.is_empty() {
+                    let _ = write!(message, "\n\nWarnings:\n- {}", warnings.join("\n- "));
+                }
+                self.state.push_system(message);
+                self.state.set_status(action);
+            }
+            Err(error) => {
+                self.state.push_system(format!("{action} failed: {error}"));
+                self.state.set_status("MCP command failed");
+            }
+        }
     }
 
     fn handle_thinking_effort_command(&mut self, effort: &str) {
@@ -814,6 +903,32 @@ impl App {
     }
 }
 
+fn format_mcp_statuses(statuses: &[crate::mcp::McpServerStatus]) -> String {
+    if statuses.is_empty() {
+        return "MCP: no servers configured".to_string();
+    }
+    let lines = statuses
+        .iter()
+        .map(|status| {
+            let mut line = format!(
+                "- {}: {} · {}",
+                status.name,
+                status.state.as_str(),
+                status.transport
+            );
+            if let Some(tool_count) = status.tool_count {
+                let _ = write!(line, " · {tool_count} tools");
+            }
+            if let Some(error) = &status.error {
+                let _ = write!(line, " · {error}");
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("MCP servers\n{lines}")
+}
+
 async fn persist_follow_up_status_with_store(
     memory: &cersei_memory::JsonlSessionStore,
     agent: Option<std::sync::Arc<cersei_agent::Agent>>,
@@ -865,7 +980,7 @@ fn thinking_effort_command_message(requested: ThinkingEffort, effective: Thinkin
 
 #[cfg(test)]
 mod tests {
-    use super::init_prompt_text;
+    use super::{format_mcp_statuses, init_prompt_text};
 
     #[test]
     fn init_prompt_adds_trimmed_focus_to_project_guidelines() {
@@ -873,5 +988,24 @@ mod tests {
 
         assert!(prompt.starts_with("## [INIT] Project Guidelines"));
         assert!(prompt.ends_with("## User Focus\napi docs"));
+    }
+
+    #[test]
+    fn mcp_status_format_is_compact_and_includes_failures() {
+        let statuses = [crate::mcp::McpServerStatus {
+            name: "docs".to_string(),
+            transport: "http",
+            state: crate::mcp::McpConnectionState::Failed,
+            tool_count: Some(3),
+            error: Some("request timed out".to_string()),
+        }];
+
+        let message = format_mcp_statuses(&statuses);
+
+        assert_eq!(
+            message,
+            "MCP servers\n- docs: failed · http · 3 tools · request timed out"
+        );
+        assert_eq!(format_mcp_statuses(&[]), "MCP: no servers configured");
     }
 }
