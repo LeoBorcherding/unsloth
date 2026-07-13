@@ -7,10 +7,6 @@ pub(super) struct ToolIdTracker {
 }
 
 impl ToolIdTracker {
-    pub(super) fn is_empty(&self) -> bool {
-        self.known_tool_ids.is_empty() && self.completed_tool_ids.is_empty()
-    }
-
     pub(super) fn has_seen(&self, id: &str) -> bool {
         !id.is_empty() && self.known_tool_ids.contains(id)
     }

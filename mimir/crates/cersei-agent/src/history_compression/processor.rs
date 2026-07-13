@@ -952,12 +952,14 @@ impl CheckpointFacts {
                     let projection =
                         ToolOutputProjection::from_details(&result.details, text.clone());
                     let outcome = summaries.next().flatten();
-                    self.ingest_tool(
-                        &result.tool_name,
-                        &text,
-                        projection.as_ref(),
-                        outcome.as_deref(),
-                    );
+                    let presentation =
+                        cersei_tools::ToolPresentation::from_details(&result.details);
+                    let tool_label = presentation
+                        .as_ref()
+                        .and_then(|presentation| presentation.summary.as_deref())
+                        .filter(|summary| !summary.trim().is_empty())
+                        .unwrap_or(&result.tool_name);
+                    self.ingest_tool(tool_label, &text, projection.as_ref(), outcome.as_deref());
                 }
                 Message::System(_) => {}
             }
@@ -1910,6 +1912,62 @@ mod tests {
         );
         assert_eq!(facts.artifacts[0].bytes, 14);
         assert_eq!(facts.artifacts[0].publication_id, "artifact-1");
+    }
+
+    #[tokio::test]
+    async fn checkpoint_uses_persisted_tool_summary_as_semantic_identity() {
+        let projection = ToolOutputProjection {
+            display: crate::ToolDisplayProjection {
+                text: "completed".to_string(),
+                availability: crate::ToolDisplayAvailability::CanonicalMessage,
+            },
+            model_text: "completed".to_string(),
+            raw_artifact: None,
+            reductions: Vec::new(),
+            retention: crate::ToolRetentionFacts {
+                shell: None,
+                source_reads: Vec::new(),
+                file_changes: Vec::new(),
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: false,
+                    retry_policy: "retryable".to_string(),
+                    critical_lines: Vec::new(),
+                },
+            },
+        };
+        let entries = ["ue.blueprint", "ue.level"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, summary)| {
+                let mut details = serde_json::Value::Null;
+                projection.write_to_details(&mut details);
+                cersei_tools::ToolPresentation::default()
+                    .with_summary(summary)
+                    .write_to_details(&mut details);
+                ProjectedSessionEntry::Message(cersei_memory::ProjectedMessage {
+                    entry_id: format!("result-{index}"),
+                    message: Message::tool_result_with_details(
+                        format!("call-{index}"),
+                        "mcp",
+                        cersei_types::ToolResultContent::Text("completed".to_string()),
+                        false,
+                        details,
+                    ),
+                })
+            })
+            .collect::<Vec<_>>();
+        let (summary, _) = summary_capture(Duration::ZERO, "remote call completed");
+        let mut facts = CheckpointFacts::default();
+
+        facts
+            .ingest_messages(&entries, &summary, &test_cancellation())
+            .await
+            .expect("gateway results should ingest");
+
+        assert_eq!(facts.tool_outcomes.len(), 2);
+        assert_eq!(facts.tool_outcomes[0].tool, "ue.blueprint");
+        assert_eq!(facts.tool_outcomes[1].tool, "ue.level");
     }
 
     #[tokio::test]

@@ -81,6 +81,11 @@ pub(in crate::headless) fn event_record(
             "shell_grant": shell_grant_metadata(tool.details),
             "result_preview": preview(tool.result),
         }),
+        EventOutcome::ToolProgress { id, text } => json!({
+            "event": "tool_progress",
+            "id": id,
+            "text": text,
+        }),
         EventOutcome::ToolResultCompacted(compaction) => json!({
             "event": "tool_result_compacted",
             "stage": compaction.stage.as_str(),

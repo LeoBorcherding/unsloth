@@ -26,6 +26,7 @@ pub(crate) enum GlobalAction {
 pub(crate) enum UserRequestInputAction {
     AddNotes,
     Back,
+    Digit(char),
     EditText(TextEdit),
     InsertNewline,
     Interrupt,
@@ -33,7 +34,6 @@ pub(crate) enum UserRequestInputAction {
     NextQuestion,
     Previous,
     PreviousQuestion,
-    Select(usize),
     Submit,
     ToggleHighlighted,
 }
@@ -223,9 +223,7 @@ fn user_request_action(key_event: KeyEvent) -> UiAction {
             UserRequestInputAction::Interrupt
         }
         KeyCode::Char(' ') => UserRequestInputAction::ToggleHighlighted,
-        KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
-            UserRequestInputAction::Select(nonzero_digit_index(ch))
-        }
+        KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => UserRequestInputAction::Digit(ch),
         KeyCode::Down => UserRequestInputAction::Next,
         KeyCode::Up => UserRequestInputAction::Previous,
         KeyCode::Right => UserRequestInputAction::NextQuestion,
@@ -371,7 +369,7 @@ fn plan_view_navigation_action(key_event: KeyEvent) -> UiAction {
     UiAction::PlanView(action)
 }
 
-fn nonzero_digit_index(ch: char) -> usize {
+pub(super) fn nonzero_digit_index(ch: char) -> usize {
     usize::try_from(ch.to_digit(10).unwrap_or(1).saturating_sub(1)).unwrap_or_default()
 }
 

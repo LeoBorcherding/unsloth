@@ -508,7 +508,13 @@ fn terminal_cause_for_stop_reason(reason: &StopReason) -> ExecutionTerminalCause
 const fn terminal_cause_for_error(error: &CerseiError) -> ExecutionTerminalCause {
     match error {
         CerseiError::Cancelled => ExecutionTerminalCause::ParentCancelled,
-        CerseiError::Provider(_) => ExecutionTerminalCause::ProviderFailure,
+        CerseiError::Auth(_)
+        | CerseiError::Http(_)
+        | CerseiError::Provider(_)
+        | CerseiError::ProviderStatus { .. }
+        | CerseiError::ProviderStream { .. }
+        | CerseiError::RateLimit { .. }
+        | CerseiError::ContextOverflow { .. } => ExecutionTerminalCause::ProviderFailure,
         _ => ExecutionTerminalCause::Error,
     }
 }
@@ -668,10 +674,14 @@ async fn route_fresh_build_request(
         return Ok(None);
     };
     let messages = router_history_messages(agent, input);
+    let active_selection = agent
+        .mode_selection()
+        .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
     let (selection, origin) = match classify_mode(
         router,
         input,
         &messages,
+        active_selection.as_ref(),
         agent.build_brainstorm_enabled(),
         execution,
     )
@@ -696,13 +706,14 @@ async fn classify_mode(
     router: &crate::turn_mode::router::ModeRouter,
     input: &RunInput,
     messages: &[cersei_types::Message],
+    active_selection: Option<&ModeSelection>,
     brainstorm_enabled: bool,
     execution: &ExecutionController,
 ) -> Result<ModeSelection> {
     request::admit_provider_call(
         execution,
         execution.provider_grant(false),
-        router.classify(input, messages, brainstorm_enabled),
+        router.classify(input, messages, active_selection, brainstorm_enabled),
     )
     .await
     .map_err(|boundary| {
@@ -771,10 +782,14 @@ async fn resolve_mode_candidates(
         && let Some(router) = &agent.router
     {
         let messages = router_history_messages(agent, input);
+        let active_selection = agent
+            .mode_selection()
+            .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
         match classify_mode(
             router,
             input,
             &messages,
+            active_selection.as_ref(),
             agent.build_brainstorm_enabled(),
             execution,
         )

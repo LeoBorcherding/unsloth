@@ -4,8 +4,11 @@ use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptComman
 use cersei_types::{
     AcceptedPlanContext, ImageDetail, ImageSource, PlanArtifactRef, PromptCommandLineRange,
     PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent, TaskIntent,
+    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
+    SubagentRunPresentation, TaskIntent,
 };
+
+const MAX_ACTIVE_SUBAGENT_CONTEXT: usize = 8;
 
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +18,7 @@ pub struct RunInput {
     skills: Vec<RunSkill>,
     subagent_mentions: Vec<RunSubagentMention>,
     subagent_completions: Vec<PromptCommandSubagentCompletion>,
+    active_subagents: Vec<SubagentRunPresentation>,
     images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
@@ -88,6 +92,7 @@ impl RunInput {
             skills: Vec::new(),
             subagent_mentions: Vec::new(),
             subagent_completions: Vec::new(),
+            active_subagents: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
@@ -150,6 +155,18 @@ impl RunInput {
         let mut input = Self::continue_task("");
         input.subagent_completions.extend(completions);
         input
+    }
+
+    /// Adds a bounded point-in-time snapshot of active background subagents.
+    #[must_use]
+    pub fn with_active_subagents(
+        mut self,
+        subagents: impl IntoIterator<Item = SubagentRunPresentation>,
+    ) -> Self {
+        let remaining = MAX_ACTIVE_SUBAGENT_CONTEXT.saturating_sub(self.active_subagents.len());
+        self.active_subagents
+            .extend(subagents.into_iter().take(remaining));
+        self
     }
 
     /// Adds one image attachment to this run.
@@ -299,6 +316,12 @@ impl RunInput {
         &self.subagent_completions
     }
 
+    /// Returns the point-in-time active background subagent snapshot.
+    #[must_use]
+    pub fn active_subagents(&self) -> &[SubagentRunPresentation] {
+        &self.active_subagents
+    }
+
     /// Returns image attachments for this run.
     #[must_use]
     pub fn images(&self) -> &[RunImage] {
@@ -407,6 +430,7 @@ impl RunInput {
                 .map(RunSubagentMention::from)
                 .collect(),
             subagent_completions,
+            active_subagents: Vec::new(),
             images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
@@ -999,6 +1023,27 @@ mod tests {
         assert!(restored.visible_text().is_empty());
         assert_eq!(restored.prompt_intent(), PromptIntent::Continue);
         assert_eq!(restored.subagent_completions(), &[completion]);
+    }
+
+    #[test]
+    fn active_subagent_snapshot_is_bounded_and_request_local() {
+        let subagents = (0..10).map(|index| {
+            SubagentRunPresentation::new(
+                format!("agent-{index}"),
+                "explore",
+                "Inspect the current task",
+                cersei_types::SubagentRunStatus::Running,
+            )
+        });
+        let input = RunInput::new("steer this")
+            .realtime_follow_up()
+            .with_active_subagents(subagents);
+
+        assert_eq!(input.active_subagents().len(), MAX_ACTIVE_SUBAGENT_CONTEXT);
+        let restored = RunInput::from_prompt_command(
+            input.prompt_command("prompt-1", PromptCommandStatus::Queued),
+        );
+        assert!(restored.active_subagents().is_empty());
     }
 
     #[test]

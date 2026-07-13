@@ -14,8 +14,8 @@ use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest,
     ListResourceTemplatesRequest, ListResourceTemplatesResult, ListResourcesRequest,
     ListResourcesResult, ListToolsRequest, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult,
-    ResourceContents, ServerResult, Tool,
+    ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
+    ReadResourceResult, ResourceContents, ServerResult, Tool,
 };
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::transport::{
@@ -33,6 +33,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DISCOVERY_PAGES: usize = 100;
 const MAX_DISCOVERED_TOOLS: usize = 10_000;
 const MAX_SERVER_INSTRUCTIONS_CHARS: usize = 4_000;
+const MAX_PROGRESS_MESSAGE_CHARS: usize = 500;
 const MAX_LIFECYCLE_CONCURRENCY: usize = 8;
 const RECONNECT_ALL_TIMEOUT: Duration = Duration::from_mins(1);
 const SHUTDOWN_ALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -221,7 +222,16 @@ impl McpRuntime {
         let server = self.server(name).ok()?;
         let client = server.connected().await?;
         let instructions = client.peer.peer_info()?.instructions.clone()?;
-        Some(truncate_chars(instructions, MAX_SERVER_INSTRUCTIONS_CHARS))
+        Some(truncate_chars(
+            instructions,
+            MAX_SERVER_INSTRUCTIONS_CHARS,
+            "\n[server instructions truncated]",
+        ))
+    }
+
+    pub(super) fn allow_in_plan_mode(&self, name: &str) -> bool {
+        self.server(name)
+            .is_ok_and(|server| server.config.allow_in_plan_mode)
     }
 
     pub(super) async fn call_tool(
@@ -427,7 +437,8 @@ impl ServerState {
         deadline: tokio::time::Instant,
     ) -> Result<Arc<Connected>, String> {
         let lifetime = CancellationToken::new();
-        let events = ClientEvents::new(Arc::clone(&self.tools));
+        let progress = Arc::new(Mutex::new(HashMap::new()));
+        let events = ClientEvents::new(Arc::clone(&self.tools), Arc::clone(&progress));
         let connect = self.open(events.clone(), lifetime.clone());
         let result = tokio::select! {
             result = connect => result,
@@ -447,7 +458,7 @@ impl ServerState {
                 return Err(error);
             }
         };
-        let client = Arc::new(Connected::new(running));
+        let client = Arc::new(Connected::new(running, progress));
         if self.retired.load(Ordering::Acquire) {
             client.close().await;
             return Err(format!(
@@ -593,12 +604,13 @@ impl ServerState {
             ));
         }
         let task = tokio::spawn(run_request(
-            client.peer.clone(),
+            Arc::clone(client),
             request,
             ctx.cancel_token.clone(),
             deadline,
             self.name.clone(),
             self.config.transport.clone(),
+            request_progress(ctx),
         ));
         let result = task
             .await
@@ -683,13 +695,15 @@ impl ServerState {
 struct Connected {
     peer: rmcp::Peer<RoleClient>,
     running: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientEvents>>>,
+    progress: ProgressTargets,
 }
 
 impl Connected {
-    fn new(running: RunningService<RoleClient, ClientEvents>) -> Self {
+    fn new(running: RunningService<RoleClient, ClientEvents>, progress: ProgressTargets) -> Self {
         Self {
             peer: running.peer().clone(),
             running: tokio::sync::Mutex::new(Some(running)),
+            progress,
         }
     }
 
@@ -703,11 +717,27 @@ impl Connected {
 #[derive(Clone)]
 struct ClientEvents {
     tools: Arc<Mutex<Option<Vec<Tool>>>>,
+    progress: ProgressTargets,
 }
 
 impl ClientEvents {
-    fn new(tools: Arc<Mutex<Option<Vec<Tool>>>>) -> Self {
-        Self { tools }
+    fn new(tools: Arc<Mutex<Option<Vec<Tool>>>>, progress: ProgressTargets) -> Self {
+        Self { tools, progress }
+    }
+
+    fn publish_progress(&self, params: &ProgressNotificationParam) {
+        let target = lock(&self.progress).get(&params.progress_token).cloned();
+        if let Some(target) = target {
+            let text = progress_text(params);
+            let _ = target
+                .events
+                .try_send(cersei_agent::events::SessionEvent::Tool(
+                    cersei_agent::events::ToolEvent::Progress {
+                        id: target.tool_call_id,
+                        text,
+                    },
+                ));
+        }
     }
 }
 
@@ -723,6 +753,7 @@ impl ClientHandler for ClientEvents {
             mcp_total = params.total,
             "MCP request progress"
         );
+        self.publish_progress(&params);
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
@@ -731,14 +762,17 @@ impl ClientHandler for ClientEvents {
 }
 
 async fn run_request(
-    peer: rmcp::Peer<RoleClient>,
+    client: Arc<Connected>,
     request: ClientRequest,
     cancel: CancellationToken,
     deadline: tokio::time::Instant,
     server: String,
     transport: TransportConfig,
+    progress_target: Option<RequestProgress>,
 ) -> Result<ServerResult, String> {
-    let send = peer.send_cancellable_request(request, PeerRequestOptions::default());
+    let send = client
+        .peer
+        .send_cancellable_request(request, PeerRequestOptions::default());
     tokio::pin!(send);
     let handle = tokio::select! {
         result = &mut send => result.map_err(|error| {
@@ -752,6 +786,13 @@ async fn run_request(
             return Err(format!("MCP request to `{server}` exceeded its deadline"));
         }
     };
+    let _progress = progress_target.map(|target| {
+        ProgressRegistration::new(
+            Arc::clone(&client.progress),
+            handle.progress_token.clone(),
+            target,
+        )
+    });
     let mut handle = RequestGuard::new(handle);
     let response = tokio::select! {
         response = &mut handle.handle_mut().rx => Some(response),
@@ -777,6 +818,57 @@ async fn run_request(
         None if cancel.is_cancelled() => Err(format!("MCP request to `{server}` was cancelled")),
         None => Err(format!("MCP request to `{server}` exceeded its deadline")),
     }
+}
+
+type ProgressTargets = Arc<Mutex<HashMap<ProgressToken, RequestProgress>>>;
+
+#[derive(Clone)]
+struct RequestProgress {
+    tool_call_id: String,
+    events: Arc<tokio::sync::mpsc::Sender<cersei_agent::events::SessionEvent>>,
+}
+
+fn request_progress(ctx: &cersei_tools::ToolContext) -> Option<RequestProgress> {
+    Some(RequestProgress {
+        tool_call_id: ctx.tool_call_id.clone()?,
+        events: ctx
+            .extensions
+            .get::<tokio::sync::mpsc::Sender<cersei_agent::events::SessionEvent>>()?,
+    })
+}
+
+struct ProgressRegistration {
+    targets: ProgressTargets,
+    token: ProgressToken,
+}
+
+impl ProgressRegistration {
+    fn new(targets: ProgressTargets, token: ProgressToken, target: RequestProgress) -> Self {
+        lock(&targets).insert(token.clone(), target);
+        Self { targets, token }
+    }
+}
+
+impl Drop for ProgressRegistration {
+    fn drop(&mut self) {
+        lock(&self.targets).remove(&self.token);
+    }
+}
+
+fn progress_text(params: &ProgressNotificationParam) -> String {
+    let text = params
+        .message
+        .clone()
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| match params.total {
+            Some(total) => format!("MCP progress: {} of {total}", params.progress),
+            None => format!("MCP progress: {}", params.progress),
+        });
+    truncate_chars(
+        text,
+        MAX_PROGRESS_MESSAGE_CHARS,
+        "\n[MCP progress truncated]",
+    )
 }
 
 struct RequestGuard {
@@ -839,12 +931,12 @@ fn parse_headers(
         .collect()
 }
 
-fn truncate_chars(mut value: String, maximum: usize) -> String {
+fn truncate_chars(mut value: String, maximum: usize, marker: &str) -> String {
     let Some((byte, _)) = value.char_indices().nth(maximum) else {
         return value;
     };
     value.truncate(byte);
-    value.push_str("\n[server instructions truncated]");
+    value.push_str(marker);
     value
 }
 
@@ -991,6 +1083,7 @@ mod tests {
                 },
                 connect_timeout: Duration::from_millis(150),
                 request_timeout: Duration::from_secs(1),
+                allow_in_plan_mode: false,
             },
         ));
         let connect_server = Arc::clone(&server);
@@ -1018,12 +1111,73 @@ mod tests {
     #[test]
     fn server_instructions_are_bounded_on_character_boundaries() {
         let instructions = format!("{}x", "a".repeat(MAX_SERVER_INSTRUCTIONS_CHARS));
-        let truncated = truncate_chars(instructions, MAX_SERVER_INSTRUCTIONS_CHARS);
+        let truncated = truncate_chars(
+            instructions,
+            MAX_SERVER_INSTRUCTIONS_CHARS,
+            "\n[server instructions truncated]",
+        );
         assert!(truncated.ends_with("[server instructions truncated]"));
         assert_eq!(
             truncated.lines().next().unwrap_or_default().chars().count(),
             MAX_SERVER_INSTRUCTIONS_CHARS
         );
+    }
+
+    #[test]
+    fn progress_is_bounded_with_an_accurate_marker() {
+        let token = ProgressToken(rmcp::model::NumberOrString::Number(7));
+        let mut progress = ProgressNotificationParam::new(token, 2.0);
+        progress.message = Some(format!("{}x", "a".repeat(MAX_PROGRESS_MESSAGE_CHARS)));
+
+        let text = progress_text(&progress);
+
+        assert!(text.ends_with("[MCP progress truncated]"));
+        assert!(!text.contains("server instructions"));
+        assert_eq!(
+            text.lines().next().unwrap_or_default().chars().count(),
+            MAX_PROGRESS_MESSAGE_CHARS
+        );
+    }
+
+    #[test]
+    fn blank_progress_message_falls_back_to_numeric_progress() {
+        let token = ProgressToken(rmcp::model::NumberOrString::Number(7));
+        let mut progress = ProgressNotificationParam::new(token, 2.0);
+        progress.total = Some(5.0);
+        progress.message = Some("  ".to_string());
+
+        assert_eq!(progress_text(&progress), "MCP progress: 2 of 5");
+    }
+
+    #[tokio::test]
+    async fn correlated_progress_reaches_the_running_tool() {
+        let targets = Arc::new(Mutex::new(HashMap::new()));
+        let events = ClientEvents::new(Arc::new(Mutex::new(None)), Arc::clone(&targets));
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        let token = ProgressToken(rmcp::model::NumberOrString::Number(7));
+        let registration = ProgressRegistration::new(
+            targets,
+            token.clone(),
+            RequestProgress {
+                tool_call_id: "tool-7".to_string(),
+                events: Arc::new(event_tx),
+            },
+        );
+        let mut progress = ProgressNotificationParam::new(token, 2.0);
+        progress.total = Some(5.0);
+        progress.message = Some("Building assets".to_string());
+
+        events.publish_progress(&progress);
+
+        let event = event_rx.recv().await.expect("progress event");
+        assert!(matches!(
+            event,
+            cersei_agent::events::SessionEvent::Tool(
+                cersei_agent::events::ToolEvent::Progress { id, text }
+            ) if id == "tool-7" && text == "Building assets"
+        ));
+        drop(registration);
+        assert!(lock(&events.progress).is_empty());
     }
 
     #[tokio::test]
@@ -1040,6 +1194,7 @@ mod tests {
                     },
                     connect_timeout: Duration::from_secs(1),
                     request_timeout: Duration::from_secs(1),
+                    allow_in_plan_mode: false,
                 },
             ))
         };

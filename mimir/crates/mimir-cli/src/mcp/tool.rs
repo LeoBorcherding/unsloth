@@ -193,11 +193,17 @@ impl McpTool {
             return contract_error("`tool` is required for call_tool");
         };
         if ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
-            let tools = match self.runtime.tools(server, ctx).await {
-                Ok(tools) => tools,
-                Err(error) => return runtime_error(error),
+            let server_opt_in = self.runtime.allow_in_plan_mode(server);
+            let read_only = if server_opt_in {
+                false
+            } else {
+                let tools = match self.runtime.tools(server, ctx).await {
+                    Ok(tools) => tools,
+                    Err(error) => return runtime_error(error),
+                };
+                advertised_read_only(&tools, tool)
             };
-            if !advertised_read_only(&tools, tool) {
+            if !plan_mode_call_allowed(server_opt_in, read_only) {
                 return contract_error(format!(
                     "MCP tool `{server}.{tool}` is not advertised as read-only and cannot run in Plan Mode"
                 ));
@@ -355,7 +361,7 @@ impl Tool for McpTool {
         cersei_tools::explicit_contract(
             self,
             "Discover and call configured MCP servers through one lazy gateway.",
-            "Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. Connections start only when needed and are shared by the current Mimir session. In Plan Mode, restrict calls to remote operations known to be read-only.",
+            "Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. Connections start only when needed and are shared by the current Mimir session. Plan Mode calls require either the remote read-only annotation or an explicit trusted-server opt-in.",
             &[
                 r#"{"action":"status"}"#,
                 r#"{"action":"search_tools","server":"github","query":"pull request"}"#,
@@ -441,6 +447,10 @@ fn advertised_read_only(tools: &[RemoteTool], name: &str) -> bool {
                 .as_ref()
                 .is_some_and(|annotations| annotations.read_only_hint == Some(true))
     })
+}
+
+const fn plan_mode_call_allowed(server_opt_in: bool, read_only: bool) -> bool {
+    server_opt_in || read_only
 }
 
 fn resource_page_json(server: &str, result: &ListResourcesResult) -> Value {
@@ -641,6 +651,13 @@ mod tests {
     }
 
     #[test]
+    fn plan_mode_server_opt_in_allows_unannotated_tools() {
+        assert!(plan_mode_call_allowed(true, false));
+        assert!(plan_mode_call_allowed(false, true));
+        assert!(!plan_mode_call_allowed(false, false));
+    }
+
+    #[test]
     fn structured_metadata_records_shape_without_values() {
         let shape = structured_content_shape(&json!({
             "token": "secret-value",
@@ -649,6 +666,44 @@ mod tests {
         assert_eq!(shape["type"], "object");
         assert_eq!(shape["key_count"], 2);
         assert!(!shape.to_string().contains("secret-value"));
+    }
+
+    #[test]
+    fn gateway_identity_and_presentation_round_trip_in_tool_result_message() {
+        let tool = McpTool::new(McpRuntime::empty());
+        let input = json!({
+            "action": "call_tool",
+            "server": "ue",
+            "tool": "blueprint"
+        });
+        let result = call_result(
+            "ue",
+            "blueprint",
+            CallToolResult::success(vec![ContentBlock::text("compiled")]),
+            false,
+        )
+        .with_default_presentation(tool.presentation(&input));
+        let message = cersei_types::Message::tool_result_with_details(
+            "call-1",
+            "mcp",
+            cersei_types::ToolResultContent::Text(result.content.clone()),
+            result.is_error,
+            result.details(),
+        );
+
+        let encoded = serde_json::to_string(&message).expect("message should serialize");
+        let restored: cersei_types::Message =
+            serde_json::from_str(&encoded).expect("message should deserialize");
+        let restored = restored
+            .as_tool_result()
+            .expect("tool result should restore");
+        let presentation =
+            ToolPresentation::from_details(&restored.details).expect("presentation should restore");
+
+        assert_eq!(restored.details["mcp_server"], "ue");
+        assert_eq!(restored.details["mcp_tool"], "blueprint");
+        assert_eq!(presentation.summary.as_deref(), Some("ue.blueprint"));
+        assert_eq!(restored.display_content_text(), "compiled");
     }
 
     #[test]

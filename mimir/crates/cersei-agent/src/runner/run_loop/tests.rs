@@ -402,6 +402,7 @@ struct ContextOverflowCheckpointProvider {
     calls: Arc<AtomicUsize>,
     always_overflow: bool,
     advance_before_overflow: bool,
+    stream_overflow_after_output: Option<bool>,
 }
 
 impl ContextOverflowCheckpointProvider {
@@ -411,12 +412,20 @@ impl ContextOverflowCheckpointProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             always_overflow,
             advance_before_overflow: false,
+            stream_overflow_after_output: None,
         }
     }
 
     fn crossing_cutoff() -> Self {
         Self {
             advance_before_overflow: true,
+            ..Self::new(false)
+        }
+    }
+
+    fn streaming(semantic_output: bool) -> Self {
+        Self {
+            stream_overflow_after_output: Some(semantic_output),
             ..Self::new(false)
         }
     }
@@ -1580,6 +1589,15 @@ impl Provider for ContextOverflowCheckpointProvider {
         if call_index == 0 && self.advance_before_overflow {
             tokio::time::advance(Duration::from_secs(91)).await;
         }
+        if call_index == 0
+            && let Some(semantic_output) = self.stream_overflow_after_output
+        {
+            return Ok(if semantic_output {
+                streaming_text_then_error_response("maximum context length exceeded", false)
+            } else {
+                streaming_start_then_error_response("maximum context length exceeded")
+            });
+        }
         if call_index == 0 || self.always_overflow {
             Err(CerseiError::ProviderStatus {
                 status: 400,
@@ -2639,6 +2657,8 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
     let events = collect_stream_events(Arc::clone(&agent), "continue").await;
 
     assert_eq!(captured_router.requests().len(), 1);
+    let router_context = captured_router.requests()[0].messages[0].display_text();
+    assert!(router_context.contains("Current mode: [CHAT]"));
     assert_eq!(captured.requests().len(), 1);
     assert_eq!(agent.mode_selection(), Some(active_code_selection()));
     assert!(events.iter().any(|event| {
@@ -3009,7 +3029,8 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
     assert_eq!(requests.len(), 1);
     let router_user_message = router_requests[0].messages[0].display_text();
     assert!(router_user_message.contains("## CURRENT USER REQUEST\nimplement the feature"));
-    assert!(!router_user_message.contains("## RECENT TRANSCRIPT TAIL"));
+    assert!(router_user_message.contains("Current mode: none"));
+    assert!(!router_user_message.contains("## RECENT TASK TRANSCRIPT"));
     let first_tools = requests[0]
         .tools
         .iter()
@@ -3396,11 +3417,9 @@ fn request_pressure_prefers_latest_provider_observed_input_usage() {
 
     assert!(accounted > 200_000);
     assert!(accounted > analysis.total_tokens);
-    assert!(request_needs_checkpoint(
-        &bundle,
-        &analysis,
-        accounted + u64::from(bundle.request.max_tokens) + CONTEXT_SAFETY_TOKENS - 1,
-    ));
+    let exact_fit = accounted + u64::from(bundle.request.max_tokens) + CONTEXT_SAFETY_TOKENS;
+    assert!(!request_needs_checkpoint(&bundle, &analysis, exact_fit));
+    assert!(request_needs_checkpoint(&bundle, &analysis, exact_fit - 1,));
 }
 
 #[tokio::test(start_paused = true)]
@@ -3826,6 +3845,103 @@ async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
 
     assert!(error.is_context_limit());
     assert_eq!(provider.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn stream_context_overflow_before_output_checkpoints_and_retries_once() {
+    let (result, provider, memory) = run_stream_context_overflow(false, "stream-overflow").await;
+    let response = result.expect("overflow before output should recover");
+
+    assert_eq!(response.0.stop_reason, StopReason::EndTurn);
+    assert_eq!(provider.requests().len(), 2);
+    assert_eq!(compaction_count(&memory, "stream-overflow"), 1);
+}
+
+#[tokio::test]
+async fn stream_context_overflow_after_output_is_not_replayed() {
+    let (result, provider, memory) =
+        run_stream_context_overflow(true, "stream-overflow-after-output").await;
+    let error = result.expect_err("overflow after semantic output must be terminal");
+
+    assert!(error.is_context_limit());
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(compaction_count(&memory, "stream-overflow-after-output"), 0);
+}
+
+async fn run_stream_context_overflow(
+    semantic_output: bool,
+    session_id: &str,
+) -> (
+    Result<(CompletionResponse, ModelRequestKind)>,
+    ContextOverflowCheckpointProvider,
+    cersei_memory::InMemorySessionStore,
+) {
+    let memory = cersei_memory::InMemorySessionStore::new();
+    let provider = ContextOverflowCheckpointProvider::streaming(semantic_output);
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory, session_id, &messages).await;
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .memory(memory.clone())
+        .session_id(session_id)
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    let result = stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut GuidanceQueue::new(),
+        &mut ToolExecutionState::new(&agent, run_cancel.clone()),
+        &active_code_selection(),
+        &ExecutionController::new(None),
+        ModelRequestKind::Ordinary,
+        &graceful_cancel,
+    )
+    .await;
+    (result, provider, memory)
+}
+
+fn compaction_count(memory: &cersei_memory::InMemorySessionStore, session_id: &str) -> usize {
+    memory
+        .load_transcript(session_id)
+        .expect("transcript should load")
+        .entries
+        .iter()
+        .filter(|entry| entry.compaction().is_some())
+        .count()
+}
+
+#[test]
+fn provider_errors_use_provider_failure_terminal_cause() {
+    let errors = [
+        CerseiError::Auth("missing credential".to_string()),
+        CerseiError::ProviderStatus {
+            status: 500,
+            message: "failed".to_string(),
+        },
+        CerseiError::ProviderStream {
+            failure: ProviderFailure::retryable("stalled", None),
+        },
+        CerseiError::RateLimit { retry_after: None },
+        CerseiError::ContextOverflow {
+            used: 10,
+            limit: 5,
+            breakdown: cersei_types::ContextTokenBreakdown::default(),
+        },
+    ];
+
+    assert!(errors.iter().all(|error| {
+        terminal_cause_for_error(error) == cersei_types::ExecutionTerminalCause::ProviderFailure
+    }));
 }
 
 #[tokio::test]

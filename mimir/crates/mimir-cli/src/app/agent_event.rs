@@ -109,6 +109,9 @@ impl App {
                 .apply_stream_event(&StreamEvent::ContentBlockStop { index }),
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
+            EventOutcome::ToolProgress { id, text } => {
+                self.state.update_tool_progress(id, text);
+            }
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());
             }

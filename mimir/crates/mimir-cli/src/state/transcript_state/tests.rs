@@ -457,6 +457,37 @@ fn duplicate_tool_start_by_id_is_ignored() {
 }
 
 #[test]
+fn tool_progress_updates_only_the_matching_running_tool() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "tool-1",
+        "mcp",
+        &serde_json::json!({}),
+        ToolPresentation::default(),
+    ));
+
+    assert!(transcript.update_tool_progress("tool-1", "Building assets"));
+    assert!(!transcript.update_tool_progress("other", "Wrong tool"));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0]).output_full(),
+        Some("Building assets")
+    );
+
+    transcript.finish_tool(&finished(
+        "tool-1",
+        "mcp",
+        "complete",
+        false,
+        ToolPresentation::default(),
+    ));
+    assert!(!transcript.update_tool_progress("tool-1", "late progress"));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0]).output_full(),
+        Some("complete")
+    );
+}
+
+#[test]
 fn duplicate_tool_finish_by_id_is_ignored() {
     let mut transcript = TranscriptState::default();
 
@@ -561,8 +592,11 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
 }
 
 fn user_request_presentation() -> ToolPresentation {
-    ToolPresentation::new(ToolDisplayKind::UserRequest)
-        .with_labels(ToolDisplayLabels::new().success("Asked user"))
+    ToolPresentation::new(ToolDisplayKind::UserRequest).with_labels(
+        ToolDisplayLabels::new()
+            .success("Asked user")
+            .error("User request failed"),
+    )
 }
 
 #[test]
@@ -863,7 +897,7 @@ fn user_request_transcript_separates_option_answers_from_notes() {
 }
 
 #[test]
-fn user_reply_clears_active_requests() {
+fn user_reply_dismisses_request_without_losing_its_finish() {
     let mut transcript = TranscriptState::default();
 
     transcript.start_tool(started(
@@ -880,6 +914,14 @@ fn user_reply_clears_active_requests() {
     transcript.push_user("yes");
 
     assert!(transcript.active_requests().is_empty());
+    assert!(transcript.finish_tool(&finished(
+        "ask-1",
+        "ask_user",
+        "User replied:\nyes",
+        false,
+        user_request_presentation(),
+    )));
+    assert!(transcript.progressing_parts().is_empty());
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(transcript.turns[0].role, TurnRole::User);
     assert_eq!(transcript.turns[0].text_content(), "yes");

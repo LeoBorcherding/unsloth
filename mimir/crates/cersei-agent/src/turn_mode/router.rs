@@ -4,7 +4,7 @@ use cersei_provider::{CompletionRequest, Provider};
 use cersei_types::{
     BuildSubmode, Message, ModeSelection, Result, TurnMode, text::truncate_end_with_marker,
 };
-use std::sync::Arc;
+use std::{fmt::Write as _, sync::Arc};
 
 use super::spec::{BUILD_MODE_SPECS, decision_ordered_specs, default_build_selection};
 use crate::RunInput;
@@ -50,13 +50,18 @@ impl ModeRouter {
         &self,
         input: &RunInput,
         messages: &[Message],
+        active_selection: Option<&ModeSelection>,
         brainstorm_enabled: bool,
     ) -> Result<ModeSelection> {
         let response = crate::collect_completion(
             self.provider.as_ref(),
             CompletionRequest {
                 model: self.model.clone(),
-                messages: vec![Message::user(router_user_message(input, messages))],
+                messages: vec![Message::user(router_user_message(
+                    input,
+                    messages,
+                    active_selection,
+                ))],
                 system: Some(router_system_prompt(brainstorm_enabled)),
                 request_context: None,
                 tools: Vec::new(),
@@ -74,7 +79,11 @@ impl ModeRouter {
     }
 }
 
-fn router_user_message(input: &RunInput, messages: &[Message]) -> String {
+fn router_user_message(
+    input: &RunInput,
+    messages: &[Message],
+    active_selection: Option<&ModeSelection>,
+) -> String {
     let mut text = String::new();
     text.push_str("## CURRENT USER REQUEST\n");
     text.push_str(&truncate_end_with_marker(
@@ -82,25 +91,39 @@ fn router_user_message(input: &RunInput, messages: &[Message]) -> String {
         ROUTER_MAX_TASK_CHARS,
         "\n...[truncated]",
     ));
+    text.push_str("\n\n## ACTIVE TASK CONTEXT\nRequest kind: ");
+    text.push_str(prompt_intent_label(input.prompt_intent()));
+    text.push_str("\nCurrent mode: ");
+    if let Some(mode) = active_selection.and_then(ModeSelection::single_mode) {
+        text.push('[');
+        text.push_str(mode.mode_id());
+        text.push(']');
+    } else {
+        text.push_str("none");
+    }
+
     let recent = messages
         .iter()
         .rev()
-        .take(ROUTER_MAX_RECENT_MESSAGES)
-        .collect::<Vec<_>>();
-    if !recent.is_empty() {
-        text.push_str("\n\n## RECENT TRANSCRIPT TAIL\n");
-        for message in recent.into_iter().rev() {
+        .filter_map(|message| {
             let role = match message {
                 Message::User(_) => "user",
                 Message::Assistant(_) => "assistant",
-                Message::System(_) => "system",
-                Message::ToolResult(_) => "tool",
+                Message::System(_) | Message::ToolResult(_) => return None,
             };
+            let content = message.display_text();
+            (!content.trim().is_empty()).then_some((role, content))
+        })
+        .take(ROUTER_MAX_RECENT_MESSAGES)
+        .collect::<Vec<_>>();
+    if !recent.is_empty() {
+        text.push_str("\n\n## RECENT TASK TRANSCRIPT\n");
+        for (role, content) in recent.into_iter().rev() {
             text.push_str("\n### ");
             text.push_str(role);
             text.push('\n');
             text.push_str(&truncate_end_with_marker(
-                &message.display_text(),
+                &content,
                 ROUTER_MAX_RECENT_MESSAGE_CHARS,
                 "\n...[truncated]",
             ));
@@ -110,18 +133,29 @@ fn router_user_message(input: &RunInput, messages: &[Message]) -> String {
     text
 }
 
+const fn prompt_intent_label(intent: cersei_types::PromptIntent) -> &'static str {
+    match intent {
+        cersei_types::PromptIntent::Fresh => "fresh",
+        cersei_types::PromptIntent::Ask => "ask",
+        cersei_types::PromptIntent::Continue => "continue",
+        cersei_types::PromptIntent::RealtimeFollowUp => "realtime_follow_up",
+    }
+}
+
 fn router_system_prompt(brainstorm_enabled: bool) -> String {
     let mut known_modes = String::new();
     for spec in decision_ordered_specs()
         .into_iter()
         .filter(|spec| brainstorm_enabled || spec.mode != BuildSubmode::Brainstorm)
     {
-        known_modes.push_str(&format!(
+        write!(
+            known_modes,
             "\n- [{}] - {}: {}.",
             spec.mode.mode_id(),
             spec.title,
             spec.router_trigger
-        ));
+        )
+        .expect("writing to a String cannot fail");
     }
     let brainstorm_fallback = if brainstorm_enabled {
         ""
@@ -133,6 +167,7 @@ fn router_system_prompt(brainstorm_enabled: bool) -> String {
          Return ONLY one line:\nMODE: [MODE]\n\n\
          Known modes:{known_modes}\n\n\
          Rules:\n\
+         - The current mode is continuity context, not a lock. Preserve it when the request corrects, refines, or follows up on the active task; switch only when the user clearly changes the kind of work.\n\
          - Select the narrowest mode whose trigger matches the request.\n\
          - Select [FAST_CODE] only when no investigation is required.\n\
          - Select [NICHE] only as a last resort for clearly specialized work.\n\
@@ -142,8 +177,7 @@ fn router_system_prompt(brainstorm_enabled: bool) -> String {
 
 fn parse_router_response(text: &str, brainstorm_enabled: bool) -> ModeSelection {
     mode_from_response(text, brainstorm_enabled)
-        .map(ModeSelection::single)
-        .unwrap_or_else(default_build_selection)
+        .map_or_else(default_build_selection, ModeSelection::single)
 }
 
 fn mode_from_response(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
@@ -223,5 +257,26 @@ mod tests {
         }
         assert!(!disabled.contains("[BRAINSTORM] -"));
         assert!(disabled.contains("Brainstorm mode is unavailable"));
+    }
+
+    #[test]
+    fn router_context_preserves_active_mode_without_tool_noise() {
+        let input = RunInput::new("also run the focused tests").realtime_follow_up();
+        let active = ModeSelection::single(TurnMode::Build(BuildSubmode::Code));
+        let messages = vec![
+            Message::user("implement the parser change"),
+            Message::assistant("I found the parser and started editing."),
+            Message::tool_result("tool-1", "read_file", "large tool output", false),
+            Message::system("internal lifecycle state"),
+        ];
+
+        let context = router_user_message(&input, &messages, Some(&active));
+
+        assert!(context.contains("Request kind: realtime_follow_up"));
+        assert!(context.contains("Current mode: [CODE]"));
+        assert!(context.contains("implement the parser change"));
+        assert!(context.contains("I found the parser and started editing."));
+        assert!(!context.contains("large tool output"));
+        assert!(!context.contains("internal lifecycle state"));
     }
 }

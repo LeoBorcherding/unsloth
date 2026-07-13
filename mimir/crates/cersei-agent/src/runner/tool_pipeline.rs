@@ -37,6 +37,7 @@ pub(super) async fn execute_tool_calls(
     run_context: ToolExecutionRunContext<'_>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
+    state.tool_ctx.extensions.insert(event_tx.clone());
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await?;
 

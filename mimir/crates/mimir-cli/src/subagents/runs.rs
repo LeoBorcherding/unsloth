@@ -792,6 +792,20 @@ impl SubagentRuns {
             .collect()
     }
 
+    pub(crate) fn active_background_presentations(&self) -> Vec<SubagentRunPresentation> {
+        self.snapshots()
+            .into_iter()
+            .filter(|snapshot| {
+                snapshot.background
+                    && matches!(
+                        snapshot.status,
+                        SubagentStatus::Queued | SubagentStatus::Running
+                    )
+            })
+            .map(|snapshot| snapshot.presentation())
+            .collect()
+    }
+
     pub(crate) fn has_background_work(&self) -> bool {
         let state = self
             .inner
@@ -1156,6 +1170,9 @@ impl SubagentRuns {
                     }
                     record.changed_files.insert(file.path.clone());
                 }
+            }
+            SessionEvent::Tool(cersei_agent::ToolEvent::Progress { text, .. }) => {
+                record.snapshot.activity.clone_from(text);
             }
             SessionEvent::Usage(cersei_agent::UsageEvent::Cumulative {
                 input_tokens,

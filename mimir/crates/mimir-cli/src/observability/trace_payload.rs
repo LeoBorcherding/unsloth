@@ -137,6 +137,14 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
+        ToolEvent::Progress { id, text } => (
+            "tool_progress",
+            json!({
+                "id": id,
+                "text": text_capture(text),
+                "otel_operation": "execute_tool",
+            }),
+        ),
         ToolEvent::ResultCompacted(compaction) => (
             "tool_result_compacted",
             json!({

@@ -236,6 +236,10 @@ impl ActiveRequest {
         self.notes_visible
     }
 
+    pub fn freeform_input_is_active(&self) -> bool {
+        self.notes_visible || self.current_choices().is_empty()
+    }
+
     pub fn show_notes(&mut self) -> bool {
         if self.notes_visible {
             return false;

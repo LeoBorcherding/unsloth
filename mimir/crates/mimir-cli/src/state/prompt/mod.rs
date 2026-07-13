@@ -469,7 +469,7 @@ impl PromptComposer {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn expanded_text(&self) -> String {
+    pub(crate) fn expanded_text(&self) -> String {
         expand_inline_payloads(&self.text(), &self.payloads)
     }
 

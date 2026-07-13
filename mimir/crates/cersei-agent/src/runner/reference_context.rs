@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_types::{CerseiError, ContentBlock, Message, PromptCommandSubagentCompletion, Result};
+use cersei_types::{
+    CerseiError, ContentBlock, Message, PromptCommandSubagentCompletion, Result,
+    SubagentRunPresentation,
+};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
 
@@ -31,6 +34,7 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
         && input.skills().is_empty()
         && input.subagent_mentions().is_empty()
         && input.subagent_completions().is_empty()
+        && input.active_subagents().is_empty()
     {
         String::new()
     } else {
@@ -89,7 +93,43 @@ fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<Strin
             blocks.push(completions);
         }
     }
+    if !input.active_subagents().is_empty() {
+        let active_subagents = resolve_active_subagents(input.active_subagents());
+        if !active_subagents.is_empty() {
+            blocks.push(active_subagents);
+        }
+    }
     Ok(blocks.join("\n"))
+}
+
+fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
+    let mut rendered = String::new();
+    let mut seen = HashSet::new();
+
+    for subagent in subagents {
+        if subagent.status.is_terminal() || !seen.insert(subagent.agent_id.as_str()) {
+            continue;
+        }
+        if rendered.is_empty() {
+            rendered.push_str(
+                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Otherwise leave it running. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
+            );
+        }
+        rendered.push_str("<subagent>\n<agent_id>");
+        push_xml_text(&mut rendered, &subagent.agent_id);
+        rendered.push_str("</agent_id>\n<agent>");
+        push_xml_text(&mut rendered, &subagent.agent);
+        rendered.push_str("</agent>\n<description>");
+        push_xml_text(&mut rendered, &subagent.description);
+        rendered.push_str("</description>\n<status>");
+        rendered.push_str(subagent.status.as_str());
+        rendered.push_str("</status>\n</subagent>\n");
+    }
+
+    if !rendered.is_empty() {
+        rendered.push_str("</active_subagents_snapshot>");
+    }
+    rendered
 }
 
 fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion]) -> String {
@@ -747,6 +787,38 @@ mod tests {
         );
         assert!(message.model_text().contains("get_subagent_result"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
+    }
+
+    #[test]
+    fn active_subagents_are_point_in_time_model_only_context() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let active = SubagentRunPresentation::new(
+            "agent-17",
+            "explore",
+            "Trace <router> callers",
+            crate::SubagentRunStatus::Running,
+        );
+        let terminal = SubagentRunPresentation::new(
+            "agent-18",
+            "review",
+            "Review completed work",
+            crate::SubagentRunStatus::Completed,
+        );
+        let input = RunInput::new("also inspect the parser")
+            .realtime_follow_up()
+            .with_active_subagents([active, terminal]);
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+        let model_text = message.model_text();
+
+        assert_eq!(message.display_text(), "also inspect the parser");
+        assert!(model_text.contains("<active_subagents_snapshot>"));
+        assert!(model_text.contains("<agent_id>agent-17</agent_id>"));
+        assert!(model_text.contains("Trace &lt;router&gt; callers"));
+        assert!(model_text.contains("send_subagent_message"));
+        assert!(!model_text.contains("agent-18"));
+        assert!(!message.display_text().contains("agent-17"));
     }
 
     #[test]

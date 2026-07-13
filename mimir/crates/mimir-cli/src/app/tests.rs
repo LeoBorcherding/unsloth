@@ -1402,7 +1402,7 @@ async fn expired_user_request_submit_exits_question_ui() {
 }
 
 #[tokio::test]
-async fn user_request_notes_accept_spaces_after_tab() {
+async fn user_request_notes_accept_text_after_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: "ask_user".to_string(),
@@ -1432,13 +1432,56 @@ async fn user_request_notes_accept_spaces_after_tab() {
     app.handle_key_events(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
         .await
         .unwrap();
+    for digit in ['1', '2', '3', '4', '5'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
 
-    assert_eq!(app.state.prompt.text(), "a b");
+    assert_eq!(app.state.prompt.text(), "a b12345");
     assert!(
         app.state
             .transcript
             .active_user_request()
             .is_some_and(crate::state::ActiveRequest::notes_visible)
+    );
+}
+
+#[tokio::test]
+async fn user_request_large_paste_is_restored_as_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [
+                {"id": "first", "prompt": "First answer?"},
+                {"id": "second", "prompt": "Second answer?"}
+            ]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    let pasted = "12345".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD / 5 + 1);
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(pasted.clone())))
+        .await
+        .unwrap();
+    assert!(app.state.prompt.text().starts_with("[Pasted Content "));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), pasted);
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .map(crate::state::ActiveRequest::current_freeform_answer),
+        Some(pasted.as_str())
     );
 }
 
@@ -4002,6 +4045,41 @@ async fn realtime_follow_up_persists_one_chronological_visible_turn() {
     assert_eq!(rendered.matches("steer this").count(), 1);
     assert!(rendered.contains("long task"));
     assert!(!rendered.contains("<real_time_follow_up>"));
+}
+
+#[tokio::test]
+async fn realtime_follow_up_includes_fresh_active_background_subagents() {
+    let request = Arc::new(std::sync::Mutex::new(None));
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_recording_agent(&mut app, Arc::clone(&request));
+    let mut active = completed_subagent_snapshot("agent-live", "Inspect the router");
+    active.status = crate::subagents::runs::SubagentStatus::Running;
+    active.remaining = Duration::from_mins(10);
+    app.subagents.insert_snapshot_for_test(active);
+
+    app.start_agent_input(
+        cersei_agent::RunInput::new("also inspect mode continuity").realtime_follow_up(),
+    );
+    let _event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
+        .await
+        .expect("recording provider should finish")
+        .expect("recording provider should emit an event");
+
+    let request = request
+        .lock()
+        .expect("recorded request mutex should not be poisoned")
+        .take()
+        .expect("provider request should be captured");
+    let model_text = request
+        .messages
+        .last()
+        .expect("request should contain the follow-up")
+        .model_text();
+
+    assert!(model_text.contains("<active_subagents_snapshot>"));
+    assert!(model_text.contains("<agent_id>agent-live</agent_id>"));
+    assert!(model_text.contains("send_subagent_message"));
+    assert!(!model_text.contains("remaining_ms"));
 }
 
 #[tokio::test]

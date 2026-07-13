@@ -166,6 +166,12 @@ impl AppState {
         }
     }
 
+    pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) {
+        if self.transcript.update_tool_progress(id, text) {
+            self.view.dirty = true;
+        }
+    }
+
     pub fn apply_tool_result_compaction(&mut self, compaction: ToolResultCompaction) {
         if self.transcript.apply_tool_result_compaction(compaction) {
             self.view.dirty = true;

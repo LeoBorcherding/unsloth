@@ -164,7 +164,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn clear_active_user_requests(&mut self) -> bool {
-        let changed = self.active_requests.clear();
+        let changed = self.active_requests.dismiss();
         if changed {
             self.mark_progressing_changed();
         }
@@ -323,7 +323,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn push_user(&mut self, content: impl Into<String>) {
-        let cleared_requests = self.active_requests.clear();
+        let cleared_requests = self.active_requests.dismiss();
         self.push_turn(TurnRole::User, vec![TurnPart::Text(content.into())]);
         if cleared_requests {
             self.mark_progressing_changed();
@@ -435,6 +435,16 @@ impl TranscriptState {
         }
 
         let changed = self.progressing.finish_tool(update);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) -> bool {
+        let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
+            .filter(|tool| tool.status == ToolStatus::Running)
+            .is_some_and(|tool| tool.set_live_output(text.to_string()));
         if changed {
             self.mark_progressing_changed();
         }

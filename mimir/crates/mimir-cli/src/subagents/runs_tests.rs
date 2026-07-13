@@ -639,6 +639,22 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     }
 }
 
+#[test]
+fn active_background_presentations_exclude_foreground_and_terminal_runs() {
+    let runs = SubagentRuns::new("presentation-test", 1, |_| {});
+    runs.insert_snapshot_for_test(running_snapshot("background", true));
+    runs.insert_snapshot_for_test(running_snapshot("foreground", false));
+    let mut terminal = running_snapshot("terminal", true);
+    terminal.status = SubagentStatus::Completed;
+    runs.insert_snapshot_for_test(terminal);
+
+    let active = runs.active_background_presentations();
+
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].agent_id, "background");
+    assert_eq!(active[0].status, cersei_types::SubagentRunStatus::Running);
+}
+
 fn build_test_agent(provider: impl Provider + 'static) -> Result<Arc<Agent>, String> {
     Agent::builder()
         .provider(provider)

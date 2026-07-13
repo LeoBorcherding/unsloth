@@ -41,6 +41,10 @@ pub(crate) enum EventOutcome<'a> {
     },
     ToolStarted(ToolStarted<'a>),
     ToolFinished(ToolFinished<'a>),
+    ToolProgress {
+        id: &'a str,
+        text: &'a str,
+    },
     ToolResultCompacted(&'a ToolResultCompaction),
     PlanSubmitted(PlanUpdate<'a>),
     PlanUpdated(PlanUpdate<'a>),
@@ -173,6 +177,7 @@ impl<'a> EventOutcome<'a> {
                 presentation,
                 duration: *duration,
             }),
+            ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
             ToolEvent::ResultCompacted(compaction) => Self::ToolResultCompacted(compaction),
         }
     }
@@ -317,6 +322,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
             | Self::ToolFinished(_)
+            | Self::ToolProgress { .. }
             | Self::ToolResultCompacted(_)
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
@@ -484,6 +490,7 @@ impl EventRunState {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolResultCompacted(_)
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
@@ -642,8 +649,10 @@ impl EventRunStats {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
-            EventOutcome::HistoryCheckpoint(_) | EventOutcome::HistoryCheckpointMeasurement(_) => {}
-            EventOutcome::ContextProjection(_) | EventOutcome::TreeNavigationFinished(_) => {}
+            EventOutcome::HistoryCheckpoint(_)
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::ContextProjection(_)
+            | EventOutcome::TreeNavigationFinished(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
@@ -654,6 +663,7 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolProgress { .. }
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::ModeSelected { .. }

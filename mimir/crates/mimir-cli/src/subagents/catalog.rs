@@ -309,6 +309,22 @@ mod tests {
     }
 
     #[test]
+    fn capability_gated_tools_do_not_invalidate_agent_definitions() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(&temp, false);
+        write_definition(
+            &roots.user_agents_dir,
+            "visual-reviewer.md",
+            "---\ndescription: Reviews rendered output\ntools: [view_image, web_search]\n---\nUse optional capabilities when the session provides them.\n",
+        );
+
+        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+
+        assert!(catalog.find("visual-reviewer").is_some());
+        assert!(catalog.warnings().is_empty());
+    }
+
+    #[test]
     fn untrusted_catalog_roots_do_not_load_project_agents() {
         let temp = tempfile::tempdir().unwrap();
         let untrusted_roots = roots(&temp, false);

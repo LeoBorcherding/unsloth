@@ -109,23 +109,25 @@ impl ActiveRequests {
         if !self.ids.has_seen(id) || self.ids.is_completed(id) {
             return false;
         }
-        let Some(index) = self.requests.iter().position(|request| request.id() == id) else {
-            return false;
-        };
-
-        self.requests.remove(index);
+        if let Some(index) = self.requests.iter().position(|request| request.id() == id) {
+            self.requests.remove(index);
+        }
         self.ids.complete(id);
         true
     }
 
-    pub(super) fn clear(&mut self) -> bool {
-        if self.requests.is_empty() && self.ids.is_empty() {
+    pub(super) fn dismiss(&mut self) -> bool {
+        if self.requests.is_empty() {
             return false;
         }
 
         self.requests.clear();
-        self.ids.clear();
         true
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.requests.clear();
+        self.ids.clear();
     }
 
     pub(super) fn has_seen_tool_id(&self, id: &str) -> bool {

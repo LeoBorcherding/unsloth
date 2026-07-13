@@ -125,6 +125,10 @@ pub enum ToolEvent {
         presentation: ToolPresentation,
         duration: Duration,
     },
+    Progress {
+        id: String,
+        text: String,
+    },
     ResultCompacted(ToolResultCompaction),
 }
 
@@ -134,6 +138,7 @@ impl ToolEvent {
         match self {
             Self::Started { .. } => "tool_started",
             Self::Finished { .. } => "tool_finished",
+            Self::Progress { .. } => "tool_progress",
             Self::ResultCompacted(_) => "tool_result_compacted",
         }
     }

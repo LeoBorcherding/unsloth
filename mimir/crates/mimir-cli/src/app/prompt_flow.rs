@@ -102,6 +102,11 @@ impl App {
 
     fn start_agent_input_with_user_echo(&mut self, input: cersei_agent::RunInput, echo_user: bool) {
         self.clear_stream_control();
+        let input = if input.prompt_intent() == cersei_types::PromptIntent::RealtimeFollowUp {
+            input.with_active_subagents(self.subagents.active_background_presentations())
+        } else {
+            input
+        };
         if echo_user {
             let prompt = input.visible_text().to_string();
             self.state.push_user(&prompt);

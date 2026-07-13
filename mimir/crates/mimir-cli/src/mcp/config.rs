@@ -14,6 +14,7 @@ pub(super) struct ServerConfig {
     pub(super) transport: TransportConfig,
     pub(super) connect_timeout: Duration,
     pub(super) request_timeout: Duration,
+    pub(super) allow_in_plan_mode: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -194,6 +195,7 @@ fn parse_server(
         "enabled",
         "connectTimeoutMs",
         "requestTimeoutMs",
+        "allowInPlanMode",
     ]);
     let unknown = raw
         .keys()
@@ -255,10 +257,15 @@ fn parse_server(
         DEFAULT_REQUEST_TIMEOUT,
         MAX_REQUEST_TIMEOUT,
     )?;
+    reject_wrong_type(raw, "allowInPlanMode", Value::is_boolean)?;
     Ok(Some(ServerConfig {
         transport,
         connect_timeout,
         request_timeout,
+        allow_in_plan_mode: raw
+            .get("allowInPlanMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }))
 }
 
@@ -513,6 +520,46 @@ mod tests {
         );
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("vendorExtension"));
+    }
+
+    #[test]
+    fn plan_mode_opt_in_is_explicit_and_defaults_off() {
+        let default = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "command": "mcp-server"
+        }))
+        .expect("object");
+        let enabled = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "command": "mcp-server",
+            "allowInPlanMode": true
+        }))
+        .expect("object");
+
+        assert!(
+            !parse_server("default", &default, &mut Vec::new())
+                .expect("valid")
+                .expect("enabled")
+                .allow_in_plan_mode
+        );
+        assert!(
+            parse_server("enabled", &enabled, &mut Vec::new())
+                .expect("valid")
+                .expect("enabled")
+                .allow_in_plan_mode
+        );
+    }
+
+    #[test]
+    fn plan_mode_opt_in_rejects_non_boolean_values() {
+        let raw = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "command": "mcp-server",
+            "allowInPlanMode": "yes"
+        }))
+        .expect("object");
+
+        let Err(error) = parse_server("invalid", &raw, &mut Vec::new()) else {
+            panic!("wrong type should fail")
+        };
+        assert!(error.contains("allowInPlanMode"));
     }
 
     #[test]

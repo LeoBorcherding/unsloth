@@ -306,18 +306,31 @@ fn always_denied_tools() -> [&'static str; 4] {
     ]
 }
 
+fn capability_gated_tools() -> [&'static str; 2] {
+    [
+        cersei_tools::tool_names::VIEW_IMAGE,
+        cersei_tools::tool_names::WEB_SEARCH,
+    ]
+}
+
 fn validate_tools(
     allowed: Option<&BTreeSet<String>>,
     denied: &BTreeSet<String>,
     known_tools: &BTreeSet<String>,
 ) -> Result<(), String> {
-    let always_known = always_denied_tools().into_iter().collect::<BTreeSet<_>>();
+    let always_denied = always_denied_tools().into_iter().collect::<BTreeSet<_>>();
+    let known_without_installation = always_denied
+        .iter()
+        .copied()
+        .chain(capability_gated_tools())
+        .collect::<BTreeSet<_>>();
     let unknown = allowed
         .into_iter()
         .flatten()
         .chain(denied)
         .filter(|tool| {
-            !known_tools.contains(tool.as_str()) && !always_known.contains(tool.as_str())
+            !known_tools.contains(tool.as_str())
+                && !known_without_installation.contains(tool.as_str())
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -331,7 +344,7 @@ fn validate_tools(
     let forbidden = allowed
         .into_iter()
         .flatten()
-        .filter(|tool| always_known.contains(tool.as_str()))
+        .filter(|tool| always_denied.contains(tool.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     if !forbidden.is_empty() {

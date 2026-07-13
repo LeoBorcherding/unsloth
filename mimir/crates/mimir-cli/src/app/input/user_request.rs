@@ -2,14 +2,28 @@ use crate::state::TextEdit;
 
 use super::super::App;
 use super::super::events::AppEvent;
-use super::super::ui_action::UserRequestInputAction;
+use super::super::ui_action::{UserRequestInputAction, nonzero_digit_index};
 
 impl App {
     pub(super) fn handle_user_request_action(&mut self, action: UserRequestInputAction) {
         self.disarm_quit();
+        let freeform_input_active = self
+            .state
+            .transcript
+            .active_user_request()
+            .is_some_and(crate::state::ActiveRequest::freeform_input_is_active);
         match action {
             UserRequestInputAction::AddNotes => self.show_user_request_notes(),
             UserRequestInputAction::Back => self.handle_user_request_back(),
+            UserRequestInputAction::Digit(digit) if freeform_input_active => {
+                self.edit_user_request_notes(TextEdit::plain_char(digit));
+            }
+            UserRequestInputAction::Digit(digit) => {
+                self.state
+                    .transcript
+                    .select_user_request_option(nonzero_digit_index(digit));
+                self.state.request_redraw();
+            }
             UserRequestInputAction::EditText(edit) => {
                 self.edit_user_request_notes(edit);
             }
@@ -33,18 +47,8 @@ impl App {
             }
             UserRequestInputAction::NextQuestion => self.move_user_request_question(true),
             UserRequestInputAction::PreviousQuestion => self.move_user_request_question(false),
-            UserRequestInputAction::Select(index) => {
-                self.state.transcript.select_user_request_option(index);
-                self.state.request_redraw();
-            }
             UserRequestInputAction::Submit => self.submit_current_user_request_answer(),
-            UserRequestInputAction::ToggleHighlighted
-                if self
-                    .state
-                    .transcript
-                    .active_user_request()
-                    .is_some_and(crate::state::ActiveRequest::notes_visible) =>
-            {
+            UserRequestInputAction::ToggleHighlighted if freeform_input_active => {
                 self.edit_user_request_notes(TextEdit::plain_char(' '));
             }
             UserRequestInputAction::ToggleHighlighted => {
@@ -137,7 +141,7 @@ impl App {
     }
 
     fn save_current_user_request_draft(&mut self) {
-        let draft = self.state.prompt.text();
+        let draft = self.state.prompt.expanded_text();
         self.state
             .transcript
             .set_current_user_request_freeform_answer(draft);
