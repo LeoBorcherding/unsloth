@@ -41,6 +41,7 @@ const SHUTDOWN_ALL_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpConnectionState {
     Disconnected,
+    Connecting,
     Connected,
     Failed,
 }
@@ -49,6 +50,7 @@ impl McpConnectionState {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Disconnected => "disconnected",
+            Self::Connecting => "connecting",
             Self::Connected => "connected",
             Self::Failed => "failed",
         }
@@ -82,6 +84,12 @@ impl std::fmt::Debug for McpRuntime {
 struct RuntimeInner {
     source: Option<ConfigSource>,
     servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
+    startup: Mutex<Option<StartupConnections>>,
+}
+
+struct StartupConnections {
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Default for McpRuntime {
@@ -97,6 +105,7 @@ impl McpRuntime {
             inner: Arc::new(RuntimeInner {
                 source: None,
                 servers: RwLock::new(BTreeMap::new()),
+                startup: Mutex::new(None),
             }),
         }
     }
@@ -123,6 +132,7 @@ impl McpRuntime {
                 inner: Arc::new(RuntimeInner {
                     source: Some(source),
                     servers: RwLock::new(servers),
+                    startup: Mutex::new(None),
                 }),
             },
             loaded.warnings,
@@ -142,10 +152,34 @@ impl McpRuntime {
         servers.into_iter().map(|server| server.status()).collect()
     }
 
+    pub(crate) fn start_connecting(&self) {
+        let servers = read_lock(&self.inner.servers)
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        if servers.is_empty() {
+            return;
+        }
+        let mut startup = lock(&self.inner.startup);
+        if startup
+            .as_ref()
+            .is_some_and(|connections| !connections.task.is_finished())
+        {
+            return;
+        }
+        if let Some(previous) = startup.take() {
+            previous.cancel.cancel();
+        }
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(connect_all(servers, cancel.clone()));
+        *startup = Some(StartupConnections { cancel, task });
+    }
+
     pub(crate) async fn reload(&self) -> Vec<String> {
         let Some(source) = &self.inner.source else {
             return vec!["This MCP runtime has no configuration source".to_string()];
         };
+        self.stop_connecting().await;
         let loaded = config::load(source);
         let mut removed = Vec::new();
         {
@@ -167,6 +201,7 @@ impl McpRuntime {
             *current = next;
         }
         retire_all(removed).await;
+        self.start_connecting();
         loaded.warnings
     }
 
@@ -190,23 +225,23 @@ impl McpRuntime {
             .values()
             .cloned()
             .collect::<Vec<_>>();
+        for server in &servers {
+            server.retired.store(true, Ordering::Release);
+        }
+        self.stop_connecting().await;
         retire_all(servers).await;
+    }
+
+    async fn stop_connecting(&self) {
+        let startup = lock(&self.inner.startup).take();
+        if let Some(startup) = startup {
+            startup.cancel.cancel();
+            let _ = startup.task.await;
+        }
     }
 
     pub(super) fn server_exists(&self, name: &str) -> bool {
         read_lock(&self.inner.servers).contains_key(name)
-    }
-
-    pub(super) async fn connect_for_tool(
-        &self,
-        name: &str,
-        ctx: &cersei_tools::ToolContext,
-    ) -> Result<McpServerStatus, String> {
-        let server = self.server(name)?;
-        server
-            .connect_with_deadline(&ctx.cancel_token, ctx.invocation_deadline, false)
-            .await?;
-        Ok(server.status())
     }
 
     pub(super) async fn tools(
@@ -351,9 +386,12 @@ impl ServerState {
             .ok()
             .and_then(|connection| connection.clone())
             .is_some_and(|connection| !connection.peer.is_transport_closed());
+        let connecting = self.connect_lock.try_lock().is_err();
         let failure = lock(&self.failure);
         let (state, error) = if connected {
             (McpConnectionState::Connected, None)
+        } else if connecting {
+            (McpConnectionState::Connecting, None)
         } else if let Some(failure) = failure.as_ref() {
             (McpConnectionState::Failed, Some(failure.error.clone()))
         } else {
@@ -1027,6 +1065,16 @@ async fn retire_all(servers: Vec<Arc<ServerState>>) {
     .await;
 }
 
+async fn connect_all(servers: Vec<Arc<ServerState>>, cancel: CancellationToken) {
+    run_lifecycle_tasks(servers, move |server| {
+        let cancel = cancel.clone();
+        async move {
+            let _ = server.connect_with_deadline(&cancel, None, false).await;
+        }
+    })
+    .await;
+}
+
 async fn reconnect_all(servers: &[Arc<ServerState>]) -> Result<(), String> {
     let mut pending = servers.iter().cloned();
     let mut tasks = tokio::task::JoinSet::new();
@@ -1069,17 +1117,17 @@ async fn reconnect_all(servers: &[Arc<ServerState>]) -> Result<(), String> {
 async fn run_lifecycle_tasks<I, F, Fut>(servers: I, operation: F)
 where
     I: IntoIterator<Item = Arc<ServerState>>,
-    F: Fn(Arc<ServerState>) -> Fut + Copy + Send + 'static,
+    F: Fn(Arc<ServerState>) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let mut pending = servers.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
     for server in pending.by_ref().take(MAX_LIFECYCLE_CONCURRENCY) {
-        tasks.spawn(operation(server));
+        tasks.spawn(operation.clone()(server));
     }
     while tasks.join_next().await.is_some() {
         if let Some(server) = pending.next() {
-            tasks.spawn(operation(server));
+            tasks.spawn(operation.clone()(server));
         }
     }
 }
@@ -1285,6 +1333,131 @@ mod tests {
         progress.message = Some("  ".to_string());
 
         assert_eq!(progress_text(&progress), "MCP progress: 2 of 5");
+    }
+
+    #[tokio::test]
+    async fn startup_attempts_every_configured_server() {
+        let servers = ["first", "second"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    Arc::new(ServerState::new(
+                        name.to_string(),
+                        ServerConfig {
+                            transport: TransportConfig::Stdio {
+                                command: format!("mimir-missing-startup-mcp-{name}-8ac7"),
+                                args: Vec::new(),
+                                env: BTreeMap::new(),
+                                cwd: None,
+                            },
+                            connect_timeout: Duration::from_secs(1),
+                            request_timeout: Duration::from_secs(1),
+                            allow_in_plan_mode: false,
+                            serialize_requests: false,
+                        },
+                    )),
+                )
+            })
+            .collect();
+        let runtime = McpRuntime {
+            inner: Arc::new(RuntimeInner {
+                source: None,
+                servers: RwLock::new(servers),
+                startup: Mutex::new(None),
+            }),
+        };
+
+        runtime.start_connecting();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let statuses = runtime.status();
+                if statuses
+                    .iter()
+                    .all(|status| status.state == McpConnectionState::Failed)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup connection attempts should finish");
+
+        let statuses = runtime.status();
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses.iter().all(|status| status.error.is_some()));
+    }
+
+    #[tokio::test]
+    async fn startup_status_reports_connecting() {
+        let server = ServerState::new(
+            "slow".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Stdio {
+                    command: "unused".to_string(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    cwd: None,
+                },
+                connect_timeout: Duration::from_secs(1),
+                request_timeout: Duration::from_secs(1),
+                allow_in_plan_mode: false,
+                serialize_requests: false,
+            },
+        );
+        let _connecting = server.connect_lock.lock().await;
+
+        assert_eq!(server.status().state, McpConnectionState::Connecting);
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_startup_initialize_promptly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let address = listener.local_addr().expect("listener address");
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let listener_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let _ = accepted_tx.send(());
+            let mut buffer = [0_u8; 1024];
+            while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}
+        });
+        let server = Arc::new(ServerState::new(
+            "hung".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Http {
+                    url: format!("http://{address}/mcp"),
+                    headers: BTreeMap::new(),
+                },
+                connect_timeout: Duration::from_secs(30),
+                request_timeout: Duration::from_secs(1),
+                allow_in_plan_mode: false,
+                serialize_requests: false,
+            },
+        ));
+        let runtime = McpRuntime {
+            inner: Arc::new(RuntimeInner {
+                source: None,
+                servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
+                startup: Mutex::new(None),
+            }),
+        };
+
+        runtime.start_connecting();
+        tokio::time::timeout(Duration::from_secs(1), accepted_rx)
+            .await
+            .expect("server was contacted")
+            .expect("connection signal was sent");
+        tokio::time::timeout(Duration::from_secs(1), runtime.shutdown())
+            .await
+            .expect("shutdown should cancel startup initialization");
+
+        assert!(server.retired.load(Ordering::Acquire));
+        assert!(server.connection.lock().await.is_none());
+        assert!(lock(&runtime.inner.startup).is_none());
+        listener_task.abort();
     }
 
     #[tokio::test]

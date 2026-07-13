@@ -791,6 +791,7 @@ impl App {
     }
 
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
+        self.mcp.start_connecting();
         let result = self.run_loop(terminal).await;
         self.subagents.reset(self.session_config.id.clone());
         if let Some(task) = self.catalog_refresh.take() {

@@ -465,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_splash_lists_sorted_mcp_servers_without_connecting() {
+    fn startup_splash_lists_sorted_mcp_servers() {
         let info = splash_info_with_mcp(vec!["github", "filesystem", "github"]);
 
         let lines = startup_splash_transcript_lines(&info, None, 120);

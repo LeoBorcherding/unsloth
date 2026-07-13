@@ -93,16 +93,6 @@ impl McpTool {
     async fn execute_action(&self, input: GatewayInput, ctx: &ToolContext) -> ToolResult {
         match input.action {
             Action::Status => self.status(),
-            Action::Connect => {
-                let server = match self.require_server(&input) {
-                    Ok(server) => server,
-                    Err(error) => return contract_error(error),
-                };
-                match self.runtime.connect_for_tool(server, ctx).await {
-                    Ok(status) => json_success(&status_json(&status)),
-                    Err(error) => runtime_error(error),
-                }
-            }
             Action::ListTools => self.list_tools(&input, ctx, None).await,
             Action::SearchTools => {
                 let Some(query) = input
@@ -308,7 +298,7 @@ impl Tool for McpTool {
     }
 
     fn description(&self) -> &'static str {
-        "Discover and call configured Model Context Protocol servers through one lazy gateway."
+        "Discover and call configured Model Context Protocol servers through one shared gateway."
     }
 
     fn input_schema(&self) -> Value {
@@ -319,7 +309,7 @@ impl Tool for McpTool {
                 "action": {
                     "type": "string",
                     "enum": [
-                        "status", "connect", "list_tools", "search_tools", "describe_tool",
+                        "status", "list_tools", "search_tools", "describe_tool",
                         "call_tool", "list_resources", "list_resource_templates", "read_resource"
                     ]
                 },
@@ -364,14 +354,14 @@ impl Tool for McpTool {
     fn contract(&self) -> cersei_tools::ToolContract {
         cersei_tools::explicit_contract(
             self,
-            "Discover and call configured MCP servers through one lazy gateway.",
-            "Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. Connections start only when needed and are shared by the current Mimir session. Plan Mode calls require either the remote read-only annotation or an explicit trusted-server opt-in.",
+            "Discover and call configured MCP servers through one shared gateway.",
+            "Configured servers begin connecting when Mimir starts, and gateway actions join or recover the shared session as needed. Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. Plan Mode calls require either the remote read-only annotation or an explicit trusted-server opt-in.",
             &[
                 r#"{"action":"status"}"#,
                 r#"{"action":"search_tools","server":"github","query":"pull request"}"#,
                 r#"{"action":"call_tool","server":"github","tool":"get_issue","arguments":{"number":42}}"#,
             ],
-            "For an unknown tool, refresh with list_tools or search_tools. Connection and transport failures are terminal for the invocation; inspect status or reconnect before retrying a state-changing call.",
+            "For an unknown tool, refresh with list_tools or search_tools. Connection and transport failures are terminal for the invocation; inspect status before retrying a state-changing call. Later gateway actions re-establish a closed session automatically, and the user can force replacement with /mcp reconnect [server].",
         )
     }
 
@@ -410,7 +400,6 @@ struct GatewayInput {
 #[serde(rename_all = "snake_case")]
 enum Action {
     Status,
-    Connect,
     ListTools,
     SearchTools,
     DescribeTool,
@@ -621,6 +610,11 @@ mod tests {
         assert_eq!(
             schema["properties"]["arguments"]["additionalProperties"],
             true
+        );
+        assert!(
+            !schema["properties"]["action"]["enum"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "connect"))
         );
     }
 

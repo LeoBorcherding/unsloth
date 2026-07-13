@@ -135,6 +135,31 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     } else {
         preparation.await?
     };
+    let mcp = prepared.mcp.clone();
+    let result = run_prepared_headless(&args, &session_config, execution_window, prepared).await;
+    mcp.shutdown().await;
+    result
+}
+
+#[derive(Debug)]
+struct HeadlessPreparation {
+    prompt: String,
+    connection: Connection,
+    trace_recorder: AgentTraceRecorder,
+    session_memory: Arc<cersei_memory::JsonlSessionStore>,
+    session: MimirSession,
+    plan_store: PlanStore,
+    subagents: crate::subagents::runs::SubagentRuns,
+    mcp: crate::mcp::McpRuntime,
+    completion_rx: mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
+}
+
+async fn run_prepared_headless(
+    args: &RunArgs,
+    session_config: &SessionConfig,
+    execution_window: Option<ExecutionWindow>,
+    prepared: HeadlessPreparation,
+) -> Result<()> {
     let HeadlessPreparation {
         prompt,
         connection,
@@ -143,11 +168,11 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         mut session,
         plan_store,
         subagents,
-        mcp,
+        mcp: _,
         mut completion_rx,
     } = prepared;
     let mut state = RunState::new();
-    let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
+    let mut output = RunOutput::new(args.output, args.mode, session_config, &connection);
     output.write_start()?;
 
     let input = if let Some(window) = execution_window.clone() {
@@ -161,7 +186,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
             state
                 .record_event(
                     &event,
-                    &session_config,
+                    session_config,
                     &plan_store,
                     session_memory.as_ref(),
                     args.mode,
@@ -200,10 +225,9 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         }
     }
 
-    let summary = summary_record(&session_config, args.mode, &connection, &state);
+    let summary = summary_record(session_config, args.mode, &connection, &state);
     trace_recorder.record_run_finished(&summary);
     output.write_finish(&summary, &state)?;
-    mcp.shutdown().await;
     if let Some(error) = state.error() {
         return Err(eyre!(error.to_string()));
     }
@@ -212,25 +236,12 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     }
 
     if let Err(error) = spawn_memory_exit_summary_worker(
-        &session_config,
+        session_config,
         cersei_agent::session_memory::ExitSummaryReason::HeadlessCompletion,
     ) {
         eprintln!("Memory exit summary warning: {error}");
     }
     Ok(())
-}
-
-#[derive(Debug)]
-struct HeadlessPreparation {
-    prompt: String,
-    connection: Connection,
-    trace_recorder: AgentTraceRecorder,
-    session_memory: Arc<cersei_memory::JsonlSessionStore>,
-    session: MimirSession,
-    plan_store: PlanStore,
-    subagents: crate::subagents::runs::SubagentRuns,
-    mcp: crate::mcp::McpRuntime,
-    completion_rx: mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
 }
 
 async fn prepare_headless_run(
@@ -301,6 +312,7 @@ async fn prepare_headless_run(
     session.attach_agent(Arc::new(agent));
     session.set_mode(args.mode);
     let plan_store = PlanStore::for_cwd(&session_config.cwd);
+    mcp.start_connecting();
 
     Ok(HeadlessPreparation {
         prompt,
