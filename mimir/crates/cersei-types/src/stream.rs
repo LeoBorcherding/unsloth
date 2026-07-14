@@ -76,3 +76,73 @@ pub enum StreamEvent {
     },
     Ping,
 }
+
+impl StreamEvent {
+    /// Returns whether this event commits model output to conversation state.
+    #[must_use]
+    pub fn commits_output(&self) -> bool {
+        match self {
+            Self::TextDelta { text, .. } => !text.is_empty(),
+            Self::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
+            Self::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
+            Self::ContentBlockStart { block_type, .. } => block_type == "tool_use",
+            Self::MessageDelta { stop_reason, .. } => stop_reason.is_some(),
+            Self::MessageStop => true,
+            Self::MessageStart { .. }
+            | Self::ThinkingSignatureDelta { .. }
+            | Self::ContentBlockStop { .. }
+            | Self::Error { .. }
+            | Self::Ping => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_semantic_events_commit_model_output() {
+        assert!(
+            !StreamEvent::MessageStart {
+                id: "response-1".to_string(),
+                model: "gpt-test".to_string(),
+            }
+            .commits_output()
+        );
+        assert!(
+            !StreamEvent::TextDelta {
+                index: 0,
+                text: String::new(),
+            }
+            .commits_output()
+        );
+        assert!(
+            !StreamEvent::MessageDelta {
+                stop_reason: None,
+                usage: Some(Usage::default()),
+            }
+            .commits_output()
+        );
+
+        assert!(!StreamEvent::Ping.commits_output());
+        assert!(
+            StreamEvent::TextDelta {
+                index: 0,
+                text: "answer".to_string(),
+            }
+            .commits_output()
+        );
+        assert!(
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("call-1".to_string()),
+                name: Some("shell".to_string()),
+                provider_data: Value::Null,
+            }
+            .commits_output()
+        );
+        assert!(StreamEvent::MessageStop.commits_output());
+    }
+}

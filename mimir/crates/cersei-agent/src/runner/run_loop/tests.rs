@@ -5608,36 +5608,6 @@ async fn silent_model_stream_retry_can_recover() {
     );
 }
 
-#[test]
-fn replay_safety_ignores_empty_envelopes_but_commits_model_output() {
-    assert!(!request::event_commits_output(&StreamEvent::MessageStart {
-        id: "message-1".to_string(),
-        model: "test-model".to_string(),
-    }));
-    assert!(!request::event_commits_output(&StreamEvent::TextDelta {
-        index: 0,
-        text: String::new(),
-    }));
-    assert!(!request::event_commits_output(&StreamEvent::MessageDelta {
-        stop_reason: None,
-        usage: Some(Usage::default()),
-    }));
-    assert!(request::event_commits_output(&StreamEvent::TextDelta {
-        index: 0,
-        text: "partial".to_string(),
-    }));
-    assert!(request::event_commits_output(
-        &StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "tool_use".to_string(),
-            id: Some("call-1".to_string()),
-            name: Some("Read".to_string()),
-            provider_data: serde_json::Value::Null,
-        }
-    ));
-    assert!(request::event_commits_output(&StreamEvent::MessageStop));
-}
-
 #[tokio::test(start_paused = true)]
 async fn provider_pings_do_not_extend_model_progress_timeout() {
     let agent = Agent::builder()

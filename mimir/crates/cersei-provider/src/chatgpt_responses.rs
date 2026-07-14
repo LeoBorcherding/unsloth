@@ -35,9 +35,19 @@ const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 const SSE_BETA_HEADER: &str = "responses=experimental";
 // Use a low zstd level to reduce upload size on the SSE endpoint.
 const REQUEST_COMPRESSION_ZSTD_LEVEL: i32 = 3;
+// Limit the wait for response headers separately from generation.
+const CHATGPT_RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Limit WebSocket connection time before falling back to SSE.
 const WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+// Retry one fresh socket quickly, then prefer HTTPS over prolonged WebSocket recovery.
+const WEBSOCKET_MAX_ATTEMPTS: u32 = 2;
+const WEBSOCKET_RETRY_DELAY: Duration = Duration::from_millis(200);
+// Keep a session on HTTPS briefly after WebSocket recovery fails, then probe a fresh socket.
+const WEBSOCKET_SUPPRESSION_TTL: Duration = Duration::from_mins(5);
+// A healthy ChatGPT stream normally produces reasoning, text, or a tool call promptly.
+// Do not let protocol acknowledgements or keepalives mask a wedged request.
+const CHATGPT_FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(30);
 // Keep reusable ChatGPT WebSockets short-lived so stale session sockets do not linger.
 const SESSION_WEBSOCKET_CACHE_TTL: Duration = Duration::from_mins(5);
 // Limit connection age before forcing a fresh WebSocket.
@@ -68,6 +78,13 @@ impl ChatGptWebSocketSession {
     }
 }
 
+#[derive(Default)]
+struct ChatGptWebSocketPool {
+    sessions: HashMap<String, ChatGptWebSocketSession>,
+    active: HashSet<String>,
+    suppressed_until: HashMap<String, Instant>,
+}
+
 struct ChatGptWebSocketRun {
     client: reqwest::Client,
     ws_url: String,
@@ -79,9 +96,7 @@ struct ChatGptWebSocketRun {
     active_session_key: Option<String>,
     session_created_at: Instant,
     existing_session: Option<ChatGptWebSocketSession>,
-    sessions: Arc<Mutex<HashMap<String, ChatGptWebSocketSession>>>,
-    active_sessions: Arc<Mutex<HashSet<String>>>,
-    failed_sessions: Arc<Mutex<HashSet<String>>>,
+    websocket_pool: Arc<Mutex<ChatGptWebSocketPool>>,
     parse_options: OpenAiResponsesParseOptions,
     sse_req: reqwest::Request,
     tx: mpsc::Sender<StreamEvent>,
@@ -91,6 +106,60 @@ struct ChatGptWebSocketOutcome {
     response_id: Option<String>,
     response_items: Vec<serde_json::Value>,
     socket: ChatGptWebSocket,
+}
+
+impl ChatGptWebSocketPool {
+    fn prune(&mut self, now: Instant) {
+        self.sessions.retain(|_, session| !session.is_expired(now));
+        self.suppressed_until
+            .retain(|_, suppressed_until| *suppressed_until > now);
+    }
+
+    fn store_completed(
+        &mut self,
+        session_key: &str,
+        outcome: ChatGptWebSocketOutcome,
+        full_body: &serde_json::Value,
+        use_cached_context: bool,
+        created_at: Instant,
+    ) {
+        let continuation = use_cached_context
+            .then(|| {
+                outcome
+                    .response_id
+                    .map(|response_id| ChatGptWebSocketContinuation {
+                        request_body: reusable_websocket_body(full_body),
+                        response_id,
+                        response_items: outcome.response_items,
+                    })
+            })
+            .flatten();
+        self.suppressed_until.remove(session_key);
+        self.sessions.insert(
+            session_key.to_string(),
+            ChatGptWebSocketSession {
+                socket: outcome.socket,
+                continuation,
+                created_at,
+                last_used: Instant::now(),
+            },
+        );
+    }
+
+    fn suppress(&mut self, session_key: &str) {
+        self.sessions.remove(session_key);
+        self.suppressed_until.insert(
+            session_key.to_string(),
+            Instant::now() + WEBSOCKET_SUPPRESSION_TTL,
+        );
+    }
+
+    fn release(&mut self, session_key: &str, discard_session: bool) {
+        if discard_session {
+            self.sessions.remove(session_key);
+        }
+        self.active.remove(session_key);
+    }
 }
 
 /// ChatGPT OAuth-backed Responses provider.
@@ -104,9 +173,7 @@ pub struct ChatGptResponses {
     thinking_level_map: Option<ThinkingLevelMap>,
     body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
-    websocket_sessions: Arc<Mutex<HashMap<String, ChatGptWebSocketSession>>>,
-    active_websocket_sessions: Arc<Mutex<HashSet<String>>>,
-    failed_websocket_sessions: Arc<Mutex<HashSet<String>>>,
+    websocket_pool: Arc<Mutex<ChatGptWebSocketPool>>,
 }
 
 impl ChatGptResponses {
@@ -200,27 +267,19 @@ impl Provider for ChatGptResponses {
         let ws_headers = websocket_headers(&auth_header, &account_id, &self.headers, &request_id);
 
         let mut use_websocket = transport != OpenAiOauthTransport::Sse;
-        if let Some(key) = &session_key
-            && self.failed_websocket_sessions.lock().await.contains(key)
-        {
-            use_websocket = false;
-        }
         let mut existing_session = None;
         let active_session_key = if let Some(key) = &session_key
             && use_websocket
         {
-            let mut active_sessions = self.active_websocket_sessions.lock().await;
-            if active_sessions.contains(key) {
+            let now = Instant::now();
+            let mut pool = self.websocket_pool.lock().await;
+            pool.prune(now);
+            if pool.active.contains(key) || pool.suppressed_until.contains_key(key) {
                 use_websocket = false;
                 None
             } else {
-                let now = Instant::now();
-                let mut sessions = self.websocket_sessions.lock().await;
-                prune_expired_websocket_sessions(&mut sessions, now);
-                existing_session = sessions
-                    .remove(key)
-                    .filter(|session| !session.is_expired(now));
-                active_sessions.insert(key.clone());
+                existing_session = pool.sessions.remove(key);
+                pool.active.insert(key.clone());
                 Some(key.clone())
             }
         } else {
@@ -236,9 +295,7 @@ impl Provider for ChatGptResponses {
         };
 
         let client = self.client.clone();
-        let sessions = Arc::clone(&self.websocket_sessions);
-        let active_sessions = Arc::clone(&self.active_websocket_sessions);
-        let failed_sessions = Arc::clone(&self.failed_websocket_sessions);
+        let websocket_pool = Arc::clone(&self.websocket_pool);
         Ok(CompletionStream::spawned(
             rx,
             move |transport_cancel| async move {
@@ -255,9 +312,7 @@ impl Provider for ChatGptResponses {
                             active_session_key,
                             session_created_at,
                             existing_session,
-                            sessions,
-                            active_sessions,
-                            failed_sessions,
+                            websocket_pool,
                             parse_options,
                             sse_req,
                             tx,
@@ -366,10 +421,7 @@ impl ChatGptResponsesBuilder {
             thinking_level_map: self.thinking_level_map,
             body_params: self.body_params,
             client: reqwest::Client::new(),
-            websocket_sessions: Arc::new(Mutex::new(HashMap::new())),
-
-            active_websocket_sessions: Arc::new(Mutex::new(HashSet::new())),
-            failed_websocket_sessions: Arc::new(Mutex::new(HashSet::new())),
+            websocket_pool: Arc::new(Mutex::new(ChatGptWebSocketPool::default())),
         })
     }
 }
@@ -667,12 +719,6 @@ fn request_body_without_input(body: &serde_json::Value) -> serde_json::Value {
     }
     copy
 }
-fn prune_expired_websocket_sessions(
-    sessions: &mut HashMap<String, ChatGptWebSocketSession>,
-    now: Instant,
-) {
-    sessions.retain(|_, session| !session.is_expired(now));
-}
 
 fn websocket_headers(
     auth_header: &str,
@@ -711,105 +757,133 @@ async fn run_with_websocket_fallback(
         use_cached_context,
         session_key,
         mut active_session_key,
-        session_created_at,
-        existing_session,
-        sessions,
-        active_sessions,
-        failed_sessions,
+        mut session_created_at,
+        mut existing_session,
+        websocket_pool,
         parse_options,
         sse_req,
         tx,
     } = run;
     let operation = async {
-        match run_websocket(
-            ws_url,
-            ws_headers,
-            websocket_body,
-            existing_session,
-            parse_options,
-            tx.clone(),
-        )
-        .await
-        {
-            Ok(outcome) => {
-                if let Some(key) = &session_key {
-                    let continuation = use_cached_context
-                        .then(|| {
-                            outcome
-                                .response_id
-                                .map(|response_id| ChatGptWebSocketContinuation {
-                                    request_body: reusable_websocket_body(&full_body),
-                                    response_id,
-                                    response_items: outcome.response_items,
-                                })
-                        })
-                        .flatten();
-                    let now = Instant::now();
-                    sessions.lock().await.insert(
-                        key.clone(),
-                        ChatGptWebSocketSession {
-                            socket: outcome.socket,
-                            continuation,
-                            created_at: session_created_at,
-                            last_used: now,
-                        },
+        let mut attempt = 1;
+        let mut attempt_body = websocket_body;
+        loop {
+            let result = run_websocket(
+                ws_url.clone(),
+                ws_headers.clone(),
+                attempt_body,
+                existing_session.take(),
+                parse_options,
+                tx.clone(),
+            )
+            .await;
+
+            match result {
+                Ok(outcome) => {
+                    if let Some(key) = &session_key {
+                        websocket_pool.lock().await.store_completed(
+                            key,
+                            outcome,
+                            &full_body,
+                            use_cached_context,
+                            session_created_at,
+                        );
+                    }
+                    return;
+                }
+                Err(WebSocketFailure::Api(error)) => {
+                    if let Some(key) = &session_key {
+                        websocket_pool.lock().await.sessions.remove(key);
+                    }
+                    send_chatgpt_api_stream_error(&tx, &error).await;
+                    return;
+                }
+                Err(failure) if failure.committed_output() => {
+                    if let Some(key) = &session_key {
+                        websocket_pool.lock().await.suppress(key);
+                    }
+                    send_websocket_stream_error(&tx, &failure.to_string()).await;
+                    return;
+                }
+                Err(failure)
+                    if attempt < WEBSOCKET_MAX_ATTEMPTS && !failure.fallback_immediately() =>
+                {
+                    tracing::warn!(
+                        attempt,
+                        max_attempts = WEBSOCKET_MAX_ATTEMPTS,
+                        error = %failure,
+                        "ChatGPT WebSocket stalled; reconnecting"
                     );
                 }
-            }
-            Err(failure) if should_fallback_to_sse(&failure) => {
-                tracing::debug!(
-                    error = %failure,
-                    "ChatGPT WebSocket failed before stream start; falling back to SSE"
-                );
-
-                mark_websocket_session_failed(&failed_sessions, session_key.as_ref()).await;
-                if let Some(key) = active_session_key.take() {
-                    active_sessions.lock().await.remove(&key);
+                Err(failure) => {
+                    tracing::warn!(
+                        attempt,
+                        error = %failure,
+                        "ChatGPT WebSocket unavailable; falling back to HTTPS"
+                    );
+                    if let Some(key) = &session_key {
+                        let mut pool = websocket_pool.lock().await;
+                        pool.suppress(key);
+                        if let Some(active_key) = active_session_key.take() {
+                            pool.active.remove(&active_key);
+                        }
+                    }
+                    run_sse(client, sse_req, tx, parse_options).await;
+                    return;
                 }
-                run_sse(client, sse_req, tx, parse_options).await;
             }
-            Err(WebSocketFailure::Api(error)) => {
-                if let Some(key) = &session_key {
-                    sessions.lock().await.remove(key);
-                }
-                tracing::debug!(
-                    error = %error,
-                    "ChatGPT WebSocket API error"
-                );
-                send_chatgpt_api_stream_error(&tx, &error).await;
-            }
-            Err(failure) => {
-                if let Some(key) = &session_key {
-                    sessions.lock().await.remove(key);
-                }
 
-                mark_websocket_session_failed(&failed_sessions, session_key.as_ref()).await;
-
-                tracing::debug!(
-                    error = %failure,
-                    "ChatGPT WebSocket failed after stream start"
-                );
-                send_websocket_stream_error(&tx, &failure.to_string()).await;
-            }
+            attempt += 1;
+            attempt_body = full_body.clone();
+            session_created_at = Instant::now();
+            tokio::time::sleep(WEBSOCKET_RETRY_DELAY).await;
         }
     };
     let cancelled = tokio::select! {
         () = cancel.cancelled() => true,
         () = operation => false,
     };
-    if cancelled && let Some(key) = &session_key {
-        sessions.lock().await.remove(key);
-    }
     if let Some(key) = active_session_key {
-        active_sessions.lock().await.remove(&key);
+        websocket_pool.lock().await.release(&key, cancelled);
     }
 }
-async fn mark_websocket_session_failed(
-    failed_sessions: &Arc<Mutex<HashSet<String>>>,
-    session_key: Option<&String>,
-) {
-    if let Some(key) = session_key {
-        failed_sessions.lock().await.insert(key.clone());
+
+struct BufferedStreamEvents {
+    tx: mpsc::Sender<StreamEvent>,
+    pending: Vec<StreamEvent>,
+    semantic_output: bool,
+}
+
+impl BufferedStreamEvents {
+    fn new(tx: mpsc::Sender<StreamEvent>) -> Self {
+        Self {
+            tx,
+            pending: Vec::new(),
+            semantic_output: false,
+        }
+    }
+
+    fn semantic_output(&self) -> bool {
+        self.semantic_output
+    }
+
+    async fn send(
+        &mut self,
+        event: StreamEvent,
+    ) -> std::result::Result<(), mpsc::error::SendError<StreamEvent>> {
+        if self.semantic_output || matches!(&event, StreamEvent::Error { .. }) {
+            return self.tx.send(event).await;
+        }
+        if !event.commits_output() {
+            self.pending.push(event);
+            return Ok(());
+        }
+
+        self.semantic_output = true;
+        for pending in self.pending.drain(..) {
+            self.tx.send(pending).await?;
+        }
+        self.tx.send(event).await
     }
 }
 
@@ -826,30 +900,42 @@ async fn run_websocket(
     } else {
         connect_chatgpt_websocket(&url, &headers).await?
     };
-    let create = socket.send(WsMessage::Text(
-        websocket_create_message(body).to_string().into(),
-    ));
-    tokio::time::timeout(STREAM_IDLE_TIMEOUT, create)
-        .await
-        .map_err(|_| {
-            WebSocketFailure::before_start(format!(
-                "ChatGPT WebSocket request timed out after {}s",
-                STREAM_IDLE_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|error| WebSocketFailure::before_start(error.to_string()))?;
+    tokio::time::timeout(
+        WEBSOCKET_CONNECT_TIMEOUT,
+        socket.send(WsMessage::Text(
+            websocket_create_message(body).to_string().into(),
+        )),
+    )
+    .await
+    .map_err(|_| WebSocketFailure::before_output("ChatGPT WebSocket request send timed out"))?
+    .map_err(|error| WebSocketFailure::before_output(error.to_string()))?;
 
     let mut state = OpenAiResponsesStreamState::with_parse_options(parse_options);
-    let mut emitted_event = false;
+    let mut events = BufferedStreamEvents::new(tx);
+    let first_output_deadline = tokio::time::Instant::now() + CHATGPT_FIRST_OUTPUT_TIMEOUT;
 
     loop {
-        let message = tokio::time::timeout(STREAM_IDLE_TIMEOUT, socket.next())
+        let timeout = if events.semantic_output() {
+            STREAM_IDLE_TIMEOUT
+        } else {
+            first_output_deadline.saturating_duration_since(tokio::time::Instant::now())
+        };
+        let message = tokio::time::timeout(timeout, socket.next())
             .await
-            .map_err(|_| websocket_failure("ChatGPT WebSocket stream timed out", emitted_event))?;
+            .map_err(|_| {
+                websocket_failure(
+                    if events.semantic_output() {
+                        "ChatGPT WebSocket stream timed out"
+                    } else {
+                        "ChatGPT WebSocket produced no model output before its deadline"
+                    },
+                    events.semantic_output(),
+                )
+            })?;
         let Some(message) = message else {
             return Err(websocket_failure(
-                "ChatGPT WebSocket closed before stream start",
-                emitted_event,
+                "ChatGPT WebSocket closed before completion",
+                events.semantic_output(),
             ));
         };
 
@@ -858,31 +944,42 @@ async fn run_websocket(
             Ok(WsMessage::Binary(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             Ok(WsMessage::Close(_)) => {
                 return Err(websocket_failure(
-                    "ChatGPT WebSocket stream closed before completion",
-                    emitted_event,
+                    "ChatGPT WebSocket closed before completion",
+                    events.semantic_output(),
                 ));
             }
-            Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_)) => continue,
+            Ok(WsMessage::Ping(payload)) => {
+                socket
+                    .send(WsMessage::Pong(payload))
+                    .await
+                    .map_err(|error| {
+                        websocket_failure(error.to_string(), events.semantic_output())
+                    })?;
+                continue;
+            }
+            Ok(WsMessage::Pong(_) | WsMessage::Frame(_)) => continue,
             Err(error) => {
-                return Err(websocket_failure(error.to_string(), emitted_event));
+                return Err(websocket_failure(
+                    error.to_string(),
+                    events.semantic_output(),
+                ));
             }
         };
 
         let json = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| {
             websocket_failure(
                 format!("Invalid ChatGPT WebSocket JSON: {error}"),
-                emitted_event,
+                events.semantic_output(),
             )
         })?;
-        let starts_stream = websocket_event_starts_stream(&json);
         if let Some(error) = chatgpt_websocket_event_error(&json) {
-            if error.is_websocket_connection_limit() && !emitted_event && !starts_stream {
-                return Err(WebSocketFailure::before_start(error.to_string()));
+            if error.is_websocket_connection_limit() && !events.semantic_output() {
+                return Err(WebSocketFailure::before_output(error.to_string()));
             }
             return Err(WebSocketFailure::Api(error));
         }
-        emitted_event |= starts_stream;
-        if parse_json_stream_event(&tx, &json, &mut state).await {
+        let finished = parse_websocket_event(&json, &mut state, &mut events).await?;
+        if finished {
             return Ok(ChatGptWebSocketOutcome {
                 response_id: state.response_id.clone(),
                 response_items: state.completed_items.clone(),
@@ -892,17 +989,56 @@ async fn run_websocket(
     }
 }
 
+async fn parse_websocket_event(
+    json: &serde_json::Value,
+    state: &mut OpenAiResponsesStreamState,
+    events: &mut BufferedStreamEvents,
+) -> std::result::Result<bool, WebSocketFailure> {
+    let (parse_tx, mut parse_rx) = mpsc::channel(16);
+    let mut parser = Box::pin(parse_json_stream_event(&parse_tx, json, state));
+    let finished = loop {
+        tokio::select! {
+            finished = &mut parser => break finished,
+            Some(event) = parse_rx.recv() => {
+                let committed_output = events.semantic_output();
+                events.send(event).await.map_err(|_| {
+                    websocket_failure("ChatGPT WebSocket consumer closed", committed_output)
+                })?;
+            }
+        }
+    };
+    drop(parser);
+    while let Ok(event) = parse_rx.try_recv() {
+        let committed_output = events.semantic_output();
+        events
+            .send(event)
+            .await
+            .map_err(|_| websocket_failure("ChatGPT WebSocket consumer closed", committed_output))?;
+    }
+    Ok(finished)
+}
+
 async fn connect_chatgpt_websocket(
     url: &str,
     headers: &[(String, String)],
 ) -> std::result::Result<ChatGptWebSocket, WebSocketFailure> {
     let request = websocket_request(url, headers)
-        .map_err(|error| WebSocketFailure::before_start(error.to_string()))?;
+        .map_err(|error| WebSocketFailure::before_output(error.to_string()))?;
     let connect = connect_async_tls_with_config(request, None, false, None);
     match tokio::time::timeout(WEBSOCKET_CONNECT_TIMEOUT, connect).await {
         Ok(Ok((socket, _))) => Ok(socket),
-        Ok(Err(error)) => Err(WebSocketFailure::before_start(error.to_string())),
-        Err(_) => Err(WebSocketFailure::before_start(format!(
+        Ok(Err(error)) => {
+            if matches!(
+                &error,
+                tokio_tungstenite::tungstenite::Error::Http(response)
+                    if response.status().as_u16() == 426
+            ) {
+                Err(WebSocketFailure::Fallback(error.to_string()))
+            } else {
+                Err(WebSocketFailure::before_output(error.to_string()))
+            }
+        }
+        Err(_) => Err(WebSocketFailure::before_output(format!(
             "ChatGPT WebSocket connect timed out after {:.1}s",
             WEBSOCKET_CONNECT_TIMEOUT.as_secs_f64()
         ))),
@@ -999,43 +1135,44 @@ async fn send_chatgpt_api_stream_error(tx: &mpsc::Sender<StreamEvent>, error: &C
 
 #[derive(Debug)]
 enum WebSocketFailure {
-    BeforeStart(String),
-    AfterStart(String),
+    BeforeOutput(String),
+    AfterOutput(String),
+    Fallback(String),
     Api(ChatGptApiStreamError),
 }
 
 impl WebSocketFailure {
-    fn before_start(message: impl Into<String>) -> Self {
-        Self::BeforeStart(message.into())
+    fn before_output(message: impl Into<String>) -> Self {
+        Self::BeforeOutput(message.into())
+    }
+
+    fn committed_output(&self) -> bool {
+        matches!(self, Self::AfterOutput(_))
+    }
+
+    fn fallback_immediately(&self) -> bool {
+        matches!(self, Self::Fallback(_))
     }
 }
 
 impl std::fmt::Display for WebSocketFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BeforeStart(message) | Self::AfterStart(message) => formatter.write_str(message),
+            Self::BeforeOutput(message) | Self::AfterOutput(message) | Self::Fallback(message) => {
+                formatter.write_str(message)
+            }
             Self::Api(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-fn websocket_failure(message: impl Into<String>, emitted_event: bool) -> WebSocketFailure {
+fn websocket_failure(message: impl Into<String>, committed_output: bool) -> WebSocketFailure {
     let message = message.into();
-    if emitted_event {
-        WebSocketFailure::AfterStart(message)
+    if committed_output {
+        WebSocketFailure::AfterOutput(message)
     } else {
-        WebSocketFailure::BeforeStart(message)
+        WebSocketFailure::BeforeOutput(message)
     }
-}
-
-fn should_fallback_to_sse(failure: &WebSocketFailure) -> bool {
-    matches!(failure, WebSocketFailure::BeforeStart(_))
-}
-
-fn websocket_event_starts_stream(json: &serde_json::Value) -> bool {
-    json["type"]
-        .as_str()
-        .is_some_and(|event_type| event_type.starts_with("response."))
 }
 fn is_chatgpt_owned_header(name: &str) -> bool {
     [
@@ -1093,8 +1230,14 @@ async fn run_sse(
     tx: mpsc::Sender<StreamEvent>,
     parse_options: OpenAiResponsesParseOptions,
 ) {
-    let Some(response) =
-        crate::provider_http::execute_stream_request(&client, req, &tx, "ChatGPT SSE").await
+    let Some(response) = crate::provider_http::execute_stream_request_with_timeout(
+        &client,
+        req,
+        &tx,
+        "ChatGPT SSE",
+        CHATGPT_RESPONSE_HEADER_TIMEOUT,
+    )
+    .await
     else {
         return;
     };
@@ -1107,13 +1250,67 @@ async fn run_sse(
         .await;
         return;
     }
-    parse_byte_stream_with_options(
+    parse_chatgpt_sse(response, tx, parse_options).await;
+}
+
+async fn parse_chatgpt_sse(
+    response: reqwest::Response,
+    tx: mpsc::Sender<StreamEvent>,
+    parse_options: OpenAiResponsesParseOptions,
+) {
+    let (parse_tx, mut parse_rx) = mpsc::channel(32);
+    let mut parser = Box::pin(parse_byte_stream_with_options(
         response.bytes_stream(),
-        tx,
+        parse_tx,
         STREAM_IDLE_TIMEOUT,
         parse_options,
-    )
-    .await;
+    ));
+    let error_tx = tx.clone();
+    let mut events = BufferedStreamEvents::new(tx);
+    let first_output_deadline = tokio::time::Instant::now() + CHATGPT_FIRST_OUTPUT_TIMEOUT;
+
+    loop {
+        let timeout = if events.semantic_output() {
+            STREAM_IDLE_TIMEOUT
+        } else {
+            first_output_deadline.saturating_duration_since(tokio::time::Instant::now())
+        };
+        let received = tokio::select! {
+            () = &mut parser => {
+                while let Ok(event) = parse_rx.try_recv() {
+                    if events.send(event).await.is_err() {
+                        return;
+                    }
+                }
+                return;
+            }
+            received = tokio::time::timeout(timeout, parse_rx.recv()) => received,
+        };
+        match received {
+            Ok(Some(event)) => {
+                if events.send(event).await.is_err() {
+                    return;
+                }
+            }
+            Ok(None) => return,
+            Err(_) => {
+                let message = if events.semantic_output() {
+                    "ChatGPT SSE stream timed out".to_string()
+                } else {
+                    format!(
+                        "ChatGPT SSE produced no model output for {:.0}s",
+                        CHATGPT_FIRST_OUTPUT_TIMEOUT.as_secs_f64()
+                    )
+                };
+                crate::provider_http::send_stream_error(
+                    &error_tx,
+                    crate::provider_http::stream_failure(message, true),
+                )
+                .await;
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1444,15 +1641,116 @@ mod tests {
     }
 
     #[test]
-    fn websocket_fallback_is_pre_start_only() {
-        assert!(should_fallback_to_sse(&websocket_failure(
-            "connect failed",
-            false
-        )));
-        assert!(!should_fallback_to_sse(&websocket_failure(
-            "stream failed",
-            true
-        )));
+    fn websocket_failure_preserves_semantic_output_boundary() {
+        assert!(!websocket_failure("connect failed", false).committed_output());
+        assert!(websocket_failure("stream failed", true).committed_output());
+    }
+
+    #[tokio::test]
+    async fn websocket_events_remain_replayable_until_semantic_output() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut events = BufferedStreamEvents::new(tx);
+
+        events
+            .send(StreamEvent::MessageStart {
+                id: "response-1".to_string(),
+                model: "gpt-test".to_string(),
+            })
+            .await
+            .expect("buffering should succeed");
+        assert!(
+            rx.try_recv().is_err(),
+            "protocol start must remain buffered"
+        );
+
+        events
+            .send(StreamEvent::Error {
+                failure: crate::provider_http::stream_failure("transport failed", true),
+            })
+            .await
+            .expect("stream errors should pass through");
+        assert!(matches!(rx.recv().await, Some(StreamEvent::Error { .. })));
+
+        events
+            .send(StreamEvent::TextDelta {
+                index: 0,
+                text: "ready".to_string(),
+            })
+            .await
+            .expect("committing output should flush buffered events");
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::MessageStart { .. })
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::TextDelta { text, .. }) if text == "ready"
+        ));
+        assert!(events.semantic_output());
+    }
+
+    #[test]
+    fn websocket_suppression_expires() {
+        let mut pool = ChatGptWebSocketPool::default();
+        pool.suppress("session-1");
+        assert!(pool.suppressed_until.contains_key("session-1"));
+
+        pool.prune(Instant::now() + WEBSOCKET_SUPPRESSION_TTL + Duration::from_millis(1));
+
+        assert!(!pool.suppressed_until.contains_key("session-1"));
+    }
+
+    #[tokio::test]
+    async fn websocket_parser_drains_large_terminal_event_without_deadlock() {
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut events = BufferedStreamEvents::new(tx);
+        let mut state = OpenAiResponsesStreamState::with_parse_options(OpenAiResponsesParseOptions);
+
+        for index in 0..10 {
+            let event = serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": index,
+                "item": {
+                    "type": "function_call",
+                    "id": format!("fc-{index}"),
+                    "call_id": format!("call-{index}"),
+                    "name": "read_file",
+                    "arguments": "{}"
+                }
+            });
+            assert!(
+                !parse_websocket_event(&event, &mut state, &mut events)
+                    .await
+                    .expect("tool event should parse")
+            );
+        }
+
+        let finished = tokio::time::timeout(
+            Duration::from_secs(1),
+            parse_websocket_event(
+                &serde_json::json!({
+                    "type": "response.completed",
+                    "response": { "id": "response-1", "usage": {} }
+                }),
+                &mut state,
+                &mut events,
+            ),
+        )
+        .await
+        .expect("terminal parsing should not block on its internal channel")
+        .expect("terminal event should parse");
+
+        assert!(finished);
+        drop(events);
+        let mut event_count = 0;
+        while rx.try_recv().is_ok() {
+            event_count += 1;
+        }
+        assert!(
+            event_count > 16,
+            "test must exceed the parser channel capacity"
+        );
     }
 
     #[test]
@@ -1513,73 +1811,31 @@ mod tests {
             .expect("test completion should start");
         assert!(
             provider
-                .active_websocket_sessions
+                .websocket_pool
                 .lock()
                 .await
+                .active
                 .contains(&session_key)
         );
 
         drop(stream);
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                let active = provider.active_websocket_sessions.lock().await;
-                if !active.contains(&session_key) {
+                if !provider
+                    .websocket_pool
+                    .lock()
+                    .await
+                    .active
+                    .contains(&session_key)
+                {
                     break;
                 }
-                drop(active);
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("cancelled WebSocket session should be released promptly");
 
-        assert!(
-            !provider
-                .failed_websocket_sessions
-                .lock()
-                .await
-                .contains(&session_key),
-            "local cancellation must not disable future WebSocket cache attempts"
-        );
         drop(listener);
-    }
-
-    #[tokio::test]
-    async fn cancelling_setup_does_not_leak_active_websocket_session() {
-        let provider = Arc::new(
-            ChatGptResponses::builder()
-                .auth(Auth::Bearer("test-token".to_string()))
-                .account_id(Some("test-account".to_string()))
-                .build()
-                .expect("test provider should build"),
-        );
-        let sessions = provider.websocket_sessions.lock().await;
-        let session_key = "cancelled-setup".to_string();
-        let mut request = CompletionRequest::new("gpt-test");
-        request.options.cache_hints.provider_session_id = Some(session_key.clone());
-        request.options.openai.oauth_transport = Some(OpenAiOauthTransport::WebSocketCached);
-
-        let running_provider = Arc::clone(&provider);
-        let completion = tokio::spawn(async move { running_provider.complete(request).await });
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while provider.active_websocket_sessions.try_lock().is_ok() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("completion should reach WebSocket session setup");
-
-        completion.abort();
-        let _ = completion.await;
-        drop(sessions);
-
-        assert!(
-            !provider
-                .active_websocket_sessions
-                .lock()
-                .await
-                .contains(&session_key),
-            "cancelling setup must not reserve the session key"
-        );
     }
 }

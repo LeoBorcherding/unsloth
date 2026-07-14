@@ -461,7 +461,7 @@ pub(super) async fn collect_stream_response(
                                 &mut progress_deadline,
                                 response_started,
                             );
-                            let event_is_semantic = semantic_output || event_commits_output(&event);
+                            let event_is_semantic = semantic_output || event.commits_output();
                             match process_stream_event_bounded(
                                 agent,
                                 event_tx,
@@ -532,7 +532,7 @@ pub(super) async fn collect_stream_response(
                     &mut progress_deadline,
                     response_started,
                 );
-                let event_is_semantic = semantic_output || event_commits_output(&event);
+                let event_is_semantic = semantic_output || event.commits_output();
                 match process_stream_event_bounded(
                     agent,
                     event_tx,
@@ -653,26 +653,10 @@ fn response_start_for_event<'a>(
         return None;
     }
 
-    if event_commits_output(event) {
+    if event.commits_output() {
         *progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
     }
     (!response_started).then_some((turn, model))
-}
-
-pub(super) fn event_commits_output(event: &ProviderStreamEvent) -> bool {
-    match event {
-        ProviderStreamEvent::TextDelta { text, .. } => !text.is_empty(),
-        ProviderStreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
-        ProviderStreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
-        ProviderStreamEvent::ContentBlockStart { block_type, .. } => block_type == "tool_use",
-        ProviderStreamEvent::MessageDelta { stop_reason, .. } => stop_reason.is_some(),
-        ProviderStreamEvent::MessageStop => true,
-        ProviderStreamEvent::MessageStart { .. }
-        | ProviderStreamEvent::ThinkingSignatureDelta { .. }
-        | ProviderStreamEvent::ContentBlockStop { .. }
-        | ProviderStreamEvent::Error { .. }
-        | ProviderStreamEvent::Ping => false,
-    }
 }
 
 fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {

@@ -19,7 +19,7 @@ pub(crate) async fn execute_stream_request(
         .await
 }
 
-async fn execute_stream_request_with_timeout(
+pub(crate) async fn execute_stream_request_with_timeout(
     client: &reqwest::Client,
     request: reqwest::Request,
     tx: &mpsc::Sender<StreamEvent>,
