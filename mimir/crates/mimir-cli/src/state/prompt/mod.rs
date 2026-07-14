@@ -1,16 +1,14 @@
 // Mimir adapted paste numbering under Apache-2.0. See crates/mimir-cli/NOTICE.
 
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    ops::Range,
-    path::PathBuf,
-};
+use std::{ops::Range, path::PathBuf};
 
 use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
 
 use cersei_types::ImageSource;
 
-use super::text_editor::{TextEdit, TextEditor, normalize_paste_newlines};
+use super::text_editor::{
+    ByteSelection, TextEdit, TextEditor, TextMutationKind, normalize_paste_newlines,
+};
 use references::{
     PromptReference, active_reference_token, reference_text_for_path, references_for_submission,
     visible_path_for_reference,
@@ -23,25 +21,24 @@ pub(crate) use references::ReferenceToken;
 pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum PromptPayload {
-    LargePaste { placeholder: String, text: String },
-    Image(SubmittedImage),
+struct PromptPayload {
+    range: Range<usize>,
+    kind: PromptPayloadKind,
 }
 
 impl PromptPayload {
     fn placeholder(&self) -> &str {
-        match self {
-            Self::LargePaste { placeholder, .. } => placeholder,
-            Self::Image(image) => image.placeholder(),
+        match &self.kind {
+            PromptPayloadKind::LargePaste { placeholder, .. } => placeholder,
+            PromptPayloadKind::Image(image) => image.placeholder(),
         }
     }
+}
 
-    fn submitted_image(&self) -> Option<SubmittedImage> {
-        match self {
-            Self::LargePaste { .. } => None,
-            Self::Image(image) => Some(image.clone()),
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PromptPayloadKind {
+    LargePaste { placeholder: String, text: String },
+    Image(SubmittedImage),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,17 +65,27 @@ impl SubmittedImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct PromptDraft {
+    text: String,
+    payloads: Vec<PromptPayload>,
+    references: Vec<PromptReference>,
+    skills: Vec<PromptSkillMention>,
+    subagents: Vec<PromptSubagentMention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmittedPrompt {
     text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
     subagents: Vec<RunSubagentMention>,
     images: Vec<SubmittedImage>,
+    draft: Option<PromptDraft>,
 }
 
 impl SubmittedPrompt {
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
-        Self::with_attachments(text, references, skills, Vec::new(), Vec::new())
+        Self::with_attachments(text, references, skills, Vec::new(), Vec::new(), None)
     }
 
     fn with_attachments(
@@ -87,6 +94,7 @@ impl SubmittedPrompt {
         skills: Vec<RunSkill>,
         subagents: Vec<RunSubagentMention>,
         images: Vec<SubmittedImage>,
+        draft: Option<PromptDraft>,
     ) -> Self {
         Self {
             text,
@@ -94,6 +102,7 @@ impl SubmittedPrompt {
             skills,
             subagents,
             images,
+            draft,
         }
     }
 
@@ -187,10 +196,9 @@ impl PromptComposer {
     }
 
     pub(crate) fn inline_payload_ranges(&self) -> Vec<Range<usize>> {
-        let text = self.text();
-        inline_payload_matches(&text, &self.payloads)
-            .into_iter()
-            .map(|found| found.range)
+        self.payloads
+            .iter()
+            .map(|payload| payload.range.clone())
             .collect()
     }
 
@@ -213,11 +221,7 @@ impl PromptComposer {
 
     pub fn insert_str(&mut self, text: &str) {
         self.leave_history_browse();
-        let old_text = self.text();
-        self.editor.insert_str(text);
-        self.sync_mentions_after_text_change(&old_text);
-
-        self.bump_revision();
+        self.insert_text(text);
     }
 
     pub fn insert_paste(&mut self, text: &str) {
@@ -225,17 +229,14 @@ impl PromptComposer {
         let char_count = text.chars().count();
         if char_count > LARGE_PASTE_CHAR_THRESHOLD {
             self.leave_history_browse();
-            self.prune_missing_payloads();
             let placeholder = self.next_large_paste_placeholder(char_count);
-            let old_text = self.text();
-            self.editor.insert_str(&placeholder);
-            self.payloads.push(PromptPayload::LargePaste {
-                placeholder,
-                text: text.into_owned(),
-            });
-            self.sync_mentions_after_text_change(&old_text);
-
-            self.bump_revision();
+            self.insert_payload(
+                &placeholder,
+                PromptPayloadKind::LargePaste {
+                    placeholder: placeholder.clone(),
+                    text: text.into_owned(),
+                },
+            );
             return;
         }
 
@@ -243,17 +244,11 @@ impl PromptComposer {
     }
     pub fn insert_image(&mut self, source: ImageSource) -> String {
         self.leave_history_browse();
-        self.prune_missing_payloads();
         let placeholder = self.next_image_placeholder();
-        let old_text = self.text();
-        self.editor.insert_str(&placeholder);
-        self.payloads.push(PromptPayload::Image(SubmittedImage::new(
-            placeholder.clone(),
-            source,
-        )));
-        self.sync_mentions_after_text_change(&old_text);
-
-        self.bump_revision();
+        self.insert_payload(
+            &placeholder,
+            PromptPayloadKind::Image(SubmittedImage::new(placeholder.clone(), source)),
+        );
         placeholder
     }
 
@@ -263,46 +258,66 @@ impl PromptComposer {
         source: ImageSource,
     ) -> Option<String> {
         self.leave_history_browse();
-        self.prune_missing_payloads();
         let placeholder = self.next_image_placeholder();
         if !self.replace_range(token.start, token.end, &placeholder) {
             return None;
         }
-        self.payloads.push(PromptPayload::Image(SubmittedImage::new(
-            placeholder.clone(),
-            source,
-        )));
-        self.bump_revision();
+        self.payloads.push(PromptPayload {
+            range: token.start..token.start + placeholder.len(),
+            kind: PromptPayloadKind::Image(SubmittedImage::new(placeholder.clone(), source)),
+        });
+        self.sort_payloads();
         Some(placeholder)
     }
 
     pub fn image_count(&self) -> usize {
-        image_count_for_submission(&self.text(), &self.payloads)
+        self.payloads
+            .iter()
+            .filter(|payload| matches!(payload.kind, PromptPayloadKind::Image(_)))
+            .count()
     }
 
     pub fn insert_newline(&mut self) {
         self.leave_history_browse();
-        let old_text = self.text();
-        self.editor.insert_newline();
-        self.sync_mentions_after_text_change(&old_text);
-
-        self.bump_revision();
+        self.insert_text("\n");
     }
 
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.leave_history_browse();
-        if let Some(range) = self.payload_range_for_edit(edit) {
-            self.replace_range(range.start, range.end, "");
-            return true;
+
+        let mutation = edit.mutation_kind();
+        let selection = self.editor.selection_bytes();
+        if mutation == Some(TextMutationKind::Insert)
+            && selection
+                .as_ref()
+                .is_none_or(|selection| selection.range.is_empty())
+        {
+            self.move_cursor_after_payload_if_inside();
         }
+        if matches!(
+            mutation,
+            Some(TextMutationKind::Insert | TextMutationKind::Delete)
+        ) {
+            self.expand_payload_selection();
+        }
+
         let old_text = self.text();
+        let old_cursor = self.cursor_byte_offset();
+        let selection = self.editor.selection_bytes();
         let handled = self.editor.apply_edit(edit);
-        if handled {
-            self.prune_missing_payloads();
-            self.sync_mentions_after_text_change(&old_text);
-            self.bump_revision();
+        if !handled {
+            return false;
         }
-        handled
+
+        let new_text = self.text();
+        let new_cursor = self.cursor_byte_offset();
+        let Some(change) = TextChange::from_editor_edit(
+            &old_text, &new_text, old_cursor, new_cursor, selection, mutation,
+        ) else {
+            return true;
+        };
+        self.finish_editor_change(&old_text, change);
+        true
     }
 
     pub fn insert_reference(
@@ -400,9 +415,21 @@ impl PromptComposer {
         let references = references_for_submission(&text, &self.references);
         let skills = skills_for_submission(&text, &self.skills);
         let subagents = subagents_for_submission(&text, &self.subagents);
-        let images = images_for_submission(&text, &self.payloads);
+        let images = images_for_submission(&self.payloads);
+        let draft = PromptDraft {
+            text,
+            payloads: self.payloads.clone(),
+            references: self.references.clone(),
+            skills: self.skills.clone(),
+            subagents: self.subagents.clone(),
+        };
         Some(SubmittedPrompt::with_attachments(
-            submitted, references, skills, subagents, images,
+            submitted,
+            references,
+            skills,
+            subagents,
+            images,
+            Some(draft),
         ))
     }
 
@@ -411,6 +438,25 @@ impl PromptComposer {
         if !submitted.has_images() {
             self.history.push(submitted.text().to_string());
         }
+    }
+
+    pub fn restore_submission(&mut self, submitted: &SubmittedPrompt) -> bool {
+        if !self.is_empty() {
+            return false;
+        }
+        let Some(draft) = submitted.draft.as_ref() else {
+            self.replace_text(submitted.text());
+            return true;
+        };
+        self.editor.replace_text(&draft.text);
+        self.history_index = None;
+        self.draft_before_history = None;
+        self.payloads.clone_from(&draft.payloads);
+        self.references.clone_from(&draft.references);
+        self.skills.clone_from(&draft.skills);
+        self.subagents.clone_from(&draft.subagents);
+        self.bump_revision();
+        true
     }
 
     pub fn submit(&mut self) -> Option<SubmittedPrompt> {
@@ -478,15 +524,151 @@ impl PromptComposer {
     }
 
     fn replace_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
+        let mut range = start..end;
+        if range.is_empty() && !replacement.is_empty() {
+            if let Some(payload) = self
+                .payloads
+                .iter()
+                .find(|payload| payload.range.start < start && start < payload.range.end)
+            {
+                range = payload.range.end..payload.range.end;
+            }
+        } else {
+            range = self.expand_payload_range(range);
+        }
+
         let old_text = self.text();
-        if !self.editor.replace_range(start, end, replacement) {
+        if !self
+            .editor
+            .replace_range(range.start, range.end, replacement)
+        {
             return false;
         }
-        self.prune_missing_payloads();
+        let change = TextChange {
+            old_changed: range.clone(),
+            new_changed: range.start..range.start + replacement.len(),
+        };
+        self.apply_payload_change(&change);
         self.sync_mentions_after_text_change(&old_text);
-
         self.bump_revision();
         true
+    }
+
+    fn insert_text(&mut self, text: &str) -> Option<Range<usize>> {
+        if self
+            .editor
+            .selection_bytes()
+            .as_ref()
+            .is_none_or(|selection| selection.range.is_empty())
+        {
+            self.move_cursor_after_payload_if_inside();
+        }
+        self.expand_payload_selection();
+
+        let old_text = self.text();
+        let old_cursor = self.cursor_byte_offset();
+        let selection = self.editor.selection_bytes();
+        self.editor.insert_str(text);
+        let new_text = self.text();
+        let change = TextChange::from_editor_edit(
+            &old_text,
+            &new_text,
+            old_cursor,
+            self.cursor_byte_offset(),
+            selection,
+            Some(TextMutationKind::Insert),
+        )?;
+        let inserted = change.new_changed.clone();
+        self.finish_editor_change(&old_text, change);
+        Some(inserted)
+    }
+
+    fn insert_payload(&mut self, placeholder: &str, kind: PromptPayloadKind) {
+        let Some(range) = self.insert_text(placeholder) else {
+            return;
+        };
+        self.payloads.push(PromptPayload { range, kind });
+        self.sort_payloads();
+    }
+
+    fn finish_editor_change(&mut self, old_text: &str, mut change: TextChange) {
+        let expanded = self.expand_payload_range(change.old_changed.clone());
+        if expanded != change.old_changed {
+            let suffix_len = expanded.end.saturating_sub(change.old_changed.end);
+            if suffix_len > 0 {
+                let suffix_end = change.new_changed.end.saturating_add(suffix_len);
+                self.editor
+                    .replace_range(change.new_changed.end, suffix_end, "");
+            }
+            if expanded.start < change.old_changed.start {
+                self.editor
+                    .replace_range(expanded.start, change.old_changed.start, "");
+            }
+            let inserted_len = change.new_changed.end - change.new_changed.start;
+            change = TextChange {
+                old_changed: expanded.clone(),
+                new_changed: expanded.start..expanded.start + inserted_len,
+            };
+            self.editor
+                .move_cursor_to_byte_offset(change.new_changed.end);
+        }
+
+        self.apply_payload_change(&change);
+        self.sync_mentions_after_text_change(old_text);
+        self.bump_revision();
+    }
+
+    fn apply_payload_change(&mut self, change: &TextChange) {
+        let old_len = change.old_changed.end - change.old_changed.start;
+        let new_len = change.new_changed.end - change.new_changed.start;
+        let delta = isize::try_from(new_len).unwrap_or(isize::MAX)
+            - isize::try_from(old_len).unwrap_or(isize::MAX);
+        let payload_count = self.payloads.len();
+        self.payloads.retain_mut(|payload| {
+            if ranges_intersect(&change.old_changed, &payload.range) {
+                return false;
+            }
+            if change.old_changed.end <= payload.range.start {
+                payload.range.start = shift_offset(payload.range.start, delta);
+                payload.range.end = shift_offset(payload.range.end, delta);
+            }
+            true
+        });
+        if self.payloads.len() < payload_count {
+            // The textarea cannot restore structured payload metadata, so do not
+            // retain an undo entry that could resurrect only its visible label.
+            self.editor.reset_undo_history();
+        }
+        self.sort_payloads();
+    }
+
+    fn expand_payload_selection(&mut self) {
+        let Some(selection) = self.editor.selection_bytes() else {
+            return;
+        };
+        let expanded = self.expand_payload_range(selection.range.clone());
+        if expanded != selection.range {
+            self.editor
+                .select_byte_range(expanded, selection.cursor_at_start);
+        }
+    }
+
+    fn expand_payload_range(&self, mut range: Range<usize>) -> Range<usize> {
+        if range.is_empty() {
+            return range;
+        }
+        for payload in &self.payloads {
+            if ranges_intersect(&range, &payload.range) {
+                range.start = range.start.min(payload.range.start);
+                range.end = range.end.max(payload.range.end);
+            }
+        }
+        range
+    }
+
+    fn sort_payloads(&mut self) {
+        self.payloads
+            .sort_unstable_by_key(|payload| payload.range.start);
     }
 
     fn move_cursor_to_byte_offset(&mut self, offset: usize) {
@@ -539,31 +721,19 @@ impl PromptComposer {
         (replacement, following_inline_space_len)
     }
 
-    fn payload_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
-        let cursor = self.cursor_byte_offset()?;
-        if edit.is_plain_backspace() {
-            self.payload_range_touching(cursor, PayloadEditDirection::Backward)
-        } else if edit.is_plain_delete() {
-            self.payload_range_touching(cursor, PayloadEditDirection::Forward)
-        } else {
-            None
-        }
-    }
-
-    fn payload_range_touching(
-        &self,
-        cursor: usize,
-        direction: PayloadEditDirection,
-    ) -> Option<Range<usize>> {
-        if self.payloads.is_empty() {
-            return None;
-        }
-
-        let text = self.text();
-        inline_payload_matches(&text, &self.payloads)
-            .into_iter()
-            .find(|found| direction.touches(cursor, &found.range))
-            .map(|found| found.range)
+    fn move_cursor_after_payload_if_inside(&mut self) {
+        let Some(cursor) = self.cursor_byte_offset() else {
+            return;
+        };
+        let Some(end) = self
+            .payloads
+            .iter()
+            .find(|payload| payload.range.start < cursor && cursor < payload.range.end)
+            .map(|payload| payload.range.end)
+        else {
+            return;
+        };
+        self.move_cursor_to_byte_offset(end);
     }
 
     fn next_large_paste_placeholder(&self, char_count: usize) -> String {
@@ -572,7 +742,7 @@ impl PromptComposer {
         let mut max_suffix = 0usize;
 
         for payload in &self.payloads {
-            let PromptPayload::LargePaste { placeholder, .. } = payload else {
+            let PromptPayloadKind::LargePaste { placeholder, .. } = &payload.kind else {
                 continue;
             };
             if placeholder == &base {
@@ -608,37 +778,23 @@ impl PromptComposer {
             next = next.saturating_add(1);
         }
     }
-
-    fn prune_missing_payloads(&mut self) {
-        if self.payloads.is_empty() {
-            return;
-        }
-
-        let text = self.text();
-        let mut visible_counts = vec![0usize; self.payloads.len()];
-        for found in inline_payload_matches(&text, &self.payloads) {
-            visible_counts[found.payload_index] += 1;
-        }
-
-        let mut payload_index = 0usize;
-        self.payloads.retain(|_| {
-            let keep = visible_counts.get_mut(payload_index).is_some_and(|count| {
-                if *count == 0 {
-                    return false;
-                }
-                *count -= 1;
-                true
-            });
-            payload_index += 1;
-            keep
-        });
-    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PromptPayloadMatch {
-    payload_index: usize,
-    range: Range<usize>,
+fn ranges_intersect(left: &Range<usize>, right: &Range<usize>) -> bool {
+    left.start < right.end && right.start < left.end
+}
+
+fn deletion_range(
+    removed_len: usize,
+    old_cursor: usize,
+    new_cursor: usize,
+) -> Option<Range<usize>> {
+    let start = if new_cursor < old_cursor {
+        new_cursor
+    } else {
+        old_cursor
+    };
+    Some(start..start.checked_add(removed_len)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -690,6 +846,60 @@ impl PromptSubagentMention {
     fn sync_from_text(&self, text: &str) -> bool {
         text.get(self.range.clone())
             .is_some_and(|visible_text| visible_text == self.visible_text)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextChange {
+    old_changed: Range<usize>,
+    new_changed: Range<usize>,
+}
+
+impl TextChange {
+    fn from_editor_edit(
+        old_text: &str,
+        new_text: &str,
+        old_cursor: Option<usize>,
+        new_cursor: Option<usize>,
+        selection: Option<ByteSelection>,
+        mutation: Option<TextMutationKind>,
+    ) -> Option<Self> {
+        if old_text == new_text {
+            return None;
+        }
+
+        if let Some(kind) = mutation {
+            let old_cursor = old_cursor?;
+            let old_changed = match (kind, selection) {
+                (TextMutationKind::History, _) if new_text.len() >= old_text.len() => {
+                    old_cursor..old_cursor
+                }
+                (TextMutationKind::History, _) => {
+                    deletion_range(old_text.len() - new_text.len(), old_cursor, new_cursor?)?
+                }
+                (_, Some(selection)) => selection.range,
+                (TextMutationKind::Insert, None) => old_cursor..old_cursor,
+                (TextMutationKind::Delete, None) => deletion_range(
+                    old_text.len().checked_sub(new_text.len())?,
+                    old_cursor,
+                    new_cursor?,
+                )?,
+            };
+            let replacement_len = new_text
+                .len()
+                .checked_add(old_changed.end - old_changed.start)?
+                .checked_sub(old_text.len())?;
+            return Some(Self {
+                new_changed: old_changed.start..old_changed.start + replacement_len,
+                old_changed,
+            });
+        }
+
+        let diff = TextDiff::between(old_text, new_text)?;
+        Some(Self {
+            old_changed: diff.old_changed,
+            new_changed: diff.new_changed,
+        })
     }
 }
 
@@ -777,74 +987,12 @@ impl TextDiff {
         range.end = shift_offset(range.end, delta).max(range.start);
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PayloadEditDirection {
-    Backward,
-    Forward,
-}
-
-impl PayloadEditDirection {
-    const fn touches(self, cursor: usize, range: &Range<usize>) -> bool {
-        match self {
-            Self::Backward => range.start < cursor && cursor <= range.end,
-            Self::Forward => range.start <= cursor && cursor < range.end,
-        }
-    }
-}
-
-fn inline_payload_matches(text: &str, payloads: &[PromptPayload]) -> Vec<PromptPayloadMatch> {
-    if payloads.is_empty() {
-        return Vec::new();
-    }
-
-    let mut placeholders = payloads
+fn images_for_submission(payloads: &[PromptPayload]) -> Vec<SubmittedImage> {
+    payloads
         .iter()
-        .enumerate()
-        .map(|(index, payload)| (index, payload.placeholder()))
-        .collect::<Vec<_>>();
-    placeholders.sort_unstable_by_key(|(_, placeholder)| std::cmp::Reverse(placeholder.len()));
-
-    let mut found = Vec::new();
-    let mut cursor = 0usize;
-    while cursor < text.len() {
-        if let Some((payload_index, placeholder)) = placeholders
-            .iter()
-            .find(|(_, placeholder)| text[cursor..].starts_with(*placeholder))
-        {
-            let end = cursor + placeholder.len();
-            found.push(PromptPayloadMatch {
-                payload_index: *payload_index,
-                range: cursor..end,
-            });
-            cursor = end;
-        } else if let Some(character) = text[cursor..].chars().next() {
-            cursor += character.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    found
-}
-
-fn image_count_for_submission(text: &str, payloads: &[PromptPayload]) -> usize {
-    let mut seen_payloads = HashSet::new();
-    inline_payload_matches(text, payloads)
-        .into_iter()
-        .filter(|found| matches!(payloads[found.payload_index], PromptPayload::Image(_)))
-        .filter(|found| seen_payloads.insert(found.payload_index))
-        .count()
-}
-
-fn images_for_submission(text: &str, payloads: &[PromptPayload]) -> Vec<SubmittedImage> {
-    let mut seen_payloads = HashSet::new();
-    inline_payload_matches(text, payloads)
-        .into_iter()
-        .filter_map(|found| {
-            seen_payloads
-                .insert(found.payload_index)
-                .then(|| payloads[found.payload_index].submitted_image())?
+        .filter_map(|payload| match &payload.kind {
+            PromptPayloadKind::Image(image) => Some(image.clone()),
+            PromptPayloadKind::LargePaste { .. } => None,
         })
         .collect()
 }
@@ -877,50 +1025,20 @@ impl Default for PromptComposer {
 }
 
 fn expand_inline_payloads(text: &str, payloads: &[PromptPayload]) -> String {
-    if payloads.is_empty() {
-        return text.to_string();
-    }
-
-    let mut text_by_placeholder = HashMap::<&str, VecDeque<&str>>::new();
-    for payload in payloads {
-        let PromptPayload::LargePaste { placeholder, text } = payload else {
-            continue;
-        };
-        text_by_placeholder
-            .entry(placeholder)
-            .or_default()
-            .push_back(text);
-    }
-
-    let mut placeholders = text_by_placeholder
-        .keys()
-        .map(|placeholder| (*placeholder).to_string())
-        .collect::<Vec<_>>();
-    placeholders.sort_unstable_by_key(|placeholder| std::cmp::Reverse(placeholder.len()));
-
     let mut expanded = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while cursor < text.len() {
-        let replacement = placeholders.iter().find_map(|placeholder| {
-            text[cursor..].starts_with(placeholder).then(|| {
-                text_by_placeholder
-                    .get_mut(placeholder.as_str())
-                    .and_then(VecDeque::pop_front)
-                    .map(|actual| (placeholder.as_str(), actual))
-            })?
-        });
-
-        if let Some((placeholder, actual)) = replacement {
-            expanded.push_str(actual);
-            cursor += placeholder.len();
-        } else if let Some(character) = text[cursor..].chars().next() {
-            expanded.push(character);
-            cursor += character.len_utf8();
-        } else {
-            break;
-        }
+    for payload in payloads {
+        let PromptPayloadKind::LargePaste { text: pasted, .. } = &payload.kind else {
+            continue;
+        };
+        let Some(prefix) = text.get(cursor..payload.range.start) else {
+            continue;
+        };
+        expanded.push_str(prefix);
+        expanded.push_str(pasted);
+        cursor = payload.range.end;
     }
-
+    expanded.push_str(text.get(cursor..).unwrap_or_default());
     expanded
 }
 

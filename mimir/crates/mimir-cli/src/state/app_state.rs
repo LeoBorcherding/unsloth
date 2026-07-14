@@ -362,6 +362,15 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
+    pub fn restore_prompt_submission(&mut self, submitted: &SubmittedPrompt) -> bool {
+        if !self.prompt.restore_submission(submitted) {
+            return false;
+        }
+        self.mentions.close();
+        self.view.dirty = true;
+        true
+    }
+
     pub fn restore_prompt_text(&mut self, text: &str) {
         self.prompt.replace_text(text);
         self.mentions.close();

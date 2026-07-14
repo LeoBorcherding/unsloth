@@ -1500,6 +1500,52 @@ async fn enter_submits_buffered_input() {
     }
 }
 
+#[test]
+fn blocked_submission_does_not_overwrite_newer_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image(test_image_source("abc123"));
+    let submitted = app
+        .state
+        .prepare_input_submission()
+        .expect("image prompt should prepare");
+    app.state.commit_input_submission(&submitted);
+    app.state.insert_str("newer draft");
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id,
+        cancellation: CancellationToken::new(),
+    });
+
+    app.submit_prompt(submitted);
+
+    assert_eq!(app.state.prompt.text(), "newer draft");
+    assert_eq!(app.state.prompt.image_count(), 0);
+}
+
+#[test]
+fn blocked_submission_restores_image_attachment() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image(test_image_source("abc123"));
+    let submitted = app
+        .state
+        .prepare_input_submission()
+        .expect("image prompt should prepare");
+    app.state.commit_input_submission(&submitted);
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id,
+        cancellation: CancellationToken::new(),
+    });
+
+    app.submit_prompt(submitted);
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Waiting for context compression...");
+}
+
 #[tokio::test]
 async fn resume_alias_opens_sessions_overlay() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

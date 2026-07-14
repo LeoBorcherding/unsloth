@@ -219,7 +219,15 @@ impl App {
             ));
             return;
         }
-        let source = match image.into_source(&self.session_config.dir) {
+        let artifact_root = match self.session_config.tool_output_artifact_dir() {
+            Ok(root) => root,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Paste image failed: {error}"));
+                return;
+            }
+        };
+        let source = match image.into_source(&artifact_root) {
             Ok(source) => source,
             Err(error) => {
                 self.state

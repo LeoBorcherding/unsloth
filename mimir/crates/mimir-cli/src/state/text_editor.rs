@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use ratatui::{
     buffer::CellWidth,
@@ -31,6 +31,14 @@ impl TextEdit {
     }
 
     #[cfg(test)]
+    pub(crate) const fn ctrl_char(character: char) -> Self {
+        Self::new(
+            TextEditKey::Char(character),
+            TextEditModifiers::new(true, false, false),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) const fn backspace() -> Self {
         Self::new(
             TextEditKey::Backspace,
@@ -44,6 +52,19 @@ impl TextEdit {
             TextEditKey::Delete,
             TextEditModifiers::new(false, false, false),
         )
+    }
+
+    pub(crate) const fn mutation_kind(self) -> Option<TextMutationKind> {
+        match (self.key, self.modifiers.ctrl, self.modifiers.alt) {
+            (TextEditKey::Enter, _, _)
+            | (TextEditKey::Tab | TextEditKey::Char(_), false, false)
+            | (TextEditKey::Char('m' | 'y'), true, false) => Some(TextMutationKind::Insert),
+            (TextEditKey::Backspace | TextEditKey::Delete, false, _)
+            | (TextEditKey::Char('h' | 'j' | 'k' | 'w' | 'x'), true, false)
+            | (TextEditKey::Char('d' | 'h'), false, true) => Some(TextMutationKind::Delete),
+            (TextEditKey::Char('r' | 'u'), true, false) => Some(TextMutationKind::History),
+            _ => None,
+        }
     }
 
     pub(crate) const fn is_backspace(self) -> bool {
@@ -61,15 +82,6 @@ impl TextEdit {
     pub(crate) const fn is_plain_right(self) -> bool {
         matches!(self.key, TextEditKey::Right) && !self.modifiers.ctrl && !self.modifiers.alt
     }
-
-    pub(crate) const fn is_plain_backspace(self) -> bool {
-        matches!(self.key, TextEditKey::Backspace) && !self.modifiers.ctrl && !self.modifiers.alt
-    }
-
-    pub(crate) const fn is_plain_delete(self) -> bool {
-        matches!(self.key, TextEditKey::Delete) && !self.modifiers.ctrl && !self.modifiers.alt
-    }
-
     pub(crate) const fn plain_up() -> Self {
         Self::new(TextEditKey::Up, TextEditModifiers::new(false, false, false))
     }
@@ -80,6 +92,13 @@ impl TextEdit {
             TextEditModifiers::new(false, false, false),
         )
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextMutationKind {
+    Insert,
+    Delete,
+    History,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +131,11 @@ impl TextEditModifiers {
     pub(crate) const fn new(ctrl: bool, alt: bool, shift: bool) -> Self {
         Self { ctrl, alt, shift }
     }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ByteSelection {
+    pub(crate) range: Range<usize>,
+    pub(crate) cursor_at_start: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -189,9 +213,54 @@ impl TextEditor {
         self.textarea.input(input_from_text_edit(edit))
     }
 
+    pub(crate) fn reset_undo_history(&mut self) {
+        let text = self.text();
+        let cursor = self.cursor_byte_offset();
+        let selection = self.selection_bytes();
+        let mask = self.textarea.mask_char();
+        self.textarea = configured_textarea(lines_from_text(&text), mask);
+
+        if let Some(selection) = selection {
+            self.select_byte_range(selection.range, selection.cursor_at_start);
+        } else if let Some(cursor) = cursor {
+            self.move_cursor_to_byte_offset(cursor);
+        }
+    }
+
     pub(crate) fn cursor_byte_offset(&self) -> Option<usize> {
         let DataCursor(row, col) = self.textarea.cursor();
         byte_offset_for_cursor(self.textarea.lines(), row, col)
+    }
+
+    pub(crate) fn selection_bytes(&self) -> Option<ByteSelection> {
+        let ((start_row, start_col), (end_row, end_col)) = self.textarea.selection_range()?;
+        let start = byte_offset_for_cursor(self.textarea.lines(), start_row, start_col)?;
+        let end = byte_offset_for_cursor(self.textarea.lines(), end_row, end_col)?;
+        let DataCursor(cursor_row, cursor_col) = self.textarea.cursor();
+        let cursor = byte_offset_for_cursor(self.textarea.lines(), cursor_row, cursor_col)?;
+        Some(ByteSelection {
+            range: start..end,
+            cursor_at_start: cursor == start,
+        })
+    }
+
+    pub(crate) fn select_byte_range(&mut self, range: Range<usize>, cursor_at_start: bool) -> bool {
+        let Some(start) = cursor_for_byte_offset(self.textarea.lines(), range.start) else {
+            return false;
+        };
+        let Some(end) = cursor_for_byte_offset(self.textarea.lines(), range.end) else {
+            return false;
+        };
+        let (anchor, cursor) = if cursor_at_start {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        self.textarea.cancel_selection();
+        self.move_cursor_to_data_cursor(anchor);
+        self.textarea.start_selection();
+        self.move_cursor_to_data_cursor(cursor);
+        true
     }
 
     pub(crate) fn replace_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
@@ -202,6 +271,8 @@ impl TextEditor {
         let Some((row, col)) = cursor_for_byte_offset(self.textarea.lines(), start) else {
             return false;
         };
+        self.textarea.cancel_selection();
+
         self.textarea.move_cursor(CursorMove::Jump(
             u16::try_from(row).unwrap_or(u16::MAX),
             u16::try_from(col).unwrap_or(u16::MAX),
@@ -213,12 +284,17 @@ impl TextEditor {
     }
 
     pub(crate) fn move_cursor_to_byte_offset(&mut self, offset: usize) {
-        if let Some((row, col)) = cursor_for_byte_offset(self.textarea.lines(), offset) {
-            self.textarea.move_cursor(CursorMove::Jump(
-                u16::try_from(row).unwrap_or(u16::MAX),
-                u16::try_from(col).unwrap_or(u16::MAX),
-            ));
+        if let Some(cursor) = cursor_for_byte_offset(self.textarea.lines(), offset) {
+            self.textarea.cancel_selection();
+            self.move_cursor_to_data_cursor(cursor);
         }
+    }
+
+    fn move_cursor_to_data_cursor(&mut self, (row, col): (usize, usize)) {
+        self.textarea.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
     }
 
     fn set_text(&mut self, text: &str) {
@@ -275,7 +351,7 @@ fn lines_from_text(text: &str) -> Vec<String> {
     if text.is_empty() {
         vec![String::new()]
     } else {
-        text.lines().map(ToString::to_string).collect()
+        text.split('\n').map(ToString::to_string).collect()
     }
 }
 
@@ -377,6 +453,15 @@ mod tests {
         editor.apply_edit(TextEdit::plain_char('é'));
 
         assert_eq!(editor.text(), "é");
+    }
+
+    #[test]
+    fn replace_text_preserves_trailing_newline() {
+        let mut editor = TextEditor::new();
+
+        editor.replace_text("hello\n");
+
+        assert_eq!(editor.text(), "hello\n");
     }
 
     #[test]

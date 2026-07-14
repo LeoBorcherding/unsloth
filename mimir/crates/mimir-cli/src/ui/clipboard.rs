@@ -33,14 +33,14 @@ impl ClipboardImage {
         Self::Bytes { media_type, bytes }
     }
 
-    pub(crate) fn into_source(self, session_dir: &Path) -> Result<ImageSource, ImageReadError> {
+    pub(crate) fn into_source(self, artifact_root: &Path) -> Result<ImageSource, ImageReadError> {
         match self {
             Self::LocalPath(path) => Ok(ImageSource::local_path(
                 path.to_string_lossy(),
                 Some(ImageDetail::High),
             )),
             Self::Bytes { media_type, bytes } => {
-                write_image_artifact(session_dir, media_type, &bytes)
+                write_image_artifact(artifact_root, media_type, &bytes)
             }
         }
     }
@@ -225,7 +225,7 @@ fn encode_png_bytes(image: &DynamicImage) -> Result<ClipboardImage, ImageReadErr
 }
 
 fn write_image_artifact(
-    session_dir: &Path,
+    artifact_root: &Path,
     media_type: &'static str,
     bytes: &[u8],
 ) -> Result<ImageSource, ImageReadError> {
@@ -233,7 +233,7 @@ fn write_image_artifact(
     let extension = image_extension(media_type);
     let relative_path =
         PathBuf::from(CLIPBOARD_IMAGE_ARTIFACT_ROOT).join(format!("{sha256}.{extension}"));
-    let full_path = session_dir.join(&relative_path);
+    let full_path = artifact_root.join(&relative_path);
     if let Some(parent) = full_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
@@ -416,6 +416,24 @@ mod tests {
         assert_eq!(image, ClipboardImage::LocalPath(path));
     }
 
+    #[test]
+    fn clipboard_bytes_are_stored_relative_to_agent_artifact_root() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let bytes = vec![1, 2, 3, 4];
+
+        let source = ClipboardImage::bytes(PNG_MEDIA_TYPE, bytes.clone())
+            .into_source(tempdir.path())
+            .expect("clipboard bytes should be stored");
+        let relative_path = source
+            .local_source_path()
+            .expect("stored source should have a relative path");
+
+        assert_eq!(
+            std::fs::read(tempdir.path().join(relative_path))
+                .expect("stored artifact should be readable"),
+            bytes
+        );
+    }
     #[test]
     fn native_copy_commands_are_declared() {
         assert!(!native_copy_commands().is_empty());

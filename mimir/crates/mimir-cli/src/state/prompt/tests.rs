@@ -21,6 +21,13 @@ fn move_cursor_to_byte_offset(prompt: &mut PromptComposer, offset: usize) {
     prompt.editor.move_cursor_to_byte_offset(offset);
 }
 
+fn select_byte_range(prompt: &mut PromptComposer, start: usize, end: usize, cursor_at_start: bool) {
+    assert!(
+        prompt.editor.select_byte_range(start..end, cursor_at_start),
+        "selection should use valid byte boundaries"
+    );
+}
+
 #[test]
 fn submit_trims_and_records_history() {
     let mut prompt = PromptComposer::new();
@@ -120,6 +127,28 @@ fn prepare_submission_does_not_clear_large_paste_draft() {
 }
 
 #[test]
+fn restoring_submission_restores_structured_image_draft() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("before ");
+    prompt.insert_image(test_image_source("abc123"));
+    prompt.insert_str(" after");
+    let submitted = prompt
+        .prepare_submission()
+        .expect("image draft should prepare");
+
+    prompt.commit_submission(&submitted);
+    prompt.restore_submission(&submitted);
+
+    assert_eq!(prompt.text(), "before [Image #1] after");
+    assert_eq!(prompt.image_count(), 1);
+    let restored = prompt
+        .prepare_submission()
+        .expect("restored image draft should prepare");
+    assert_eq!(restored.images().len(), 1);
+    assert_eq!(restored.images()[0].source, test_image_source("abc123"));
+}
+
+#[test]
 fn image_insert_uses_placeholder_and_submits_attachment() {
     let mut prompt = PromptComposer::new();
 
@@ -152,6 +181,78 @@ fn duplicate_image_placeholder_submits_single_attachment() {
     assert_eq!(submitted.text(), "[Image #1] [Image #1]");
     assert_eq!(submitted.images().len(), 1);
     assert_eq!(submitted.images()[0].source, test_image_source("abc123"));
+}
+
+#[test]
+fn duplicate_user_placeholder_does_not_move_image_identity() {
+    let mut prompt = PromptComposer::new();
+    let placeholder = prompt.insert_image(test_image_source("abc123"));
+    move_cursor_to_byte_offset(&mut prompt, 0);
+
+    let typed = format!("{placeholder} ");
+    prompt.insert_str(&typed);
+
+    assert_eq!(prompt.text(), "[Image #1] [Image #1]");
+    let expected_range = typed.len()..typed.len() + placeholder.len();
+    assert_eq!(
+        prompt.inline_payload_ranges().as_slice(),
+        std::slice::from_ref(&expected_range)
+    );
+    let submitted = prompt.submit().expect("image placeholder should submit");
+    assert_eq!(submitted.images().len(), 1);
+    assert_eq!(submitted.images()[0].source, test_image_source("abc123"));
+}
+
+#[test]
+fn undoing_duplicate_placeholder_insertion_restores_image_range() {
+    let mut prompt = PromptComposer::new();
+    let placeholder = prompt.insert_image(test_image_source("abc123"));
+    move_cursor_to_byte_offset(&mut prompt, 0);
+    prompt.insert_str(&format!("{placeholder} "));
+
+    prompt.apply_edit(TextEdit::ctrl_char('u'));
+
+    assert_eq!(prompt.text(), placeholder);
+    let expected_range = 0..placeholder.len();
+    assert_eq!(
+        prompt.inline_payload_ranges().as_slice(),
+        std::slice::from_ref(&expected_range)
+    );
+    assert_eq!(prompt.image_count(), 1);
+}
+
+#[test]
+fn redo_cannot_restore_an_image_placeholder_without_its_attachment() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_image(test_image_source("abc123"));
+
+    prompt.apply_edit(TextEdit::ctrl_char('u'));
+    assert!(prompt.text().is_empty());
+    assert_eq!(prompt.image_count(), 0);
+
+    prompt.apply_edit(TextEdit::ctrl_char('r'));
+    assert!(prompt.text().is_empty());
+    assert!(prompt.submit().is_none());
+}
+
+#[test]
+fn images_submit_in_payload_range_order() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_image(test_image_source("first"));
+    move_cursor_to_byte_offset(&mut prompt, 0);
+    prompt.insert_image(test_image_source("second"));
+
+    assert_eq!(prompt.text(), "[Image #2][Image #1]");
+    let submitted = prompt.submit().expect("images should submit");
+    let sources = submitted
+        .images()
+        .iter()
+        .map(|image| image.source.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sources,
+        [test_image_source("second"), test_image_source("first")]
+    );
 }
 
 #[test]
@@ -201,17 +302,102 @@ fn backspace_inside_image_placeholder_deletes_whole_attachment() {
 }
 
 #[test]
-fn editing_image_placeholder_drops_attachment_payload() {
+fn typing_inside_image_placeholder_moves_after_attachment() {
     let mut prompt = PromptComposer::new();
 
     prompt.insert_image(test_image_source("abc123"));
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 
+    assert_eq!(prompt.payloads.len(), 1);
+    let submitted = prompt.submit().expect("image attachment should remain");
+    assert_eq!(submitted.text(), "[Image #1]x");
+    assert_eq!(submitted.images().len(), 1);
+}
+
+#[test]
+fn empty_selection_inside_image_clamps_insertion_after_payload() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_image(test_image_source("abc123"));
+    select_byte_range(&mut prompt, 2, 2, false);
+
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    assert_eq!(prompt.text(), "[Image #1]x");
+    assert_eq!(prompt.image_count(), 1);
+}
+
+#[test]
+fn modified_delete_inside_image_placeholder_removes_whole_attachment() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_image(test_image_source("abc123"));
+    move_cursor_to_byte_offset(&mut prompt, "[Image".len());
+    prompt.apply_edit(TextEdit::ctrl_char('w'));
+
+    assert_eq!(prompt.text(), "");
     assert!(prompt.payloads.is_empty());
-    let submitted = prompt.submit().expect("edited placeholder text remains");
-    assert_eq!(submitted.text(), "[xImage #1]");
-    assert!(submitted.images().is_empty());
+    assert!(prompt.submit().is_none());
+}
+
+#[test]
+fn modified_deletion_preserves_its_non_payload_extent() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("keep ");
+    prompt.insert_image(test_image_source("abc123"));
+    prompt.insert_str(" trailing text");
+    move_cursor_to_byte_offset(&mut prompt, "keep ".len());
+
+    prompt.apply_edit(TextEdit::ctrl_char('k'));
+
+    assert_eq!(prompt.text(), "keep ");
+    assert!(prompt.payloads.is_empty());
+}
+
+#[test]
+fn selection_replacement_expands_across_image_in_both_directions() {
+    for cursor_at_start in [false, true] {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("before ");
+        prompt.insert_image(test_image_source("abc123"));
+        prompt.insert_str(" after");
+        let payload = prompt.inline_payload_ranges()[0].clone();
+        select_byte_range(&mut prompt, "bef".len(), payload.end - 2, cursor_at_start);
+
+        prompt.apply_edit(TextEdit::plain_char('x'));
+
+        assert_eq!(prompt.text(), "befx after");
+        assert!(prompt.payloads.is_empty());
+    }
+}
+
+#[test]
+fn ctrl_y_inside_image_inserts_yank_after_payload() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("yanked");
+    select_byte_range(&mut prompt, 0, "yanked".len(), false);
+    prompt.apply_edit(TextEdit::ctrl_char('x'));
+    prompt.insert_image(test_image_source("abc123"));
+    move_cursor_to_byte_offset(&mut prompt, 2);
+
+    prompt.apply_edit(TextEdit::ctrl_char('y'));
+
+    assert_eq!(prompt.text(), "[Image #1]yanked");
+    assert_eq!(prompt.image_count(), 1);
+}
+
+#[test]
+fn pasting_inside_image_placeholder_moves_after_attachment() {
+    let mut prompt = PromptComposer::new();
+
+    prompt.insert_image(test_image_source("abc123"));
+    move_cursor_to_byte_offset(&mut prompt, 1);
+    prompt.insert_paste("more context");
+
+    assert_eq!(prompt.payloads.len(), 1);
+    let submitted = prompt.submit().expect("image attachment should remain");
+    assert_eq!(submitted.text(), "[Image #1]more context");
+    assert_eq!(submitted.images().len(), 1);
 }
 
 #[test]
@@ -277,7 +463,7 @@ fn backspace_after_multibyte_text_before_placeholder_does_not_panic() {
 }
 
 #[test]
-fn character_edit_inside_large_paste_placeholder_drops_pending_payload() {
+fn typing_inside_large_paste_placeholder_moves_after_payload() {
     let mut prompt = PromptComposer::new();
     let large = large_paste('x');
 
@@ -285,10 +471,41 @@ fn character_edit_inside_large_paste_placeholder_drops_pending_payload() {
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 
-    assert!(prompt.payloads.is_empty());
-    let submitted = prompt.submit().expect("edited placeholder text remains");
-    assert_ne!(submitted.text(), large);
-    assert!(submitted.text().contains("[xPasted Content"));
+    assert_eq!(prompt.payloads.len(), 1);
+    let submitted = prompt.submit().expect("large paste should remain");
+    assert_eq!(submitted.text(), format!("{large}x"));
+}
+
+#[test]
+fn pasting_inside_large_paste_placeholder_moves_after_payload() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    prompt.insert_paste(&large);
+    move_cursor_to_byte_offset(&mut prompt, 2);
+
+    prompt.insert_paste("more context");
+
+    let submitted = prompt.submit().expect("large paste should remain");
+    assert_eq!(submitted.text(), format!("{large}more context"));
+}
+
+#[test]
+fn user_typed_large_paste_placeholder_is_not_expanded() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+    prompt.insert_paste(&large);
+    move_cursor_to_byte_offset(&mut prompt, 0);
+
+    prompt.insert_str(&placeholder);
+
+    let expected_range = placeholder.len()..placeholder.len() * 2;
+    assert_eq!(
+        prompt.inline_payload_ranges().as_slice(),
+        std::slice::from_ref(&expected_range)
+    );
+    let submitted = prompt.submit().expect("large paste should submit");
+    assert_eq!(submitted.text(), format!("{placeholder}{large}"));
 }
 
 #[test]

@@ -48,13 +48,13 @@ Adapt or omit sections based on what the repository contains:
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
         if self.pending_compression.is_some() {
-            self.state.restore_prompt_text(prompt.text());
+            self.state.restore_prompt_submission(&prompt);
             self.state.set_status("Waiting for context compression...");
             return;
         }
 
         if self.pending_session_resume.is_some() {
-            self.state.restore_prompt_text(prompt.text());
+            self.state.restore_prompt_submission(&prompt);
             self.state.set_status("Resuming session...");
             return;
         }

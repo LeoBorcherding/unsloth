@@ -45,9 +45,9 @@ const WEBSOCKET_MAX_ATTEMPTS: u32 = 2;
 const WEBSOCKET_RETRY_DELAY: Duration = Duration::from_millis(200);
 // Keep a session on HTTPS briefly after WebSocket recovery fails, then probe a fresh socket.
 const WEBSOCKET_SUPPRESSION_TTL: Duration = Duration::from_mins(5);
-// A healthy ChatGPT stream normally produces reasoning, text, or a tool call promptly.
-// Do not let protocol acknowledgements or keepalives mask a wedged request.
-const CHATGPT_FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(30);
+// ChatGPT should acknowledge a WebSocket request promptly. Once the server responds,
+// reasoning may legitimately continue without emitting semantic output.
+const WEBSOCKET_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 // Keep reusable ChatGPT WebSockets short-lived so stale session sockets do not linger.
 const SESSION_WEBSOCKET_CACHE_TTL: Duration = Duration::from_mins(5);
 // Limit connection age before forcing a fresh WebSocket.
@@ -887,6 +887,23 @@ impl BufferedStreamEvents {
     }
 }
 
+fn websocket_receive_timeout(
+    response_started: bool,
+    response_deadline: tokio::time::Instant,
+) -> Duration {
+    if response_started {
+        STREAM_IDLE_TIMEOUT
+    } else {
+        response_deadline.saturating_duration_since(tokio::time::Instant::now())
+    }
+}
+
+fn is_response_acknowledgement(json: &serde_json::Value) -> bool {
+    json.get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|event_type| event_type.starts_with("response."))
+}
+
 async fn run_websocket(
     url: String,
     headers: Vec<(String, String)>,
@@ -912,22 +929,19 @@ async fn run_websocket(
 
     let mut state = OpenAiResponsesStreamState::with_parse_options(parse_options);
     let mut events = BufferedStreamEvents::new(tx);
-    let first_output_deadline = tokio::time::Instant::now() + CHATGPT_FIRST_OUTPUT_TIMEOUT;
+    let mut response_started = false;
+    let response_deadline = tokio::time::Instant::now() + WEBSOCKET_ACK_TIMEOUT;
 
     loop {
-        let timeout = if events.semantic_output() {
-            STREAM_IDLE_TIMEOUT
-        } else {
-            first_output_deadline.saturating_duration_since(tokio::time::Instant::now())
-        };
+        let timeout = websocket_receive_timeout(response_started, response_deadline);
         let message = tokio::time::timeout(timeout, socket.next())
             .await
             .map_err(|_| {
                 websocket_failure(
-                    if events.semantic_output() {
+                    if response_started {
                         "ChatGPT WebSocket stream timed out"
                     } else {
-                        "ChatGPT WebSocket produced no model output before its deadline"
+                        "ChatGPT WebSocket did not acknowledge the request before its deadline"
                     },
                     events.semantic_output(),
                 )
@@ -949,9 +963,15 @@ async fn run_websocket(
                 ));
             }
             Ok(WsMessage::Ping(payload)) => {
-                socket
-                    .send(WsMessage::Pong(payload))
+                let timeout = websocket_receive_timeout(response_started, response_deadline);
+                tokio::time::timeout(timeout, socket.send(WsMessage::Pong(payload)))
                     .await
+                    .map_err(|_| {
+                        websocket_failure(
+                            "ChatGPT WebSocket Pong send timed out",
+                            events.semantic_output(),
+                        )
+                    })?
                     .map_err(|error| {
                         websocket_failure(error.to_string(), events.semantic_output())
                     })?;
@@ -978,6 +998,7 @@ async fn run_websocket(
             }
             return Err(WebSocketFailure::Api(error));
         }
+        response_started |= is_response_acknowledgement(&json);
         let finished = parse_websocket_event(&json, &mut state, &mut events).await?;
         if finished {
             return Ok(ChatGptWebSocketOutcome {
@@ -1250,67 +1271,13 @@ async fn run_sse(
         .await;
         return;
     }
-    parse_chatgpt_sse(response, tx, parse_options).await;
-}
-
-async fn parse_chatgpt_sse(
-    response: reqwest::Response,
-    tx: mpsc::Sender<StreamEvent>,
-    parse_options: OpenAiResponsesParseOptions,
-) {
-    let (parse_tx, mut parse_rx) = mpsc::channel(32);
-    let mut parser = Box::pin(parse_byte_stream_with_options(
+    parse_byte_stream_with_options(
         response.bytes_stream(),
-        parse_tx,
+        tx,
         STREAM_IDLE_TIMEOUT,
         parse_options,
-    ));
-    let error_tx = tx.clone();
-    let mut events = BufferedStreamEvents::new(tx);
-    let first_output_deadline = tokio::time::Instant::now() + CHATGPT_FIRST_OUTPUT_TIMEOUT;
-
-    loop {
-        let timeout = if events.semantic_output() {
-            STREAM_IDLE_TIMEOUT
-        } else {
-            first_output_deadline.saturating_duration_since(tokio::time::Instant::now())
-        };
-        let received = tokio::select! {
-            () = &mut parser => {
-                while let Ok(event) = parse_rx.try_recv() {
-                    if events.send(event).await.is_err() {
-                        return;
-                    }
-                }
-                return;
-            }
-            received = tokio::time::timeout(timeout, parse_rx.recv()) => received,
-        };
-        match received {
-            Ok(Some(event)) => {
-                if events.send(event).await.is_err() {
-                    return;
-                }
-            }
-            Ok(None) => return,
-            Err(_) => {
-                let message = if events.semantic_output() {
-                    "ChatGPT SSE stream timed out".to_string()
-                } else {
-                    format!(
-                        "ChatGPT SSE produced no model output for {:.0}s",
-                        CHATGPT_FIRST_OUTPUT_TIMEOUT.as_secs_f64()
-                    )
-                };
-                crate::provider_http::send_stream_error(
-                    &error_tx,
-                    crate::provider_http::stream_failure(message, true),
-                )
-                .await;
-                return;
-            }
-        }
-    }
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -1644,6 +1611,25 @@ mod tests {
     fn websocket_failure_preserves_semantic_output_boundary() {
         assert!(!websocket_failure("connect failed", false).committed_output());
         assert!(websocket_failure("stream failed", true).committed_output());
+    }
+
+    #[test]
+    fn websocket_acknowledgement_ends_fast_recovery_deadline() {
+        let now = tokio::time::Instant::now();
+        let deadline = now + WEBSOCKET_ACK_TIMEOUT;
+
+        assert!(!is_response_acknowledgement(&serde_json::json!({
+            "type": "codex.rate_limits"
+        })));
+        assert!(is_response_acknowledgement(&serde_json::json!({
+            "type": "response.created"
+        })));
+        assert!(websocket_receive_timeout(false, deadline) <= WEBSOCKET_ACK_TIMEOUT);
+        assert_eq!(
+            websocket_receive_timeout(true, deadline),
+            STREAM_IDLE_TIMEOUT,
+            "response-scoped events switch to ordinary idle tracking"
+        );
     }
 
     #[tokio::test]
