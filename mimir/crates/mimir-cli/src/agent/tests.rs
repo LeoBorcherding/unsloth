@@ -851,7 +851,7 @@ fn unreal_kit_agents_load_against_the_product_catalog() {
     );
 
     assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
-    assert_eq!(catalog.definitions().len(), 11);
+    assert_eq!(catalog.definitions().len(), 4);
 }
 
 #[test]
