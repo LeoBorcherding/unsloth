@@ -42,22 +42,18 @@ pub enum SessionTreeRowKind {
 
 impl SessionTreeRowKind {
     fn from_entry(entry: &SessionEntry) -> Option<Self> {
-        match entry {
-            SessionEntry::Message { message, .. } => Some(match message.role() {
+        if let Some(message) = entry.message() {
+            return Some(match message.role() {
                 Role::User => Self::User,
                 Role::Assistant => Self::Assistant,
                 Role::ToolResult => Self::Tool,
                 Role::System => Self::System,
-            }),
-            SessionEntry::Compaction { .. } => Some(Self::Compaction),
-            SessionEntry::BranchSummary { .. } => Some(Self::BranchSummary),
-            SessionEntry::FileContext { .. }
-            | SessionEntry::ModeSelection { .. }
-            | SessionEntry::PromptCommand { .. }
-            | SessionEntry::RunLifecycle { .. }
-            | SessionEntry::PlanLifecycle { .. }
-            | SessionEntry::ActiveLeaf { .. } => None,
+            });
         }
+        entry
+            .compaction()
+            .map(|_| Self::Compaction)
+            .or_else(|| entry.branch_summary().map(|_| Self::BranchSummary))
     }
 
     /// Returns the compact badge shown in tree navigation.

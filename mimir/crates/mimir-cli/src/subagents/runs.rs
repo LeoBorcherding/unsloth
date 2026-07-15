@@ -13,7 +13,7 @@ use cersei_agent::{
     Agent, ExecutionBudgetSource, ExecutionWindow, PromptCommandSubagentCompletion, RunEvent,
     RunInput, RunSkill, SessionEvent, SubagentRunStatus,
 };
-use cersei_types::{ModeSelection, StopReason, SubagentRunPresentation, TaskIntent};
+use cersei_types::{ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -109,7 +109,7 @@ pub(crate) struct SubagentLaunch {
     pub task: String,
     pub description: String,
     pub role_prompt: String,
-    pub mode_selection: ModeSelection,
+    pub mode_selection: ModeCandidates,
     pub connection: Connection,
     pub effective_tools: Vec<String>,
     pub mcp_servers: super::definition::McpServerScope,
@@ -1048,10 +1048,12 @@ impl SubagentRuns {
         commands: &mut mpsc::UnboundedReceiver<RunCommand>,
         cancel: &CancellationToken,
     ) -> DriveResult {
+        let task_intent = launch
+            .mode_selection
+            .single_mode()
+            .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
         let input = RunInput::new(&launch.task)
-            .with_task_intent(TaskIntent::Mode {
-                selection: launch.mode_selection.clone(),
-            })
+            .with_task_intent(task_intent)
             .with_skills(launch.preloaded_skills.iter().cloned())
             .with_execution_window(launch.allocation.window().clone());
         let mut stream = agent.run_stream(input);

@@ -35,10 +35,12 @@ pub use message::{
     ToolResultMessage, UserMessage,
 };
 #[doc(inline)]
-pub use mode::{BuildSubmode, ModeSelection, ModeSelectionOrigin, SessionMode, TurnMode};
+pub use mode::{
+    BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, SessionMode, TurnMode,
+};
 #[doc(inline)]
 pub use plan::{
-    AcceptedPlanContext, PlanArtifactRef, PlanDeliveryStage, PlanProposal, PlanTab,
+    AcceptedPlanContext, PlanArtifactIdentity, PlanDeliveryStage, PlanProposal, PlanTab,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
     SubagentRunPresentation, SubagentRunStatus, TaskIntent,

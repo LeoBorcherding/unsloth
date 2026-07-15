@@ -256,13 +256,9 @@ mod tests {
     }
 
     fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
-        let snapshot = SessionTreeSnapshot::from_transcript(
-            "test-session".to_string(),
-            0,
-            transcript,
-            target.clone(),
-        )
-        .expect("test transcript should produce tree snapshot");
+        let snapshot =
+            SessionTreeSnapshot::from_transcript("test-session".to_string(), 0, transcript, target)
+                .expect("test transcript should produce tree snapshot");
         TreeOverlay::from_snapshot(&snapshot)
     }
 
@@ -414,7 +410,7 @@ mod tests {
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_blocks(vec![ContentBlock::ToolCall {
                         id: "call-1".to_string(),
-                        name: "search_code".to_string(),
+                        name: "search_contents_by_grep".to_string(),
                         arguments: serde_json::json!({"query": "dream"}),
                         provider_data: serde_json::Value::Null,
 
@@ -425,7 +421,7 @@ mod tests {
                     "tool-result".to_string(),
                     Some("assistant-tool".to_string()),
                     "2026-06-24T12:00:02.000Z".to_string(),
-                    Message::tool_result("call-1", "search_code", "done", false),
+                    Message::tool_result("call-1", "search_contents_by_grep", "done", false),
                 ),
             ],
             path: None,
@@ -442,7 +438,7 @@ mod tests {
             64,
         ));
 
-        assert!(text.contains("[search_code]:"));
+        assert!(text.contains("[search_contents_by_grep]:"));
         assert!(!text.contains("assistant:"));
         assert!(!text.contains("[tool]:"));
     }

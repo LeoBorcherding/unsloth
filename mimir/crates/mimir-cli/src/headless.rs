@@ -9,7 +9,7 @@ use std::{
 use cersei_agent::{
     ExecutionBudgetSource, ExecutionWindow, RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
-    turn_mode::{BuildSubmode, ModeSelection, TurnMode},
+    turn_mode::{BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::{Value, json};
@@ -848,7 +848,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let guideline_context = crate::agent::guideline_context(&session_config.cwd);
     let tool_contracts = tools
         .iter()
-        .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let subordinate_guidelines = if guideline_context.trim().is_empty() {
@@ -897,7 +897,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
 fn contract_dump_selection(
     args: &ContractDumpArgs,
     session: &SessionConfig,
-) -> Result<ModeSelection> {
+) -> Result<SelectedMode> {
     if args.mode == SessionMode::Plan && args.submode.is_some() {
         return Err(eyre!("--submode is only valid with --mode build"));
     }
@@ -909,12 +909,10 @@ fn contract_dump_selection(
             "--submode brainstorm requires --interactive and brainstormModeEnabled=true"
         ));
     }
-    let selected = contract_dump_turn_mode(args);
-    let selection = match (args.mode, args.submode) {
-        (SessionMode::Build, None) => ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
-        _ => ModeSelection::single(selected),
-    };
-    Ok(selection)
+    Ok(SelectedMode::new(
+        contract_dump_turn_mode(args),
+        ModeSelectionOrigin::Requested,
+    ))
 }
 
 fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
@@ -1536,7 +1534,7 @@ mod tests {
         let visible_names = contract_dump_tools(&session, false)
             .unwrap()
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
@@ -1565,7 +1563,10 @@ mod tests {
 
         assert_eq!(
             selection,
-            ModeSelection::single(TurnMode::Build(BuildSubmode::Code))
+            SelectedMode::new(
+                TurnMode::Build(BuildSubmode::Code),
+                ModeSelectionOrigin::Requested,
+            )
         );
     }
 
@@ -1593,7 +1594,7 @@ mod tests {
             let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+                .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
             let contract = cersei_agent::contract::render_agent_contract(
@@ -1627,7 +1628,7 @@ mod tests {
         let selection = contract_dump_selection(&args, &session).unwrap();
         let tool_contracts = tools
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
             .map(|tool| tool.contract())
             .collect::<Vec<_>>();
         let contract = cersei_agent::contract::render_agent_contract(

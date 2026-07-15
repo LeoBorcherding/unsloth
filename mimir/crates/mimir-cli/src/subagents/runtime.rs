@@ -2,7 +2,7 @@
 
 use cersei_agent::{
     SessionMode,
-    turn_mode::{BuildSubmode, ModeSelection, TurnMode},
+    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
 use cersei_memory::MimirMemory;
 use cersei_provider::registry::ProviderCredential;
@@ -340,9 +340,9 @@ fn trusted_timeout_ceiling(
     )
 }
 
-fn child_mode_selection(read_only: bool) -> ModeSelection {
+fn child_mode_selection(read_only: bool) -> ModeCandidates {
     if read_only {
-        ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat))
+        ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat))
     } else {
         cersei_agent::turn_mode::code_task_selection()
     }

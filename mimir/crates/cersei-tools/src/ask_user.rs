@@ -56,9 +56,6 @@ impl Tool for AskUserQuestionTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn description(&self) -> &'static str {
-        "Ask up to three structured clarification questions. Prefer predefined choices, put the recommended choice first, and do not add redundant Other options."
-    }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
     }
@@ -126,10 +123,7 @@ impl Tool for AskUserQuestionTool {
             return ToolResult::error(error);
         }
 
-        let response_rx = match ctx
-            .tool_runtime
-            .begin_ask_user(&ctx.session_id, input.questions.clone())
-        {
+        let response_rx = match ctx.tool_runtime.begin_ask_user(input.questions.clone()) {
             Ok(response_rx) => response_rx,
             Err(error) => {
                 return ToolResult::error(error).with_presentation(self.presentation(&Value::Null));
@@ -137,7 +131,6 @@ impl Tool for AskUserQuestionTool {
         };
         let _guard = AskUserRequestGuard {
             runtime: ctx.tool_runtime.clone(),
-            session_id: ctx.session_id.clone(),
         };
 
         match response_rx.await {
@@ -156,12 +149,11 @@ impl Tool for AskUserQuestionTool {
 
 struct AskUserRequestGuard {
     runtime: crate::ToolRuntimeState,
-    session_id: String,
 }
 
 impl Drop for AskUserRequestGuard {
     fn drop(&mut self) {
-        self.runtime.clear_ask_user(&self.session_id);
+        self.runtime.clear_ask_user();
     }
 }
 
@@ -262,7 +254,6 @@ mod tests {
         let tool = AskUserQuestionTool;
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
         let runtime = ctx.tool_runtime.clone();
-        let session_id = ctx.session_id.clone();
         let task = tokio::spawn(async move {
             tool.execute(
                 serde_json::json!({
@@ -280,7 +271,7 @@ mod tests {
             .await
         });
         tokio::task::yield_now().await;
-        assert!(runtime.answer_ask_user(&session_id, "Current file"));
+        assert!(runtime.answer_ask_user("Current file"));
         let result = task.await.expect("ask_user task should finish");
 
         assert!(!result.is_error);

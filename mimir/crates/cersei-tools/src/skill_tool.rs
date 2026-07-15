@@ -52,10 +52,6 @@ impl Tool for SkillTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn description(&self) -> &str {
-        "Read a named skill's instructions before applying that skill. This only reads documentation; it does not execute templates."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
@@ -243,14 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn skill_tool_description_matches_required_name_schema() {
+    fn skill_tool_contract_matches_required_name_schema() {
         let tool = SkillTool::new();
+        let contract = tool.contract();
 
-        assert!(!tool.description().contains("List available skills"));
-        assert!(
-            tool.description()
-                .contains("Read a named skill's instructions")
-        );
+        assert!(!contract.usage.contains("List available skills"));
+        assert!(contract.summary.contains("named skill"));
         assert_eq!(
             tool.input_schema()["required"]
                 .as_array()

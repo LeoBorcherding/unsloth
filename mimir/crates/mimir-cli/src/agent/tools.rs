@@ -5,7 +5,7 @@ use crate::session::SessionConfig;
 use crate::subagents::{definition::ToolPolicy, runs::SubagentRuns, tools as subagent_tools};
 use cersei_agent::{
     SessionMode,
-    turn_mode::{ModeSelection, default_selection_for_session_mode},
+    turn_mode::{ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode},
 };
 
 use cersei_memory::MimirMemory;
@@ -31,7 +31,6 @@ pub(crate) fn mimir_toolset(
         Box::new(cersei_tools::anchor_edit::EditFileTool),
         Box::new(cersei_tools::glob_tool::GlobTool),
         Box::new(cersei_tools::grep_tool::GrepTool),
-        Box::new(cersei_tools::code_search::CodeSearchTool::new()),
         Box::new(cersei_tools::shell::ShellTool),
         Box::new(cersei_tools::web_fetch::WebFetchTool),
         Box::new(cersei_tools::web_search::WebSearchTool::with_provider(
@@ -92,17 +91,19 @@ pub(crate) fn model_visible_tool_names(
     mode: SessionMode,
     tools: &[Box<dyn cersei_tools::Tool>],
 ) -> Vec<String> {
-    let selection = default_selection_for_session_mode(mode);
+    let selection = default_selection_for_session_mode(mode)
+        .resolve(ModeSelectionOrigin::Default)
+        .expect("default mode candidates should resolve");
     tools
         .iter()
-        .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))
+        .filter(|tool| mimir_tool_visible(selection, tool.as_ref()))
         .map(|tool| tool.name().to_string())
         .collect()
 }
 
-pub(crate) fn mimir_tool_visible(selection: &ModeSelection, tool: &dyn cersei_tools::Tool) -> bool {
+pub(crate) fn mimir_tool_visible(selection: SelectedMode, tool: &dyn cersei_tools::Tool) -> bool {
     cersei_agent::turn_mode::tool_policy::model_visible_tool(
-        selection,
+        &selection,
         tool,
         false,
         cersei_agent::turn_mode::tool_policy::ModelRequestKind::Ordinary,

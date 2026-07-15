@@ -853,6 +853,24 @@ impl App {
             .await?;
         let target_leaf = resolved.target_leaf.clone();
         let editor_text = resolved.editor_text;
+        let source_projection = self
+            .memory
+            .project_session(&source_session_id, target_leaf.clone())
+            .await?;
+        let source_plan = if let Some(lifecycle) = source_projection.plan_lifecycle.as_ref() {
+            let snapshot = self
+                .plan_store
+                .artifact_snapshot(&source_session_id, &lifecycle.artifact);
+            let document = crate::plan::PlanStore::load_artifact(&snapshot)?.ok_or_else(|| {
+                color_eyre::eyre::eyre!(
+                    "active plan artifact '{}' is missing",
+                    snapshot.path().display()
+                )
+            })?;
+            Some((lifecycle.clone(), document))
+        } else {
+            None
+        };
         self.memory
             .fork(
                 &source_session_id,
@@ -861,6 +879,38 @@ impl App {
                 target_leaf.clone(),
             )
             .await?;
+
+        if let Some((mut lifecycle, source_document)) = source_plan {
+            let forked_document = match self.plan_store.copy_for_session(
+                &target_session_id,
+                &source_document,
+                &lifecycle.artifact.display_name,
+            ) {
+                Ok(document) => document,
+                Err(error) => {
+                    let _ = self.memory.delete_session(&target_session_id).await;
+                    return Err(error);
+                }
+            };
+            lifecycle.artifact = cersei_types::PlanArtifactIdentity::new(
+                forked_document.slug.clone(),
+                forked_document.slug.clone(),
+                lifecycle.artifact.display_name,
+            );
+            if let Err(error) = self
+                .memory
+                .append_entries(
+                    &target_session_id,
+                    cersei_memory::SessionAppendParent::Active,
+                    &[cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)],
+                )
+                .await
+            {
+                let _ = std::fs::remove_file(&forked_document.path);
+                let _ = self.memory.delete_session(&target_session_id).await;
+                return Err(error.into());
+            }
+        }
 
         self.session_config.id = target_session_id;
         self.subagents.reset(self.session_config.id.clone());
@@ -895,8 +945,11 @@ impl App {
         let Ok(artifact_root) = self.session_config.tool_output_artifact_dir() else {
             return;
         };
-        self.state
-            .replace_history_projection_with_artifact_root(projection, &artifact_root);
+        self.state.replace_history_projection_with_artifact_root(
+            projection,
+            &artifact_root,
+            &self.session_config.cwd.join(".mimir").join("plans"),
+        );
         self.apply_projection_runtime_state(projection);
     }
 
@@ -913,10 +966,9 @@ impl App {
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         let session_mode = projection
-            .mode_selection
-            .as_ref()
-            .map_or(cersei_agent::SessionMode::Build, |selection| {
-                selection.session_mode()
+            .selected_mode
+            .map_or(cersei_agent::SessionMode::Build, |selected| {
+                selected.session_mode()
             });
         self.sync_input_mode_to_session_mode(session_mode);
         if let Some(agent) = self.session.agent() {
@@ -955,7 +1007,7 @@ impl App {
         let matches_plan = match input.task_intent() {
             cersei_agent::TaskIntent::PlanRefine { artifact }
             | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
-                artifact.slug == plan.slug && artifact.path == plan.path
+                artifact.slug == plan.slug
             }
             _ => false,
         };

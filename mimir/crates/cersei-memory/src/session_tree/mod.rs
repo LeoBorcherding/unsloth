@@ -16,13 +16,14 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const TREE_SESSION_VERSION: u8 = 6;
+pub(crate) const TREE_SESSION_VERSION: u8 = 7;
 
 pub use leaf::{SessionLeafTarget, SessionRevision, SessionRevisionLeaf};
 pub(crate) use parse::{parse_entry_line, parse_tree};
 pub(crate) use path::SessionPathIndex;
 pub use projection::{ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry};
 pub(crate) use projection::{branch_messages_after_common_ancestor, project_entries};
+pub(crate) use schema::SessionEntryPayload;
 pub use schema::{
     PlanLifecycleStatus, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
     SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionRef,

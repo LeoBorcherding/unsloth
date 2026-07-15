@@ -6,7 +6,6 @@ pub const CREATE: &str = "create";
 pub const EDIT_FILE: &str = "edit_file";
 pub const GLOB: &str = "search_paths_by_glob";
 pub const GREP: &str = "search_contents_by_grep";
-pub const CODE_SEARCH: &str = "search_code";
 pub const SKILL: &str = "read_skill";
 pub const SHELL: &str = "shell";
 pub const WEB_FETCH: &str = "fetch_url";

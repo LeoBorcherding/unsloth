@@ -2,7 +2,7 @@ use crate::{
     Agent, ExecutionController,
     context_analyzer::ContextAnalysis,
     contract::RequestGuidance,
-    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
 };
 
 use cersei_types::Result;
@@ -12,7 +12,7 @@ use super::{context::ContextFrameOutcome, context::ContextManager, request};
 pub(super) fn build_analyzed_request(
     agent: &Agent,
     request_guidance: &[RequestGuidance],
-    selection: &ModeSelection,
+    selection: SelectedMode,
     execution: &ExecutionController,
     request_kind: ModelRequestKind,
 ) -> Result<(

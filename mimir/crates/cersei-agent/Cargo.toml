@@ -32,25 +32,7 @@ chrono = { workspace = true }
 anyhow = { workspace = true }
 tempfile = { workspace = true }
 
-[features]
-# Benchmark features — opt-in for general_agent_bench example.
-jemalloc-bench = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
-bench-full = ["jemalloc-bench"]
-[dependencies.tikv-jemallocator]
-version  = "0.7"
-optional = true
-
-[dependencies.tikv-jemalloc-ctl]
-version  = "0.7"
-features = ["stats"]
-optional = true
-
 [dev-dependencies]
 
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
-
-[[example]]
-name = "general_agent_bench"
-path = "benchmarks/general_agent_bench.rs"
-required-features = ["bench-full"]

@@ -17,6 +17,7 @@ mod tests;
 pub use auth::{AuthStore, OAuthCredential, ProviderCredential, ResolvedAuth};
 pub use registry_impl::ProviderRegistry;
 pub use spec::{
-    ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelModality, ModelRow, ModelSpec,
-    ProviderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap, ThinkingLevelValue,
+    ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelRow, ModelSpec, ProviderSpec,
+    ReasoningEffort, ResolvedModel, ThinkingLevelMap, ThinkingLevelValue,
+    normalize_openai_chat_base_url,
 };

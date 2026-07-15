@@ -8,10 +8,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    AgentOutput, ExecutionSnapshot, ExecutionSummary,
-    turn_mode::{ModeSelection, ModeSelectionOrigin},
-};
+use crate::{AgentOutput, ExecutionSnapshot, ExecutionSummary, turn_mode::SelectedMode};
 
 // ─── Session events ──────────────────────────────────────────────────────────
 
@@ -171,8 +168,7 @@ impl PlanEvent {
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
     ModeSelected {
-        mode_selection: ModeSelection,
-        origin: ModeSelectionOrigin,
+        selected: SelectedMode,
     },
     Started {
         turn: u32,

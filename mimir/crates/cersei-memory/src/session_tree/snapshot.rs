@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cersei_types::{Message, ModeSelection, PromptCommandSubagentCompletion, Result};
+use cersei_types::{Message, PromptCommandSubagentCompletion, Result, SelectedMode};
 
 use super::{
     ProjectedSessionEntry, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
@@ -10,8 +10,8 @@ use super::{
     SessionRevisionLeaf, SessionRunLifecycle, SessionTranscript, SessionTreeRow,
     projection::project_entries,
     reducers::{
-        active_file_context_records_from_path, active_mode_selection_from_path,
-        active_plan_lifecycle_from_path, current_run_lifecycle_from_path,
+        active_file_context_records_from_path, active_plan_lifecycle_from_path,
+        active_selected_mode_from_path, current_run_lifecycle_from_path,
         latest_plan_lifecycle_from_path, pending_prompt_commands_from_path,
         prompt_commands_from_path, run_lifecycles_from_path,
     },
@@ -37,7 +37,7 @@ pub struct SessionProjectionSnapshot {
     pub projected_entries: Vec<ProjectedSessionEntry>,
     pub model_messages: Vec<Message>,
     pub display_items: Vec<SessionDisplayItem>,
-    pub mode_selection: Option<ModeSelection>,
+    pub selected_mode: Option<SelectedMode>,
     pub plan_lifecycle: Option<SessionPlanLifecycle>,
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
     pub pending_prompt_commands: Vec<SessionPromptCommand>,
@@ -107,9 +107,9 @@ impl SessionTreeSnapshot {
         session_id: impl Into<String>,
         generation: u64,
         transcript: &SessionTranscript,
-        active_leaf: SessionLeafTarget,
+        active_leaf: &SessionLeafTarget,
     ) -> Result<Self> {
-        let active_leaf = transcript.normalize_target(&active_leaf)?;
+        let active_leaf = transcript.normalize_target(active_leaf)?;
         let active_path = transcript.active_path_entries(&active_leaf)?;
         Ok(Self::from_active_path(
             session_id,
@@ -165,32 +165,34 @@ impl SessionProjectionSnapshot {
         session_id: impl Into<String>,
         generation: u64,
         transcript: &SessionTranscript,
-        active_leaf: SessionLeafTarget,
+        active_leaf: &SessionLeafTarget,
     ) -> Result<Self> {
-        let active_leaf = transcript.normalize_target(&active_leaf)?;
+        let active_leaf = transcript.normalize_target(active_leaf)?;
         let active_path = transcript.active_path_entries(&active_leaf)?;
-        Self::from_active_path(session_id, generation, active_leaf, &active_path)
+        Ok(Self::from_active_path(
+            session_id,
+            generation,
+            active_leaf,
+            &active_path,
+        ))
     }
 
     /// Builds a projection snapshot from an already validated active path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the active path projection is invalid.
+    #[must_use]
     pub(crate) fn from_active_path(
         session_id: impl Into<String>,
         generation: u64,
         active_leaf: SessionLeafTarget,
         active_path: &[&SessionEntry],
-    ) -> Result<Self> {
-        let projected_entries = project_entries(active_path)?;
+    ) -> Self {
+        let projected_entries = project_entries(active_path);
         let model_messages = projected_entries
             .iter()
             .map(ProjectedSessionEntry::message)
             .collect::<Vec<_>>();
         let transcript_counts = SessionTranscriptCounts::from_messages(&model_messages);
-        let display_items = display_items_from_path(active_path)?;
-        let mode_selection = active_mode_selection_from_path(active_path);
+        let display_items = display_items_from_path(active_path);
+        let selected_mode = active_selected_mode_from_path(active_path);
         let plan_lifecycle = active_plan_lifecycle_from_path(active_path);
         let latest_plan_lifecycle = latest_plan_lifecycle_from_path(active_path);
         let pending_prompt_commands = pending_prompt_commands_from_path(active_path);
@@ -200,14 +202,14 @@ impl SessionProjectionSnapshot {
         let latest_completed_run = completed_run(active_path);
         let run_lifecycle = current_run_lifecycle_from_path(active_path);
         let file_context_records = active_file_context_records_from_path(active_path);
-        Ok(Self {
+        Self {
             session_id: session_id.into(),
             generation,
             active_leaf,
             projected_entries,
             model_messages,
             display_items,
-            mode_selection,
+            selected_mode,
             plan_lifecycle,
             latest_plan_lifecycle,
             pending_prompt_commands,
@@ -218,7 +220,7 @@ impl SessionProjectionSnapshot {
             run_lifecycle,
             file_context_records,
             transcript_counts,
-        })
+        }
     }
 }
 
@@ -366,55 +368,36 @@ impl SessionTranscriptCounts {
     }
 }
 
-pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Result<Vec<SessionDisplayItem>> {
-    if path
-        .iter()
-        .any(|entry| matches!(entry, SessionEntry::Compaction { .. }))
-    {
-        project_entries(path)?;
-    }
-
+pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Vec<SessionDisplayItem> {
     let mut items = Vec::new();
     for entry in path {
-        match entry {
-            SessionEntry::Compaction { id, trigger, .. } => {
-                items.push(SessionDisplayItem::Compaction(SessionCompactionDisplay {
-                    trigger: *trigger,
-                    checkpoint_id: id.clone(),
-                }));
-            }
-            _ => {
-                if let Some(item) = display_item_from_entry(entry) {
-                    items.push(item);
-                }
-            }
+        if let Some(compaction) = entry.compaction() {
+            items.push(SessionDisplayItem::Compaction(SessionCompactionDisplay {
+                trigger: compaction.trigger,
+                checkpoint_id: entry.id().to_string(),
+            }));
+        } else if let Some(item) = display_item_from_entry(entry) {
+            items.push(item);
         }
     }
-    Ok(items)
+    items
 }
 
 fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
-    match entry {
-        SessionEntry::Message { message, .. } => Some(SessionDisplayItem::Message(message.clone())),
-        SessionEntry::BranchSummary { summary, .. } => {
-            Some(SessionDisplayItem::BranchSummary(summary.clone()))
-        }
-        SessionEntry::PlanLifecycle { lifecycle, .. } => {
-            Some(SessionDisplayItem::PlanLifecycle(lifecycle.clone()))
-        }
-        SessionEntry::PromptCommand { command, .. }
-            if command.status == super::PromptCommandStatus::Started
-                && !command.subagent_completions.is_empty() =>
-        {
-            Some(SessionDisplayItem::SubagentCompletions(
-                command.subagent_completions.clone(),
-            ))
-        }
-        SessionEntry::Compaction { .. }
-        | SessionEntry::FileContext { .. }
-        | SessionEntry::ModeSelection { .. }
-        | SessionEntry::PromptCommand { .. }
-        | SessionEntry::RunLifecycle { .. }
-        | SessionEntry::ActiveLeaf { .. } => None,
+    if let Some(message) = entry.message() {
+        return Some(SessionDisplayItem::Message(message.clone()));
     }
+    if let Some(summary) = entry.branch_summary() {
+        return Some(SessionDisplayItem::BranchSummary(
+            summary.summary.to_string(),
+        ));
+    }
+    if let Some(lifecycle) = entry.plan_lifecycle() {
+        return Some(SessionDisplayItem::PlanLifecycle(lifecycle.clone()));
+    }
+    entry.prompt_command().and_then(|command| {
+        (command.status == super::PromptCommandStatus::Started
+            && !command.subagent_completions.is_empty())
+        .then(|| SessionDisplayItem::SubagentCompletions(command.subagent_completions.clone()))
+    })
 }

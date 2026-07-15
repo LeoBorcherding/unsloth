@@ -413,8 +413,8 @@ impl App {
         if let Some(tool_call_id) = outcome.snapshot.parent_tool_call_id.as_deref() {
             self.state.update_agent_launch(
                 tool_call_id,
-                crate::ui::subagents::inline_progress(&outcome.snapshot, false),
-                outcome.snapshot.presentation(),
+                &crate::ui::subagents::inline_progress(&outcome.snapshot, false),
+                &outcome.snapshot.presentation(),
             );
         }
         let Some(completion) = crate::subagents::runs::completion_context(
@@ -456,7 +456,7 @@ impl App {
         let matches_plan = match input.task_intent() {
             cersei_agent::TaskIntent::PlanRefine { artifact }
             | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
-                artifact.slug == plan.slug && artifact.path == plan.path
+                artifact.slug == plan.slug
             }
             _ => false,
         };
@@ -581,12 +581,7 @@ impl App {
             return input;
         };
 
-        let artifact = cersei_agent::PlanArtifactRef::new(
-            plan.slug.clone(),
-            plan.path.clone(),
-            plan.slug.clone(),
-            plan.display_name(),
-        );
+        let artifact = plan.identity();
         if self.state.plan.is_implementing() {
             input
                 .with_task_intent(cersei_agent::TaskIntent::PlanImplement {

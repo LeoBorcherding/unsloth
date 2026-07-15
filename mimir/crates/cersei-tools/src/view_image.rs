@@ -67,10 +67,6 @@ impl Tool for ViewImageTool {
         basename.map_or(presentation.clone(), |name| presentation.with_summary(name))
     }
 
-    fn description(&self) -> &str {
-        "Attach a local image file to the model-visible context."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }

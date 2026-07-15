@@ -390,14 +390,16 @@ fn request_is_constructed_once_after_context_framing() {
         })
         .build()
         .expect("agent should build");
-    let selection = crate::turn_mode::default_selection_for_session_mode(agent.mode());
+    let selection = crate::turn_mode::default_selection_for_session_mode(agent.mode())
+        .resolve(crate::turn_mode::ModeSelectionOrigin::Default)
+        .expect("default mode should resolve");
 
     let execution = crate::ExecutionController::new(None);
 
     ContextManager::new(&agent)
         .build_request(
             &[],
-            &selection,
+            selection,
             &execution,
             crate::turn_mode::tool_policy::ModelRequestKind::Ordinary,
         )

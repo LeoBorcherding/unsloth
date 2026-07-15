@@ -114,8 +114,9 @@ async fn plan_events_persist_review_pending_lifecycle() {
 
         assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
         assert_eq!(lifecycle.source_tool_id.as_deref(), Some(tool_id));
+        let lifecycle_path = lifecycle.artifact.path_in(&session.cwd);
         assert_eq!(
-            Some(lifecycle.artifact.path.as_path()),
+            Some(lifecycle_path.as_path()),
             state.plan_path().map(std::path::PathBuf::as_path)
         );
     }
@@ -201,7 +202,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         .expect("updated plan should remain active");
 
     assert_eq!(lifecycle.artifact.slug, original.slug);
-    assert_eq!(lifecycle.artifact.path, original.path);
+    assert_eq!(lifecycle.artifact.path_in(&session.cwd), original.path);
     assert_eq!(lifecycle.source_tool_id.as_deref(), Some("plan-update-2"));
     assert_eq!(
         restored
@@ -225,7 +226,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     let events = vec![
@@ -356,16 +357,16 @@ async fn run_summary_uses_recorded_final_mode() {
     let session = SessionConfig::with_id(temp.path(), "session-mode");
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     state
         .record_event(
             &SessionEvent::Turn(TurnEvent::ModeSelected {
-                mode_selection: cersei_agent::turn_mode::ModeSelection::single(
+                selected: cersei_agent::turn_mode::SelectedMode::new(
                     cersei_agent::turn_mode::TurnMode::Plan,
+                    cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
                 ),
-                origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
             }),
             &session,
             &plan_store,
@@ -439,19 +440,19 @@ fn event_records_include_mode_selection() {
     let state = RunState::new();
     let selected = event_record(
         &SessionEvent::Turn(TurnEvent::ModeSelected {
-            mode_selection: cersei_agent::turn_mode::ModeSelection::single(
+            selected: cersei_agent::turn_mode::SelectedMode::new(
                 cersei_agent::turn_mode::TurnMode::Build(
                     cersei_agent::turn_mode::BuildSubmode::RunVerify,
                 ),
+                cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
             ),
-            origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
         }),
         &state,
     );
 
     assert_eq!(selected["event"], "mode_selected");
-    assert_eq!(selected["mode"], "build");
-    assert_eq!(selected["modes"], serde_json::json!(["run_verify"]));
+    assert_eq!(selected["session_mode"], "build");
+    assert_eq!(selected["mode"], "run_verify");
     assert_eq!(selected["origin"], "requested");
 }
 
@@ -488,7 +489,7 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     for event in [

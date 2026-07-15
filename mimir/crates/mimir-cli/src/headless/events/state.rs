@@ -1,13 +1,15 @@
 use std::path::PathBuf;
 
 use cersei_agent::{SessionMode, events::SessionEvent};
-use cersei_memory::{PlanLifecycleStatus, SessionAppendItem, SessionAppendParent, SessionStore};
+use cersei_memory::{
+    JsonlSessionStore, PlanLifecycleStatus, SessionAppendItem, SessionAppendParent,
+};
 use cersei_types::PlanProposal;
 use color_eyre::eyre::Result;
 
 use crate::{
     events::{EventOutcome, EventRunState, EventRunStatsSummary, EventToolSummary, PlanEventState},
-    plan::{PlanArtifactSnapshot, PlanDocument, PlanStore},
+    plan::{PlanDocument, PlanStore},
     session::SessionConfig,
 };
 
@@ -30,7 +32,7 @@ impl RunState {
         event: &SessionEvent,
         session: &SessionConfig,
         plan_store: &PlanStore,
-        session_store: &dyn SessionStore,
+        session_store: &JsonlSessionStore,
         mode: SessionMode,
     ) -> Result<()> {
         let outcome = EventOutcome::from_event(event);
@@ -63,7 +65,7 @@ impl RunState {
     async fn resolve_plan_document(
         &self,
         session: &SessionConfig,
-        session_store: &dyn SessionStore,
+        session_store: &JsonlSessionStore,
     ) -> Result<Option<PlanDocument>> {
         if let Some(document) = self
             .plan
@@ -80,8 +82,9 @@ impl RunState {
         let Some(lifecycle) = projection.plan_lifecycle.as_ref() else {
             return Ok(None);
         };
-        let artifact = PlanArtifactSnapshot::from_artifact_ref(&session.id, &lifecycle.artifact);
-        Ok(PlanStore::load_artifact(&artifact)?)
+        let artifact =
+            PlanStore::for_cwd(&session.cwd).artifact_snapshot(&session.id, &lifecycle.artifact);
+        PlanStore::load_artifact(&artifact)
     }
 
     pub(in crate::headless) fn final_text(&self) -> String {

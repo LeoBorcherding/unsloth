@@ -18,7 +18,7 @@ use cersei_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext, ToolDisplayKind,
     ToolOutputProfile, ToolPresentation, ToolResult,
 };
-use cersei_types::{BuildSubmode, ModeSelection, Role, StopReason, StreamEvent, TurnMode, Usage};
+use cersei_types::{BuildSubmode, ModeCandidates, Role, StopReason, StreamEvent, TurnMode, Usage};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
@@ -38,8 +38,8 @@ const TEST_CONTEXT_WINDOW: u64 = 128_000;
 #[test]
 fn context_percent_uses_the_complete_request_frame() {
     assert!((context_percent(214_000, 272_000) - 78.67).abs() < f64::EPSILON);
-    assert_eq!(context_percent(300_000, 272_000), 100.0);
-    assert_eq!(context_percent(1, 0), 0.0);
+    assert!((context_percent(300_000, 272_000) - 100.0).abs() < f64::EPSILON);
+    assert!(context_percent(1, 0).abs() < f64::EPSILON);
 }
 
 #[tokio::test(start_paused = true)]
@@ -354,11 +354,7 @@ impl RepeatingTextProvider {
 
 #[async_trait]
 impl Provider for RepeatingTextProvider {
-    #[expect(
-        clippy::unnecessary_literal_bound,
-        reason = "the provider trait fixes this lifetime in its signature"
-    )]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "subagent-test"
     }
 
@@ -445,14 +441,6 @@ impl Tool for BoundaryTool {
         ToolDisplayKind::Generic
     }
 
-    #[expect(
-        clippy::unnecessary_literal_bound,
-        reason = "the tool trait fixes this lifetime in its signature"
-    )]
-    fn description(&self) -> &str {
-        "Wait for an explicit test release."
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({"type": "object"})
     }
@@ -499,7 +487,7 @@ impl ReleasingCaptureProvider {
 
 #[async_trait]
 impl Provider for ReleasingCaptureProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "subagent-builder-capture"
     }
 
@@ -747,7 +735,7 @@ fn live_queries_do_not_materialize_completed_history() {
         completed.activity = "completed".to_string();
         runs.insert_snapshot_for_test(completed);
     }
-    runs.age_terminal_snapshots_for_test(Duration::from_secs(60));
+    runs.age_terminal_snapshots_for_test(Duration::from_mins(1));
     let mut lingering = running_snapshot("lingering", true);
     lingering.status = SubagentStatus::Completed;
     lingering.activity = "completed".to_string();
@@ -786,6 +774,10 @@ fn live_queries_do_not_materialize_completed_history() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the end-to-end scenario is clearer as one ordered orchestration test"
+)]
 async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_widget() {
     let temp = tempfile::tempdir().expect("temporary session root");
     let mut session = SessionConfig::with_id(temp.path(), "parent-session");
@@ -807,7 +799,7 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
             mode: cersei_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: Arc::new(cersei_memory::InMemorySessionStore::new()),
+            session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
             subagents: None,
         })
         .expect("parent agent should claim its artifact root");
@@ -1380,7 +1372,7 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
         }
     });
     let mut child = launch("inspect read-only flow", false, 3);
-    child.mode_selection = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+    child.mode_selection = ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat));
 
     let run_id = runs.launch(child).expect("read-only run should launch");
     assert_eq!(

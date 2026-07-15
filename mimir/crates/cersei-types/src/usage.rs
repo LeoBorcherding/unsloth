@@ -44,6 +44,7 @@ impl Usage {
             .saturating_add(self.cache_write_tokens())
     }
 
+    #[must_use]
     pub fn cache_read_tokens(&self) -> u64 {
         provider_usage_u64(&self.provider_usage, "cache_read_tokens")
     }

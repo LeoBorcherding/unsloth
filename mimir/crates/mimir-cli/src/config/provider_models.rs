@@ -3,8 +3,8 @@ use std::path::Path;
 use cersei_provider::{
     ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{
-        ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelModality, ModelSpec,
-        ProviderRegistry, ProviderSpec, ThinkingLevelMap, ThinkingLevelValue,
+        ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelSpec, ProviderRegistry,
+        ProviderSpec, ThinkingLevelMap, ThinkingLevelValue,
     },
 };
 use serde_json::{Map, Value};
@@ -205,21 +205,16 @@ fn catalog_model_fallback(
     if model_id.is_empty() {
         return None;
     }
-    let candidates = settings
+    settings
         .custom_providers
         .values()
         .filter(|provider| !provider.id.starts_with("custom-"))
-        .filter_map(|provider| provider.model(model_id).map(|model| (provider, model)))
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return None;
-    }
-    if let Some((_, model)) = candidates.iter().find(|(provider, _)| {
-        catalog_provider_matches(provider_id, local_name, local_base_url, provider)
-    }) {
-        return Some(portable_model_metadata(model));
-    }
-    dominant_model_metadata(candidates.into_iter().map(|(_, model)| model))
+        .find(|provider| {
+            catalog_provider_matches(provider_id, local_name, local_base_url, provider)
+                && provider.model(model_id).is_some()
+        })
+        .and_then(|provider| provider.model(model_id))
+        .map(portable_model_metadata)
 }
 
 fn catalog_provider_matches(
@@ -246,43 +241,10 @@ fn same_base_url(left: &str, right: &str) -> bool {
         .eq_ignore_ascii_case(right.trim().trim_end_matches('/'))
 }
 
-fn dominant_model_metadata<'model>(
-    models: impl IntoIterator<Item = &'model ModelSpec>,
-) -> Option<ModelSpec> {
-    let mut groups: Vec<(ModelSpec, usize)> = Vec::new();
-    for model in models {
-        let metadata = portable_model_metadata(model);
-        if let Some((_, count)) = groups
-            .iter_mut()
-            .find(|(candidate, _)| *candidate == metadata)
-        {
-            *count += 1;
-        } else {
-            groups.push((metadata, 1));
-        }
-    }
-    let (best_index, (_, best_count)) = groups
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, (_, count))| *count)?;
-    let best_count = *best_count;
-    let tied = groups
-        .iter()
-        .enumerate()
-        .any(|(index, (_, count))| index != best_index && *count == best_count);
-    (!tied).then(|| groups[best_index].0.clone())
-}
-
 fn portable_model_metadata(model: &ModelSpec) -> ModelSpec {
     let mut metadata = ModelSpec::new(&model.id);
     metadata.context_window = model.context_window;
     metadata.max_output_tokens = model.max_output_tokens;
-    metadata
-        .input_modalities
-        .clone_from(&model.input_modalities);
-    metadata
-        .output_modalities
-        .clone_from(&model.output_modalities);
     // Transport capabilities belong to the target provider, not the portable model identity.
     metadata.capabilities.tool_use = model.capabilities.tool_use;
     metadata.capabilities.vision = model.capabilities.vision;
@@ -291,9 +253,6 @@ fn portable_model_metadata(model: &ModelSpec) -> ModelSpec {
         .thinking_level_map
         .clone_from(&model.thinking_level_map);
     metadata.thinking_toggle = model.thinking_toggle;
-    metadata
-        .reasoning_options
-        .clone_from(&model.reasoning_options);
     metadata
 }
 
@@ -488,7 +447,6 @@ fn parse_model_spec(
                 "api",
                 "limit",
                 "input",
-                "output",
                 "reasoning",
                 "reasoningOptions",
                 "thinkingLevelMap",
@@ -537,10 +495,7 @@ fn parse_model_spec(
         }
     }
     if let Some(input) = model_input_value(model, source) {
-        spec.input_modalities = parse_modality_array(input, source, "input")?;
-    }
-    if let Some(output) = model_output_value(model, source) {
-        spec.output_modalities = parse_modality_array(output, source, "output")?;
+        spec.capabilities.vision = input_supports_images(input, source)?;
     }
     if let Some(body_params) = model.get("bodyParams") {
         spec.body_params = parse_body_params(body_params)?;
@@ -586,9 +541,6 @@ fn apply_model_capabilities(
     let tool_call = model_tool_call(model, source).unwrap_or(spec.capabilities.tool_use);
     let reasoning_options_value = model_reasoning_options(model, source);
     let parsed_reasoning = parse_reasoning_options(reasoning_options_value, source)?;
-    if reasoning_options_value.is_some() {
-        spec.reasoning_options.clone_from(&parsed_reasoning.types);
-    }
     let explicit_map_present =
         source == CatalogSource::LocalModelsJson && model.contains_key("thinkingLevelMap");
     let explicit_map = if explicit_map_present {
@@ -623,7 +575,7 @@ fn apply_model_capabilities(
     spec.capabilities = ProviderCapabilities {
         streaming: true,
         tool_use: tool_call,
-        vision: spec.input_modalities.contains(&ModelModality::Image),
+        vision: spec.capabilities.vision,
         thinking: reasoning,
         system_prompt: true,
         caching: cache_hints.enabled,
@@ -753,15 +705,6 @@ fn model_input_value(model: &Map<String, Value>, source: CatalogSource) -> Optio
     match source {
         CatalogSource::LocalModelsJson => model.get("input"),
         CatalogSource::ModelsDev => model.get("modalities").and_then(|value| value.get("input")),
-    }
-}
-
-fn model_output_value(model: &Map<String, Value>, source: CatalogSource) -> Option<&Value> {
-    match source {
-        CatalogSource::LocalModelsJson => model.get("output"),
-        CatalogSource::ModelsDev => model
-            .get("modalities")
-            .and_then(|value| value.get("output")),
     }
 }
 
@@ -935,35 +878,29 @@ fn optional_u64_field(
         .ok_or_else(|| format!("{label} must be an unsigned integer"))
 }
 
-fn parse_modality_array(
-    value: &Value,
-    source: CatalogSource,
-    label: &str,
-) -> Result<Vec<ModelModality>, String> {
+fn input_supports_images(value: &Value, source: CatalogSource) -> Result<bool, String> {
     let values = value
         .as_array()
-        .ok_or_else(|| format!("{label} must be an array"))?;
-    let mut modalities = Vec::new();
+        .ok_or_else(|| "input must be an array".to_string())?;
+    let mut supports_images = false;
     for (index, value) in values.iter().enumerate() {
         let Some(raw) = value.as_str() else {
-            return Err(format!("{label}[{index}] has unsupported modality"));
+            return Err(format!("input[{index}] has unsupported modality"));
         };
-        if let Some(modality) = ModelModality::parse(raw) {
-            modalities.push(modality);
-        } else if source == CatalogSource::LocalModelsJson {
-            return Err(format!("{label}[{index}] has unsupported modality"));
+        match raw.trim() {
+            "image" => supports_images = true,
+            "text" | "audio" | "video" | "pdf" => {}
+            _ if source == CatalogSource::ModelsDev => {}
+            _ => return Err(format!("input[{index}] has unsupported modality")),
         }
     }
-    modalities.sort_by_key(|modality| modality.as_str());
-    modalities.dedup();
-    Ok(modalities)
+    Ok(supports_images)
 }
 
 #[derive(Debug, Default)]
 struct ParsedReasoningOptions {
     level_map: Option<ThinkingLevelMap>,
     toggle: bool,
-    types: Vec<String>,
 }
 
 fn parse_reasoning_options(
@@ -990,7 +927,6 @@ fn parse_reasoning_options(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| format!("reasoningOptions[{index}].type is required"))?;
-        parsed.types.push(option_type.to_string());
         match option_type {
             "effort" => {
                 let values = option

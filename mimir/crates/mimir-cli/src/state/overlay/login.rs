@@ -1,10 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei_provider::{
-    OpenAiChatCompletions,
-    registry::{
-        ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
-    },
+use cersei_provider::registry::{
+    ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
+    normalize_openai_chat_base_url,
 };
 
 use crate::oauth::chatgpt::{AuthorizationFlow, DeviceCodeInfo};
@@ -121,9 +119,8 @@ impl LoginOverlay {
     pub fn custom_connection_draft(&self) -> Result<ConnectionDraft, String> {
         let provider_id = self.custom_provider_id()?;
         let name = self.custom_provider_name()?;
-        let base_url =
-            OpenAiChatCompletions::normalize_chat_completions_base_url(&self.base_url.text())
-                .map_err(|error| error.to_string())?;
+        let base_url = normalize_openai_chat_base_url(&self.base_url.text())
+            .map_err(|error| error.to_string())?;
         let api_key = self.custom_api_key();
         let auth = if api_key.is_some() {
             AuthRequirement::Required

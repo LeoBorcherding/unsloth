@@ -34,7 +34,6 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 sha2 = { workspace = true }
 base64 = "0.22"
-tantivy = "0.26"
 
 
 [dev-dependencies]

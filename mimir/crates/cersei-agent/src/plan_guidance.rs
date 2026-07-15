@@ -34,7 +34,11 @@ Treat the accepted plan file as the primary execution guide and reviewed design 
 - Keep at most one item `in_progress`; before advancing, update the current stage to `completed` or `failed` and the next stage to `in_progress` in the same `update_status` snapshot.
 - Edit the accepted plan file only when the user explicitly asks to revise the plan itself; otherwise modify project files according to the plan.";
 
-pub(crate) fn render(intent: &TaskIntent, plan_markdown: Option<&str>) -> Option<String> {
+pub(crate) fn render(
+    intent: &TaskIntent,
+    plan_markdown: Option<&str>,
+    cwd: &std::path::Path,
+) -> Option<String> {
     match intent {
         TaskIntent::PlanRefine { artifact } => {
             let current_plan_markdown = plan_markdown.unwrap_or_default();
@@ -42,7 +46,7 @@ pub(crate) fn render(intent: &TaskIntent, plan_markdown: Option<&str>) -> Option
             let _ = write!(
                 guidance,
                 "\n\nCurrent plan file: {}",
-                artifact.path.display()
+                artifact.path_in(cwd).display()
             );
             let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
             Some(guidance)
@@ -63,11 +67,14 @@ pub(crate) fn render(intent: &TaskIntent, plan_markdown: Option<&str>) -> Option
             let _ = write!(
                 guidance,
                 "\n\n[ACCEPTED_PLAN_FILE]\n{}",
-                artifact.path.display()
+                artifact.path_in(cwd).display()
             );
             guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
             Some(guidance)
         }
-        TaskIntent::AutoRoute | TaskIntent::Mode { .. } | TaskIntent::PlanDraft => None,
+        TaskIntent::AutoRoute
+        | TaskIntent::CodeTask
+        | TaskIntent::Mode { .. }
+        | TaskIntent::PlanDraft => None,
     }
 }

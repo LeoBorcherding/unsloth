@@ -61,8 +61,8 @@ pub struct HistoryCheckpointState {
 }
 
 impl HistoryCheckpointState {
-    pub fn apply(&mut self, event: HistoryCheckpointEvent) -> bool {
-        let notice = HistoryCheckpointNotice::from_event(&event);
+    pub fn apply(&mut self, event: &HistoryCheckpointEvent) -> bool {
+        let notice = HistoryCheckpointNotice::from_event(event);
         if self.latest.as_ref() == Some(&notice) {
             return false;
         }

@@ -4,7 +4,7 @@ use crate::{SessionMode, plan_worker::PlanWorker};
 
 use super::{
     spec::build_mode_spec,
-    types::{BuildSubmode, ModeSelection, TurnMode},
+    types::{BuildSubmode, SelectedMode, TurnMode},
 };
 
 /// Selects the canonical model-visible tool policy for a request.
@@ -17,7 +17,7 @@ pub enum ModelRequestKind {
 /// Returns whether the selected execution policy permits a model tool.
 #[must_use]
 pub fn model_visible_tool(
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     tool: &dyn Tool,
     has_existing_plan: bool,
     request_kind: ModelRequestKind,
@@ -39,9 +39,9 @@ pub fn model_visible_tool(
         return PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
-    match selection.single_mode() {
-        Some(TurnMode::Build(submode)) => build_mode_tool_visible(submode, tool),
-        Some(TurnMode::Plan) | None => false,
+    match selection.mode() {
+        TurnMode::Build(submode) => build_mode_tool_visible(submode, tool),
+        TurnMode::Plan => false,
     }
 }
 
@@ -58,7 +58,7 @@ fn build_mode_tool_visible(submode: BuildSubmode, tool: &dyn Tool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::turn_mode::{BuildSubmode, TurnMode};
+    use crate::turn_mode::{BuildSubmode, ModeSelectionOrigin, TurnMode};
     use async_trait::async_trait;
     use cersei_tools::{
         PermissionLevel, ToolContext, ToolDisplayKind, ToolResult, ToolUseScope, tool_names,
@@ -66,6 +66,10 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    fn selected(mode: TurnMode) -> SelectedMode {
+        SelectedMode::new(mode, ModeSelectionOrigin::Requested)
+    }
 
     struct NamedTool {
         name: &'static str,
@@ -98,10 +102,6 @@ mod tests {
             ToolDisplayKind::Generic
         }
 
-        fn description(&self) -> &'static str {
-            "test tool"
-        }
-
         fn input_schema(&self) -> Value {
             serde_json::json!({"type": "object"})
         }
@@ -128,27 +128,27 @@ mod tests {
             name: "mcp",
             permission: PermissionLevel::Execute,
         };
-        let visible = |selection: &ModeSelection, tool: &dyn Tool| {
+        let visible = |selection: &SelectedMode, tool: &dyn Tool| {
             model_visible_tool(selection, tool, false, ModelRequestKind::Ordinary)
         };
 
-        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::Chat));
+        let selection = selected(TurnMode::Build(BuildSubmode::Chat));
         assert!(!visible(&selection, &create));
         assert!(!visible(&selection, &read));
         assert!(!visible(&selection, &shell));
         assert!(!visible(&selection, &mcp));
 
-        let advanced = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+        let advanced = selected(TurnMode::Build(BuildSubmode::AdvancedChat));
         assert!(visible(&advanced, &shell));
         assert!(visible(&advanced, &read));
         assert!(visible(&advanced, &mcp));
 
-        let brainstorm = ModeSelection::single(TurnMode::Build(BuildSubmode::Brainstorm));
+        let brainstorm = selected(TurnMode::Build(BuildSubmode::Brainstorm));
         assert!(!visible(&brainstorm, &shell));
         assert!(visible(&brainstorm, &read));
         assert!(!visible(&brainstorm, &mcp));
 
-        let run_verify = ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify));
+        let run_verify = selected(TurnMode::Build(BuildSubmode::RunVerify));
         assert!(!visible(&run_verify, &create));
         assert!(visible(&run_verify, &read));
         assert!(visible(&run_verify, &shell));
@@ -160,7 +160,7 @@ mod tests {
             BuildSubmode::Setup,
             BuildSubmode::Niche,
         ] {
-            let selection = ModeSelection::single(TurnMode::Build(submode));
+            let selection = selected(TurnMode::Build(submode));
             assert!(visible(&selection, &create));
             assert!(visible(&selection, &read));
             assert!(visible(&selection, &shell));
@@ -173,7 +173,7 @@ mod tests {
         let status_modes = crate::turn_mode::spec::BUILD_MODE_SPECS
             .iter()
             .filter_map(|spec| {
-                let selection = ModeSelection::single(TurnMode::Build(spec.mode));
+                let selection = selected(TurnMode::Build(spec.mode));
                 model_visible_tool(&selection, &status, false, ModelRequestKind::Ordinary)
                     .then_some(spec.mode)
             })

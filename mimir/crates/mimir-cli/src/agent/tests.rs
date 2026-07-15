@@ -4,11 +4,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
+use cersei_agent::turn_mode::{
+    BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode,
+};
 use cersei_memory::MimirMemory;
 use cersei_provider::registry::{
-    ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderCredential,
-    ProviderSpec,
+    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::{PermissionLevel, ToolUseScope};
@@ -62,8 +63,6 @@ fn custom_provider_with_cap(
             api_format: None,
             context_window: Some(context_window),
             max_output_tokens,
-            input_modalities: vec![ModelModality::Text, ModelModality::Image],
-            output_modalities: vec![ModelModality::Text],
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,
@@ -74,7 +73,6 @@ fn custom_provider_with_cap(
             },
             thinking_level_map: None,
             thinking_toggle: false,
-            reasoning_options: Vec::new(),
             headers: Vec::new(),
             body_params: serde_json::Map::new(),
         }],
@@ -125,7 +123,7 @@ fn configured_custom_model_context_window_comes_from_connection() {
     let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
         .expect("configured model should resolve");
 
-    let provider = connection.build_provider().expect("provider should build");
+    let provider = connection.build_provider();
 
     assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
 }
@@ -580,12 +578,6 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     assert!(tools.iter().any(|tool| {
         tool.name() == cersei_tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
     }));
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::CODE_SEARCH
-                && tool.use_scope() == ToolUseScope::AllModes)
-    );
 }
 
 #[test]
@@ -731,7 +723,7 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
 fn child_role_outcomes_match_read_only_and_write_capable_modes() {
     let read_only = super::subagent_role_prompt(
         "Investigate authentication.",
-        &ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
+        &ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
     );
     assert!(read_only.contains("findings with concrete evidence"));
     assert!(read_only.contains("remaining concerns"));
@@ -802,7 +794,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         cersei_tools::tool_names::EDIT_FILE,
         cersei_tools::tool_names::GLOB,
         cersei_tools::tool_names::GREP,
-        cersei_tools::tool_names::CODE_SEARCH,
         cersei_tools::tool_names::SHELL,
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,
@@ -837,6 +828,33 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
 }
 
 #[test]
+fn unreal_kit_agents_load_against_the_product_catalog() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let toolset = mimir_toolset_for_test(&session, false);
+    let mut known_tools = toolset.installed_tool_names;
+    known_tools.push(crate::mcp::TOOL_NAME.to_string());
+    let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("kits/unreal/templates");
+    let skills = std::fs::read_dir(templates.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let catalog = crate::subagents::catalog::AgentCatalog::from_roots(
+        crate::subagents::catalog::CatalogRoots {
+            user_agents_dir: templates.join("missing-user-agents"),
+            project_agents_dir: Some(templates.join("agents")),
+        },
+        &known_tools,
+        &skills,
+        &["ue-mcp".to_string()],
+    );
+
+    assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+    assert_eq!(catalog.definitions().len(), 11);
+}
+
+#[test]
 fn subagent_build_catalog_excludes_plan_only_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let toolset = mimir_toolset_for_test(&session, false);
@@ -853,11 +871,11 @@ fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
-        let selection = ModeSelection::single(mode);
+        let selection = SelectedMode::new(mode, ModeSelectionOrigin::Requested);
         let tools = mimir_toolset_for_test(&session, true).tools;
         for tool in tools
             .iter()
-            .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))
+            .filter(|tool| mimir_tool_visible(selection, tool.as_ref()))
         {
             let contract = tool.contract();
             assert!(
@@ -868,12 +886,6 @@ fn mimir_visible_builtin_tools_have_explicit_contracts() {
             assert!(
                 !contract.recovery.trim().is_empty(),
                 "{} in {mode:?} must define contract recovery guidance",
-                tool.name()
-            );
-            assert_ne!(
-                contract.usage.trim(),
-                tool.description().trim(),
-                "{} in {mode:?} appears to use the default description fallback",
                 tool.name()
             );
         }

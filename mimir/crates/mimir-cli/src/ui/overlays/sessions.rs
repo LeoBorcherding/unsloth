@@ -180,7 +180,7 @@ mod tests {
             [
                 serde_json::json!({
                     "type": "session",
-                    "version": 6,
+                    "version": 7,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": "/tmp",
@@ -190,27 +190,29 @@ mod tests {
                     "id": "task",
                     "parentId": null,
                     "timestamp": "2026-06-08T10:00:01Z",
-                    "message": Message::user("fix the session list title"),
+                    "payload": Message::user("fix the session list title"),
                 }),
                 serde_json::json!({
                     "type": "message",
                     "id": "answer",
                     "parentId": "task",
                     "timestamp": "2026-06-08T10:00:02Z",
-                    "message": Message::assistant("working"),
+                    "payload": Message::assistant("working"),
                 }),
                 serde_json::json!({
                     "type": "compaction",
                     "id": "compact",
                     "parentId": "answer",
                     "timestamp": "2026-06-08T10:00:03Z",
-                    "trigger": "automatic",
-                    "sourceRevision": {
-                        "generation": 2,
-                        "activeLeaf": {"type": "entry", "entryId": "answer"}
-                    },
-                    "sourceBoundary": "answer",
-                    "messages": [Message::user("History processor: private checkpoint")]
+                    "payload": {
+                        "trigger": "automatic",
+                        "sourceRevision": {
+                            "generation": 2,
+                            "activeLeaf": {"type": "entry", "entryId": "answer"}
+                        },
+                        "sourceBoundary": "answer",
+                        "messages": [Message::user("History processor: private checkpoint")]
+                    }
                 }),
             ]
             .map(|value| value.to_string())

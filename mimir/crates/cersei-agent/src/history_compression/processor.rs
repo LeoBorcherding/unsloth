@@ -3,9 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use cersei_memory::{
-    CompletedRun, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem, SessionCompaction,
-    SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
-    SessionRevisionAppendOutcome, SessionStore,
+    CompletedRun, JsonlSessionStore, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem,
+    SessionCompaction, SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
+    SessionRevisionAppendOutcome,
 };
 use futures::{StreamExt, TryStreamExt, stream};
 
@@ -516,7 +516,7 @@ impl HistoryProcessor {
         let represented_observation_sequence = agent
             .runtime
             .tool_runtime
-            .latest_runtime_observation_sequence(agent.session_id());
+            .latest_runtime_observation_sequence();
         let preparation = async {
             let snapshot = load_snapshot(memory, agent.session_id()).await?;
             if !snapshot
@@ -663,7 +663,6 @@ impl HistoryProcessor {
 
     #[expect(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
         reason = "checkpoint commit orchestration keeps lifecycle diagnostics adjacent"
     )]
     async fn apply(
@@ -740,16 +739,13 @@ impl HistoryProcessor {
                 crate::conversation::persisted_usage_from_messages(&projection.model_messages);
             agent.restore_status_state(&projection.model_messages);
             crate::runner::history::restore_session_projection(agent, &projection).await?;
-            agent
-                .runtime
-                .tool_runtime
-                .clear_session_file_state(agent.session_id());
+            agent.runtime.tool_runtime.clear_file_state();
 
             if let Some(sequence) = represented_observation_sequence {
                 agent
                     .runtime
                     .tool_runtime
-                    .clear_runtime_observations_through(agent.session_id(), sequence);
+                    .clear_runtime_observations_through(sequence);
             }
             emit_checkpoint_with_diagnostics(
                 agent,
@@ -876,6 +872,10 @@ struct ToolOutcomeFact {
     outcome: String,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive field references"
+)]
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -1144,7 +1144,6 @@ impl CheckpointFacts {
     }
 
     #[cfg(test)]
-
     fn render(&self, trigger: SessionCompactionTrigger) -> String {
         self.render_for(trigger, CheckpointKind::CompletedRun)
     }
@@ -1631,14 +1630,14 @@ fn retain_tail<T>(values: &mut Vec<T>, limit: usize) {
     }
 }
 
-fn memory(agent: &Agent) -> Result<&Arc<dyn SessionStore>> {
+fn memory(agent: &Agent) -> Result<&Arc<JsonlSessionStore>> {
     agent.integrations.memory.as_ref().ok_or_else(|| {
         CerseiError::Config("History compression requires ordered session memory".to_string())
     })
 }
 
 async fn load_snapshot(
-    memory: &Arc<dyn SessionStore>,
+    memory: &JsonlSessionStore,
     session_id: &str,
 ) -> Result<Arc<SessionProjectionSnapshot>> {
     let revision = memory.session_revision(session_id).await?;
@@ -1740,10 +1739,11 @@ mod tests {
             ProviderCapabilities::default()
         }
         async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-            let text = self
-                .echo_request
-                .then(|| request.messages[0].model_text().to_string())
-                .unwrap_or_else(|| self.text.to_string());
+            let text = if self.echo_request {
+                request.messages[0].model_text().clone()
+            } else {
+                self.text.to_string()
+            };
             self.requests.lock().expect("capture lock").push(request);
             if self.fail {
                 return Err(CerseiError::Provider("summary provider failed".to_string()));
@@ -2084,7 +2084,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("before-run-deadline")
             .build()
             .expect("agent should build");
@@ -2121,7 +2121,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("failed-background-preparation")
             .build()
             .expect("agent should build");
@@ -2152,7 +2152,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("panicked-background-preparation")
             .build()
             .expect("agent should build");
@@ -2181,7 +2181,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("manual-background-failure")
             .build()
             .expect("agent should build");
@@ -2217,7 +2217,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("agent-drop-preparation")
             .build()
             .expect("agent should build");
@@ -2246,7 +2246,7 @@ mod tests {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
-            .memory(cersei_memory::InMemorySessionStore::new())
+            .memory(cersei_memory::JsonlSessionStore::temporary())
             .session_id("preparation-cancellation")
             .build()
             .expect("agent should build");
@@ -2683,7 +2683,7 @@ mod tests {
             projected_entries: entries,
             model_messages,
             display_items: Vec::new(),
-            mode_selection: None,
+            selected_mode: None,
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),

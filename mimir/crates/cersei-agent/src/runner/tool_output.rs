@@ -677,11 +677,7 @@ impl TemporaryArtifact {
 
 impl Drop for TemporaryArtifact {
     fn drop(&mut self) {
-        match self.root.remove_file(&self.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(_) => {}
-        }
+        let _ = self.root.remove_file(&self.path);
     }
 }
 
@@ -772,7 +768,6 @@ fn checkpoint_artifacts_from_details(details: &serde_json::Value) -> Vec<RawOutp
 }
 
 #[cfg(test)]
-
 fn runtime_artifact_hint(root: &Path, artifact: &RawOutputArtifact) -> Option<String> {
     let root = ContainedDir::open(root, false).ok().flatten()?;
     runtime_artifact_hint_at_root(&root, artifact)
@@ -793,7 +788,6 @@ fn runtime_artifact_hint_at_root(
 }
 
 #[cfg(test)]
-
 pub(in crate::runner) fn hydrate_artifact_recovery_paths(
     messages: &mut [cersei_types::Message],
     artifact_root: Option<&Path>,
@@ -985,7 +979,7 @@ pub(crate) async fn cleanup_artifacts(
         .flat_map(|message| artifact_references_from_messages(std::slice::from_ref(message)))
         .collect::<HashSet<_>>();
 
-    prune_artifact_files(&filesystem.root, &preserved).await
+    prune_artifact_files(&filesystem.root, &preserved)
 }
 
 pub(crate) async fn delete_session(agent: &Agent) -> cersei_types::Result<()> {
@@ -1085,7 +1079,7 @@ fn artifacts_from_message(message: &cersei_types::Message) -> Vec<RawOutputArtif
     }
 }
 
-async fn prune_artifact_files(
+fn prune_artifact_files(
     root: &ContainedDir,
     preserved: &HashSet<PathBuf>,
 ) -> cersei_types::Result<ArtifactCleanupOutcome> {
@@ -1419,7 +1413,6 @@ fn verified_artifact(
 }
 
 #[cfg(test)]
-
 fn read_verified_artifact(root: &Path, artifact: &RawOutputArtifact) -> Option<String> {
     let root = ContainedDir::open(root, false).ok().flatten()?;
     read_verified_artifact_at_root(&root, artifact)
@@ -1486,8 +1479,8 @@ mod tests {
     };
 
     use cersei_memory::{
-        InMemorySessionStore, JsonlSessionStore, SessionAppendItem, SessionAppendParent,
-        SessionCompaction, SessionLeafTarget, SessionStore,
+        JsonlSessionStore, SessionAppendItem, SessionAppendParent, SessionCompaction,
+        SessionLeafTarget,
     };
 
     use super::*;
@@ -1541,7 +1534,22 @@ mod tests {
         }))
     }
 
-    fn lifecycle_agent(root: &Path, memory: InMemorySessionStore) -> Agent {
+    fn exact_string_copies(value: &serde_json::Value, expected: &str) -> usize {
+        match value {
+            serde_json::Value::String(value) => usize::from(value == expected),
+            serde_json::Value::Array(values) => values
+                .iter()
+                .map(|value| exact_string_copies(value, expected))
+                .sum(),
+            serde_json::Value::Object(values) => values
+                .values()
+                .map(|value| exact_string_copies(value, expected))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    fn lifecycle_agent(root: &Path, memory: JsonlSessionStore) -> Agent {
         Agent::builder()
             .provider(NoopProvider)
             .tool_output_artifact_dir(root)
@@ -1582,7 +1590,7 @@ mod tests {
     #[tokio::test]
     async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
         let root = tempfile::tempdir().unwrap();
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let agent = lifecycle_agent(root.path(), memory.clone());
         let (inactive, inactive_artifact) = artifact_message(&agent, "inactive").await;
         memory
@@ -1736,7 +1744,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let external = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(external.path(), "external").unwrap();
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let agent = lifecycle_agent(root.path(), memory.clone());
         let mut forged = inactive_artifact_message(&RawOutputArtifact {
             path: external.path().display().to_string(),
@@ -1779,7 +1787,7 @@ mod tests {
         let sibling = parent.path().join("other-session");
         std::fs::create_dir_all(&sibling).unwrap();
         std::fs::write(sibling.join("keep"), "keep").unwrap();
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let agent = lifecycle_agent(&root, memory.clone());
         let (message, artifact) = artifact_message(&agent, "pending").await;
 
@@ -1907,14 +1915,13 @@ mod tests {
             .build()
             .unwrap();
 
-        let error = match Agent::builder()
+        let Err(error) = Agent::builder()
             .provider(NoopProvider)
             .tool_output_artifact_dir(parent.path().join("./artifact-root"))
             .session_id("session-b")
             .build()
-        {
-            Ok(_) => panic!("a second session must not share an artifact root"),
-            Err(error) => error,
+        else {
+            panic!("a second session must not share an artifact root");
         };
 
         assert!(error.to_string().contains("different session"));
@@ -1928,7 +1935,7 @@ mod tests {
     #[tokio::test]
     async fn exclusive_cleanup_prunes_crash_left_canonical_temporary_files() {
         let root = tempfile::tempdir().unwrap();
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let agent = lifecycle_agent(root.path(), memory);
         let digest = "b".repeat(64);
         let prefix = root.path().join(ARTIFACT_ROOT).join("bb");
@@ -2329,6 +2336,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario verifies artifact relocation across persistence and display"
+    )]
     async fn moved_artifact_root_rehydrates_current_model_path_and_verified_display() {
         let old_root = tempfile::tempdir().unwrap();
         let new_root = tempfile::tempdir().unwrap();
@@ -2653,7 +2664,7 @@ mod tests {
                 .provider(NoopProvider)
                 .tool_output_artifact_dir(&root_link)
                 .session_id("artifact-session")
-                .memory(InMemorySessionStore::new())
+                .memory(JsonlSessionStore::temporary())
                 .build()
                 .is_err()
         );
@@ -2668,7 +2679,7 @@ mod tests {
                 .provider(NoopProvider)
                 .tool_output_artifact_dir(&nested_root)
                 .session_id("artifact-session")
-                .memory(InMemorySessionStore::new())
+                .memory(JsonlSessionStore::temporary())
                 .build()
                 .is_err()
         );
@@ -2676,7 +2687,7 @@ mod tests {
         let internal_root = parent.path().join("internal-root");
         std::fs::create_dir(&internal_root).unwrap();
         symlink(external.path(), internal_root.join("artifacts")).unwrap();
-        let internal_agent = lifecycle_agent(&internal_root, InMemorySessionStore::new());
+        let internal_agent = lifecycle_agent(&internal_root, JsonlSessionStore::temporary());
         assert!(cleanup_artifacts(&internal_agent).await.is_err());
         internal_agent.delete_session().await.unwrap();
         assert!(!internal_root.exists());
@@ -2742,20 +2753,6 @@ mod tests {
         ))
         .unwrap();
         let serialized_message: serde_json::Value = serde_json::from_str(&jsonl).unwrap();
-        fn exact_string_copies(value: &serde_json::Value, expected: &str) -> usize {
-            match value {
-                serde_json::Value::String(value) => usize::from(value == expected),
-                serde_json::Value::Array(values) => values
-                    .iter()
-                    .map(|value| exact_string_copies(value, expected))
-                    .sum(),
-                serde_json::Value::Object(values) => values
-                    .values()
-                    .map(|value| exact_string_copies(value, expected))
-                    .sum(),
-                _ => 0,
-            }
-        }
         assert_eq!(exact_string_copies(&serialized_message, &raw), 1);
 
         let restored_message: cersei_types::Message = serde_json::from_str(&jsonl).unwrap();

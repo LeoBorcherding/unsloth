@@ -156,10 +156,6 @@ impl Tool for AgentTool {
         )
     }
 
-    fn description(&self) -> &'static str {
-        "Launch a fresh-context Mimir subagent for a complex, self-contained task. Use foreground when the result gates the parent's next useful action and background when concrete independent work can continue. Parallel agents must work on independent, non-overlapping areas. Available built-ins are agent and explore; configured custom subagents may also be used."
-    }
-
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -227,7 +223,7 @@ impl Tool for AgentTool {
             run_in_background: input.run_in_background,
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
-            plan_mode: ctx.tool_runtime.is_plan_mode(&ctx.session_id),
+            plan_mode: ctx.tool_runtime.is_plan_mode(),
         };
         let run_id = match self.runs.launch_request(request) {
             Ok(run_id) => run_id,
@@ -286,10 +282,6 @@ impl Tool for GetSubagentResultTool {
             .map_or_else(Self::result_presentation, |agent_id| {
                 self.presentation_for_id(agent_id)
             })
-    }
-
-    fn description(&self) -> &'static str {
-        "Check a background subagent and retrieve its complete result. Waiting once is appropriate after independent work is exhausted and the next step depends on the child; do not wait immediately after launch or poll repeatedly."
     }
 
     fn input_schema(&self) -> Value {
@@ -395,10 +387,6 @@ impl Tool for SendSubagentMessageTool {
             .map_or_else(Self::message_presentation, |agent_id| {
                 self.presentation_for_id(agent_id)
             })
-    }
-
-    fn description(&self) -> &'static str {
-        "Send additional guidance to a running subagent. Guidance enters the same fresh conversation at the next model/tool boundary without cancelling active work."
     }
 
     fn input_schema(&self) -> Value {

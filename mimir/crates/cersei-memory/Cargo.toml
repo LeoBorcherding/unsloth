@@ -8,7 +8,6 @@ description = "Session persistence and Markdown long-term memory for Mimir"
 
 [dependencies]
 cersei-types = { workspace = true }
-async-trait = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }

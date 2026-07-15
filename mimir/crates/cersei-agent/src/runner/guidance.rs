@@ -39,8 +39,8 @@ impl GuidanceQueue {
         self.push(RequestGuidance::ToolOutcome(guidance));
     }
 
-    pub(super) fn push_plan_intent(&mut self, input: &RunInput) {
-        if let Some(guidance) = input.plan_guidance() {
+    pub(super) fn push_plan_intent(&mut self, input: &RunInput, cwd: &std::path::Path) {
+        if let Some(guidance) = input.plan_guidance(cwd) {
             self.push(RequestGuidance::PlanIntent(guidance));
         }
     }

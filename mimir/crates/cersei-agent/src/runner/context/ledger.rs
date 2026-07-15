@@ -164,7 +164,6 @@ impl ContextLedger {
     }
 
     #[cfg(test)]
-
     pub(in crate::runner) fn allowed_anchor_words(
         &self,
         path: &str,

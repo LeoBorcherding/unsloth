@@ -412,45 +412,33 @@ impl App {
             Overlay::Login(login) => login.stage,
             _ => return,
         };
-        let draft = match stage {
-            crate::state::LoginStage::ProviderList => match &mut self.state.view.overlay {
-                Overlay::Login(login) => match login.selected_provider_connection_draft() {
+        let custom = match stage {
+            crate::state::LoginStage::ProviderList => false,
+            crate::state::LoginStage::ProviderApiKey => {
+                if self.save_entered_provider_key().is_err() {
+                    return;
+                }
+                false
+            }
+            crate::state::LoginStage::CustomCredentials => true,
+            _ => return,
+        };
+        let draft = match &mut self.state.view.overlay {
+            Overlay::Login(login) => {
+                let result = if custom {
+                    login.custom_connection_draft()
+                } else {
+                    login.selected_provider_connection_draft()
+                };
+                match result {
                     Ok(draft) => draft,
                     Err(error) => {
                         login.show_error(error);
                         self.state.set_status("Provider error");
                         return;
                     }
-                },
-                _ => return,
-            },
-            crate::state::LoginStage::ProviderApiKey => {
-                if self.save_entered_provider_key().is_err() {
-                    return;
-                }
-                match &mut self.state.view.overlay {
-                    Overlay::Login(login) => match login.selected_provider_connection_draft() {
-                        Ok(draft) => draft,
-                        Err(error) => {
-                            login.show_error(error);
-                            self.state.set_status("Provider error");
-                            return;
-                        }
-                    },
-                    _ => return,
                 }
             }
-            crate::state::LoginStage::CustomCredentials => match &mut self.state.view.overlay {
-                Overlay::Login(login) => match login.custom_connection_draft() {
-                    Ok(draft) => draft,
-                    Err(error) => {
-                        login.error = Some(error);
-                        self.state.set_status("Provider error");
-                        return;
-                    }
-                },
-                _ => return,
-            },
             _ => return,
         };
 
@@ -494,18 +482,15 @@ impl App {
     }
 
     fn spawn_provider_reachability_checks(&self) {
-        let providers = connection::registry_for_session(&self.session_config)
+        let sender = self.events.sender();
+        for provider in connection::registry_for_session(&self.session_config)
             .providers()
             .iter()
             .filter(|entry| !entry.requires_auth())
             .cloned()
-            .collect::<Vec<_>>();
-        if providers.is_empty() {
-            return;
-        }
-        let sender = self.events.sender();
-        tokio::task::spawn_blocking(move || {
-            for provider in providers {
+        {
+            let sender = sender.clone();
+            tokio::task::spawn_blocking(move || {
                 let reachable = provider.is_reachable();
                 let _ = sender.send(crate::app::events::Event::App(
                     crate::app::events::AppEvent::ProviderReachabilityResolved {
@@ -513,8 +498,8 @@ impl App {
                         reachable,
                     },
                 ));
-            }
-        });
+            });
+        }
     }
 
     pub(super) fn handle_provider_reachability_resolved(

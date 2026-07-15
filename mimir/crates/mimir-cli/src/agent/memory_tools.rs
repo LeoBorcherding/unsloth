@@ -117,10 +117,6 @@ impl Tool for MemoryWriteTool {
         )
     }
 
-    fn description(&self) -> &'static str {
-        "Write Mimir memory to long-term MEMORY.md or today's daily log."
-    }
-
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -285,10 +281,6 @@ impl Tool for MemoryReadTool {
                 .empty("No memory found")
                 .no_matches("No memory matches"),
         )
-    }
-
-    fn description(&self) -> &'static str {
-        "Read Mimir memory status, long-term memory, daily logs, or search results."
     }
 
     fn input_schema(&self) -> Value {

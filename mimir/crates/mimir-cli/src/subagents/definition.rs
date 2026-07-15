@@ -273,7 +273,6 @@ fn builtin_explore() -> AgentDefinition {
         tool_names::READ_FILE,
         tool_names::GLOB,
         tool_names::GREP,
-        tool_names::CODE_SEARCH,
         tool_names::SHELL,
         tool_names::WEB_FETCH,
         tool_names::WEB_SEARCH,

@@ -2,7 +2,6 @@ use std::path::Path;
 
 use cersei_types::PlanProposal;
 
-use crate::plan::PlanArtifactSnapshot;
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
 use super::{App, PLAN_FORMAT_STATUS};
@@ -66,11 +65,11 @@ impl App {
         }
         self.set_input_mode(InputMode::Chat);
         self.state.request_redraw();
+        let artifact = document.identity();
         self.start_agent_input(cersei_agent::RunInput::accepted_plan_artifact(
             document.markdown,
             cersei_agent::AcceptedPlanContext::CurrentSession,
-            document.path,
-            Some(document.slug),
+            artifact,
         ));
     }
 
@@ -264,8 +263,9 @@ impl App {
             return;
         };
 
-        let snapshot =
-            PlanArtifactSnapshot::from_artifact_ref(&self.session_config.id, &lifecycle.artifact);
+        let snapshot = self
+            .plan_store
+            .artifact_snapshot(&self.session_config.id, &lifecycle.artifact);
         let document = match crate::plan::PlanStore::load_artifact(&snapshot) {
             Ok(Some(document)) => document,
             Ok(None) => {

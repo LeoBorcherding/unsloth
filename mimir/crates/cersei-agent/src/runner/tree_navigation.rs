@@ -354,7 +354,7 @@ fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str) {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_memory::{InMemorySessionStore, SessionLeafTarget, SessionStore};
+    use cersei_memory::{JsonlSessionStore, SessionLeafTarget};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{Message, StopReason, StreamEvent as ProviderStreamEvent, Usage};
     use std::sync::{Arc, Mutex};
@@ -526,7 +526,7 @@ mod tests {
         })
     }
 
-    fn build_agent(memory: InMemorySessionStore, provider: SummaryProvider) -> Arc<Agent> {
+    fn build_agent(memory: JsonlSessionStore, provider: SummaryProvider) -> Arc<Agent> {
         Arc::new(
             Agent::builder()
                 .provider(provider)
@@ -539,7 +539,7 @@ mod tests {
     }
 
     fn build_agent_with_summary(
-        memory: InMemorySessionStore,
+        memory: JsonlSessionStore,
         main: SummaryProvider,
         summary: SummaryProvider,
     ) -> Arc<Agent> {
@@ -563,7 +563,10 @@ mod tests {
 
     #[tokio::test]
     async fn immediate_cancelled_navigation_completes_cancelled() {
-        let agent = build_agent(InMemorySessionStore::new(), SummaryProvider::new("unused"));
+        let agent = build_agent(
+            JsonlSessionStore::temporary(),
+            SummaryProvider::new("unused"),
+        );
         let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
         let (_control_tx, control_rx) = tokio::sync::mpsc::channel(1);
         let graceful_cancel = CancellationToken::new();
@@ -586,7 +589,7 @@ mod tests {
         assert!(matches!(outcome, TreeNavigationOutcome::Cancelled));
     }
 
-    async fn checkpoint_linear_session(memory: &InMemorySessionStore) -> (String, String, String) {
+    async fn checkpoint_linear_session(memory: &JsonlSessionStore) -> (String, String, String) {
         memory
             .checkpoint(
                 "tree-session",
@@ -600,7 +603,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let transcript = memory.load_transcript("tree-session").unwrap();
+        let transcript = memory.load_transcript("tree-session").await.unwrap();
         (
             transcript.entries[0].id().to_string(),
             transcript.entries[1].id().to_string(),
@@ -610,20 +613,20 @@ mod tests {
 
     #[tokio::test]
     async fn user_selection_restores_prompt_and_moves_to_parent() {
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let (root_user_id, _root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
-        agent.runtime.tool_runtime.restore_file_contexts(
-            "tree-session",
-            [cersei_tools::FileContextRecord {
+        agent
+            .runtime
+            .tool_runtime
+            .restore_file_contexts([cersei_tools::FileContextRecord {
                 path: "abandoned.rs".into(),
                 content_fingerprint: "old-hash".to_string(),
                 source: cersei_tools::FileContextSource::ReadTool,
                 observed_at: "2026-06-26T00:00:00.000Z".to_string(),
                 requires_reread: false,
-            }],
-        );
+            }]);
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
             selected_entry_id: root_user_id.clone(),
@@ -649,14 +652,14 @@ mod tests {
             agent
                 .runtime
                 .tool_runtime
-                .file_context_snapshot("tree-session")
+                .file_context_snapshot()
                 .is_empty()
         );
     }
 
     #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let main = SummaryProvider::new("main provider must not summarize");
@@ -673,7 +676,7 @@ mod tests {
         .await;
 
         assert!(complete_succeeded(&events));
-        let transcript = memory.load_transcript("tree-session").unwrap();
+        let transcript = memory.load_transcript("tree-session").await.unwrap();
         assert!(
             transcript
                 .entries
@@ -711,10 +714,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_summary_navigation_leaves_transcript_unchanged() {
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
-        let before = memory.load_transcript("tree-session").unwrap();
+        let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
             memory.clone(),
@@ -742,7 +745,7 @@ mod tests {
         events.extend(collect_stream(stream).await);
 
         assert!(complete_cancelled(&events));
-        let after = memory.load_transcript("tree-session").unwrap();
+        let after = memory.load_transcript("tree-session").await.unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(
             after
@@ -754,10 +757,10 @@ mod tests {
 
     #[tokio::test]
     async fn hard_cancelled_summary_navigation_errors_after_graceful_cancel() {
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
-        let before = memory.load_transcript("tree-session").unwrap();
+        let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
             memory.clone(),
@@ -782,7 +785,7 @@ mod tests {
         events.extend(collect_stream(stream).await);
 
         assert!(failed_cancelled(&events));
-        let after = memory.load_transcript("tree-session").unwrap();
+        let after = memory.load_transcript("tree-session").await.unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(
             after

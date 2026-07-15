@@ -219,27 +219,25 @@ fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
 }
 
 fn append_shell_facts(text: &mut String, agent: &Agent) {
-    let session_id = agent.session_id();
-    if let Some(shell) = agent.runtime.tool_runtime.shell_state_snapshot(session_id) {
-        let cwd = shell
-            .cwd
-            .as_deref()
-            .map(|cwd| display_path(cwd, &agent.runtime.working_dir));
-        if cwd.is_some() || !shell.env_vars.is_empty() || !shell.removed_env_vars.is_empty() {
-            let _ = writeln!(
-                text,
-                "- Shell: cwd {}; exported env {}; removed env {}",
-                cwd.as_deref().unwrap_or("<workspace>"),
-                shell.env_vars.len(),
-                shell.removed_env_vars.len()
-            );
-        }
+    let shell = agent.runtime.tool_runtime.shell_state_snapshot();
+    let cwd = shell
+        .cwd
+        .as_deref()
+        .map(|cwd| display_path(cwd, &agent.runtime.working_dir));
+    if cwd.is_some() || !shell.env_vars.is_empty() || !shell.removed_env_vars.is_empty() {
+        let _ = writeln!(
+            text,
+            "- Shell: cwd {}; exported env {}; removed env {}",
+            cwd.as_deref().unwrap_or("<workspace>"),
+            shell.env_vars.len(),
+            shell.removed_env_vars.len()
+        );
     }
 
     let processes = agent
         .runtime
         .tool_runtime
-        .background_processes(session_id)
+        .background_processes()
         .into_iter()
         .take(BACKGROUND_PROCESS_LIMIT)
         .collect::<Vec<_>>();
@@ -263,7 +261,7 @@ fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) 
     let observations = agent
         .runtime
         .tool_runtime
-        .runtime_observations(agent.session_id(), RECENT_OBSERVATION_LIMIT);
+        .runtime_observations(RECENT_OBSERVATION_LIMIT);
     if observations.is_empty() {
         return;
     }

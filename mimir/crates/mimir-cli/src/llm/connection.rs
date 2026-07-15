@@ -86,7 +86,7 @@ impl Connection {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
-    pub fn build_provider(&self) -> cersei_types::Result<Box<dyn Provider>> {
+    pub fn build_provider(&self) -> Box<dyn Provider> {
         ProviderRegistry::build_provider(&self.resolved)
     }
 
@@ -215,10 +215,8 @@ pub fn first_available_connection<S: BuildHasher>(
         {
             continue;
         }
-        if let Ok(connection) =
-            connection_for_saved_model(&row.provider_id, &row.model_id, session_config, credentials)
-        {
-            return Some(connection);
+        if let Ok(resolved) = registry.resolve_model(&row.provider_id, &row.model_id, &auth) {
+            return Some(Connection { resolved });
         }
     }
     None

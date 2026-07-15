@@ -4,7 +4,7 @@ use crate::plan_worker::PlanWorker;
 
 use crate::turn_mode::tool_policy::ModelRequestKind;
 use crate::turn_mode::{
-    ModeSelection, TurnMode,
+    SelectedMode,
     spec::{WriteBoundary, build_mode_spec},
     tool_policy as turn_tool_policy,
 };
@@ -16,7 +16,7 @@ pub(super) enum ToolInvocationOrigin {
 }
 
 pub(super) fn availability_denial(
-    selection: &ModeSelection,
+    selection: SelectedMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     request_kind: ModelRequestKind,
@@ -25,9 +25,9 @@ pub(super) fn availability_denial(
 ) -> Option<String> {
     match origin {
         ToolInvocationOrigin::Model => {
-            let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
+            let has_existing_plan = ctx.tool_runtime.plan_file().is_some();
             if turn_tool_policy::model_visible_tool(
-                selection,
+                &selection,
                 tool,
                 has_existing_plan,
                 request_kind,
@@ -66,7 +66,7 @@ pub(super) fn model_plan_mode_denial(
 }
 pub(super) fn model_execution_denial(
     agent: &crate::Agent,
-    selection: &ModeSelection,
+    selection: SelectedMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -77,8 +77,8 @@ pub(super) fn model_execution_denial(
         return None;
     }
 
-    let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
-    if !turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan, request_kind) {
+    let has_existing_plan = ctx.tool_runtime.plan_file().is_some();
+    if !turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, request_kind) {
         return Some(format!(
             "Tool '{}' is not visible in {} mode",
             tool.name(),
@@ -87,8 +87,8 @@ pub(super) fn model_execution_denial(
     }
 
     let write_boundary = selection
-        .single_mode()
-        .and_then(TurnMode::build_submode)
+        .mode()
+        .build_submode()
         .map(|mode| build_mode_spec(mode).capabilities.writes);
     if write_boundary == Some(WriteBoundary::BrainstormSpec)
         && matches!(
@@ -112,9 +112,9 @@ pub(super) fn model_plan_mode_input_error(
     tool_input: &serde_json::Value,
 ) -> Option<String> {
     if origin != ToolInvocationOrigin::Model
-        || !ctx.tool_runtime.is_plan_mode(&ctx.session_id)
+        || !ctx.tool_runtime.is_plan_mode()
         || tool_name != cersei_tools::tool_names::EDIT_FILE
-        || ctx.tool_runtime.plan_file(&ctx.session_id).is_none()
+        || ctx.tool_runtime.plan_file().is_none()
     {
         return None;
     }

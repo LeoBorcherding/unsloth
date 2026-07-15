@@ -454,11 +454,11 @@ impl TranscriptState {
     pub(crate) fn update_agent_launch(
         &mut self,
         tool_call_id: &str,
-        output: String,
-        run: SubagentRunPresentation,
+        output: &str,
+        run: &SubagentRunPresentation,
     ) -> bool {
         if let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id)
-            && update_agent_launch_tool(tool, &output, &run)
+            && update_agent_launch_tool(tool, output, run)
         {
             self.mark_progressing_changed();
             return true;
@@ -466,7 +466,7 @@ impl TranscriptState {
 
         for index in (0..self.turns.len()).rev() {
             let changed = find_tool_by_id_mut(&mut self.turns[index].parts, tool_call_id)
-                .is_some_and(|tool| update_agent_launch_tool(tool, &output, &run));
+                .is_some_and(|tool| update_agent_launch_tool(tool, output, run));
             if changed {
                 self.mark_turn_render_changed(index);
                 self.mark_transcript_changed();
@@ -619,11 +619,13 @@ impl TranscriptState {
         session_id: &str,
         items: &[cersei_memory::SessionDisplayItem],
         artifact_root: &std::path::Path,
+        plan_root: &std::path::Path,
     ) {
         self.replace_history_turns(turns_from_display_items_with_artifact_root(
             session_id,
             items,
             Some(artifact_root),
+            Some(plan_root),
         ));
     }
 

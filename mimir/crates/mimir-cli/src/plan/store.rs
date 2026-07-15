@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cersei_types::PlanProposal;
+use cersei_types::{PlanArtifactIdentity, PlanProposal};
 
 use super::artifact::PlanArtifactSnapshot;
 use super::document::PlanDocument;
@@ -24,6 +24,14 @@ impl PlanStore {
 
     pub fn path_for_slug(&self, slug: &str) -> PathBuf {
         self.root.join(format!("{slug}.md"))
+    }
+
+    pub fn artifact_snapshot(
+        &self,
+        session_id: &str,
+        identity: &PlanArtifactIdentity,
+    ) -> PlanArtifactSnapshot {
+        PlanArtifactSnapshot::from_identity(session_id, &self.root, identity)
     }
 
     pub fn save(
@@ -82,6 +90,18 @@ impl PlanStore {
             document.path.clone(),
             plan,
         )
+    }
+
+    pub fn copy_for_session(
+        &self,
+        target_session_id: &str,
+        source: &PlanDocument,
+        display_name: &str,
+    ) -> color_eyre::Result<PlanDocument> {
+        let plan_slug = slug_for_prompt(display_name);
+        let scoped_slug =
+            self.available_submitted_slug(&submitted_plan_slug(target_session_id, &plan_slug));
+        self.save(target_session_id, &scoped_slug, &source.markdown)
     }
 
     fn save_submitted_at(

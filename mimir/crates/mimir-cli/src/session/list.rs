@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use cersei_memory::SessionStore;
 use chrono::{DateTime, Utc};
 
 pub type SessionListItem = cersei_types::SessionInfo;
@@ -45,7 +44,7 @@ mod tests {
         [
             json!({
                 "type": "session",
-                "version": 6,
+                "version": 7,
                 "id": id,
                 "timestamp": timestamp,
                 "cwd": "/tmp",
@@ -56,7 +55,7 @@ mod tests {
                 "id": "m1",
                 "parentId": null,
                 "timestamp": timestamp,
-                "message": {
+                "payload": {
                     "role": "user",
                     "content": content,
                 },
@@ -74,7 +73,7 @@ mod tests {
             [
                 json!({
                     "type": "session",
-                    "version": 6,
+                    "version": 7,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": "/tmp",
@@ -85,7 +84,7 @@ mod tests {
                     "id": "m1",
                     "parentId": null,
                     "timestamp": "2026-06-08T10:02:00Z",
-                    "message": {
+                    "payload": {
                         "role": "user",
                         "content": "  build   a sessions list  ",
                     },

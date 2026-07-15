@@ -17,7 +17,7 @@ use crate::{
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
     turn_mode::{
-        ModeSelection,
+        SelectedMode,
         tool_policy::{self as turn_tool_policy, ModelRequestKind},
     },
 };
@@ -86,7 +86,7 @@ pub(super) fn build_completion_request(
     _turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
-    selection: &ModeSelection,
+    selection: SelectedMode,
 ) -> CompletionRequestBundle {
     let request_guidance = merge_request_guidance(agent, guidance.drain());
     let execution = ExecutionController::new(None);
@@ -104,7 +104,7 @@ pub(super) fn build_completion_request_with_guidance(
     agent: &Agent,
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
-    selection: &ModeSelection,
+    selection: SelectedMode,
     execution: &ExecutionController,
     request_kind: ModelRequestKind,
 ) -> CompletionRequestBundle {
@@ -114,12 +114,7 @@ pub(super) fn build_completion_request_with_guidance(
         .clone()
         .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
 
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-    let has_existing_plan = agent.runtime.tool_runtime.plan_file(session_id).is_some();
+    let has_existing_plan = agent.runtime.tool_runtime.plan_file().is_some();
     let visible_tools = agent
         .tools
         .iter()
@@ -163,7 +158,7 @@ pub(super) fn build_completion_request_with_guidance(
 fn prompt_cache_hints(
     agent: &Agent,
     model: &str,
-    selection: &ModeSelection,
+    selection: SelectedMode,
     contract: &crate::contract::AgentContract,
 ) -> PromptCacheHints {
     let policy = agent.provider.cache_hint_policy();
@@ -188,7 +183,7 @@ fn prompt_cache_hints(
 fn cache_family(
     agent: &Agent,
     model: &str,
-    selection: &ModeSelection,
+    selection: SelectedMode,
     contract: &crate::contract::AgentContract,
 ) -> String {
     let mut environment = agent.runtime.cache_environment.clone();
@@ -197,7 +192,7 @@ fn cache_family(
         "version": CACHE_FAMILY_VERSION,
         "provider": agent.provider.name(),
         "model": model,
-        "mode_set": selection.mode_labels(),
+        "mode": selection.label(),
         "stable_prompt": contract.cache_identity.stable_prompt_hash,
         "tools": contract.cache_identity.tool_schema_hash,
         "cwd": agent.runtime.working_dir.display().to_string(),
@@ -227,12 +222,12 @@ fn short_hash(input: &str) -> String {
 }
 
 fn model_visible_tool(
-    selection: &ModeSelection,
+    selection: SelectedMode,
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
     request_kind: ModelRequestKind,
 ) -> bool {
-    turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan, request_kind)
+    turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, request_kind)
 }
 
 pub(super) async fn open_stream(
@@ -784,7 +779,7 @@ fn contract_options_for_turn(
     agent: &Agent,
     messages: &[Message],
     request_guidance: Vec<RequestGuidance>,
-    selection: &ModeSelection,
+    selection: SelectedMode,
     execution: &ExecutionController,
 ) -> AgentContractOptions {
     let session_id = agent
@@ -794,7 +789,7 @@ fn contract_options_for_turn(
         .expect("agent session id is assigned during build");
 
     AgentContractOptions {
-        mode_selection: selection.clone(),
+        mode_selection: selection,
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
@@ -804,7 +799,7 @@ fn contract_options_for_turn(
         memory_context: memory_context_snapshot(agent),
 
         execution_state: Some(execution_state::assemble(agent, execution, messages)),
-        plan_context: plan_prompt_context(agent, session_id),
+        plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
         available_skills: agent.runtime.available_skills.clone(),
@@ -869,12 +864,12 @@ fn slugify(text: &str) -> String {
     }
 }
 
-fn plan_prompt_context(agent: &Agent, session_id: &str) -> PlanPromptContext {
+fn plan_prompt_context(agent: &Agent) -> PlanPromptContext {
     PlanPromptContext {
         existing_plan_path: agent
             .runtime
             .tool_runtime
-            .plan_file(session_id)
+            .plan_file()
             .map(|artifact| artifact.path().display().to_string()),
     }
 }
@@ -890,15 +885,7 @@ pub(super) fn merge_request_guidance(
 }
 
 fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-    let paths = agent
-        .runtime
-        .tool_runtime
-        .stale_file_context_paths(session_id);
+    let paths = agent.runtime.tool_runtime.stale_file_context_paths();
     if paths.is_empty() {
         return None;
     }
@@ -1084,7 +1071,6 @@ mod tests {
             Box::new(cersei_tools::anchor_edit::EditFileTool),
             Box::new(cersei_tools::glob_tool::GlobTool),
             Box::new(cersei_tools::grep_tool::GrepTool),
-            Box::new(cersei_tools::code_search::CodeSearchTool::new()),
             Box::new(cersei_tools::shell::ShellTool),
             Box::new(cersei_tools::web_fetch::WebFetchTool),
             Box::new(cersei_tools::web_search::WebSearchTool::default()),
@@ -1134,11 +1120,11 @@ mod tests {
             crate::SessionMode::Plan => TurnMode::Plan,
         };
         let selection = selection_for(turn_mode);
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, &selection).request
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection).request
     }
 
-    fn selection_for(turn_mode: TurnMode) -> ModeSelection {
-        ModeSelection::single(turn_mode)
+    fn selection_for(turn_mode: TurnMode) -> SelectedMode {
+        SelectedMode::new(turn_mode, crate::turn_mode::ModeSelectionOrigin::Requested)
     }
 
     fn execution_controller() -> ExecutionController {
@@ -1152,7 +1138,7 @@ mod tests {
     fn cache_family_for(agent: &Agent, turn_mode: TurnMode) -> String {
         let mut guidance = GuidanceQueue::new();
         let selection = selection_for(turn_mode);
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, &selection)
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
             .request
             .options
             .cache_hints
@@ -1160,7 +1146,7 @@ mod tests {
             .expect("cache family should be set")
     }
 
-    fn cache_family_for_selection(agent: &Agent, selection: &ModeSelection) -> String {
+    fn cache_family_for_selection(agent: &Agent, selection: SelectedMode) -> String {
         let mut guidance = GuidanceQueue::new();
         build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
             .request
@@ -1184,7 +1170,7 @@ mod tests {
                 &agent,
                 vec![Message::user("finish the delegated task")],
                 Vec::new(),
-                &selection,
+                selection,
                 &execution,
                 ModelRequestKind::Ordinary,
             )
@@ -1221,7 +1207,7 @@ mod tests {
             &agent,
             vec![Message::user("finish")],
             vec![RequestGuidance::Finalization],
-            &selection_for(TurnMode::Build(BuildSubmode::Code)),
+            selection_for(TurnMode::Build(BuildSubmode::Code)),
             &execution,
             ModelRequestKind::Finalization,
         )
@@ -1230,7 +1216,7 @@ mod tests {
             &agent,
             vec![Message::user("finish plan")],
             vec![RequestGuidance::Finalization],
-            &selection_for(TurnMode::Plan),
+            selection_for(TurnMode::Plan),
             &execution,
             ModelRequestKind::Finalization,
         )
@@ -1293,7 +1279,7 @@ mod tests {
                 "which editor preference matters here: helix?",
             )],
             Vec::new(),
-            &selection,
+            selection,
             &execution_controller(),
             ModelRequestKind::Ordinary,
         );
@@ -1303,7 +1289,7 @@ mod tests {
                 "which formatter preference matters here: prettier?",
             )],
             Vec::new(),
-            &selection,
+            selection,
             &execution_controller(),
             ModelRequestKind::Ordinary,
         );
@@ -1330,7 +1316,7 @@ mod tests {
             &agent,
             vec![Message::user("daily")],
             Vec::new(),
-            &selection,
+            selection,
             &execution_controller(),
             ModelRequestKind::Ordinary,
         );
@@ -1422,15 +1408,14 @@ mod tests {
     }
 
     #[test]
-    fn cache_family_changes_for_selected_mode_set() {
+    fn cache_family_changes_for_selected_mode() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let selected = TurnMode::Build(BuildSubmode::Code);
-        let single = selection_for(selected);
-        let code_task = crate::turn_mode::code_task_selection();
+        let code = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let run_verify = selection_for(TurnMode::Build(BuildSubmode::RunVerify));
 
         assert_ne!(
-            cache_family_for_selection(&agent, &single),
-            cache_family_for_selection(&agent, &code_task)
+            cache_family_for_selection(&agent, code),
+            cache_family_for_selection(&agent, run_verify)
         );
     }
 
@@ -1478,7 +1463,7 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            &selection_for(TurnMode::Build(BuildSubmode::Chat)),
+            selection_for(TurnMode::Build(BuildSubmode::Chat)),
         )
         .request;
         let system = request.system.as_deref().unwrap_or_default();
@@ -1498,7 +1483,7 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            &selection_for(TurnMode::Build(BuildSubmode::RunVerify)),
+            selection_for(TurnMode::Build(BuildSubmode::RunVerify)),
         )
         .request;
         let system = request.system.as_deref().unwrap_or_default();
@@ -1521,7 +1506,7 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            &selection_for(TurnMode::Build(BuildSubmode::FastCode)),
+            selection_for(TurnMode::Build(BuildSubmode::FastCode)),
         )
         .request;
         let system = request.system.as_deref().unwrap_or_default();
@@ -1563,13 +1548,13 @@ mod tests {
     fn existing_plan_request_uses_artifact_prompt_with_empty_submit_schema() {
         let agent = planning_agent();
         agent.set_mode(crate::SessionMode::Plan);
-        agent.runtime.tool_runtime.set_plan_file(
-            agent.session_id(),
-            cersei_tools::PlanFileArtifact::new(
+        agent
+            .runtime
+            .tool_runtime
+            .set_plan_file(cersei_tools::PlanFileArtifact::new(
                 "/repo/.mimir/plans/session-plan.md",
                 Some("session-plan".into()),
-            ),
-        );
+            ));
 
         let request = request_for(&agent);
         let system = request
@@ -1608,13 +1593,13 @@ mod tests {
             cersei_tools::tool_names::EDIT_FILE
         ));
 
-        agent.runtime.tool_runtime.set_plan_file(
-            agent.session_id(),
-            cersei_tools::PlanFileArtifact::new(
+        agent
+            .runtime
+            .tool_runtime
+            .set_plan_file(cersei_tools::PlanFileArtifact::new(
                 "/repo/.mimir/plans/session-plan.md",
                 Some("session-plan".into()),
-            ),
-        );
+            ));
         let request_with_plan = request_for(&agent);
 
         assert!(has_tool(
@@ -1635,7 +1620,6 @@ mod tests {
             .build()
             .expect("agent should build");
         agent.runtime.tool_runtime.record_file_context(
-            agent.session_id(),
             &file,
             "old\n",
             cersei_tools::FileContextSource::ReadTool,

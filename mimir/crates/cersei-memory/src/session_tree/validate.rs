@@ -59,13 +59,6 @@ impl CanonicalEntryValidator {
         if let Some(context) = entry.file_context() {
             validate_file_context(id, context)?;
         }
-        if let Some(selection) = entry.mode_selection()
-            && let Err(message) = selection.validate()
-        {
-            return Err(CerseiError::Config(format!(
-                "Mode selection entry '{id}' is invalid: {message}"
-            )));
-        }
         if let Some(command) = entry.prompt_command() {
             validate_prompt_command(id, command)?;
         }
@@ -346,14 +339,19 @@ pub(crate) fn validate_plan_lifecycle(id: &str, lifecycle: &SessionPlanLifecycle
             "Plan lifecycle entry '{id}' has an empty artifact planId"
         )));
     }
-    if lifecycle.artifact.path.as_os_str().is_empty() {
-        return Err(CerseiError::Config(format!(
-            "Plan lifecycle entry '{id}' has an empty artifact path"
-        )));
-    }
-    if lifecycle.artifact.slug.trim().is_empty() {
+    let slug = lifecycle.artifact.slug.trim();
+    if slug.is_empty() {
         return Err(CerseiError::Config(format!(
             "Plan lifecycle entry '{id}' has an empty artifact slug"
+        )));
+    }
+    if slug == "."
+        || slug == ".."
+        || slug.contains(['/', '\\'])
+        || slug.chars().any(char::is_control)
+    {
+        return Err(CerseiError::Config(format!(
+            "Plan lifecycle entry '{id}' has an invalid artifact slug"
         )));
     }
     if lifecycle.artifact.display_name.trim().is_empty() {

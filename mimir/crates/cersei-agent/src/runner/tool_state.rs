@@ -20,11 +20,7 @@ impl ToolExecutionState {
         let working_dir = agent.runtime.working_dir.clone();
         let messages = agent.conversation.messages.lock();
         let plan_submitted = has_prior_plan_submission(&messages)
-            || agent
-                .runtime
-                .tool_runtime
-                .plan_file(agent.session_id())
-                .is_some();
+            || agent.runtime.tool_runtime.plan_file().is_some();
         let context_ledger = ContextLedger::from_messages(&messages, &working_dir);
         drop(messages);
 

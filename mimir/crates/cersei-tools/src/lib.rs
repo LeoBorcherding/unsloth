@@ -10,14 +10,12 @@
     clippy::return_self_not_must_use,
     clippy::single_match_else,
     clippy::uninlined_format_args,
-    clippy::unnecessary_literal_bound,
     reason = "cersei-tools has existing internal tool modules not yet pedantic-clean"
 )]
 
 pub mod anchor_edit;
 mod anchored_document;
 pub mod ask_user;
-pub mod code_search;
 mod context;
 mod contract;
 pub mod file_context;

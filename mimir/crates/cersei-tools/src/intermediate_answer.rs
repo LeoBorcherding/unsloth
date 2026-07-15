@@ -37,14 +37,6 @@ impl Tool for IntermediateAnswerTool {
         )
     }
 
-    fn description(&self) -> &'static str {
-        r"Answer a side question during Plan Mode without replacing the saved plan.
-
-Use this only when the user's message is a side question or clarification and does not require changing
-the current saved plan. If the answer changes requirements, scope, architecture, or delivery steps,
-edit the saved plan when available and then call submit instead."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
     }

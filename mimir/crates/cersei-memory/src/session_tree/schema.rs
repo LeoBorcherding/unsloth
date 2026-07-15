@@ -1,9 +1,10 @@
 //! Persisted session JSONL schema types.
 
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, ModeSelection,
-    PlanArtifactRef, PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
-    PromptCommandSubagentMention, PromptIntent, Role, TaskIntent, text::truncate_end_with_marker,
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
+    PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
+    PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, TaskIntent,
+    text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,94 +32,152 @@ pub struct SessionForkOrigin {
     pub entry_id: String,
 }
 
-/// A typed entry in a tree-shaped session transcript.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum SessionEntry {
-    #[serde(rename = "message")]
-    Message {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        message: Message,
-    },
-    #[serde(rename = "compaction")]
-    Compaction {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        trigger: SessionCompactionTrigger,
-        #[serde(rename = "sourceRevision")]
-        source_revision: SessionRevision,
-        #[serde(rename = "sourceBoundary")]
-        source_boundary: String,
-        messages: Vec<Message>,
-    },
-    #[serde(rename = "file_context")]
-    FileContext {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        context: SessionFileContextRecord,
-    },
-    #[serde(rename = "branch_summary")]
-    BranchSummary {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        summary: String,
-        #[serde(rename = "sourceLeafId")]
-        source_leaf_id: String,
-        #[serde(rename = "targetLeafId")]
-        target_leaf_id: Option<String>,
-        #[serde(rename = "messageCount")]
-        message_count: usize,
-        #[serde(rename = "customPrompt", skip_serializing_if = "Option::is_none")]
-        custom_prompt: Option<String>,
-    },
-    #[serde(rename = "mode_selection")]
-    ModeSelection {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        selection: ModeSelection,
-    },
-    #[serde(rename = "prompt_command")]
-    PromptCommand {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        command: SessionPromptCommand,
-    },
-    #[serde(rename = "run_lifecycle")]
-    RunLifecycle {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        lifecycle: SessionRunLifecycle,
-    },
-    #[serde(rename = "plan_lifecycle")]
-    PlanLifecycle {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        lifecycle: SessionPlanLifecycle,
-    },
-    #[serde(rename = "active_leaf")]
-    ActiveLeaf {
-        id: String,
-        timestamp: String,
-        #[serde(rename = "targetLeafId")]
-        target_leaf_id: Option<String>,
-    },
+/// Common envelope for one typed session record.
+#[derive(Debug, Clone)]
+pub struct SessionEntry {
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    payload: SessionEntryPayload,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SessionEntryPayload {
+    Message(Message),
+    Compaction(SessionCompaction),
+    FileContext(SessionFileContextRecord),
+    BranchSummary(SessionBranchSummary),
+    SelectedMode(SelectedMode),
+    PromptCommand(SessionPromptCommand),
+    RunLifecycle(SessionRunLifecycle),
+    PlanLifecycle(SessionPlanLifecycle),
+    ActiveLeaf(Option<String>),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SessionEntryKind {
+    Message,
+    Compaction,
+    FileContext,
+    BranchSummary,
+    SelectedMode,
+    PromptCommand,
+    RunLifecycle,
+    PlanLifecycle,
+    ActiveLeaf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEntryWireRef<'a> {
+    id: &'a str,
+    parent_id: Option<&'a str>,
+    timestamp: &'a str,
+    #[serde(rename = "type")]
+    kind: SessionEntryKind,
+    payload: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionEntryWire {
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    #[serde(rename = "type")]
+    kind: SessionEntryKind,
+    payload: serde_json::Value,
+}
+
+impl Serialize for SessionEntry {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let (kind, payload) = match &self.payload {
+            SessionEntryPayload::Message(value) => {
+                (SessionEntryKind::Message, serde_json::to_value(value))
+            }
+            SessionEntryPayload::Compaction(value) => {
+                (SessionEntryKind::Compaction, serde_json::to_value(value))
+            }
+            SessionEntryPayload::FileContext(value) => {
+                (SessionEntryKind::FileContext, serde_json::to_value(value))
+            }
+            SessionEntryPayload::BranchSummary(value) => {
+                (SessionEntryKind::BranchSummary, serde_json::to_value(value))
+            }
+            SessionEntryPayload::SelectedMode(value) => {
+                (SessionEntryKind::SelectedMode, serde_json::to_value(value))
+            }
+            SessionEntryPayload::PromptCommand(value) => {
+                (SessionEntryKind::PromptCommand, serde_json::to_value(value))
+            }
+            SessionEntryPayload::RunLifecycle(value) => {
+                (SessionEntryKind::RunLifecycle, serde_json::to_value(value))
+            }
+            SessionEntryPayload::PlanLifecycle(value) => {
+                (SessionEntryKind::PlanLifecycle, serde_json::to_value(value))
+            }
+            SessionEntryPayload::ActiveLeaf(value) => {
+                (SessionEntryKind::ActiveLeaf, serde_json::to_value(value))
+            }
+        };
+        let payload = payload.map_err(serde::ser::Error::custom)?;
+        SessionEntryWireRef {
+            id: &self.id,
+            parent_id: self.parent_id.as_deref(),
+            timestamp: &self.timestamp,
+            kind,
+            payload,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = SessionEntryWire::deserialize(deserializer)?;
+        let payload = match wire.kind {
+            SessionEntryKind::Message => SessionEntryPayload::Message(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::Compaction => SessionEntryPayload::Compaction(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::FileContext => SessionEntryPayload::FileContext(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::BranchSummary => SessionEntryPayload::BranchSummary(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::SelectedMode => SessionEntryPayload::SelectedMode(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::PromptCommand => SessionEntryPayload::PromptCommand(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::RunLifecycle => SessionEntryPayload::RunLifecycle(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::PlanLifecycle => SessionEntryPayload::PlanLifecycle(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::ActiveLeaf => SessionEntryPayload::ActiveLeaf(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+        };
+        Ok(Self {
+            id: wire.id,
+            parent_id: wire.parent_id,
+            timestamp: wire.timestamp,
+            payload,
+        })
+    }
 }
 
 impl SessionEntry {
@@ -130,11 +189,11 @@ impl SessionEntry {
         timestamp: String,
         message: Message,
     ) -> Self {
-        Self::Message {
+        Self {
             id,
             parent_id,
             timestamp,
-            message,
+            payload: SessionEntryPayload::Message(message),
         }
     }
 
@@ -146,14 +205,11 @@ impl SessionEntry {
         timestamp: String,
         compaction: SessionCompaction,
     ) -> Self {
-        Self::Compaction {
+        Self {
             id,
             parent_id,
             timestamp,
-            trigger: compaction.trigger,
-            source_revision: compaction.source_revision,
-            source_boundary: compaction.source_boundary,
-            messages: compaction.messages,
+            payload: SessionEntryPayload::Compaction(compaction),
         }
     }
     /// Creates a file-context entry.
@@ -164,11 +220,11 @@ impl SessionEntry {
         timestamp: String,
         context: SessionFileContextRecord,
     ) -> Self {
-        Self::FileContext {
+        Self {
             id,
             parent_id,
             timestamp,
-            context,
+            payload: SessionEntryPayload::FileContext(context),
         }
     }
 
@@ -180,41 +236,38 @@ impl SessionEntry {
         timestamp: String,
         summary: SessionBranchSummary,
     ) -> Self {
-        Self::BranchSummary {
+        Self {
             id,
             parent_id,
             timestamp,
-            summary: summary.summary,
-            source_leaf_id: summary.source_leaf_id,
-            target_leaf_id: summary.target_leaf_id,
-            message_count: summary.message_count,
-            custom_prompt: summary.custom_prompt,
+            payload: SessionEntryPayload::BranchSummary(summary),
         }
     }
 
     /// Creates a mode selection entry.
     #[must_use]
-    pub fn new_mode_selection(
+    pub fn new_selected_mode(
         id: String,
         parent_id: Option<String>,
         timestamp: String,
-        selection: ModeSelection,
+        selection: SelectedMode,
     ) -> Self {
-        Self::ModeSelection {
+        Self {
             id,
             parent_id,
             timestamp,
-            selection,
+            payload: SessionEntryPayload::SelectedMode(selection),
         }
     }
 
     /// Creates an active leaf selection entry.
     #[must_use]
     pub fn new_active_leaf(id: String, timestamp: String, target_leaf_id: Option<String>) -> Self {
-        Self::ActiveLeaf {
+        Self {
             id,
+            parent_id: None,
             timestamp,
-            target_leaf_id,
+            payload: SessionEntryPayload::ActiveLeaf(target_leaf_id),
         }
     }
 
@@ -226,11 +279,11 @@ impl SessionEntry {
         timestamp: String,
         command: SessionPromptCommand,
     ) -> Self {
-        Self::PromptCommand {
+        Self {
             id,
             parent_id,
             timestamp,
-            command,
+            payload: SessionEntryPayload::PromptCommand(command),
         }
     }
 
@@ -242,11 +295,11 @@ impl SessionEntry {
         timestamp: String,
         lifecycle: SessionRunLifecycle,
     ) -> Self {
-        Self::RunLifecycle {
+        Self {
             id,
             parent_id,
             timestamp,
-            lifecycle,
+            payload: SessionEntryPayload::RunLifecycle(lifecycle),
         }
     }
 
@@ -258,271 +311,157 @@ impl SessionEntry {
         timestamp: String,
         lifecycle: SessionPlanLifecycle,
     ) -> Self {
-        Self::PlanLifecycle {
+        Self {
             id,
             parent_id,
             timestamp,
-            lifecycle,
+            payload: SessionEntryPayload::PlanLifecycle(lifecycle),
         }
     }
 
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
-        match self {
-            Self::Message { id, .. }
-            | Self::Compaction { id, .. }
-            | Self::FileContext { id, .. }
-            | Self::BranchSummary { id, .. }
-            | Self::ModeSelection { id, .. }
-            | Self::PromptCommand { id, .. }
-            | Self::RunLifecycle { id, .. }
-            | Self::PlanLifecycle { id, .. }
-            | Self::ActiveLeaf { id, .. } => id,
-        }
+        &self.id
     }
 
     /// Returns this entry's parent id.
     #[must_use]
     pub fn parent_id(&self) -> Option<&str> {
-        match self {
-            Self::Message { parent_id, .. }
-            | Self::Compaction { parent_id, .. }
-            | Self::FileContext { parent_id, .. }
-            | Self::BranchSummary { parent_id, .. }
-            | Self::ModeSelection { parent_id, .. }
-            | Self::PromptCommand { parent_id, .. }
-            | Self::RunLifecycle { parent_id, .. }
-            | Self::PlanLifecycle { parent_id, .. } => parent_id.as_deref(),
-            Self::ActiveLeaf { .. } => None,
-        }
+        self.parent_id.as_deref()
     }
 
     /// Returns this entry's timestamp.
     #[must_use]
     pub fn timestamp(&self) -> &str {
-        match self {
-            Self::Message { timestamp, .. }
-            | Self::Compaction { timestamp, .. }
-            | Self::FileContext { timestamp, .. }
-            | Self::BranchSummary { timestamp, .. }
-            | Self::ModeSelection { timestamp, .. }
-            | Self::PromptCommand { timestamp, .. }
-            | Self::RunLifecycle { timestamp, .. }
-            | Self::PlanLifecycle { timestamp, .. }
-            | Self::ActiveLeaf { timestamp, .. } => timestamp,
-        }
+        &self.timestamp
     }
 
     /// Returns this entry's message when it is a message entry.
     #[must_use]
     pub fn message(&self) -> Option<&Message> {
-        match self {
-            Self::Message { message, .. } => Some(message),
-            Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+        match &self.payload {
+            SessionEntryPayload::Message(message) => Some(message),
+            _ => None,
         }
     }
 
     /// Returns this entry's compaction record when present.
     #[must_use]
     pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
-        match self {
-            Self::Compaction {
-                trigger,
-                source_revision,
-                source_boundary,
-                messages,
-                ..
-            } => Some(SessionCompactionRef {
-                trigger: *trigger,
-                source_revision,
-                source_boundary,
-                messages,
+        match &self.payload {
+            SessionEntryPayload::Compaction(compaction) => Some(SessionCompactionRef {
+                trigger: compaction.trigger,
+                source_revision: &compaction.source_revision,
+                source_boundary: &compaction.source_boundary,
+                messages: &compaction.messages,
             }),
-            Self::Message { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+            _ => None,
         }
     }
 
     /// Returns this entry's file context when present.
     #[must_use]
     pub fn file_context(&self) -> Option<&SessionFileContextRecord> {
-        match self {
-            Self::FileContext { context, .. } => Some(context),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+        match &self.payload {
+            SessionEntryPayload::FileContext(context) => Some(context),
+            _ => None,
         }
     }
 
     /// Returns this entry's branch summary fields when present.
     #[must_use]
     pub fn branch_summary(&self) -> Option<SessionBranchSummaryRef<'_>> {
-        match self {
-            Self::BranchSummary {
-                summary,
-                source_leaf_id,
-                target_leaf_id,
-                message_count,
-                custom_prompt,
-                ..
-            } => Some(SessionBranchSummaryRef {
-                summary,
-                source_leaf_id,
-                target_leaf_id: target_leaf_id.as_deref(),
-                message_count: *message_count,
-                custom_prompt: custom_prompt.as_deref(),
+        match &self.payload {
+            SessionEntryPayload::BranchSummary(summary) => Some(SessionBranchSummaryRef {
+                summary: &summary.summary,
+                source_leaf_id: &summary.source_leaf_id,
+                target_leaf_id: summary.target_leaf_id.as_deref(),
+                message_count: summary.message_count,
+                custom_prompt: summary.custom_prompt.as_deref(),
             }),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+            _ => None,
         }
     }
 
     /// Returns this entry's mode selection when present.
     #[must_use]
-    pub fn mode_selection(&self) -> Option<&ModeSelection> {
-        match self {
-            Self::ModeSelection { selection, .. } => Some(selection),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+    pub fn selected_mode(&self) -> Option<&SelectedMode> {
+        match &self.payload {
+            SessionEntryPayload::SelectedMode(selection) => Some(selection),
+            _ => None,
         }
     }
 
     /// Returns this entry's prompt command when present.
     #[must_use]
     pub fn prompt_command(&self) -> Option<&SessionPromptCommand> {
-        match self {
-            Self::PromptCommand { command, .. } => Some(command),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+        match &self.payload {
+            SessionEntryPayload::PromptCommand(command) => Some(command),
+            _ => None,
         }
     }
 
     /// Returns this entry's run lifecycle when present.
     #[must_use]
     pub fn run_lifecycle(&self) -> Option<&SessionRunLifecycle> {
-        match self {
-            Self::RunLifecycle { lifecycle, .. } => Some(lifecycle),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+        match &self.payload {
+            SessionEntryPayload::RunLifecycle(lifecycle) => Some(lifecycle),
+            _ => None,
         }
     }
 
     /// Returns this entry's plan lifecycle when present.
     #[must_use]
     pub fn plan_lifecycle(&self) -> Option<&SessionPlanLifecycle> {
-        match self {
-            Self::PlanLifecycle { lifecycle, .. } => Some(lifecycle),
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+        match &self.payload {
+            SessionEntryPayload::PlanLifecycle(lifecycle) => Some(lifecycle),
+            _ => None,
         }
     }
 
     /// Returns this entry's explicit active leaf selection when present.
     #[must_use]
     pub fn active_leaf_target(&self) -> Option<SessionLeafTarget> {
-        match self {
-            Self::ActiveLeaf { target_leaf_id, .. } => {
+        match &self.payload {
+            SessionEntryPayload::ActiveLeaf(target_leaf_id) => {
                 Some(SessionLeafTarget::from_owned(target_leaf_id.clone()))
             }
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. } => None,
+            _ => None,
         }
     }
 
     pub(crate) fn is_branch_entry(&self) -> bool {
-        matches!(
-            self,
-            Self::Message { .. }
-                | Self::Compaction { .. }
-                | Self::FileContext { .. }
-                | Self::BranchSummary { .. }
-                | Self::ModeSelection { .. }
-                | Self::PromptCommand { .. }
-                | Self::RunLifecycle { .. }
-                | Self::PlanLifecycle { .. }
-        )
+        !matches!(self.payload, SessionEntryPayload::ActiveLeaf(_))
     }
 
     pub(super) fn snippet(&self) -> String {
         const SNIPPET_CHARS: usize = 96;
-        let raw = match self {
-            Self::Message { message, .. } => message.display_text(),
-            Self::Compaction {
-                trigger, messages, ..
-            } => format!("{trigger:?} compaction ({} messages)", messages.len()),
-            Self::BranchSummary { summary, .. } => summary.clone(),
-            Self::FileContext { context, .. } => format!("file context: {}", context.path),
-            Self::ModeSelection { selection, .. } => {
-                format!("mode selection: {}", selection.mode_labels().join(","))
+        let raw = match &self.payload {
+            SessionEntryPayload::Message(message) => message.display_text(),
+            SessionEntryPayload::Compaction(compaction) => format!(
+                "{:?} compaction ({} messages)",
+                compaction.trigger,
+                compaction.messages.len()
+            ),
+            SessionEntryPayload::BranchSummary(summary) => summary.summary.clone(),
+            SessionEntryPayload::FileContext(context) => format!("file context: {}", context.path),
+            SessionEntryPayload::SelectedMode(selection) => {
+                format!("selected mode: {}", selection.label())
             }
-            Self::PromptCommand { command, .. } => {
+            SessionEntryPayload::PromptCommand(command) => {
                 format!("prompt command: {}", command.text)
             }
-            Self::RunLifecycle { lifecycle, .. } => {
+            SessionEntryPayload::RunLifecycle(lifecycle) => {
                 format!("run {}: {:?}", lifecycle.run_id, lifecycle.status)
             }
-            Self::PlanLifecycle { lifecycle, .. } => {
+            SessionEntryPayload::PlanLifecycle(lifecycle) => {
                 format!(
                     "plan {}: {:?}",
                     lifecycle.artifact.display_name, lifecycle.status
                 )
             }
-            Self::ActiveLeaf { target_leaf_id, .. } => target_leaf_id.as_ref().map_or_else(
+            SessionEntryPayload::ActiveLeaf(target_leaf_id) => target_leaf_id.as_ref().map_or_else(
                 || "active leaf: root".to_string(),
                 |id| format!("active leaf: {id}"),
             ),
@@ -534,29 +473,30 @@ impl SessionEntry {
     /// Returns editable user prompt text for tree navigation.
     #[must_use]
     pub fn user_prompt_text(&self) -> Option<String> {
-        match self {
-            Self::Message { message, .. } if message.role() == Role::User => {
+        match &self.payload {
+            SessionEntryPayload::Message(message) if message.role() == Role::User => {
                 Some(message.display_text())
             }
-            Self::Message { .. }
-            | Self::Compaction { .. }
-            | Self::FileContext { .. }
-            | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. }
-            | Self::PromptCommand { .. }
-            | Self::RunLifecycle { .. }
-            | Self::PlanLifecycle { .. }
-            | Self::ActiveLeaf { .. } => None,
+            _ => None,
         }
     }
 
     pub(crate) fn can_start_compaction_boundary(&self) -> bool {
-        matches!(self, Self::Message { .. } | Self::BranchSummary { .. })
+        matches!(
+            self.payload,
+            SessionEntryPayload::Message(_) | SessionEntryPayload::BranchSummary(_)
+        )
+    }
+
+    pub(crate) fn into_parts(self) -> (String, Option<String>, String, SessionEntryPayload) {
+        (self.id, self.parent_id, self.timestamp, self.payload)
     }
 }
 
-/// An applied strict-v6 model-projection checkpoint.
-#[derive(Debug, Clone, PartialEq)]
+/// An applied strict-v7 model-projection checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionCompaction {
     pub trigger: SessionCompactionTrigger,
     pub source_revision: SessionRevision,
@@ -588,7 +528,9 @@ pub enum SessionFileContextSource {
 }
 
 /// A branch summary entry without generated tree metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionBranchSummary {
     pub summary: String,
     pub source_leaf_id: String,
@@ -701,7 +643,7 @@ impl PlanLifecycleStatus {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPlanLifecycle {
-    pub artifact: PlanArtifactRef,
+    pub artifact: PlanArtifactIdentity,
     pub status: PlanLifecycleStatus,
     pub source_tool_id: Option<String>,
 }

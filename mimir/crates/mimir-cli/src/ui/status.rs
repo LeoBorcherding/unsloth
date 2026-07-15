@@ -584,7 +584,7 @@ mod tests {
         let mut app = App::new();
         app.state.begin_stream();
         app.state
-            .apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
+            .apply_history_checkpoint(&cersei_agent::HistoryCheckpointEvent {
                 trigger: cersei_memory::SessionCompactionTrigger::Automatic,
                 phase: cersei_agent::HistoryCheckpointPhase::Running,
                 reason: None,

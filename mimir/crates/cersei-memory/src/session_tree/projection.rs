@@ -1,6 +1,6 @@
 //! Project active session paths into model-visible entries.
 
-use cersei_types::{Message, Result};
+use cersei_types::Message;
 
 use super::schema::{SessionCompaction, SessionEntry};
 
@@ -47,40 +47,32 @@ pub struct ProjectedCompaction {
     pub compaction: SessionCompaction,
 }
 
-pub(crate) fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>> {
+pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
     let mut projected = Vec::new();
     let Some((compaction_index, compaction_entry)) = path
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
+        .find(|(_, entry)| entry.compaction().is_some())
     else {
         for entry in path {
             push_projected_message(&mut projected, entry);
         }
-        return Ok(projected);
+        return projected;
     };
 
-    let SessionEntry::Compaction {
-        id,
-        trigger,
-        source_revision,
-        source_boundary,
-        messages,
-        ..
-    } = *compaction_entry
-    else {
-        unreachable!("latest compaction search only returns compaction entries");
-    };
+    let persisted = compaction_entry
+        .compaction()
+        .expect("latest compaction search only returns compaction entries");
     let compaction = SessionCompaction {
-        trigger: *trigger,
-        source_revision: source_revision.clone(),
-        source_boundary: source_boundary.clone(),
-        messages: messages.clone(),
+        trigger: persisted.trigger,
+        source_revision: persisted.source_revision.clone(),
+        source_boundary: persisted.source_boundary.to_string(),
+        messages: persisted.messages.to_vec(),
     };
-    for message in messages {
+    for message in persisted.messages {
         projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
-            entry_id: id.clone(),
+            entry_id: compaction_entry.id().to_string(),
             message: message.clone(),
             compaction: compaction.clone(),
         }));
@@ -88,7 +80,7 @@ pub(crate) fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSes
     for entry in &path[compaction_index + 1..] {
         push_projected_message(&mut projected, entry);
     }
-    Ok(projected)
+    projected
 }
 
 pub(crate) fn branch_messages_after_common_ancestor(
@@ -107,39 +99,27 @@ pub(crate) fn branch_messages_after_common_ancestor(
 }
 
 fn branch_messages(entry: &SessionEntry) -> Vec<Message> {
-    match entry {
-        SessionEntry::Message { message, .. } => vec![message.clone()],
-        SessionEntry::BranchSummary { summary, .. } => vec![Message::user(summary.clone())],
-        SessionEntry::Compaction { messages, .. } => messages.clone(),
-        SessionEntry::FileContext { .. }
-        | SessionEntry::ModeSelection { .. }
-        | SessionEntry::PromptCommand { .. }
-        | SessionEntry::RunLifecycle { .. }
-        | SessionEntry::PlanLifecycle { .. }
-        | SessionEntry::ActiveLeaf { .. } => Vec::new(),
+    if let Some(message) = entry.message() {
+        return vec![message.clone()];
     }
+    if let Some(summary) = entry.branch_summary() {
+        return vec![Message::user(summary.summary.to_string())];
+    }
+    entry
+        .compaction()
+        .map_or_else(Vec::new, |compaction| compaction.messages.to_vec())
 }
 
 fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &SessionEntry) {
-    match entry {
-        SessionEntry::Message { id, message, .. } => {
-            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
-                entry_id: id.clone(),
-                message: message.clone(),
-            }));
-        }
-        SessionEntry::BranchSummary { id, summary, .. } => {
-            projected.push(ProjectedSessionEntry::BranchSummary(ProjectedMessage {
-                entry_id: id.clone(),
-                message: Message::user(summary.clone()),
-            }));
-        }
-        SessionEntry::Compaction { .. }
-        | SessionEntry::FileContext { .. }
-        | SessionEntry::ModeSelection { .. }
-        | SessionEntry::PromptCommand { .. }
-        | SessionEntry::RunLifecycle { .. }
-        | SessionEntry::PlanLifecycle { .. }
-        | SessionEntry::ActiveLeaf { .. } => {}
+    if let Some(message) = entry.message() {
+        projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+            entry_id: entry.id().to_string(),
+            message: message.clone(),
+        }));
+    } else if let Some(summary) = entry.branch_summary() {
+        projected.push(ProjectedSessionEntry::BranchSummary(ProjectedMessage {
+            entry_id: entry.id().to_string(),
+            message: Message::user(summary.summary.to_string()),
+        }));
     }
 }

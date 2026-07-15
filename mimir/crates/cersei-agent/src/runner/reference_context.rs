@@ -422,7 +422,6 @@ fn record_file_reference_context(agent: &crate::Agent, path: &Path) {
         return;
     };
     agent.runtime.tool_runtime.record_file_context_fingerprint(
-        agent.session_id(),
         path,
         cersei_tools::file_context::sha256_hex(&content),
         cersei_tools::FileContextSource::FileMentioned,

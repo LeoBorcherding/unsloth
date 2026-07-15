@@ -43,7 +43,7 @@ impl Debug for ResolvedAuth {
 }
 
 impl ResolvedAuth {
-    pub(super) fn adapter_auth(&self) -> Auth {
+    pub(crate) fn adapter_auth(&self) -> Auth {
         match self {
             Self::ApiKey(key) => Auth::ApiKey(key.clone()),
             Self::Bearer(key) => Auth::Bearer(key.clone()),

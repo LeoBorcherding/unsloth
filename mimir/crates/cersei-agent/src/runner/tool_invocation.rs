@@ -4,7 +4,7 @@ use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, T
 
 use crate::{
     Agent,
-    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
 };
 
 use super::{
@@ -21,7 +21,7 @@ pub(super) struct ToolBatchMetadata {
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) mode_selection: ModeSelection,
+    pub(super) mode_selection: SelectedMode,
 
     pub(super) request_kind: ModelRequestKind,
 
@@ -52,7 +52,7 @@ pub(super) async fn run_tools_parallel(
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,
                 origin: metadata.origin,
-                mode_selection: metadata.mode_selection.clone(),
+                mode_selection: metadata.mode_selection,
 
                 request_kind: metadata.request_kind,
             };
@@ -74,7 +74,7 @@ pub(super) struct ToolRunRequest {
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) mode_selection: ModeSelection,
+    pub(super) mode_selection: SelectedMode,
 
     pub(super) request_kind: ModelRequestKind,
 }
@@ -93,7 +93,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     };
 
     if let Some(reason) = tool_policy::availability_denial(
-        &request.mode_selection,
+        request.mode_selection,
         tool,
         request.origin,
         request.request_kind,
@@ -203,7 +203,7 @@ async fn invoke_tool(
 ) -> ToolResult {
     if let Some(reason) = tool_policy::model_execution_denial(
         agent,
-        &request.mode_selection,
+        request.mode_selection,
         tool,
         request.origin,
         &request.tool_ctx,
@@ -251,7 +251,7 @@ async fn execute_with_cancel(
             () = ctx.cancel_token.cancelled() => {
                 invocation_cancel.cancel();
                 ctx.tool_runtime
-                    .terminate_shell_processes(&ctx.session_id)
+                    .terminate_shell_processes()
                     .await;
                 ToolResult::error("Tool execution cancelled")
             }
@@ -267,7 +267,7 @@ async fn execute_with_cancel(
         () = ctx.cancel_token.cancelled() => {
             invocation_cancel.cancel();
             ctx.tool_runtime
-                .terminate_shell_processes(&ctx.session_id)
+                .terminate_shell_processes()
                 .await;
             ToolResult::error("Tool execution cancelled")
         }
@@ -275,7 +275,7 @@ async fn execute_with_cancel(
         () = tokio::time::sleep_until(deadline.instant()) => {
             invocation_cancel.cancel();
             ctx.tool_runtime
-                .terminate_shell_processes(&ctx.session_id)
+                .terminate_shell_processes()
                 .await;
             ToolResult::error("Tool execution stopped at the run work cutoff")
         }

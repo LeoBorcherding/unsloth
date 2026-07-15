@@ -19,8 +19,7 @@ pub(crate) fn reconcile(
     path: &Path,
     lines: &[String],
 ) -> Result<Vec<String>, line_anchors::AnchorStateError> {
-    ctx.tool_runtime
-        .reconcile_line_anchors(&ctx.session_id, path, lines)
+    ctx.tool_runtime.reconcile_line_anchors(path, lines)
 }
 
 pub(crate) fn anchored_range(

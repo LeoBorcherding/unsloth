@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::{
     Agent, ExecutionController, ToolCallRecord,
     events::SessionEvent,
-    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+    turn_mode::{ModeSelectionOrigin, SelectedMode, tool_policy::ModelRequestKind},
 };
 
 use super::{
@@ -23,7 +23,7 @@ use super::{
 pub(super) struct ToolExecutionRunContext<'a> {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
-    pub(super) mode_selection: ModeSelection,
+    pub(super) mode_selection: SelectedMode,
     pub(super) request_kind: ModelRequestKind,
     pub(super) execution: &'a ExecutionController,
 }
@@ -108,9 +108,10 @@ pub(super) async fn execute_tool_once(
             cumulative_cost_usd,
             message_count,
             origin: ToolInvocationOrigin::User,
-            mode_selection: ModeSelection::single(crate::turn_mode::TurnMode::Build(
-                crate::turn_mode::BuildSubmode::Code,
-            )),
+            mode_selection: SelectedMode::new(
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+                ModeSelectionOrigin::Default,
+            ),
             request_kind: ModelRequestKind::Ordinary,
 
             invocation_deadline: None,

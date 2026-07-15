@@ -235,7 +235,7 @@ fn resolved_provider_metadata_overrides_transport_placeholders() {
         .resolve_model("resolved", "catalog-model", &AuthStore::no_credentials())
         .expect("model should resolve");
 
-    let built = ProviderRegistry::build_provider(&resolved).expect("provider should build");
+    let built = ProviderRegistry::build_provider(&resolved);
 
     assert_eq!(built.name(), "resolved");
     assert_eq!(built.context_window("ignored"), 128_000);

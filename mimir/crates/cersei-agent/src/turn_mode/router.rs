@@ -2,7 +2,7 @@
 
 use cersei_provider::{CompletionRequest, Provider, ProviderOptions};
 use cersei_types::{
-    BuildSubmode, Message, ModeSelection, Result, TurnMode, text::truncate_end_with_marker,
+    BuildSubmode, Message, Result, SelectedMode, TurnMode, text::truncate_end_with_marker,
 };
 use std::{fmt::Write as _, sync::Arc};
 
@@ -56,9 +56,9 @@ impl ModeRouter {
         &self,
         input: &RunInput,
         messages: &[Message],
-        active_selection: Option<&ModeSelection>,
+        active_selection: Option<&SelectedMode>,
         brainstorm_enabled: bool,
-    ) -> Result<ModeSelection> {
+    ) -> Result<TurnMode> {
         let response = crate::collect_completion(
             self.provider.as_ref(),
             CompletionRequest {
@@ -88,7 +88,7 @@ impl ModeRouter {
 fn router_user_message(
     input: &RunInput,
     messages: &[Message],
-    active_selection: Option<&ModeSelection>,
+    active_selection: Option<&SelectedMode>,
 ) -> String {
     let mut text = String::new();
     text.push_str("## CURRENT USER REQUEST\n");
@@ -100,7 +100,7 @@ fn router_user_message(
     text.push_str("\n\n## ACTIVE TASK CONTEXT\nRequest kind: ");
     text.push_str(prompt_intent_label(input.prompt_intent()));
     text.push_str("\nCurrent mode: ");
-    if let Some(mode) = active_selection.and_then(ModeSelection::single_mode) {
+    if let Some(mode) = active_selection.map(|selection| selection.mode()) {
         text.push('[');
         text.push_str(mode.mode_id());
         text.push(']');
@@ -181,9 +181,12 @@ fn router_system_prompt(brainstorm_enabled: bool) -> String {
     )
 }
 
-fn parse_router_response(text: &str, brainstorm_enabled: bool) -> ModeSelection {
-    mode_from_response(text, brainstorm_enabled)
-        .map_or_else(default_build_selection, ModeSelection::single)
+fn parse_router_response(text: &str, brainstorm_enabled: bool) -> TurnMode {
+    mode_from_response(text, brainstorm_enabled).unwrap_or_else(|| {
+        default_build_selection()
+            .single_mode()
+            .expect("the default Build candidate set contains one mode")
+    })
 }
 
 fn mode_from_response(text: &str, brainstorm_enabled: bool) -> Option<TurnMode> {
@@ -236,8 +239,7 @@ mod tests {
         for (response, brainstorm_enabled, expected_label) in cases {
             let selection = parse_router_response(response, brainstorm_enabled);
 
-            assert_eq!(selection.mode_labels(), vec![expected_label]);
-            assert!(selection.single_mode().is_some());
+            assert_eq!(selection.as_str(), expected_label);
         }
     }
 
@@ -268,7 +270,10 @@ mod tests {
     #[test]
     fn router_context_preserves_active_mode_without_tool_noise() {
         let input = RunInput::new("also run the focused tests").realtime_follow_up();
-        let active = ModeSelection::single(TurnMode::Build(BuildSubmode::Code));
+        let active = SelectedMode::new(
+            TurnMode::Build(BuildSubmode::Code),
+            cersei_types::ModeSelectionOrigin::Persisted,
+        );
         let messages = vec![
             Message::user("implement the parser change"),
             Message::assistant("I found the parser and started editing."),

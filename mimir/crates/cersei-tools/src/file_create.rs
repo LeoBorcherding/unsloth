@@ -34,10 +34,6 @@ impl Tool for CreateFileTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn description(&self) -> &'static str {
-        "Create a new file with complete content; fails if the target already exists."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
     }
@@ -90,14 +86,10 @@ impl Tool for CreateFileTool {
         }
 
         let content = line_anchors::strip_anchor_prefixes(&input.content);
-        let _mimir_write = ctx
-            .tool_runtime
-            .begin_mimir_file_write(&ctx.session_id, &path);
+        let _mimir_write = ctx.tool_runtime.begin_mimir_file_write(&path);
         match pfs::create_file(&path, &content).await {
             Ok(()) => {
-                ctx.tool_runtime.record_file_context(
-                    &ctx.session_id,
-                    &path,
+                ctx.tool_runtime.record_file_context(&path,
                     &content,
                     FileContextSource::MimirEdited,
                 );
@@ -184,7 +176,7 @@ mod tests {
                 .expect("file should be readable"),
             "created\n"
         );
-        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        let records = ctx.tool_runtime.drain_file_context_records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, FileContextSource::MimirEdited);
         assert!(!records[0].requires_reread);
@@ -303,8 +295,7 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path),
+            !ctx.tool_runtime.has_line_anchor_state(&path),
             "create should not mint model-visible anchors"
         );
     }

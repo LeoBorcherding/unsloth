@@ -109,14 +109,11 @@ pub(in crate::headless) fn event_record(
             "name": &plan.plan.name,
             "plan_path": state.plan_path().map(path_string),
         }),
-        EventOutcome::ModeSelected {
-            mode_selection,
-            origin,
-        } => json!({
+        EventOutcome::ModeSelected { selected } => json!({
             "event": "mode_selected",
-            "mode": mode_name(mode_selection.session_mode()),
-            "modes": mode_selection.mode_labels(),
-            "origin": origin.as_str(),
+            "session_mode": mode_name(selected.session_mode()),
+            "mode": selected.label(),
+            "origin": selected.origin().as_str(),
         }),
         EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",

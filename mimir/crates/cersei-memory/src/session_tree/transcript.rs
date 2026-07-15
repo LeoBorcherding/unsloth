@@ -103,7 +103,7 @@ impl SessionTranscript {
         target: &SessionLeafTarget,
     ) -> Result<Vec<ProjectedSessionEntry>> {
         let path = self.active_path_entries(target)?;
-        project_entries(&path)
+        Ok(project_entries(&path))
     }
 
     /// Returns model messages from the branch segment being abandoned.

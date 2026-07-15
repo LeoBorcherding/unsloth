@@ -10,13 +10,13 @@ pub mod types;
 use cersei_types::SessionMode;
 
 pub use spec::code_task_selection;
-pub use types::{BuildSubmode, ModeSelection, ModeSelectionOrigin, TurnMode};
+pub use types::{BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode};
 
 /// Returns Mimir's default request mode for a coarse session mode.
 #[must_use]
-pub fn default_selection_for_session_mode(mode: SessionMode) -> ModeSelection {
+pub fn default_selection_for_session_mode(mode: SessionMode) -> ModeCandidates {
     match mode {
         SessionMode::Build => spec::default_build_selection(),
-        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
+        SessionMode::Plan => ModeCandidates::single(TurnMode::Plan),
     }
 }

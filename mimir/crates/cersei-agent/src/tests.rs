@@ -1,7 +1,9 @@
 use async_trait::async_trait;
-use cersei_memory::{InMemorySessionStore, SessionStore};
+use cersei_memory::JsonlSessionStore;
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_types::{CerseiError, Message};
+use cersei_types::{
+    BuildSubmode, CerseiError, Message, ModeSelectionOrigin, SelectedMode, TurnMode,
+};
 
 use crate::{Agent, SessionMode};
 
@@ -37,18 +39,15 @@ fn builder_constructs_agent_through_single_sync_path() {
 }
 
 #[test]
-fn session_mode_facade_is_session_scoped() {
-    let runtime = cersei_tools::ToolRuntimeState::new();
+fn session_mode_facade_is_agent_scoped() {
     let first = Agent::builder()
         .provider(NoopProvider)
         .session_id("first")
-        .inherited_tool_runtime(runtime.clone())
         .build()
         .expect("first agent should build");
     let second = Agent::builder()
         .provider(NoopProvider)
         .session_id("second")
-        .inherited_tool_runtime(runtime)
         .build()
         .expect("second agent should build");
 
@@ -61,9 +60,26 @@ fn session_mode_facade_is_session_scoped() {
     assert_eq!(first.mode(), SessionMode::Build);
 }
 
+#[test]
+fn session_mode_facade_preserves_a_compatible_selected_submode() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    let selected = SelectedMode::new(
+        TurnMode::Build(BuildSubmode::AdvancedChat),
+        ModeSelectionOrigin::Router,
+    );
+    agent.remember_selected_mode(selected);
+
+    agent.set_mode(SessionMode::Build);
+
+    assert_eq!(agent.selected_mode(), Some(selected));
+}
+
 #[tokio::test]
 async fn append_message_preserves_loaded_history_shape() {
-    let memory = InMemorySessionStore::new();
+    let memory = JsonlSessionStore::temporary();
     memory
         .checkpoint(
             "session-a",

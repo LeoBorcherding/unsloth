@@ -22,19 +22,15 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
-    planning: PlanningRuntimeState,
-    shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
-    background_processes: Arc<dashmap::DashMap<String, Vec<BackgroundProcess>>>,
-
-    active_shell_processes: Arc<dashmap::DashMap<String, Vec<ActiveShellProcess>>>,
-    ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
+    planning: Arc<parking_lot::Mutex<PlanningRuntimeState>>,
+    shell_state: Arc<parking_lot::Mutex<ShellState>>,
+    background_processes: Arc<parking_lot::Mutex<Vec<BackgroundProcess>>>,
+    active_shell_processes: Arc<parking_lot::Mutex<Vec<ActiveShellProcess>>>,
+    ask_user_request: Arc<parking_lot::Mutex<Option<Arc<AskUserPending>>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
-
-    runtime_observations: Arc<dashmap::DashMap<String, Vec<RuntimeObservation>>>,
-
-    runtime_observation_sequences: Arc<dashmap::DashMap<String, u64>>,
+    runtime_observations: Arc<parking_lot::Mutex<RuntimeObservations>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -54,11 +50,17 @@ pub struct ActiveShellProcess {
     pub command: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct PlanningRuntimeState {
-    status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
-    plan_modes: Arc<dashmap::DashMap<String, bool>>,
-    plan_files: Arc<dashmap::DashMap<String, PlanFileArtifact>>,
+    status_update: Option<status_update::StatusSnapshot>,
+    plan_mode: bool,
+    plan_file: Option<PlanFileArtifact>,
+}
+
+#[derive(Default)]
+struct RuntimeObservations {
+    sequence: u64,
+    values: Vec<RuntimeObservation>,
 }
 
 /// The saved plan artifact currently owned by a planning session.
@@ -107,67 +109,52 @@ impl ToolRuntimeState {
     }
 
     /// Records a bounded runtime observation for later prompt awareness.
-    pub fn record_runtime_observation(
-        &self,
-        session_id: &str,
-        mut observation: RuntimeObservation,
-    ) {
+    pub fn record_runtime_observation(&self, mut observation: RuntimeObservation) {
         observation.normalize();
-        let mut observations = self
-            .runtime_observations
-            .entry(session_id.to_string())
-            .or_default();
-        let mut sequence = self
-            .runtime_observation_sequences
-            .entry(session_id.to_string())
-            .or_default();
-        *sequence = sequence.saturating_add(1);
-        observation.sequence = *sequence;
-        observations.push(observation);
-        let overflow = observations.len().saturating_sub(MAX_RUNTIME_OBSERVATIONS);
+        let mut observations = self.runtime_observations.lock();
+        observations.sequence = observations.sequence.saturating_add(1);
+        observation.sequence = observations.sequence;
+        observations.values.push(observation);
+        let overflow = observations
+            .values
+            .len()
+            .saturating_sub(MAX_RUNTIME_OBSERVATIONS);
         if overflow > 0 {
-            observations.drain(..overflow);
+            observations.values.drain(..overflow);
         }
     }
 
-    /// Returns recent runtime observations for a session.
+    /// Returns recent runtime observations.
     #[must_use]
-    pub fn runtime_observations(&self, session_id: &str, limit: usize) -> Vec<RuntimeObservation> {
+    pub fn runtime_observations(&self, limit: usize) -> Vec<RuntimeObservation> {
         if limit == 0 {
             return Vec::new();
         }
-        let Some(observations) = self.runtime_observations.get(session_id) else {
-            return Vec::new();
-        };
-        let start = observations.len().saturating_sub(limit);
-        observations[start..].to_vec()
+        let observations = self.runtime_observations.lock();
+        let start = observations.values.len().saturating_sub(limit);
+        observations.values[start..].to_vec()
     }
 
-    /// Returns the highest runtime observation sequence assigned to a session.
+    /// Returns the highest assigned runtime observation sequence.
     #[must_use]
-    pub fn latest_runtime_observation_sequence(&self, session_id: &str) -> Option<u64> {
-        self.runtime_observation_sequences
-            .get(session_id)
-            .map(|sequence| *sequence)
+    pub fn latest_runtime_observation_sequence(&self) -> Option<u64> {
+        let sequence = self.runtime_observations.lock().sequence;
+        (sequence > 0).then_some(sequence)
     }
 
     /// Clears runtime observations through an included checkpoint sequence.
-    pub fn clear_runtime_observations_through(&self, session_id: &str, sequence: u64) {
-        let Some(mut observations) = self.runtime_observations.get_mut(session_id) else {
-            return;
-        };
-        observations.retain(|observation| observation.sequence > sequence);
-        let empty = observations.is_empty();
-        drop(observations);
-        if empty {
-            self.runtime_observations.remove(session_id);
-        }
+    pub fn clear_runtime_observations_through(&self, sequence: u64) {
+        self.runtime_observations
+            .lock()
+            .values
+            .retain(|observation| observation.sequence > sequence);
     }
 
-    /// Clears prompt-only runtime observations for a session.
-    pub fn clear_session_runtime_observations(&self, session_id: &str) {
-        self.runtime_observations.remove(session_id);
-        self.runtime_observation_sequences.remove(session_id);
+    /// Clears prompt-only runtime observations.
+    pub fn clear_runtime_observations(&self) {
+        let mut observations = self.runtime_observations.lock();
+        observations.values.clear();
+        observations.sequence = 0;
     }
 
     /// Starts a pending `ask_user` request for a session.
@@ -177,28 +164,25 @@ impl ToolRuntimeState {
     /// Returns an error when the session is already awaiting a user response.
     pub fn begin_ask_user(
         &self,
-        session_id: &str,
         questions: Vec<ask_user::AskUserQuestion>,
     ) -> std::result::Result<tokio::sync::oneshot::Receiver<String>, String> {
-        if self.ask_user_requests.contains_key(session_id) {
+        let mut pending = self.ask_user_request.lock();
+        if pending.is_some() {
             return Err("ask_user is already awaiting a response for this session".to_string());
         }
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-        self.ask_user_requests.insert(
-            session_id.to_string(),
-            Arc::new(AskUserPending {
-                questions,
-                response_tx: parking_lot::Mutex::new(Some(response_tx)),
-            }),
-        );
+        *pending = Some(Arc::new(AskUserPending {
+            questions,
+            response_tx: parking_lot::Mutex::new(Some(response_tx)),
+        }));
         Ok(response_rx)
     }
 
     /// Answers the pending `ask_user` request for a session.
     ///
     /// Returns `false` when no request is pending or the waiter was cancelled.
-    pub fn answer_ask_user(&self, session_id: &str, response: impl Into<String>) -> bool {
-        let Some((_, pending)) = self.ask_user_requests.remove(session_id) else {
+    pub fn answer_ask_user(&self, response: impl Into<String>) -> bool {
+        let Some(pending) = self.ask_user_request.lock().take() else {
             return false;
         };
         let Some(response_tx) = pending.response_tx.lock().take() else {
@@ -209,60 +193,48 @@ impl ToolRuntimeState {
 
     /// Returns the currently pending `ask_user` questions for a session.
     #[must_use]
-    pub fn pending_ask_user_questions(
-        &self,
-        session_id: &str,
-    ) -> Option<Vec<ask_user::AskUserQuestion>> {
-        self.ask_user_requests
-            .get(session_id)
+    pub fn pending_ask_user_questions(&self) -> Option<Vec<ask_user::AskUserQuestion>> {
+        self.ask_user_request
+            .lock()
+            .as_ref()
             .map(|pending| pending.questions.clone())
     }
 
     /// Clears a pending `ask_user` request without sending a response.
-    pub fn clear_ask_user(&self, session_id: &str) {
-        self.ask_user_requests.remove(session_id);
+    pub fn clear_ask_user(&self) {
+        self.ask_user_request.lock().take();
     }
 
-    /// Replaces the status snapshot for a session.
-    pub fn set_status_update(&self, session_id: &str, snapshot: status_update::StatusSnapshot) {
-        self.planning
-            .status_updates
-            .insert(session_id.to_string(), snapshot);
+    /// Replaces the status snapshot.
+    pub fn set_status_update(&self, snapshot: status_update::StatusSnapshot) {
+        self.planning.lock().status_update = Some(snapshot);
     }
 
-    /// Returns the status snapshot for a session.
+    /// Returns the status snapshot.
     #[must_use]
-    pub fn get_status_update(&self, session_id: &str) -> Option<status_update::StatusSnapshot> {
-        self.planning
-            .status_updates
-            .get(session_id)
-            .map(|snapshot| snapshot.clone())
+    pub fn get_status_update(&self) -> Option<status_update::StatusSnapshot> {
+        self.planning.lock().status_update.clone()
     }
 
-    /// Clears the status snapshot for a session.
-    pub fn clear_status_update(&self, session_id: &str) {
-        self.planning.status_updates.remove(session_id);
+    /// Clears the status snapshot.
+    pub fn clear_status_update(&self) {
+        self.planning.lock().status_update = None;
     }
 
-    /// Records the saved plan file for a planning session.
-    pub fn set_plan_file(&self, session_id: &str, artifact: PlanFileArtifact) {
-        self.planning
-            .plan_files
-            .insert(session_id.to_string(), artifact);
+    /// Records the saved plan file for this planning runtime.
+    pub fn set_plan_file(&self, artifact: PlanFileArtifact) {
+        self.planning.lock().plan_file = Some(artifact);
     }
 
-    /// Returns the saved plan file for a planning session.
+    /// Returns the saved plan file for this planning runtime.
     #[must_use]
-    pub fn plan_file(&self, session_id: &str) -> Option<PlanFileArtifact> {
-        self.planning
-            .plan_files
-            .get(session_id)
-            .map(|artifact| artifact.clone())
+    pub fn plan_file(&self) -> Option<PlanFileArtifact> {
+        self.planning.lock().plan_file.clone()
     }
 
     /// Clears the saved plan file for a planning session.
-    pub fn clear_plan_file(&self, session_id: &str) {
-        self.planning.plan_files.remove(session_id);
+    pub fn clear_plan_file(&self) {
+        self.planning.lock().plan_file = None;
     }
 
     /// Reconciles model-visible line anchors for a file in this session.
@@ -272,216 +244,155 @@ impl ToolRuntimeState {
     /// Returns an error when the file is too large for anchored tracking.
     pub fn reconcile_line_anchors(
         &self,
-        session_id: &str,
         path: &std::path::Path,
         lines: &[String],
     ) -> Result<Vec<String>, line_anchors::AnchorStateError> {
-        self.line_anchor_state.reconcile(session_id, path, lines)
+        self.line_anchor_state.reconcile(path, lines)
     }
 
-    /// Returns true when line anchors exist for the file in this session.
+    /// Returns true when line anchors exist for the file.
     #[must_use]
-    pub fn has_line_anchor_state(&self, session_id: &str, path: &std::path::Path) -> bool {
-        self.line_anchor_state.has_document(session_id, path)
+    pub fn has_line_anchor_state(&self, path: &std::path::Path) -> bool {
+        self.line_anchor_state.has_document(path)
     }
 
     /// Records the latest full-content hash observed by `read_file`.
     pub fn record_read_file_hash(
         &self,
-        session_id: &str,
         path: &Path,
         include_anchors: bool,
         hash: impl Into<String>,
     ) {
         self.read_file_hashes.insert(
-            Self::read_file_cache_key(session_id, path, include_anchors),
+            Self::read_file_cache_key(path, include_anchors),
             hash.into(),
         );
     }
 
-    /// Returns the previous `read_file` hash for this session/path/mode.
+    /// Returns the previous `read_file` hash for this path and mode.
     #[must_use]
-    pub fn read_file_hash(
-        &self,
-        session_id: &str,
-        path: &Path,
-        include_anchors: bool,
-    ) -> Option<String> {
-        let key = Self::read_file_cache_key(session_id, path, include_anchors);
+    pub fn read_file_hash(&self, path: &Path, include_anchors: bool) -> Option<String> {
+        let key = Self::read_file_cache_key(path, include_anchors);
         self.read_file_hashes.get(&key).map(|hash| hash.clone())
     }
 
     /// Clears model-visible file state that is invalidated by context compaction.
-    pub fn clear_session_file_state(&self, session_id: &str) {
-        let prefix = format!("{session_id}\0");
-        self.read_file_hashes
-            .retain(|key, _hash| !key.starts_with(&prefix));
-        self.line_anchor_state.clear_session(session_id);
+    pub fn clear_file_state(&self) {
+        self.read_file_hashes.clear();
+        self.line_anchor_state.clear();
     }
 
     /// Returns the session/path/mode cache key for `read_file` hash state.
     #[must_use]
-    pub fn read_file_cache_key(session_id: &str, path: &Path, include_anchors: bool) -> String {
+    pub fn read_file_cache_key(path: &Path, include_anchors: bool) -> String {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let mode = if include_anchors { "anchored" } else { "plain" };
-        format!("{session_id}\0{}#{mode}", path.display())
+        format!("{}#{mode}", path.display())
     }
 
     /// Records the latest file content that was visible to or written by tools.
-    pub fn record_file_context(
-        &self,
-        session_id: &str,
-        path: &Path,
-        content: &str,
-        source: FileContextSource,
-    ) {
-        self.file_context
-            .record_content(session_id, path, content, source);
+    pub fn record_file_context(&self, path: &Path, content: &str, source: FileContextSource) {
+        self.file_context.record_content(path, content, source);
     }
 
     /// Marks an in-flight file write as Mimir-owned for watcher reconciliation.
     #[must_use]
-    pub fn begin_mimir_file_write(
-        &self,
-        session_id: &str,
-        path: &Path,
-    ) -> file_context::MimirFileWriteGuard {
-        self.file_context.begin_mimir_write(session_id, path)
+    pub fn begin_mimir_file_write(&self, path: &Path) -> file_context::MimirFileWriteGuard {
+        self.file_context.begin_mimir_write(path)
     }
 
     /// Records the latest file context from a precomputed fingerprint.
     pub fn record_file_context_fingerprint(
         &self,
-        session_id: &str,
         path: &Path,
         content_fingerprint: String,
         source: FileContextSource,
     ) {
         self.file_context
-            .record_fingerprint(session_id, path, content_fingerprint, source, false);
+            .record_fingerprint(path, content_fingerprint, source, false);
     }
 
     /// Rebuilds tracked file context for a session from persisted records.
-    pub fn restore_file_contexts(
-        &self,
-        session_id: &str,
-        records: impl IntoIterator<Item = FileContextRecord>,
-    ) {
-        self.file_context.restore_session(session_id, records);
+    pub fn restore_file_contexts(&self, records: impl IntoIterator<Item = FileContextRecord>) {
+        self.file_context.restore(records);
     }
 
     /// Detects tracked files whose on-disk content changed since last observation.
-    pub fn refresh_file_context_staleness(&self, session_id: &str) {
-        self.file_context.refresh_stale_files(session_id);
+    pub fn refresh_file_context_staleness(&self) {
+        self.file_context.refresh_stale_files();
     }
 
     /// Returns latest tracked file context records for snapshotting.
     #[must_use]
-    pub fn file_context_snapshot(&self, session_id: &str) -> Vec<FileContextRecord> {
-        self.file_context.snapshot(session_id)
+    pub fn file_context_snapshot(&self) -> Vec<FileContextRecord> {
+        self.file_context.snapshot()
     }
 
     /// Drains newly observed file context records for persistence.
     #[must_use]
-    pub fn drain_file_context_records(&self, session_id: &str) -> Vec<FileContextRecord> {
-        self.file_context.drain_pending(session_id)
+    pub fn drain_file_context_records(&self) -> Vec<FileContextRecord> {
+        self.file_context.drain_pending()
     }
 
     /// Requeues file context records that could not be persisted.
-    pub fn requeue_file_context_records(&self, session_id: &str, records: Vec<FileContextRecord>) {
-        self.file_context.requeue_pending_front(session_id, records);
+    pub fn requeue_file_context_records(&self, records: Vec<FileContextRecord>) {
+        self.file_context.requeue_pending_front(records);
     }
 
     /// Returns tracked files whose on-disk content no longer matches tool context.
     #[must_use]
-    pub fn stale_file_context_paths(&self, session_id: &str) -> Vec<PathBuf> {
-        self.file_context.stale_paths(session_id)
+    pub fn stale_file_context_paths(&self) -> Vec<PathBuf> {
+        self.file_context.stale_paths()
     }
 
-    /// Sets plan-mode state for a session.
-    pub fn set_plan_mode(&self, session_id: &str, active: bool) {
-        if active {
-            self.planning
-                .plan_modes
-                .insert(session_id.to_string(), true);
-        } else {
-            self.planning.plan_modes.remove(session_id);
-        }
+    /// Sets plan-mode state.
+    pub fn set_plan_mode(&self, active: bool) {
+        self.planning.lock().plan_mode = active;
     }
 
-    /// Returns whether plan mode is active for a session.
+    /// Returns whether plan mode is active.
     #[must_use]
-    pub fn is_plan_mode(&self, session_id: &str) -> bool {
-        self.planning
-            .plan_modes
-            .get(session_id)
-            .is_some_and(|active| *active)
+    pub fn is_plan_mode(&self) -> bool {
+        self.planning.lock().plan_mode
     }
 
-    /// Returns shell state for a session.
+    /// Returns shell state for this runtime.
     #[must_use]
-    pub fn session_shell_state(&self, session_id: &str) -> Arc<parking_lot::Mutex<ShellState>> {
-        self.shell_state
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(parking_lot::Mutex::new(ShellState::default())))
-            .clone()
+    pub fn shell_state(&self) -> Arc<parking_lot::Mutex<ShellState>> {
+        Arc::clone(&self.shell_state)
     }
 
-    /// Returns shell state for a session without creating it.
+    /// Returns a shell state snapshot.
     #[must_use]
-    pub fn shell_state_snapshot(&self, session_id: &str) -> Option<ShellState> {
-        self.shell_state
-            .get(session_id)
-            .map(|state| state.lock().clone())
+    pub fn shell_state_snapshot(&self) -> ShellState {
+        self.shell_state.lock().clone()
     }
 
     /// Tracks a background process started by this runtime.
-    pub fn track_background_process(&self, session_id: &str, process: BackgroundProcess) {
-        self.background_processes
-            .entry(session_id.to_string())
-            .or_default()
-            .push(process);
+    pub fn track_background_process(&self, process: BackgroundProcess) {
+        self.background_processes.lock().push(process);
     }
 
     /// Stops tracking a background process after it exits normally.
-    pub fn untrack_background_process(&self, session_id: &str, pid: u32) {
-        let Some(mut processes) = self.background_processes.get_mut(session_id) else {
-            return;
-        };
+    pub fn untrack_background_process(&self, pid: u32) {
+        let mut processes = self.background_processes.lock();
         processes.retain(|process| process.pid != pid);
-        let empty = processes.is_empty();
-        drop(processes);
-        if empty {
-            self.background_processes.remove(session_id);
-        }
     }
 
     /// Tracks an active foreground shell process for cancellation cleanup.
-    pub fn track_active_shell_process(&self, session_id: &str, process: ActiveShellProcess) {
-        self.active_shell_processes
-            .entry(session_id.to_string())
-            .or_default()
-            .push(process);
+    pub fn track_active_shell_process(&self, process: ActiveShellProcess) {
+        self.active_shell_processes.lock().push(process);
     }
 
     /// Stops tracking a foreground shell process after normal completion.
-    pub fn untrack_active_shell_process(&self, session_id: &str, pid: u32) {
-        let Some(mut processes) = self.active_shell_processes.get_mut(session_id) else {
-            return;
-        };
+    pub fn untrack_active_shell_process(&self, pid: u32) {
+        let mut processes = self.active_shell_processes.lock();
         processes.retain(|process| process.pid != pid);
-        let empty = processes.is_empty();
-        drop(processes);
-        if empty {
-            self.active_shell_processes.remove(session_id);
-        }
     }
 
-    /// Terminates active foreground shell processes for a session.
-    pub async fn cancel_active_shell_executions(&self, session_id: &str) {
-        let Some((_, processes)) = self.active_shell_processes.remove(session_id) else {
-            return;
-        };
+    /// Terminates active foreground shell processes.
+    pub async fn cancel_active_shell_executions(&self) {
+        let processes = std::mem::take(&mut *self.active_shell_processes.lock());
         for process in processes {
             process_control::terminate_process_tree(process.pid).await;
         }
@@ -490,15 +401,9 @@ impl ToolRuntimeState {
     /// Terminates tracked foreground and background shell process trees.
     ///
     /// Persistent cwd and environment state remain available for later runs.
-    pub async fn terminate_shell_processes(&self, session_id: &str) {
-        let active = self
-            .active_shell_processes
-            .remove(session_id)
-            .map_or_else(Vec::new, |(_, processes)| processes);
-        let background = self
-            .background_processes
-            .remove(session_id)
-            .map_or_else(Vec::new, |(_, processes)| processes);
+    pub async fn terminate_shell_processes(&self) {
+        let active = std::mem::take(&mut *self.active_shell_processes.lock());
+        let background = std::mem::take(&mut *self.background_processes.lock());
         let process_ids = active
             .into_iter()
             .map(|process| process.pid)
@@ -512,23 +417,15 @@ impl ToolRuntimeState {
 
     /// Returns background processes started by this runtime.
     #[must_use]
-    pub fn background_processes(&self, session_id: &str) -> Vec<BackgroundProcess> {
-        self.background_processes
-            .get(session_id)
-            .map(|processes| processes.clone())
-            .unwrap_or_default()
+    pub fn background_processes(&self) -> Vec<BackgroundProcess> {
+        self.background_processes.lock().clone()
     }
 
-    /// Clears shell state for a session.
-    pub fn clear_session_shell_state(&self, session_id: &str) {
-        self.shell_state.remove(session_id);
-
-        if let Some((_, processes)) = self.active_shell_processes.remove(session_id) {
-            cleanup_active_shell_processes(&processes);
-        }
-        if let Some((_, processes)) = self.background_processes.remove(session_id) {
-            cleanup_background_processes(&processes);
-        }
+    /// Clears shell state and terminates any remaining processes.
+    pub fn clear_shell_state(&self) {
+        *self.shell_state.lock() = ShellState::default();
+        cleanup_active_shell_processes(&std::mem::take(&mut *self.active_shell_processes.lock()));
+        cleanup_background_processes(&std::mem::take(&mut *self.background_processes.lock()));
     }
 }
 
@@ -550,24 +447,16 @@ mod tests {
     use crate::RuntimeObservationKind;
 
     #[test]
-    fn runtime_observations_are_bounded_and_session_scoped() {
+    fn runtime_observations_are_bounded() {
         let state = ToolRuntimeState::new();
         for index in 0..(MAX_RUNTIME_OBSERVATIONS + 3) {
-            state.record_runtime_observation(
-                "session-a",
-                RuntimeObservation::new(
-                    RuntimeObservationKind::Tool,
-                    "tool",
-                    format!("observation {index}"),
-                ),
-            );
+            state.record_runtime_observation(RuntimeObservation::new(
+                RuntimeObservationKind::Tool,
+                "tool",
+                format!("observation {index}"),
+            ));
         }
-        state.record_runtime_observation(
-            "session-b",
-            RuntimeObservation::new(RuntimeObservationKind::Shell, "shell", "other session"),
-        );
-
-        let observations = state.runtime_observations("session-a", MAX_RUNTIME_OBSERVATIONS);
+        let observations = state.runtime_observations(MAX_RUNTIME_OBSERVATIONS);
         assert_eq!(observations.len(), MAX_RUNTIME_OBSERVATIONS);
         assert_eq!(
             observations.first().map(|observation| observation.sequence),
@@ -577,24 +466,20 @@ mod tests {
             observations.last().map(|observation| observation.sequence),
             Some(19)
         );
-        assert_eq!(state.runtime_observations("session-b", 8).len(), 1);
     }
 
     #[test]
     fn runtime_observations_respect_snapshot_limit() {
         let state = ToolRuntimeState::new();
         for index in 0..5 {
-            state.record_runtime_observation(
-                "session-a",
-                RuntimeObservation::new(
-                    RuntimeObservationKind::Tool,
-                    "tool",
-                    format!("observation {index}"),
-                ),
-            );
+            state.record_runtime_observation(RuntimeObservation::new(
+                RuntimeObservationKind::Tool,
+                "tool",
+                format!("observation {index}"),
+            ));
         }
 
-        let observations = state.runtime_observations("session-a", 2);
+        let observations = state.runtime_observations(2);
 
         assert_eq!(observations.len(), 2);
         assert_eq!(observations[0].sequence, 4);
@@ -605,13 +490,14 @@ mod tests {
     fn observation_sequences_remain_monotonic_after_checkpoint_clear() {
         let state = ToolRuntimeState::new();
         for detail in ["before", "during", "after"] {
-            state.record_runtime_observation(
-                "session-a",
-                RuntimeObservation::new(RuntimeObservationKind::Tool, "tool", detail),
-            );
+            state.record_runtime_observation(RuntimeObservation::new(
+                RuntimeObservationKind::Tool,
+                "tool",
+                detail,
+            ));
         }
-        state.clear_runtime_observations_through("session-a", 2);
-        let retained = state.runtime_observations("session-a", 8);
+        state.clear_runtime_observations_through(2);
+        let retained = state.runtime_observations(8);
         assert_eq!(
             retained
                 .iter()
@@ -620,11 +506,12 @@ mod tests {
             vec![3]
         );
 
-        state.clear_runtime_observations_through("session-a", 3);
-        state.record_runtime_observation(
-            "session-a",
-            RuntimeObservation::new(RuntimeObservationKind::Tool, "tool", "new"),
-        );
-        assert_eq!(state.runtime_observations("session-a", 8)[0].sequence, 4);
+        state.clear_runtime_observations_through(3);
+        state.record_runtime_observation(RuntimeObservation::new(
+            RuntimeObservationKind::Tool,
+            "tool",
+            "new",
+        ));
+        assert_eq!(state.runtime_observations(8)[0].sequence, 4);
     }
 }

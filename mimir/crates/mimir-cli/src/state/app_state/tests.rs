@@ -597,7 +597,7 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
         cersei_agent::HistoryCheckpointPhase::Running,
         cersei_agent::HistoryCheckpointPhase::Skipped,
     ] {
-        state.apply_history_checkpoint(cersei_agent::HistoryCheckpointEvent {
+        state.apply_history_checkpoint(&cersei_agent::HistoryCheckpointEvent {
             trigger: cersei_memory::SessionCompactionTrigger::Automatic,
             phase,
             reason: (phase == cersei_agent::HistoryCheckpointPhase::Skipped)
@@ -637,7 +637,7 @@ fn live_projection_resets_stale_context_meter_estimate() {
         "session-a".to_string(),
         1,
         &transcript,
-        cersei_memory::SessionLeafTarget::Default,
+        &cersei_memory::SessionLeafTarget::Default,
     )
     .expect("projection should build");
 

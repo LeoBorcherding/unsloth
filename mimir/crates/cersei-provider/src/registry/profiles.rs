@@ -1,8 +1,8 @@
 use crate::ProviderCacheHintPolicy;
 
 use super::spec::{
-    ApiFormat, AuthRequirement, CredentialKind, ModelModality, ModelSpec, ProviderSpec,
-    ThinkingLevelMap, ThinkingLevelValue,
+    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec, ThinkingLevelMap,
+    ThinkingLevelValue,
 };
 
 const CHATGPT_FALLBACK_MODELS: &[(&str, &str, u64)] = &[
@@ -60,7 +60,6 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
             model.name = Some((*name).to_string());
             model.context_window = Some(*context_window);
             model.max_output_tokens = Some(CHATGPT_MAX_OUTPUT_TOKENS);
-            model.input_modalities = vec![ModelModality::Text, ModelModality::Image];
             model.capabilities.vision = true;
             model.capabilities.thinking = true;
             let max = id

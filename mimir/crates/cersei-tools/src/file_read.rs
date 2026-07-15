@@ -30,14 +30,6 @@ impl Tool for ReadFileTool {
         read_file_presentation()
     }
 
-    #[expect(
-        clippy::unnecessary_literal_bound,
-        reason = "Tool trait requires borrowed string descriptions"
-    )]
-    fn description(&self) -> &str {
-        "Read one or more regular text files, optionally limited to an inclusive line range."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
@@ -201,7 +193,7 @@ async fn read_one_file(
     }
 
     ctx.tool_runtime
-        .record_file_context(&ctx.session_id, &path, &raw, FileContextSource::ReadTool);
+        .record_file_context(&path, &raw, FileContextSource::ReadTool);
     if let Some(last_hash) = unchanged_full_read_hash(input, ctx, &path, full_file_read, &file_hash)
     {
         let display_path = canonical_display_path(&path);
@@ -237,12 +229,8 @@ async fn read_one_file(
         &rendered,
     );
     if full_file_read {
-        ctx.tool_runtime.record_read_file_hash(
-            &ctx.session_id,
-            &path,
-            input.include_anchors,
-            file_hash.clone(),
-        );
+        ctx.tool_runtime
+            .record_read_file_hash(&path, input.include_anchors, file_hash.clone());
     }
     let entry = FileReadEntry {
         path: display_path,
@@ -377,17 +365,13 @@ fn unchanged_full_read_hash(
     if !full_file_read {
         return None;
     }
-    let last_hash =
-        ctx.tool_runtime
-            .read_file_hash(&ctx.session_id, path, input.include_anchors)?;
+    let last_hash = ctx
+        .tool_runtime
+        .read_file_hash(path, input.include_anchors)?;
     if last_hash != file_hash {
         return None;
     }
-    if input.include_anchors
-        && !ctx
-            .tool_runtime
-            .has_line_anchor_state(&ctx.session_id, path)
-    {
+    if input.include_anchors && !ctx.tool_runtime.has_line_anchor_state(path) {
         return None;
     }
     Some(last_hash)
@@ -521,14 +505,14 @@ mod tests {
             profile.content_fingerprint,
             sha256_hex(result.content.as_bytes())
         );
-        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        let records = ctx.tool_runtime.drain_file_context_records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, FileContextSource::ReadTool);
         assert!(!records[0].requires_reread);
         assert_eq!(records[0].path, temp.path().join("sample.txt"));
         assert!(
             !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &temp.path().join("sample.txt"))
+                .has_line_anchor_state(&temp.path().join("sample.txt"))
         );
     }
 
@@ -607,10 +591,7 @@ mod tests {
         assert!(!ranged.is_error);
         assert!(ranged.content.contains("alpha"));
         assert!(!ranged.content.contains("Unchanged"));
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]
@@ -684,16 +665,13 @@ mod tests {
         assert!(first.content.contains("§alpha"));
 
         let lines = vec!["filler".to_string()];
-        for index in 0..=line_anchors::MAX_TRACKED_FILES_PER_SESSION {
+        for index in 0..=line_anchors::MAX_TRACKED_FILES {
             let filler = temp.path().join(format!("filler-{index}.txt"));
             ctx.tool_runtime
-                .reconcile_line_anchors(&ctx.session_id, &filler, &lines)
+                .reconcile_line_anchors(&filler, &lines)
                 .expect("filler anchors should reconcile");
         }
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
 
         let reread = ReadFileTool
             .execute(
@@ -705,10 +683,7 @@ mod tests {
         assert!(!reread.is_error, "{}", reread.content);
         assert!(!reread.content.contains("Unchanged"));
         assert!(reread.content.contains("§alpha"));
-        assert!(
-            ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]
@@ -881,15 +856,8 @@ mod tests {
         assert_eq!(result.retry_policy, ToolRetryPolicy::ContractRejected);
         assert!(result.content.contains("Open-ended read rejected"));
         assert!(result.content.contains("both start_line and end_line"));
-        assert!(
-            ctx.tool_runtime
-                .drain_file_context_records(&ctx.session_id)
-                .is_empty()
-        );
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]
@@ -960,10 +928,7 @@ mod tests {
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("beta\ngamma"));
         assert!(!result.content.contains("alpha\nbeta"));
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]
@@ -993,10 +958,7 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("line 0\nline 1"));
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]
@@ -1040,10 +1002,7 @@ mod tests {
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
         assert!(!plain.is_error);
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
 
         let anchored = ReadFileTool
             .execute(
@@ -1057,10 +1016,7 @@ mod tests {
 
         assert!(!anchored.is_error, "{}", anchored.content);
         assert!(anchored.content.contains("§alpha"));
-        assert!(
-            ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
-        );
+        assert!(ctx.tool_runtime.has_line_anchor_state(&path));
     }
 
     #[tokio::test]

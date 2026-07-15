@@ -25,7 +25,7 @@ pub mod turn_mode;
 
 // Re-export runner utilities
 pub use cersei_types::{
-    AcceptedPlanContext, PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent,
+    AcceptedPlanContext, PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent,
     SubagentRunStatus, TaskIntent,
 };
 pub use effort::EffortLevel;
@@ -50,13 +50,15 @@ pub use runner::tool_output::{
 
 use cersei_hooks::Hook;
 use cersei_memory::{
-    MimirMemory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionLeafTarget,
-    SessionPlanLifecycle, SessionPromptCommand, SessionStore,
+    JsonlSessionStore, MimirMemory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
+    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 use cersei_tools::status_update::StatusItem;
-use cersei_types::{CerseiError, Message, ModeSelection, Usage};
+use cersei_types::{
+    BuildSubmode, CerseiError, Message, ModeSelectionOrigin, SelectedMode, TurnMode, Usage,
+};
 use std::collections::HashMap;
 
 use std::future::Future;
@@ -130,15 +132,8 @@ pub struct Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        if let Some(session_id) = self.conversation.session_id.as_deref() {
-            self.runtime
-                .tool_runtime
-                .clear_session_shell_state(session_id);
-
-            self.runtime
-                .tool_runtime
-                .clear_session_runtime_observations(session_id);
-        }
+        self.runtime.tool_runtime.clear_shell_state();
+        self.runtime.tool_runtime.clear_runtime_observations();
     }
 }
 
@@ -179,7 +174,7 @@ struct RuntimeSettings {
     summary: Arc<summary_runtime::SummaryRuntime>,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
-    mode_selection: parking_lot::Mutex<Option<ModeSelection>>,
+    selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
     project_trusted: bool,
@@ -188,7 +183,7 @@ struct RuntimeSettings {
 }
 
 struct AgentIntegrations {
-    memory: Option<Arc<dyn SessionStore>>,
+    memory: Option<Arc<JsonlSessionStore>>,
 
     mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
@@ -225,30 +220,39 @@ impl Agent {
     /// Return the current session access mode.
     #[must_use]
     pub fn mode(&self) -> SessionMode {
-        if self.runtime.tool_runtime.is_plan_mode(self.session_id()) {
-            SessionMode::Plan
-        } else {
-            SessionMode::Build
-        }
+        self.selected_mode()
+            .map_or(SessionMode::Build, SelectedMode::session_mode)
     }
 
     /// Set the current session access mode.
     pub fn set_mode(&self, mode: SessionMode) {
+        if self
+            .selected_mode()
+            .is_some_and(|selected| selected.session_mode() == mode)
+        {
+            return;
+        }
+        let turn_mode = match mode {
+            SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
+            SessionMode::Plan => TurnMode::Plan,
+        };
+        self.remember_selected_mode(SelectedMode::new(turn_mode, ModeSelectionOrigin::Requested));
+    }
+
+    fn selected_mode(&self) -> Option<SelectedMode> {
+        *self.runtime.selected_mode.lock()
+    }
+
+    fn remember_selected_mode(&self, selected: SelectedMode) {
         self.runtime
             .tool_runtime
-            .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
+            .set_plan_mode(selected.session_mode() == SessionMode::Plan);
+        *self.runtime.selected_mode.lock() = Some(selected);
     }
 
-    fn mode_selection(&self) -> Option<ModeSelection> {
-        self.runtime.mode_selection.lock().clone()
-    }
-
-    fn remember_mode_selection(&self, selection: ModeSelection) {
-        *self.runtime.mode_selection.lock() = Some(selection);
-    }
-
-    fn clear_mode_selection(&self) {
-        *self.runtime.mode_selection.lock() = None;
+    fn clear_selected_mode(&self) {
+        self.runtime.tool_runtime.set_plan_mode(false);
+        *self.runtime.selected_mode.lock() = None;
     }
 
     fn build_brainstorm_enabled(&self) -> bool {
@@ -260,39 +264,33 @@ impl Agent {
     pub fn status_items(&self) -> Vec<StatusItem> {
         self.runtime
             .tool_runtime
-            .get_status_update(self.session_id())
+            .get_status_update()
             .map(|snapshot| snapshot.items)
             .unwrap_or_default()
     }
 
     /// Record the saved plan artifact currently owned by this session.
     pub fn set_plan_file_artifact(&self, artifact: cersei_tools::PlanFileArtifact) {
-        self.runtime
-            .tool_runtime
-            .set_plan_file(self.session_id(), artifact);
+        self.runtime.tool_runtime.set_plan_file(artifact);
     }
 
     /// Return the saved plan artifact currently owned by this session.
     #[must_use]
     pub fn plan_file_artifact(&self) -> Option<cersei_tools::PlanFileArtifact> {
-        self.runtime.tool_runtime.plan_file(self.session_id())
+        self.runtime.tool_runtime.plan_file()
     }
 
     /// Clear the saved plan artifact currently owned by this session.
     pub fn clear_plan_file_artifact(&self) {
-        self.runtime.tool_runtime.clear_plan_file(self.session_id());
+        self.runtime.tool_runtime.clear_plan_file();
     }
 
     /// Restore `update_status` state from persisted session messages.
     pub fn restore_status_state(&self, messages: &[Message]) {
         if let Some(snapshot) = cersei_tools::status_update::latest_status_from_messages(messages) {
-            self.runtime
-                .tool_runtime
-                .set_status_update(self.session_id(), snapshot);
+            self.runtime.tool_runtime.set_status_update(snapshot);
         } else {
-            self.runtime
-                .tool_runtime
-                .clear_status_update(self.session_id());
+            self.runtime.tool_runtime.clear_status_update();
         }
     }
 
@@ -300,9 +298,7 @@ impl Agent {
     ///
     /// Returns `false` when no user question is currently pending.
     pub fn answer_user_question(&self, response: impl Into<String>) -> bool {
-        self.runtime
-            .tool_runtime
-            .answer_ask_user(self.session_id(), response)
+        self.runtime.tool_runtime.answer_ask_user(response)
     }
 
     /// Toggle plan mode for this agent session.

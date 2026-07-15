@@ -1,15 +1,13 @@
 //! OpenAI Responses API adapter.
 
 use crate::body_params::apply_body_params;
-use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
+use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
-
-const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 // OpenAI Responses rejects smaller output budgets.
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS: u32 = 16;
@@ -27,36 +25,18 @@ pub struct OpenAiResponses {
 }
 
 impl OpenAiResponses {
-    /// Creates a Responses adapter using the official OpenAI base URL.
-    #[must_use]
-    pub fn new(auth: Auth) -> Self {
+    pub(crate) fn from_resolved(resolved: &ResolvedModel) -> Self {
         Self {
-            auth,
-            base_url: OPENAI_API_BASE.to_string(),
-            default_model: String::new(),
-            headers: Vec::new(),
-            cache_hints: ProviderCacheHintPolicy::openai_responses(),
-            thinking: false,
-            thinking_level_map: None,
-            body_params: serde_json::Map::new(),
+            auth: resolved.auth.adapter_auth(),
+            base_url: resolved.base_url.clone(),
+            default_model: resolved.api_model_id().to_string(),
+            headers: resolved.headers.clone(),
+            cache_hints: resolved.cache_hints,
+            thinking: resolved.capabilities().thinking,
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            body_params: resolved.model.body_params.clone(),
             client: reqwest::Client::new(),
         }
-    }
-
-    /// Creates a provider from `OPENAI_API_KEY`.
-    ///
-    /// # Errors
-    /// Returns an auth error when `OPENAI_API_KEY` is not set.
-    pub fn from_env() -> Result<Self> {
-        let key = std::env::var("OPENAI_API_KEY")
-            .map_err(|_| CerseiError::Auth("OPENAI_API_KEY not set".into()))?;
-        Ok(Self::new(Auth::Bearer(key)))
-    }
-
-    /// Creates a builder.
-    #[must_use]
-    pub fn builder() -> OpenAiResponsesBuilder {
-        OpenAiResponsesBuilder::default()
     }
 }
 
@@ -122,7 +102,7 @@ impl Provider for OpenAiResponses {
             |transport_cancel| async move {
                 tokio::select! {
                     () = transport_cancel.cancelled() => {}
-                    () = run(client, req, tx, OpenAiResponsesParseOptions) => {}
+                    () = run(client, req, tx) => {}
                 }
             },
         ))
@@ -145,107 +125,6 @@ fn apply_responses_session_headers(
             .header("x-client-request-id", session_id);
     }
     req_builder
-}
-
-/// Builder for [`OpenAiResponses`].
-#[derive(Default)]
-pub struct OpenAiResponsesBuilder {
-    auth: Option<Auth>,
-    base_url: Option<String>,
-    model: Option<String>,
-    headers: Vec<HeaderSpec>,
-    cache_hints: Option<ProviderCacheHintPolicy>,
-    thinking: bool,
-    thinking_level_map: Option<ThinkingLevelMap>,
-    body_params: serde_json::Map<String, serde_json::Value>,
-}
-
-impl OpenAiResponsesBuilder {
-    /// Sets an API key.
-    #[must_use]
-    pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.auth = Some(Auth::Bearer(key.into()));
-        self
-    }
-
-    /// Sets resolved auth.
-    #[must_use]
-    pub fn auth(mut self, auth: Auth) -> Self {
-        self.auth = Some(auth);
-        self
-    }
-
-    /// Sets the base URL.
-    #[must_use]
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
-    /// Sets the default model.
-    #[must_use]
-    pub fn model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-
-    /// Sets static request headers.
-    #[must_use]
-    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
-        self.headers = headers;
-        self
-    }
-
-    /// Configures which automatic prompt-cache hints this adapter may send.
-    #[must_use]
-    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
-        self.cache_hints = Some(policy);
-        self
-    }
-
-    /// Sets the resolved model thinking capability.
-    #[must_use]
-    pub fn thinking(mut self, thinking: bool) -> Self {
-        self.thinking = thinking;
-        self
-    }
-
-    /// Sets the provider-specific thinking effort map.
-    #[must_use]
-    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
-        self.thinking_level_map = map;
-        self
-    }
-
-    /// Sets static request body parameters.
-    #[must_use]
-    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
-        self.body_params = params;
-        self
-    }
-
-    /// Builds the provider.
-    ///
-    /// # Errors
-    /// Returns an auth error when no auth was supplied.
-    pub fn build(self) -> Result<OpenAiResponses> {
-        let auth = self.auth.ok_or_else(|| {
-            CerseiError::Auth("No API key provided. Set OPENAI_API_KEY or use .api_key()".into())
-        })?;
-        Ok(OpenAiResponses {
-            auth,
-            base_url: self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string()),
-            default_model: self.model.unwrap_or_default(),
-            headers: self.headers,
-            cache_hints: self
-                .cache_hints
-                .unwrap_or_else(ProviderCacheHintPolicy::openai_responses),
-            thinking: self.thinking,
-            thinking_level_map: self.thinking_level_map,
-            body_params: self.body_params,
-            client: reqwest::Client::new(),
-        })
-    }
 }
 
 fn openai_auth_header(auth: &Auth) -> Option<String> {
@@ -344,12 +223,7 @@ fn reasoning_effort(
     thinking_level_map?.map(effort)
 }
 
-async fn run(
-    client: reqwest::Client,
-    req: reqwest::Request,
-    tx: mpsc::Sender<StreamEvent>,
-    options: OpenAiResponsesParseOptions,
-) {
+async fn run(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
     let Some(response) =
         crate::provider_http::execute_stream_request(&client, req, &tx, "OpenAI Responses").await
     else {
@@ -364,16 +238,15 @@ async fn run(
         .await;
         return;
     }
-    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT, options).await;
+    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 async fn parse_response_with_idle_timeout(
     response: reqwest::Response,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
-    options: OpenAiResponsesParseOptions,
 ) {
-    parse_byte_stream_with_options(response.bytes_stream(), tx, idle_timeout, options).await;
+    parse_byte_stream(response.bytes_stream(), tx, idle_timeout).await;
 }
 
 pub(crate) async fn parse_json_stream_event(
@@ -394,21 +267,20 @@ pub(crate) async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
-    parse_byte_stream_with_options(stream, tx, idle_timeout, OpenAiResponsesParseOptions).await;
+    parse_byte_stream(stream, tx, idle_timeout).await;
 }
 
-pub(crate) async fn parse_byte_stream_with_options<S, B, E>(
+pub(crate) async fn parse_byte_stream<S, B, E>(
     stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
-    options: OpenAiResponsesParseOptions,
 ) where
     S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Responses");
-    let mut state = OpenAiResponsesStreamState::with_parse_options(options);
+    let mut state = OpenAiResponsesStreamState::default();
 
     loop {
         let data = match lines.next_data_line(&tx).await {
@@ -442,9 +314,6 @@ async fn send_missing_terminal_error(tx: &mpsc::Sender<StreamEvent>) {
     )
     .await;
 }
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct OpenAiResponsesParseOptions;
 
 #[derive(Default)]
 pub(crate) struct OpenAiResponsesStreamState {
@@ -484,10 +353,6 @@ struct ResponsesOutputSlot {
 }
 
 impl OpenAiResponsesStreamState {
-    pub(crate) fn with_parse_options(_options: OpenAiResponsesParseOptions) -> Self {
-        Self::default()
-    }
-
     fn next_block_index(&mut self) -> usize {
         let index = self.next_index;
         self.next_index += 1;

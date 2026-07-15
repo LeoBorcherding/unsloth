@@ -2,7 +2,7 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use cersei_types::{
-    AcceptedPlanContext, ImageDetail, ImageSource, PlanArtifactRef, PromptCommandLineRange,
+    AcceptedPlanContext, ImageDetail, ImageSource, PlanArtifactIdentity, PromptCommandLineRange,
     PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
     SubagentRunPresentation, TaskIntent,
@@ -226,9 +226,7 @@ impl RunInput {
     /// Creates a request for Mimir's default code-task mode selection.
     #[must_use]
     pub fn code_task(visible_text: impl Into<String>) -> Self {
-        Self::new(visible_text).with_task_intent(TaskIntent::Mode {
-            selection: crate::turn_mode::code_task_selection(),
-        })
+        Self::new(visible_text).with_task_intent(TaskIntent::CodeTask)
     }
 
     /// Creates run input for implementing an accepted plan artifact.
@@ -236,17 +234,8 @@ impl RunInput {
     pub fn accepted_plan_artifact(
         plan_markdown: impl Into<String>,
         context: AcceptedPlanContext,
-        plan_artifact_path: impl Into<PathBuf>,
-        plan_name: Option<String>,
+        artifact: PlanArtifactIdentity,
     ) -> Self {
-        let path = plan_artifact_path.into();
-        let display_name = plan_name.unwrap_or_else(|| plan_name_from_path(&path));
-        let artifact = PlanArtifactRef::new(
-            display_name.clone(),
-            path,
-            display_name.clone(),
-            display_name,
-        );
         Self::plan_implementation_artifact(
             IMPLEMENT_ACCEPTED_PLAN_USER_TURN,
             plan_markdown,
@@ -261,7 +250,7 @@ impl RunInput {
         visible_text: impl Into<String>,
         plan_markdown: impl Into<String>,
         context: AcceptedPlanContext,
-        artifact: PlanArtifactRef,
+        artifact: PlanArtifactIdentity,
     ) -> Self {
         Self::new(visible_text)
             .with_task_intent(TaskIntent::PlanImplement { artifact, context })
@@ -273,7 +262,7 @@ impl RunInput {
     pub fn plan_refinement_artifact(
         visible_text: impl Into<String>,
         current_plan_markdown: impl Into<String>,
-        artifact: PlanArtifactRef,
+        artifact: PlanArtifactIdentity,
     ) -> Self {
         Self::new(visible_text)
             .with_task_intent(TaskIntent::PlanRefine { artifact })
@@ -342,8 +331,8 @@ impl RunInput {
 
     /// Returns plan guidance text when this run is plan-specific.
     #[must_use]
-    pub(crate) fn plan_guidance(&self) -> Option<String> {
-        crate::plan_guidance::render(&self.task_intent, self.plan_markdown.as_deref())
+    pub(crate) fn plan_guidance(&self, cwd: &std::path::Path) -> Option<String> {
+        crate::plan_guidance::render(&self.task_intent, self.plan_markdown.as_deref(), cwd)
     }
 
     #[must_use]
@@ -759,13 +748,6 @@ impl fmt::Display for ParseLineRangeError {
 
 impl std::error::Error for ParseLineRangeError {}
 
-fn plan_name_from_path(path: &std::path::Path) -> String {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.trim().is_empty())
-        .map_or_else(|| "plan".to_string(), ToString::to_string)
-}
-
 fn issue_description_text(text: &str) -> String {
     format!("<issue_description>\n{}\n</issue_description>", text.trim())
 }
@@ -785,24 +767,22 @@ pub(crate) fn realtime_follow_up_text(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn plan_identity() -> PlanArtifactIdentity {
+        PlanArtifactIdentity::new("plan-1", "session-plan", "session plan")
+    }
+
     #[test]
     fn accepted_plan_artifact_records_plan_task_intent() {
         let input = RunInput::accepted_plan_artifact(
             "# Requirements\nShip the state machine",
             AcceptedPlanContext::CurrentSession,
-            "/repo/.mimir/plans/session-plan.md",
-            Some("session-plan".to_string()),
+            plan_identity(),
         );
 
         assert_eq!(
             input.task_intent(),
             &TaskIntent::PlanImplement {
-                artifact: PlanArtifactRef::new(
-                    "session-plan",
-                    "/repo/.mimir/plans/session-plan.md",
-                    "session-plan",
-                    "session-plan"
-                ),
+                artifact: plan_identity(),
                 context: AcceptedPlanContext::CurrentSession,
             }
         );
@@ -813,10 +793,11 @@ mod tests {
         let input = RunInput::accepted_plan_artifact(
             "Plan body",
             AcceptedPlanContext::FreshSession,
-            "/repo/.mimir/plans/session-plan.md",
-            None,
+            plan_identity(),
         );
-        let guidance = input.plan_guidance().expect("plan guidance");
+        let guidance = input
+            .plan_guidance(std::path::Path::new("/repo"))
+            .expect("plan guidance");
 
         assert!(guidance.contains("Implement the plan in a fresh context"));
         assert!(guidance.contains("[FRESH_SESSION_PLAN]\nPlan body"));
@@ -827,10 +808,11 @@ mod tests {
         let input = RunInput::accepted_plan_artifact(
             "Plan body",
             AcceptedPlanContext::CurrentSession,
-            "/repo/.mimir/plans/session-plan.md",
-            None,
+            plan_identity(),
         );
-        let guidance = input.plan_guidance().expect("plan guidance");
+        let guidance = input
+            .plan_guidance(std::path::Path::new("/repo"))
+            .expect("plan guidance");
 
         assert!(guidance.contains("The user accepted the saved plan"));
         assert!(guidance.contains("[CURRENT_SESSION_PLAN]\nPlan body"));
@@ -841,10 +823,11 @@ mod tests {
         let input = RunInput::accepted_plan_artifact(
             "Plan body",
             AcceptedPlanContext::CurrentSession,
-            "/repo/.mimir/plans/session-plan.md",
-            None,
+            plan_identity(),
         );
-        let guidance = input.plan_guidance().expect("plan guidance");
+        let guidance = input
+            .plan_guidance(std::path::Path::new("/repo"))
+            .expect("plan guidance");
 
         assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("`update_status` is the live work-status surface"));
@@ -858,12 +841,7 @@ mod tests {
 
     #[test]
     fn plan_refinement_input_records_typed_task_intent() {
-        let artifact = PlanArtifactRef::new(
-            "plan-1",
-            "/repo/.mimir/plans/session-plan.md",
-            "session-plan",
-            "session plan",
-        );
+        let artifact = plan_identity();
         let input = RunInput::plan_refinement_artifact(
             "tighten the tests",
             "# Testing\nRun cargo test",
@@ -879,14 +857,11 @@ mod tests {
         let input = RunInput::plan_refinement_artifact(
             "tighten the tests",
             "# Testing\nRun cargo test",
-            PlanArtifactRef::new(
-                "plan-1",
-                "/repo/.mimir/plans/session-plan.md",
-                "session-plan",
-                "session plan",
-            ),
+            plan_identity(),
         );
-        let guidance = input.plan_guidance().expect("plan guidance");
+        let guidance = input
+            .plan_guidance(std::path::Path::new("/repo"))
+            .expect("plan guidance");
 
         assert!(guidance.contains("feedback on the current saved plan"));
         assert!(guidance.contains("Current plan file: /repo/.mimir/plans/session-plan.md"));
@@ -914,16 +889,11 @@ mod tests {
     }
 
     #[test]
-    fn code_task_input_records_mode_task_intent() {
+    fn code_task_input_records_code_task_intent() {
         let input = RunInput::code_task("initialize the repo");
 
         assert_eq!(input.visible_text(), "initialize the repo");
-        assert_eq!(
-            input.task_intent(),
-            &TaskIntent::Mode {
-                selection: crate::turn_mode::code_task_selection()
-            }
-        );
+        assert_eq!(input.task_intent(), &TaskIntent::CodeTask);
     }
 
     #[test]

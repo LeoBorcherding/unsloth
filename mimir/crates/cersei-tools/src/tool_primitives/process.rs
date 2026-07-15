@@ -33,7 +33,6 @@ pub struct ExecOutput {
 #[derive(Clone)]
 pub struct ActiveProcessRegistration {
     pub runtime: ToolRuntimeState,
-    pub session_id: String,
     pub command: String,
     pub cwd: PathBuf,
 }
@@ -305,14 +304,13 @@ fn command_for_shell(command: &str, opts: &ExecOptions) -> tokio::process::Comma
 fn register_active_process(opts: &ExecOptions, pid: Option<u32>) -> Option<u32> {
     let pid = pid?;
     if let Some(registration) = &opts.active_process {
-        registration.runtime.track_active_shell_process(
-            &registration.session_id,
-            ActiveShellProcess {
+        registration
+            .runtime
+            .track_active_shell_process(ActiveShellProcess {
                 pid,
                 cwd: registration.cwd.display().to_string(),
                 command: registration.command.clone(),
-            },
-        );
+            });
     }
     Some(pid)
 }
@@ -321,9 +319,7 @@ fn unregister_active_process(opts: &ExecOptions, pid: Option<u32>) {
     let (Some(registration), Some(pid)) = (&opts.active_process, pid) else {
         return;
     };
-    registration
-        .runtime
-        .untrack_active_shell_process(&registration.session_id, pid);
+    registration.runtime.untrack_active_shell_process(pid);
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
@@ -438,14 +434,12 @@ mod tests {
     #[tokio::test]
     async fn active_process_is_removed_after_completion() {
         let runtime = ToolRuntimeState::new();
-        let session_id = "active-process-test";
         let out = exec(
             "echo done",
             ExecOptions {
                 shell: sh_shell(),
                 active_process: Some(ActiveProcessRegistration {
                     runtime: runtime.clone(),
-                    session_id: session_id.to_string(),
                     command: "echo done".to_string(),
                     cwd: std::env::temp_dir(),
                 }),
@@ -456,6 +450,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(out.exit_code, 0);
-        runtime.cancel_active_shell_executions(session_id).await;
+        runtime.cancel_active_shell_executions().await;
     }
 }

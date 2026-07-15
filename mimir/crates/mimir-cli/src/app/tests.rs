@@ -4,7 +4,6 @@ use crate::session::{ActiveStreamKind, QueuedFollowUp};
 
 use crate::state::{PlanActionChooser, TurnPart};
 use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent};
-use cersei_memory::SessionStore;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
@@ -344,13 +343,10 @@ async fn open_sessions_and_wait(app: &mut App) {
 }
 
 fn attach_noop_agent(app: &mut App) {
-    attach_noop_agent_with_memory(app, cersei_memory::InMemorySessionStore::new());
+    attach_noop_agent_with_memory(app, cersei_memory::JsonlSessionStore::temporary());
 }
 
-fn attach_noop_agent_with_memory(
-    app: &mut App,
-    memory: impl cersei_memory::SessionStore + 'static,
-) {
+fn attach_noop_agent_with_memory(app: &mut App, memory: cersei_memory::JsonlSessionStore) {
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
         .shared_memory(Arc::new(memory))
@@ -387,10 +383,7 @@ fn attach_recording_agent(
     app.sync_agent_mode();
 }
 
-fn attach_pending_agent_with_memory(
-    app: &mut App,
-    memory: impl cersei_memory::SessionStore + 'static,
-) {
+fn attach_pending_agent_with_memory(app: &mut App, memory: cersei_memory::JsonlSessionStore) {
     let agent = cersei_agent::Agent::builder()
         .provider(PendingProvider)
         .shared_memory(Arc::new(memory))
@@ -428,169 +421,6 @@ fn completed_subagent_snapshot(
     }
 }
 
-struct LifecycleStatusFailMemory {
-    inner: cersei_memory::InMemorySessionStore,
-    fail_status: Option<cersei_memory::PlanLifecycleStatus>,
-}
-
-impl LifecycleStatusFailMemory {
-    fn new(fail_status: cersei_memory::PlanLifecycleStatus) -> Self {
-        Self {
-            inner: cersei_memory::InMemorySessionStore::new(),
-            fail_status: Some(fail_status),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl cersei_memory::SessionStore for LifecycleStatusFailMemory {
-    async fn checkpoint(
-        &self,
-        session_id: &str,
-        messages: &[Message],
-        file_contexts: &[cersei_memory::SessionFileContextRecord],
-    ) -> cersei_memory::SessionCheckpointResult {
-        cersei_memory::SessionStore::checkpoint(&self.inner, session_id, messages, file_contexts)
-            .await
-    }
-
-    async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
-        cersei_memory::SessionStore::load(&self.inner, session_id).await
-    }
-
-    async fn session_entries(
-        &self,
-        session_id: &str,
-    ) -> cersei_types::Result<Vec<cersei_memory::SessionEntry>> {
-        cersei_memory::SessionStore::session_entries(&self.inner, session_id).await
-    }
-
-    async fn delete_session(&self, session_id: &str) -> cersei_types::Result<()> {
-        cersei_memory::SessionStore::delete_session(&self.inner, session_id).await
-    }
-
-    async fn append_entries(
-        &self,
-        session_id: &str,
-        parent: cersei_memory::SessionAppendParent,
-        entries: &[cersei_memory::SessionAppendItem],
-    ) -> cersei_memory::SessionAppendResult {
-        if entries.iter().any(|entry| {
-            matches!(
-                entry,
-                cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)
-                    if Some(lifecycle.status) == self.fail_status
-            )
-        }) {
-            return Err(cersei_memory::SessionAppendError {
-                appended_entries: 0,
-                entry_ids: Vec::new(),
-                source: cersei_types::CerseiError::Config(
-                    "forced plan lifecycle failure".to_string(),
-                ),
-            });
-        }
-        cersei_memory::SessionStore::append_entries(&self.inner, session_id, parent, entries).await
-    }
-    async fn append_entries_if_revision(
-        &self,
-        session_id: &str,
-        expected: &cersei_memory::SessionRevision,
-        entries: &[cersei_memory::SessionAppendItem],
-    ) -> std::result::Result<
-        cersei_memory::SessionRevisionAppendOutcome,
-        cersei_memory::SessionAppendError,
-    > {
-        cersei_memory::SessionStore::append_entries_if_revision(
-            &self.inner,
-            session_id,
-            expected,
-            entries,
-        )
-        .await
-    }
-
-    async fn session_revision(
-        &self,
-        session_id: &str,
-    ) -> cersei_types::Result<cersei_memory::SessionRevision> {
-        cersei_memory::SessionStore::session_revision(&self.inner, session_id).await
-    }
-
-    async fn active_leaf_target(
-        &self,
-        session_id: &str,
-    ) -> cersei_types::Result<cersei_memory::SessionLeafTarget> {
-        cersei_memory::SessionStore::active_leaf_target(&self.inner, session_id).await
-    }
-
-    async fn set_active_leaf_target(
-        &self,
-        session_id: &str,
-        target: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<()> {
-        cersei_memory::SessionStore::set_active_leaf_target(&self.inner, session_id, target).await
-    }
-
-    async fn tree_snapshot(
-        &self,
-        session_id: &str,
-        active_leaf: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<Arc<cersei_memory::SessionTreeSnapshot>> {
-        cersei_memory::SessionStore::tree_snapshot(&self.inner, session_id, active_leaf).await
-    }
-
-    async fn project_session(
-        &self,
-        session_id: &str,
-        active_leaf: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<Arc<cersei_memory::SessionProjectionSnapshot>> {
-        cersei_memory::SessionStore::project_session(&self.inner, session_id, active_leaf).await
-    }
-
-    async fn move_active_leaf(
-        &self,
-        session_id: &str,
-        new_leaf: cersei_memory::SessionLeafTarget,
-        summary: Option<cersei_memory::SessionBranchSummary>,
-    ) -> cersei_types::Result<cersei_memory::SessionMoveOutcome> {
-        cersei_memory::SessionStore::move_active_leaf(&self.inner, session_id, new_leaf, summary)
-            .await
-    }
-
-    async fn resolve_session_selection(
-        &self,
-        session_id: &str,
-        selected_entry_id: &str,
-    ) -> cersei_types::Result<cersei_memory::SessionSelection> {
-        cersei_memory::SessionStore::resolve_session_selection(
-            &self.inner,
-            session_id,
-            selected_entry_id,
-        )
-        .await
-    }
-
-    async fn abandoned_branch_messages(
-        &self,
-        session_id: &str,
-        from_leaf_id: &str,
-        to_target: cersei_memory::SessionLeafTarget,
-    ) -> cersei_types::Result<Vec<Message>> {
-        cersei_memory::SessionStore::abandoned_branch_messages(
-            &self.inner,
-            session_id,
-            from_leaf_id,
-            to_target,
-        )
-        .await
-    }
-
-    async fn sessions(&self) -> cersei_types::Result<cersei_memory::SessionListing> {
-        cersei_memory::SessionStore::sessions(&self.inner).await
-    }
-}
-
 fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
     let artifact = app
         .session
@@ -607,16 +437,7 @@ fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifecycleStatus)
         .expect("plan document should exist before setting lifecycle");
     app.state
         .plan
-        .set_lifecycle(cersei_memory::SessionPlanLifecycle {
-            artifact: cersei_agent::PlanArtifactRef::new(
-                document.slug.clone(),
-                document.path.clone(),
-                document.slug.clone(),
-                document.display_name(),
-            ),
-            status,
-            source_tool_id: None,
-        });
+        .set_lifecycle(document.lifecycle(status, None));
 }
 
 fn transcript_with_plan_lifecycle(
@@ -636,16 +457,7 @@ fn transcript_with_plan_lifecycle(
                 "plan".to_string(),
                 Some("root".to_string()),
                 "2026-06-24T12:00:01.000Z".to_string(),
-                cersei_memory::SessionPlanLifecycle {
-                    artifact: cersei_agent::PlanArtifactRef::new(
-                        document.slug.clone(),
-                        document.path.clone(),
-                        document.slug.clone(),
-                        document.display_name(),
-                    ),
-                    status,
-                    source_tool_id: None,
-                },
+                document.lifecycle(status, None),
             ),
         ],
         path: None,
@@ -760,7 +572,7 @@ async fn escape_while_non_agent_streaming_queues_cancel() {
 
 #[tokio::test]
 async fn rapid_double_escape_rewinds_after_cancel_barrier() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -791,16 +603,14 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
     assert_eq!(
-        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
-            .await
-            .unwrap(),
+        memory.active_leaf_target(&session_id).await.unwrap(),
         cersei_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn double_escape_rewinds_stream_to_submitted_prompt() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -827,16 +637,14 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     assert!(!app.state.view.is_streaming);
     assert!(app.state.transcript.turns.is_empty());
     assert_eq!(
-        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
-            .await
-            .unwrap(),
+        memory.active_leaf_target(&session_id).await.unwrap(),
         cersei_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn escape_after_cancel_completes_still_rewinds_stream() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -866,16 +674,14 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
 
     assert_eq!(app.state.prompt.text(), "rewrite this");
     assert_eq!(
-        cersei_memory::SessionStore::active_leaf_target(&memory, &session_id)
-            .await
-            .unwrap(),
+        memory.active_leaf_target(&session_id).await.unwrap(),
         cersei_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn escape_during_transcript_expansion_routes_to_stream_control() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -901,7 +707,7 @@ async fn escape_during_transcript_expansion_routes_to_stream_control() {
 
 #[tokio::test]
 async fn escape_during_overlay_routes_to_stream_control() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -2191,7 +1997,7 @@ async fn new_session_with_saved_provider_resets_before_model_attach_finishes() {
 
 #[tokio::test]
 async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let old_id = app.session_config.id.clone();
@@ -2258,11 +2064,13 @@ async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
     assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.view.status, "New session · connect a model");
 
-    let active_leaf = cersei_memory::SessionStore::active_leaf_target(&memory, &old_id)
+    let active_leaf = memory
+        .active_leaf_target(&old_id)
         .await
         .expect("old active leaf should load");
     let transcript = memory
         .load_transcript(&old_id)
+        .await
         .expect("old transcript should load");
     assert!(
         transcript
@@ -2498,42 +2306,30 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         .save_submitted("session-a", &submitted_plan("Structured plan"))
         .expect("submitted plan should save");
 
-    cersei_memory::SessionStore::checkpoint(
-        &memory,
-        "session-a",
-        &[Message::user("make a plan")],
-        &[],
-    )
-    .await
-    .expect("session should checkpoint");
-    cersei_memory::SessionStore::append_entries(
-        &memory,
-        "session-a",
-        cersei_memory::SessionAppendParent::Active,
-        &[cersei_memory::SessionAppendItem::PlanLifecycle(
-            cersei_memory::SessionPlanLifecycle {
-                artifact: cersei_agent::PlanArtifactRef::new(
-                    document.slug.clone(),
-                    document.path.clone(),
-                    document.slug.clone(),
-                    document.display_name(),
-                ),
-                status: cersei_memory::PlanLifecycleStatus::ReviewPending,
-                source_tool_id: Some("plan-1".to_string()),
-            },
-        )],
-    )
-    .await
-    .expect("plan lifecycle should store");
-
-    let transcript = memory
-        .load_transcript("session-a")
+    memory
+        .checkpoint("session-a", &[Message::user("make a plan")], &[])
         .await
-        .expect("transcript should load");
+        .expect("session should checkpoint");
+    memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::PlanLifecycle(
+                document.lifecycle(
+                    cersei_memory::PlanLifecycleStatus::ReviewPending,
+                    Some("plan-1".to_string()),
+                ),
+            )],
+        )
+        .await
+        .expect("plan lifecycle should store");
+
+    let projection = memory
+        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state
-        .replace_history_transcript(&transcript)
-        .expect("transcript should project");
+    app.apply_session_projection(&projection);
 
     let preview = app
         .state
@@ -2559,19 +2355,23 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
     assert!(preview.section.body.contains("Tool metadata"));
 }
 
-#[test]
-fn plan_submitted_event_registers_runtime_plan_artifact() {
+#[tokio::test]
+async fn plan_submitted_event_registers_runtime_plan_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Structured plan"),
-    })));
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Structured plan"),
+        })),
+    )
+    .await;
 
     let document = app
         .state
@@ -3535,7 +3335,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
 
 #[tokio::test]
 async fn realtime_follow_up_waits_for_persistence_before_starting() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -3799,7 +3599,7 @@ fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
 #[tokio::test]
 async fn background_completion_never_interrupts_the_active_parent_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, cersei_memory::InMemorySessionStore::new());
+    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
     app.start_agent_input(cersei_agent::RunInput::new("keep working"));
     assert!(app.session.is_streaming());
 
@@ -3881,7 +3681,7 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
     reason = "single chronological integration scenario verifies cancellation, persistence, tree shape, restoration, and rendering"
 )]
 async fn realtime_follow_up_persists_one_chronological_visible_turn() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
 
@@ -3985,6 +3785,7 @@ async fn realtime_follow_up_persists_one_chronological_visible_turn() {
         );
         let transcript = memory
             .load_transcript(&session_id)
+            .await
             .expect("persisted transcript should load");
         if transcript
             .entries
@@ -4130,7 +3931,7 @@ async fn realtime_follow_up_includes_fresh_active_background_subagents() {
 
 #[tokio::test]
 async fn late_follow_up_persistence_waits_during_session_resume() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -4193,12 +3994,8 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     )));
     set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
 
-    let artifact = cersei_agent::PlanArtifactRef::new(
-        "ship-feature",
-        "plan.md",
-        "ship-feature",
-        "Ship Feature",
-    );
+    let artifact =
+        cersei_agent::PlanArtifactIdentity::new("ship-feature", "ship-feature", "Ship Feature");
     let reference = cersei_agent::RunReference::new(
         "@src/lib.rs:2-4",
         "src/lib.rs",
@@ -4276,7 +4073,7 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
 
 #[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4301,6 +4098,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
 
     let transcript = memory
         .load_transcript(&session_id)
+        .await
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -4311,7 +4109,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
 
 #[tokio::test]
 async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4337,6 +4135,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
 
     let transcript = memory
         .load_transcript(&session_id)
+        .await
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -4348,7 +4147,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
 
 #[tokio::test]
 async fn late_follow_up_cancel_survives_pending_queue_restore() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4361,6 +4160,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
 
     let replacement_transcript = memory
         .load_transcript("replacement")
+        .await
         .expect("empty replacement transcript should load");
     let commands = replacement_transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -4384,6 +4184,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
 
     let transcript = memory
         .load_transcript(&session_id)
+        .await
         .expect("transcript should load");
     let pending = transcript
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
@@ -4395,7 +4196,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
 
 #[tokio::test]
 async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4433,6 +4234,7 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
 
     let transcript = memory
         .load_transcript(&session_id)
+        .await
         .expect("transcript should load");
     assert_eq!(
         transcript
@@ -4490,7 +4292,7 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
 
 #[tokio::test]
 async fn completed_plan_implementation_clears_active_plan_lifecycle() {
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -4505,12 +4307,17 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
     app.state.begin_stream();
 
-    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
-        empty_agent_output(),
-    )))));
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+            empty_agent_output(),
+        )))),
+    )
+    .await;
 
     let transcript = memory
         .load_transcript(&session_id)
+        .await
         .expect("transcript should load");
     assert!(
         transcript
@@ -4521,61 +4328,6 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_none());
     assert!(app.session.plan_artifact().is_none());
-}
-
-#[tokio::test]
-async fn failed_implementing_lifecycle_save_keeps_plan_actionable() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    attach_noop_agent_with_memory(
-        &mut app,
-        LifecycleStatusFailMemory::new(cersei_memory::PlanLifecycleStatus::Implementing),
-    );
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Ship feature"),
-    })));
-
-    app.implement_current_plan().await;
-
-    assert_eq!(app.state.view.status, "Plan lifecycle save failed");
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
-    assert!(!app.state.plan.is_implementing());
-    assert!(app.state.plan.review_is_pending());
-    assert_eq!(
-        app.state.plan.selected_review_action(),
-        Some(crate::state::PlanAction::Implement)
-    );
-}
-
-#[tokio::test]
-async fn failed_completed_lifecycle_save_keeps_plan_implementing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    attach_noop_agent_with_memory(
-        &mut app,
-        LifecycleStatusFailMemory::new(cersei_memory::PlanLifecycleStatus::Completed),
-    );
-    let session_id = app.session_config.id.clone();
-    app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::new(
-        session_id,
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
-    )));
-    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
-
-    app.complete_implementing_plan().await;
-
-    assert_eq!(app.state.view.status, "Plan lifecycle save failed");
-    assert!(app.state.plan.is_implementing());
-    assert!(app.state.plan.document().is_some());
 }
 
 #[tokio::test]
@@ -4593,11 +4345,15 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
     app.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.begin_planning();
 
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-2".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Renamed plan"),
-    })));
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-2".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Renamed plan"),
+        })),
+    )
+    .await;
 
     let updated = app
         .state
@@ -4946,18 +4702,13 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
 }
 #[tokio::test]
 async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
-    use sha2::{Digest, Sha256};
-
     let temp = tempfile::tempdir().unwrap();
     let session_id = "direct-shell-disk";
     let session_config = SessionConfig::with_id(temp.path(), session_id);
     let app = App::new_with_session_config(EventHandler::new_for_test(), session_config.clone());
     let raw = "rich line\n".repeat(3_000);
     let bounded = "bounded shell history";
-    let digest = Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let artifact_path = session_config
         .tool_output_artifact_dir()
@@ -4998,14 +4749,14 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     let canonical = format!(
         "<user_shell_command status=\"succeeded\">\ncommand: produce output\n\n{bounded}\n</user_shell_command>"
     );
-    SessionStore::checkpoint(
-        &app.memory,
-        session_id,
-        &[Message::user_with_details(&canonical, details)],
-        &[],
-    )
-    .await
-    .unwrap();
+    app.memory
+        .checkpoint(
+            session_id,
+            &[Message::user_with_details(&canonical, details)],
+            &[],
+        )
+        .await
+        .unwrap();
 
     let projection = app
         .memory
@@ -5823,7 +5574,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     let content = [
         json!({
             "type": "session",
-            "version": 6,
+            "version": 7,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": "/workspace/app"
@@ -5833,21 +5584,21 @@ async fn enter_on_session_resumes_active_branch_projection() {
             "id": "root",
             "parentId": null,
             "timestamp": "2026-06-08T10:01:00Z",
-            "message": Message::user("root prompt")
+            "payload": Message::user("root prompt")
         }),
         json!({
             "type": "message",
             "id": "old-leaf",
             "parentId": "root",
             "timestamp": "2026-06-08T10:02:00Z",
-            "message": Message::assistant("old answer")
+            "payload": Message::assistant("old answer")
         }),
         json!({
             "type": "message",
             "id": "new-leaf",
             "parentId": "root",
             "timestamp": "2026-06-08T10:03:00Z",
-            "message": Message::assistant("new answer")
+            "payload": Message::assistant("new answer")
         }),
     ]
     .into_iter()
@@ -5913,40 +5664,42 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     };
     let memory =
         cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    let root = cersei_memory::SessionStore::append_entries(
-        &memory,
-        "session-a",
-        cersei_memory::SessionAppendParent::Active,
-        &[cersei_memory::SessionAppendItem::Message(Message::user(
-            "root prompt",
-        ))],
-    )
-    .await
-    .expect("root should append")
-    .entry_ids[0]
+    let root = memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::Message(Message::user(
+                "root prompt",
+            ))],
+        )
+        .await
+        .expect("root should append")
+        .entry_ids[0]
         .clone();
-    let old_leaf = cersei_memory::SessionStore::append_entries(
-        &memory,
-        "session-a",
-        cersei_memory::SessionAppendParent::Active,
-        &[cersei_memory::SessionAppendItem::Message(
-            Message::assistant("old answer"),
-        )],
-    )
-    .await
-    .expect("old branch should append")
-    .entry_ids[0]
+    let old_leaf = memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::Message(
+                Message::assistant("old answer"),
+            )],
+        )
+        .await
+        .expect("old branch should append")
+        .entry_ids[0]
         .clone();
-    cersei_memory::SessionStore::append_entries(
-        &memory,
-        "session-a",
-        cersei_memory::SessionAppendParent::Target(cersei_memory::SessionLeafTarget::Entry(root)),
-        &[cersei_memory::SessionAppendItem::Message(
-            Message::assistant("new answer"),
-        )],
-    )
-    .await
-    .expect("new branch should append");
+    memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Target(cersei_memory::SessionLeafTarget::Entry(
+                root,
+            )),
+            &[cersei_memory::SessionAppendItem::Message(
+                Message::assistant("new answer"),
+            )],
+        )
+        .await
+        .expect("new branch should append");
     memory
         .set_active_leaf_target(
             "session-a",
@@ -6019,7 +5772,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             "{}\n",
             json!({
                 "type": "session",
-                "version": 6,
+                "version": 7,
                 "id": "other-session",
                 "timestamp": "2026-06-08T10:00:00Z",
                 "cwd": "/workspace/app"
@@ -6069,17 +5822,17 @@ async fn fork_tree_session_starts_new_plan_session() {
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
         cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    cersei_memory::SessionStore::checkpoint(
-        &memory,
-        &session_config.id,
-        &[
-            Message::user("root prompt"),
-            Message::assistant("root answer"),
-        ],
-        &[],
-    )
-    .await
-    .expect("source session should checkpoint");
+    memory
+        .checkpoint(
+            &session_config.id,
+            &[
+                Message::user("root prompt"),
+                Message::assistant("root answer"),
+            ],
+            &[],
+        )
+        .await
+        .expect("source session should checkpoint");
     let transcript = memory
         .load_transcript(&session_config.id)
         .await
@@ -6112,37 +5865,133 @@ async fn fork_tree_session_starts_new_plan_session() {
 }
 
 #[tokio::test]
+async fn fork_tree_session_reowns_the_active_plan_artifact() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    memory
+        .checkpoint(
+            &session_config.id,
+            &[
+                Message::user("root prompt"),
+                Message::assistant("root answer"),
+            ],
+            &[],
+        )
+        .await
+        .expect("source session should checkpoint");
+    let store = crate::plan::PlanStore::for_cwd(&session_config.cwd);
+    let source_document = store
+        .save_submitted(&session_config.id, &submitted_plan("Forked Plan"))
+        .expect("source plan should save");
+    let source_lifecycle = source_document.lifecycle(
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        Some("submit-plan".to_string()),
+    );
+    memory
+        .append_entries(
+            &session_config.id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::PlanLifecycle(source_lifecycle.clone()),
+                cersei_memory::SessionAppendItem::Message(Message::user("refine this plan")),
+            ],
+        )
+        .await
+        .expect("source plan lifecycle should persist");
+    let transcript = memory
+        .load_transcript(&session_config.id)
+        .await
+        .expect("source transcript should load");
+    let selected_entry_id = transcript
+        .default_leaf_id()
+        .expect("source session should have an active leaf")
+        .clone();
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.fork_tree_session(crate::state::TreeForkSelection { selected_entry_id })
+        .await
+        .expect("fork should preserve the active plan");
+
+    let target_session_id = app.session_config.id.clone();
+    let projection = memory
+        .project_session(
+            &target_session_id,
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("forked projection should load");
+    let target_lifecycle = projection
+        .plan_lifecycle
+        .as_ref()
+        .expect("fork should retain an active plan lifecycle");
+    assert_eq!(target_lifecycle.status, source_lifecycle.status);
+    assert_eq!(
+        target_lifecycle.artifact.display_name,
+        source_lifecycle.artifact.display_name
+    );
+    assert_ne!(
+        target_lifecycle.artifact.slug,
+        source_lifecycle.artifact.slug
+    );
+
+    let target_snapshot = store.artifact_snapshot(&target_session_id, &target_lifecycle.artifact);
+    let target_document = crate::plan::PlanStore::load_artifact(&target_snapshot)
+        .expect("target plan should be readable")
+        .expect("target plan should exist");
+    assert_eq!(target_document.session_id, target_session_id);
+    assert_eq!(target_document.sections, source_document.sections);
+    assert_eq!(
+        app.state
+            .plan
+            .document()
+            .expect("forked plan should be restored")
+            .session_id,
+        app.session_config.id
+    );
+    let source_snapshot = store.artifact_snapshot("source-session", &source_lifecycle.artifact);
+    assert!(
+        crate::plan::PlanStore::load_artifact(&source_snapshot)
+            .expect("source plan should remain readable")
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn manual_compression_runs_immediately_while_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = cersei_memory::InMemorySessionStore::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
     let session_id = app.session_config.id.clone();
-    cersei_memory::SessionStore::append_entries(
-        &memory,
-        &session_id,
-        cersei_memory::SessionAppendParent::Active,
-        &[
-            cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
-            cersei_memory::SessionAppendItem::Message(Message::assistant("completed answer")),
-            cersei_memory::SessionAppendItem::RunLifecycle(cersei_memory::SessionRunLifecycle {
-                run_id: "completed-run".to_string(),
-                status: cersei_memory::RunLifecycleStatus::Completed,
-                prompt_command_id: "prompt-test".to_string(),
-                budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
-                budget_limit_ms: None,
-                started_at: "2026-07-11T00:00:00.000Z".to_string(),
-                deadline_at: None,
-                finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
+    memory
+        .append_entries(
+            &session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("completed answer")),
+                cersei_memory::SessionAppendItem::RunLifecycle(
+                    cersei_memory::SessionRunLifecycle {
+                        run_id: "completed-run".to_string(),
+                        status: cersei_memory::RunLifecycleStatus::Completed,
+                        prompt_command_id: "prompt-test".to_string(),
+                        budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
+                        budget_limit_ms: None,
+                        started_at: "2026-07-11T00:00:00.000Z".to_string(),
+                        deadline_at: None,
+                        finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
 
-                terminal_cause: Some(cersei_types::ExecutionTerminalCause::Completed),
-                final_phase: Some(cersei_types::ExecutionPhase::Unbounded),
-                consumed_ms: 1_000,
-                model_calls: 1,
-                tool_calls: 0,
-            }),
-        ],
-    )
-    .await
-    .expect("completed history should persist");
+                        terminal_cause: Some(cersei_types::ExecutionTerminalCause::Completed),
+                        final_phase: Some(cersei_types::ExecutionPhase::Unbounded),
+                        consumed_ms: 1_000,
+                        model_calls: 1,
+                        tool_calls: 0,
+                    },
+                ),
+            ],
+        )
+        .await
+        .expect("completed history should persist");
     attach_noop_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("/compress"));

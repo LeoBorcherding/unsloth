@@ -1,1 +1,1 @@
-pub use cersei_types::{BuildSubmode, ModeSelection, ModeSelectionOrigin, TurnMode};
+pub use cersei_types::{BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode};

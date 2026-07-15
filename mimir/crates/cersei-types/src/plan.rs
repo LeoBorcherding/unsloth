@@ -1,50 +1,44 @@
 //! Plan and prompt intent types.
 
-use crate::mode::ModeSelection;
+use crate::mode::TurnMode;
 use serde::{Deserialize, Serialize};
 
 use std::path::PathBuf;
 
 // ─── Plan proposals ─────────────────────────────────────────────────────────
 
-/// A saved plan artifact referenced by session lifecycle state.
+/// Persisted identity for a session-owned plan artifact.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct PlanArtifactRef {
+pub struct PlanArtifactIdentity {
     pub plan_id: String,
-    pub path: PathBuf,
     pub slug: String,
     pub display_name: String,
 }
 
-impl PlanArtifactRef {
-    /// Creates a plan artifact reference.
+impl PlanArtifactIdentity {
+    /// Creates a plan artifact identity.
     #[must_use]
     pub fn new(
         plan_id: impl Into<String>,
-        path: impl Into<PathBuf>,
         slug: impl Into<String>,
         display_name: impl Into<String>,
     ) -> Self {
         Self {
             plan_id: plan_id.into(),
-            path: path.into(),
             slug: slug.into(),
             display_name: display_name.into(),
         }
     }
 
-    /// Returns the saved plan path.
+    /// Derives the plan path from the owning session's working directory.
     #[must_use]
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    /// Returns the stable display name.
-    #[must_use]
-    pub fn display_name(&self) -> &str {
-        &self.display_name
+    pub fn path_in(&self, cwd: impl AsRef<std::path::Path>) -> PathBuf {
+        cwd.as_ref()
+            .join(".mimir")
+            .join("plans")
+            .join(format!("{}.md", self.slug))
     }
 }
 
@@ -366,15 +360,17 @@ const fn is_false(value: &bool) -> bool {
 pub enum TaskIntent {
     /// Let the runtime route the task.
     AutoRoute,
-    /// Restrict runtime routing to specific candidate modes.
-    Mode { selection: ModeSelection },
+    /// Route a coding task through the canonical Build candidates.
+    CodeTask,
+    /// Request one exact mode.
+    Mode { mode: TurnMode },
     /// Draft a plan in Plan Mode.
     PlanDraft,
     /// Refine the active saved plan artifact.
-    PlanRefine { artifact: PlanArtifactRef },
+    PlanRefine { artifact: PlanArtifactIdentity },
     /// Implement the accepted saved plan artifact.
     PlanImplement {
-        artifact: PlanArtifactRef,
+        artifact: PlanArtifactIdentity,
         context: AcceptedPlanContext,
     },
 }

@@ -122,7 +122,7 @@ impl ProviderRegistry {
         let headers = merged_headers(&provider.headers, &model.headers);
         let cache_hints = provider.effective_cache_hints(api_format);
         Ok(ResolvedModel {
-            provider: provider.clone(),
+            provider_id: provider.id.clone(),
             model,
             api_format,
             base_url: provider.base_url.clone(),
@@ -133,10 +133,7 @@ impl ProviderRegistry {
     }
 
     /// Builds a concrete provider from a resolved model.
-    ///
-    /// # Errors
-    /// Returns an error when adapter construction fails.
-    pub fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
+    pub fn build_provider(resolved: &ResolvedModel) -> Box<dyn Provider> {
         build_provider(resolved)
     }
 
@@ -155,7 +152,7 @@ impl ProviderRegistry {
         let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
         let cache_hints = provider.effective_cache_hints(api_format);
         let resolved = ResolvedModel {
-            provider: provider.clone(),
+            provider_id: provider.id.clone(),
             model: ModelSpec::new(String::new()),
             api_format,
             base_url: provider.base_url.clone(),
@@ -163,7 +160,7 @@ impl ProviderRegistry {
             headers: provider.headers.clone(),
             cache_hints,
         };
-        build_transport(&resolved)
+        Ok(build_transport(&resolved))
     }
 }
 

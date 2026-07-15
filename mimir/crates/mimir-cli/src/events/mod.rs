@@ -7,7 +7,7 @@ use cersei_agent::{
         LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
         ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     },
-    turn_mode::{ModeSelection, ModeSelectionOrigin},
+    turn_mode::SelectedMode,
 };
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
@@ -49,8 +49,7 @@ pub(crate) enum EventOutcome<'a> {
     PlanSubmitted(PlanUpdate<'a>),
     PlanUpdated(PlanUpdate<'a>),
     ModeSelected {
-        mode_selection: &'a ModeSelection,
-        origin: ModeSelectionOrigin,
+        selected: &'a SelectedMode,
     },
     TurnStarted {
         turn: u32,
@@ -207,13 +206,7 @@ impl<'a> EventOutcome<'a> {
 
     fn from_turn(event: &'a TurnEvent) -> Self {
         match event {
-            TurnEvent::ModeSelected {
-                mode_selection,
-                origin,
-            } => Self::ModeSelected {
-                mode_selection,
-                origin: *origin,
-            },
+            TurnEvent::ModeSelected { selected } => Self::ModeSelected { selected },
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -465,8 +458,8 @@ impl EventRunState {
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
             }),
-            EventOutcome::ModeSelected { mode_selection, .. } => {
-                self.mode = Some(mode_selection.session_mode());
+            EventOutcome::ModeSelected { selected } => {
+                self.mode = Some(selected.session_mode());
             }
             EventOutcome::TurnCompleted { usage, .. } => {
                 self.usage.get_or_insert_with(|| usage.clone());
@@ -804,6 +797,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the reducer contract is clearest as one ordered event-sequence test"
+    )]
     fn reducer_records_text_tool_plan_usage_and_completion_sequence() {
         let mut run_state = EventRunState::new();
         let mut plan_state = PlanEventState::default();

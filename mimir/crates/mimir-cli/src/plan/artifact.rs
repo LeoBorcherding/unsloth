@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::PlanDocument;
-use cersei_agent::PlanArtifactRef;
+use cersei_types::PlanArtifactIdentity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Identifies a saved plan file for session-owned artifact watching.
@@ -32,11 +32,15 @@ impl PlanArtifactSnapshot {
     }
 
     /// Creates a snapshot from a session-scoped plan artifact reference.
-    pub fn from_artifact_ref(session_id: &str, artifact: &PlanArtifactRef) -> Self {
+    pub fn from_identity(
+        session_id: &str,
+        plan_root: &Path,
+        artifact: &PlanArtifactIdentity,
+    ) -> Self {
         Self::new(
             session_id.to_string(),
             artifact.slug.clone(),
-            artifact.path.clone(),
+            plan_root.join(format!("{}.md", artifact.slug)),
         )
     }
 

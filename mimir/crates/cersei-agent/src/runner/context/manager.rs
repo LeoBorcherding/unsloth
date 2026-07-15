@@ -4,7 +4,7 @@ use crate::{
     Agent, ExecutionController,
     context_analyzer::ContextAnalysis,
     contract::RequestGuidance,
-    turn_mode::{ModeSelection, tool_policy::ModelRequestKind},
+    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
 };
 
 use super::super::{context_events::request_context_analysis, request, tool_output};
@@ -33,7 +33,7 @@ impl<'a> ContextManager<'a> {
     pub(in crate::runner) fn build_request(
         &self,
         request_guidance: &[RequestGuidance],
-        selection: &ModeSelection,
+        selection: SelectedMode,
         execution: &ExecutionController,
         request_kind: ModelRequestKind,
     ) -> Result<ContextRequestFrame> {

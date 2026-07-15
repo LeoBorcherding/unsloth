@@ -56,10 +56,6 @@ impl Tool for ShellTool {
         )
     }
 
-    fn description(&self) -> &str {
-        "Execute standard non-interactive terminal commands."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
     }
@@ -108,7 +104,7 @@ impl Tool for ShellTool {
             Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
         };
         let shell = default_shell();
-        let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
+        let shell_state = ctx.tool_runtime.shell_state();
         let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
         let requested_timeout_seconds = input.timeout_seconds.unwrap_or(120);
         let mechanism_timeout = std::time::Duration::from_secs(requested_timeout_seconds.min(600));
@@ -182,7 +178,6 @@ async fn execute_foreground_command(
         cancel_token: ctx.cancel_token.clone(),
         active_process: Some(ActiveProcessRegistration {
             runtime: ctx.tool_runtime.clone(),
-            session_id: ctx.session_id.clone(),
             command: input.command.clone(),
             cwd: cwd.clone(),
         }),
@@ -275,10 +270,7 @@ fn foreground_result(
     if let Some(payload) = state_payload.as_ref() {
         persist_state_payload(context.shell_state, payload, case_insensitive_env);
     }
-    let tracked_processes = context
-        .tool_ctx
-        .tool_runtime
-        .background_processes(&context.tool_ctx.session_id);
+    let tracked_processes = context.tool_ctx.tool_runtime.background_processes();
 
     if output.timed_out {
         let timeout_seconds = context.timeout_seconds;
@@ -424,17 +416,14 @@ fn start_background_command(command: BackgroundCommand<'_>) -> ToolResult {
         Ok(mut child) => {
             let pid = child.id();
             if let Some(pid) = pid {
-                ctx.tool_runtime.track_background_process(
-                    &ctx.session_id,
-                    crate::BackgroundProcess {
+                ctx.tool_runtime
+                    .track_background_process(crate::BackgroundProcess {
                         pid,
                         cwd: cwd.display().to_string(),
                         command: command.to_string(),
                         log_path: log_path.clone(),
-                    },
-                );
+                    });
                 let runtime = ctx.tool_runtime.clone();
-                let session_id = ctx.session_id.clone();
                 tokio::spawn(async move {
                     tokio::select! {
                         _ = child.wait() => {}
@@ -443,10 +432,10 @@ fn start_background_command(command: BackgroundCommand<'_>) -> ToolResult {
                             let _ = child.wait().await;
                         }
                     }
-                    runtime.untrack_background_process(&session_id, pid);
+                    runtime.untrack_background_process(pid);
                 });
             }
-            let tracked_processes = ctx.tool_runtime.background_processes(&ctx.session_id);
+            let tracked_processes = ctx.tool_runtime.background_processes();
             ToolResult::success(format!(
                 "Started background command{}",
                 pid.map_or_else(String::new, |pid| format!(" with pid {pid}"))
@@ -523,7 +512,7 @@ fn shell_metadata(
         "duration_ms": duration_ms,
         "envDelta": env_delta,
         "envRemoved": env_removed,
-        "backgroundProcesses": ctx.tool_runtime.background_processes(&ctx.session_id),
+        "backgroundProcesses": ctx.tool_runtime.background_processes(),
     })
 }
 
@@ -850,10 +839,7 @@ mod tests {
         let quoted = temp.path().join("quote'dir");
         std::fs::create_dir(&quoted).expect("quoted directory should be created");
         let ctx = test_ctx("shell-quote-test");
-        ctx.tool_runtime
-            .session_shell_state(&ctx.session_id)
-            .lock()
-            .cwd = Some(quoted.clone());
+        ctx.tool_runtime.shell_state().lock().cwd = Some(quoted.clone());
 
         let result = ShellTool
             .execute(serde_json::json!({ "command": "pwd" }), &ctx)
@@ -905,10 +891,7 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("Started background command"));
-        assert_eq!(
-            ctx.tool_runtime.background_processes(&ctx.session_id).len(),
-            1
-        );
+        assert_eq!(ctx.tool_runtime.background_processes().len(), 1);
         assert!(
             result
                 .metadata
@@ -918,12 +901,8 @@ mod tests {
                 .is_some()
         );
 
-        ctx.tool_runtime.clear_session_shell_state(&ctx.session_id);
-        assert!(
-            ctx.tool_runtime
-                .background_processes(&ctx.session_id)
-                .is_empty()
-        );
+        ctx.tool_runtime.clear_shell_state();
+        assert!(ctx.tool_runtime.background_processes().is_empty());
     }
 
     #[tokio::test]
@@ -941,19 +920,13 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         for _ in 0..20 {
-            if ctx
-                .tool_runtime
-                .background_processes(&ctx.session_id)
-                .is_empty()
-            {
+            if ctx.tool_runtime.background_processes().is_empty() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert!(
-            ctx.tool_runtime
-                .background_processes(&ctx.session_id)
-                .is_empty(),
+            ctx.tool_runtime.background_processes().is_empty(),
             "background process should be removed after natural exit"
         );
     }
@@ -991,17 +964,10 @@ mod tests {
             guidance.contains("termination_state: pending")
                 && guidance.contains("deadline_limited: true")
         }));
-        assert_eq!(
-            ctx.tool_runtime.background_processes(&ctx.session_id).len(),
-            1
-        );
+        assert_eq!(ctx.tool_runtime.background_processes().len(), 1);
 
         for _ in 0..40 {
-            if ctx
-                .tool_runtime
-                .background_processes(&ctx.session_id)
-                .is_empty()
-            {
+            if ctx.tool_runtime.background_processes().is_empty() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

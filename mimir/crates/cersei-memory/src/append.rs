@@ -7,7 +7,7 @@ use crate::session_tree::{
     validate_compaction, validate_file_context, validate_plan_lifecycle, validate_prompt_command,
     validate_run_lifecycle,
 };
-use cersei_types::{CerseiError, Message, ModeSelection, Result};
+use cersei_types::{CerseiError, Message, Result, SelectedMode};
 use std::{
     collections::HashSet,
     fmt::{Display, Formatter},
@@ -35,7 +35,7 @@ pub enum SessionAppendItem {
     /// Append a branch summary.
     BranchSummary(SessionBranchSummary),
     /// Append a mode selection.
-    ModeSelection(ModeSelection),
+    SelectedMode(SelectedMode),
     /// Append a prompt command lifecycle record.
     PromptCommand(SessionPromptCommand),
     /// Append a run lifecycle record.
@@ -198,8 +198,8 @@ fn append_item_entry(
         SessionAppendItem::BranchSummary(summary) => {
             SessionEntry::new_branch_summary(id, parent_id, timestamp, summary.clone())
         }
-        SessionAppendItem::ModeSelection(selection) => {
-            SessionEntry::new_mode_selection(id, parent_id, timestamp, selection.clone())
+        SessionAppendItem::SelectedMode(selection) => {
+            SessionEntry::new_selected_mode(id, parent_id, timestamp, *selection)
         }
         SessionAppendItem::PromptCommand(command) => {
             SessionEntry::new_prompt_command(id, parent_id, timestamp, command.clone())
@@ -230,14 +230,6 @@ where
     }
     if let Some(summary) = entry.branch_summary() {
         validate_append_branch_summary(session, appended_branch_ids, entry.id(), summary)?;
-    }
-    if let Some(selection) = entry.mode_selection()
-        && let Err(message) = selection.validate()
-    {
-        return Err(CerseiError::Config(format!(
-            "Mode selection entry '{}' is invalid: {message}",
-            entry.id()
-        )));
     }
     if let Some(command) = entry.prompt_command() {
         validate_prompt_command(entry.id(), command)?;

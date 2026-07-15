@@ -203,7 +203,7 @@ impl McpTool {
         let Some(tool) = input.tool.as_deref().filter(|name| !name.trim().is_empty()) else {
             return contract_error("`tool` is required for call_tool");
         };
-        if ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
+        if ctx.tool_runtime.is_plan_mode() {
             let server_opt_in = self.runtime.allow_in_plan_mode(server);
             let read_only = if server_opt_in {
                 false
@@ -295,10 +295,6 @@ impl Tool for McpTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         Self::presentation_for_input(input)
-    }
-
-    fn description(&self) -> &'static str {
-        "Discover and call configured Model Context Protocol servers through one shared gateway."
     }
 
     fn input_schema(&self) -> Value {

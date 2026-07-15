@@ -174,8 +174,8 @@ fn done_background_agent_launch_accepts_live_progress_without_changing_status() 
 
     assert!(transcript.update_agent_launch(
         "agent-call",
-        "↻3≤30 · 2 tool uses\n⎿ searching…".to_string(),
-        cersei_types::SubagentRunPresentation::new(
+        "↻3≤30 · 2 tool uses\n⎿ searching…",
+        &cersei_types::SubagentRunPresentation::new(
             "agent-1",
             "explore",
             "Find auth files",
@@ -184,8 +184,8 @@ fn done_background_agent_launch_accepts_live_progress_without_changing_status() 
     ));
     assert!(!transcript.update_agent_launch(
         "missing-call",
-        "ignored".to_string(),
-        cersei_types::SubagentRunPresentation::new(
+        "ignored",
+        &cersei_types::SubagentRunPresentation::new(
             "agent-1",
             "explore",
             "Find auth files",
@@ -228,8 +228,8 @@ fn committed_agent_launch_progress_invalidates_only_its_render() {
 
     assert!(transcript.update_agent_launch(
         "agent-call",
-        "↻5≤30 · 4 tool uses\n⎿ testing…".to_string(),
-        cersei_types::SubagentRunPresentation::new(
+        "↻5≤30 · 4 tool uses\n⎿ testing…",
+        &cersei_types::SubagentRunPresentation::new(
             "agent-1",
             "explore",
             "Find auth files",
@@ -549,20 +549,20 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
 
     transcript.start_tool(started(
         "",
-        "CodeSearch",
+        "Grep",
         &serde_json::json!({ "query": "first" }),
         ToolPresentation::default(),
     ));
     transcript.start_tool(started(
         "",
-        "CodeSearch",
+        "Grep",
         &serde_json::json!({ "query": "second" }),
         ToolPresentation::default(),
     ));
 
     assert!(transcript.finish_tool(&finished(
         "",
-        "CodeSearch",
+        "Grep",
         "first result",
         false,
         ToolPresentation::default(),
@@ -577,7 +577,7 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
 
     assert!(transcript.finish_tool(&finished(
         "",
-        "CodeSearch",
+        "Grep",
         "second result",
         false,
         ToolPresentation::default(),

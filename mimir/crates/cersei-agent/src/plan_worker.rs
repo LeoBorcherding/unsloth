@@ -7,10 +7,9 @@
 use std::fmt::Write as _;
 
 use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolContract};
-use serde::{Deserialize, Serialize};
 
 /// A saved plan artifact made available to the planning prompt.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanPromptContext {
     pub existing_plan_path: Option<String>,
 }
@@ -52,11 +51,8 @@ impl PlanWorker {
         let permitted_level = match tool.permission_level() {
             PermissionLevel::Write => active_plan_edit,
             PermissionLevel::None | PermissionLevel::ReadOnly | PermissionLevel::Execute => true,
-            PermissionLevel::Dangerous | PermissionLevel::Forbidden => false,
         };
-        tool.name() != cersei_tools::tool_names::UPDATE_STATUS
-            && (tool.use_scope().visible_in_plan_mode() || active_plan_edit)
-            && permitted_level
+        tool.name() != cersei_tools::tool_names::UPDATE_STATUS && permitted_level
     }
     pub(crate) fn tool_contract(contract: ToolContract, has_existing_plan: bool) -> ToolContract {
         if has_existing_plan && contract.name == cersei_tools::tool_names::SUBMIT {
@@ -72,7 +68,7 @@ impl PlanWorker {
         tool: &dyn Tool,
         tool_input: &serde_json::Value,
     ) -> Option<String> {
-        if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
+        if !ctx.tool_runtime.is_plan_mode() {
             return None;
         }
         if tool.name() == cersei_tools::tool_names::UPDATE_STATUS {
@@ -85,13 +81,11 @@ impl PlanWorker {
 
         match tool.permission_level() {
             PermissionLevel::None | PermissionLevel::ReadOnly | PermissionLevel::Execute => None,
-            PermissionLevel::Write | PermissionLevel::Dangerous | PermissionLevel::Forbidden => {
-                Some(format!(
-                    "Tool '{}' requires {:?} permission while plan mode is active",
-                    tool.name(),
-                    tool.permission_level()
-                ))
-            }
+            PermissionLevel::Write => Some(format!(
+                "Tool '{}' requires {:?} permission while plan mode is active",
+                tool.name(),
+                tool.permission_level()
+            )),
         }
     }
 }
@@ -108,7 +102,7 @@ fn is_active_plan_artifact_edit(
     if tool_name != cersei_tools::tool_names::EDIT_FILE {
         return false;
     }
-    let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) else {
+    let Some(artifact) = ctx.tool_runtime.plan_file() else {
         return false;
     };
     crate::runner::tool_policy::invocation_writes_only(
@@ -283,14 +277,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_id = "plan-session";
         let runtime = ToolRuntimeState::new();
-        runtime.set_plan_mode(session_id, true);
-        runtime.set_plan_file(
-            session_id,
-            PlanFileArtifact::new(
-                temp.path().join(".mimir/plans/active.md"),
-                Some("active".to_string()),
-            ),
-        );
+        runtime.set_plan_mode(true);
+        runtime.set_plan_file(PlanFileArtifact::new(
+            temp.path().join(".mimir/plans/active.md"),
+            Some("active".to_string()),
+        ));
         let ctx = ToolContext {
             working_dir: temp.path().to_path_buf(),
             session_id: session_id.to_string(),

@@ -1,8 +1,8 @@
 use super::*;
 use crate::session_tree::validate::validate_canonical_transcript;
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, ModeSelection,
-    PlanArtifactRef, PromptCommandSubagentCompletion, PromptIntent, Role, SubagentRunStatus,
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
+    PromptCommandSubagentCompletion, PromptIntent, Role, SelectedMode, SubagentRunStatus,
     TaskIntent,
 };
 
@@ -65,7 +65,7 @@ fn run_lifecycle_json_is_strict_and_complete() {
     assert!(serde_json::from_value::<SessionRunLifecycle>(value).is_err());
 }
 #[test]
-fn run_budget_source_uses_only_the_strict_v6_configured_root_name() {
+fn run_budget_source_uses_only_the_strict_v7_configured_root_name() {
     assert_eq!(
         serde_json::from_str::<ExecutionBudgetSource>("\"configured_root\"")
             .expect("configured root source should deserialize"),
@@ -106,7 +106,7 @@ fn plan_lifecycle_entry(
         parent_id.map(ToString::to_string),
         format!("2026-06-24T12:00:{id}.000Z"),
         SessionPlanLifecycle {
-            artifact: PlanArtifactRef::new("plan-1", ".mimir/plans/plan-1.md", "plan-1", "plan 1"),
+            artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "plan 1"),
             status,
             source_tool_id: Some("tool-1".to_string()),
         },
@@ -139,7 +139,7 @@ fn prompt_command_entry(
 }
 
 #[test]
-fn prompt_command_requires_all_strict_v6_context_fields() {
+fn prompt_command_requires_all_strict_v7_context_fields() {
     let value = serde_json::json!({
         "commandId": "prompt-1",
         "status": "queued",
@@ -255,7 +255,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
         "session-a",
         1,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("completion projection should succeed");
     let notices = projection
@@ -422,14 +422,17 @@ fn tree_rows_include_child_counts_and_active_path() {
 }
 
 #[test]
-fn tree_rows_collapse_hidden_mode_selection_parent() {
+fn tree_rows_collapse_hidden_selected_mode_parent() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
-        SessionEntry::new_mode_selection(
+        SessionEntry::new_selected_mode(
             "selection-1".to_string(),
             Some("01".to_string()),
             "2026-06-24T12:00:02.000Z".to_string(),
-            ModeSelection::single(cersei_types::TurnMode::Plan),
+            SelectedMode::new(
+                cersei_types::TurnMode::Plan,
+                cersei_types::ModeSelectionOrigin::Requested,
+            ),
         ),
         message_entry(
             "03",
@@ -488,17 +491,18 @@ fn branch_summary_projects_as_user_message_without_compaction_entry() {
 }
 
 #[test]
-fn mode_selection_is_branch_state_without_model_projection() {
-    let selection = cersei_types::ModeSelection::single(cersei_types::TurnMode::Build(
-        cersei_types::BuildSubmode::Code,
-    ));
+fn selected_mode_is_branch_state_without_model_projection() {
+    let selection = cersei_types::SelectedMode::new(
+        cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+        cersei_types::ModeSelectionOrigin::Requested,
+    );
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
-        SessionEntry::new_mode_selection(
+        SessionEntry::new_selected_mode(
             "selection-1".to_string(),
             Some("01".to_string()),
             "2026-06-24T12:01:00.000Z".to_string(),
-            selection.clone(),
+            selection,
         ),
         message_entry("02", Some("selection-1"), Message::assistant("root answer")),
     ]);
@@ -511,7 +515,7 @@ fn mode_selection_is_branch_state_without_model_projection() {
     assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
     assert_eq!(
         transcript
-            .active_mode_selection(&SessionLeafTarget::Entry("02".to_string()))
+            .active_selected_mode(&SessionLeafTarget::Entry("02".to_string()))
             .unwrap(),
         Some(selection)
     );
@@ -633,7 +637,7 @@ fn compaction_projects_embedded_messages_then_incoming_messages() {
         "session-a",
         5,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("projection should succeed");
 
@@ -690,7 +694,7 @@ fn compaction_with_multiple_observations_projects_in_order() {
 }
 
 #[test]
-fn strict_v6_round_trips_minimal_applied_compaction() {
+fn strict_v7_round_trips_minimal_applied_compaction() {
     let entry = SessionEntry::new_compaction(
         "compact-1".to_string(),
         Some("01".to_string()),
@@ -703,7 +707,7 @@ fn strict_v6_round_trips_minimal_applied_compaction() {
         },
     );
     let value = serde_json::to_value(&entry).unwrap();
-    assert_eq!(value["trigger"], "manual");
+    assert_eq!(value["payload"]["trigger"], "manual");
     assert!(value.get("details").is_none());
     assert!(value.get("tokensBefore").is_none());
     assert!(value.get("firstKeptEntryId").is_none());
@@ -716,7 +720,7 @@ fn strict_v6_round_trips_minimal_applied_compaction() {
 }
 
 #[test]
-fn strict_v6_rejects_empty_compaction_observations() {
+fn strict_v7_rejects_empty_compaction_observations() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root")),
         SessionEntry::new_compaction(
@@ -734,17 +738,17 @@ fn strict_v6_rejects_empty_compaction_observations() {
     assert!(validate_canonical_transcript(&transcript).is_err());
 }
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario proves operational state survives compaction end to end"
+)]
 fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
-    let selection = ModeSelection::single(cersei_types::TurnMode::Build(
-        cersei_types::BuildSubmode::Code,
-    ));
+    let selection = SelectedMode::new(
+        cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+        cersei_types::ModeSelectionOrigin::Requested,
+    );
     let plan = SessionPlanLifecycle {
-        artifact: PlanArtifactRef::new(
-            "secret-plan-id",
-            ".mimir/plans/active.md",
-            "active",
-            "active plan",
-        ),
+        artifact: PlanArtifactIdentity::new("secret-plan-id", "active", "active plan"),
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: Some("secret-tool-id".to_string()),
     };
@@ -763,11 +767,11 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("completed request")),
         message_entry("02", Some("01"), Message::assistant("completed answer")),
-        SessionEntry::new_mode_selection(
+        SessionEntry::new_selected_mode(
             "mode-entry-secret".to_string(),
             Some("02".to_string()),
             "2026-06-24T12:00:03.000Z".to_string(),
-            selection.clone(),
+            selection,
         ),
         SessionEntry::new_file_context(
             "file-entry-secret".to_string(),
@@ -815,11 +819,11 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
         "session-a",
         7,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("compacted state should project");
 
-    assert_eq!(snapshot.mode_selection, Some(selection));
+    assert_eq!(snapshot.selected_mode, Some(selection));
     assert_eq!(snapshot.plan_lifecycle, Some(plan));
     assert_eq!(snapshot.pending_prompt_commands, vec![pending]);
     assert_eq!(snapshot.file_context_records.len(), 1);
@@ -873,7 +877,7 @@ fn unfinished_latest_run_blocks_completed_run_checkpoint() {
         "session-a",
         6,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("unfinished run should project without becoming checkpoint eligible");
 
@@ -907,7 +911,7 @@ fn snapshot_with_later_terminal_run(status: RunLifecycleStatus) -> SessionProjec
         "session-a",
         5,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("terminal run should project without becoming checkpoint eligible")
 }
@@ -1090,7 +1094,7 @@ fn completed_run_exposes_selected_observation_messages_and_boundary() {
         "session-a",
         5,
         &transcript,
-        SessionLeafTarget::Default,
+        &SessionLeafTarget::Default,
     )
     .expect("completed run should project")
     .latest_completed_run

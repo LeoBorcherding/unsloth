@@ -1,7 +1,7 @@
 //! AnthropicMessages provider: Claude API client with streaming SSE support.
 
 use crate::body_params::apply_body_params;
-use crate::registry::HeaderSpec;
+use crate::registry::{HeaderSpec, ResolvedModel};
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
@@ -9,14 +9,13 @@ use cersei_types::*;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const ANTHROPIC_BETA_HEADER: &str =
     "interleaved-thinking-2025-04-14,token-efficient-tools-2025-02-19";
 
 // ─── AnthropicMessages provider ──────────────────────────────────────────────────────
 
-pub struct AnthropicMessages {
+pub(crate) struct AnthropicMessages {
     auth: Auth,
     base_url: String,
     default_model: String,
@@ -28,42 +27,27 @@ pub struct AnthropicMessages {
 }
 
 impl AnthropicMessages {
-    pub fn new(auth: Auth) -> Self {
-        let base_url = std::env::var("ANTHROPIC_BASE_URL")
-            .ok()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| ANTHROPIC_API_BASE.to_string());
+    pub(crate) fn from_resolved(resolved: &ResolvedModel) -> Self {
         Self {
-            auth,
-            base_url,
-            default_model: String::new(),
-            headers: Vec::new(),
-            cache_hints: ProviderCacheHintPolicy::anthropic_messages(),
+            auth: resolved.auth.adapter_auth(),
+            base_url: resolved.base_url.clone(),
+            default_model: resolved.api_model_id().to_string(),
+            headers: resolved.headers.clone(),
+            cache_hints: resolved.cache_hints,
             thinking_budget: None,
-            body_params: serde_json::Map::new(),
+            body_params: resolved.model.body_params.clone(),
             client: reqwest::Client::new(),
         }
     }
+}
 
-    /// Create from `ANTHROPIC_API_KEY` environment variable.
-    pub fn from_env() -> Result<Self> {
-        let key = std::env::var("ANTHROPIC_API_KEY")
-            .map_err(|_| CerseiError::Auth("ANTHROPIC_API_KEY not set".into()))?;
-        Ok(Self::new(Auth::ApiKey(key)))
-    }
-
-    pub fn builder() -> AnthropicMessagesBuilder {
-        AnthropicMessagesBuilder::default()
-    }
-
-    async fn auth_headers(&self) -> Result<Vec<(String, String)>> {
-        match &self.auth {
-            Auth::ApiKey(key) => Ok(vec![("x-api-key".into(), key.clone())]),
-            Auth::Bearer(_) => Err(CerseiError::Auth(
-                "AnthropicMessages bearer authentication is not supported; use an API key".into(),
-            )),
-            Auth::None => Ok(Vec::new()),
-        }
+fn anthropic_auth_headers(auth: &Auth) -> Result<Vec<(String, String)>> {
+    match auth {
+        Auth::ApiKey(key) => Ok(vec![("x-api-key".into(), key.clone())]),
+        Auth::Bearer(_) => Err(CerseiError::Auth(
+            "AnthropicMessages bearer authentication is not supported; use an API key".into(),
+        )),
+        Auth::None => Ok(Vec::new()),
     }
 }
 
@@ -159,7 +143,7 @@ impl Provider for AnthropicMessages {
             .header("anthropic-beta", ANTHROPIC_BETA_HEADER)
             .header("content-type", "application/json");
 
-        for (name, value) in self.auth_headers().await? {
+        for (name, value) in anthropic_auth_headers(&self.auth)? {
             req_builder = req_builder.header(&name, &value);
         }
         for header in &self.headers {
@@ -582,82 +566,6 @@ fn anthropic_provider_usage(
     serde_json::Value::Object(provider_usage)
 }
 
-// ─── Builder ─────────────────────────────────────────────────────────────────
-
-#[derive(Default)]
-pub struct AnthropicMessagesBuilder {
-    auth: Option<Auth>,
-    base_url: Option<String>,
-    model: Option<String>,
-    headers: Vec<HeaderSpec>,
-    cache_hints: Option<ProviderCacheHintPolicy>,
-    thinking_budget: Option<u32>,
-    body_params: serde_json::Map<String, serde_json::Value>,
-}
-
-impl AnthropicMessagesBuilder {
-    pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.auth = Some(Auth::ApiKey(key.into()));
-        self
-    }
-
-    pub fn auth(mut self, auth: Auth) -> Self {
-        self.auth = Some(auth);
-        self
-    }
-
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
-    pub fn model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-
-    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
-        self.headers = headers;
-        self
-    }
-
-    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
-        self.cache_hints = Some(policy);
-        self
-    }
-
-    pub const fn thinking(mut self, budget_tokens: u32) -> Self {
-        self.thinking_budget = Some(budget_tokens);
-        self
-    }
-
-    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
-        self.body_params = params;
-        self
-    }
-
-    pub fn build(self) -> Result<AnthropicMessages> {
-        let auth = self.auth.ok_or_else(|| {
-            CerseiError::Auth("No API key provided. Set ANTHROPIC_API_KEY or use .api_key()".into())
-        })?;
-
-        Ok(AnthropicMessages {
-            auth,
-            base_url: self
-                .base_url
-                .unwrap_or_else(|| ANTHROPIC_API_BASE.to_string()),
-            default_model: self.model.unwrap_or_default(),
-            headers: self.headers,
-            cache_hints: self
-                .cache_hints
-                .unwrap_or_else(ProviderCacheHintPolicy::anthropic_messages),
-            thinking_budget: self.thinking_budget,
-            body_params: self.body_params,
-            client: reqwest::Client::new(),
-        })
-    }
-}
-
 const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
     "model",
     "max_tokens",
@@ -796,14 +704,9 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
         assert!(saw_timeout);
     }
 
-    #[tokio::test]
-    async fn none_auth_omits_api_key_header() {
-        let provider = AnthropicMessages::builder()
-            .auth(Auth::None)
-            .build()
-            .expect("no-auth provider should build");
-
-        assert!(provider.auth_headers().await.unwrap().is_empty());
+    #[test]
+    fn none_auth_omits_api_key_header() {
+        assert!(anthropic_auth_headers(&Auth::None).unwrap().is_empty());
     }
 
     #[test]

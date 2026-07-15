@@ -38,9 +38,6 @@ impl Tool for GrepTool {
         )
     }
 
-    fn description(&self) -> &'static str {
-        "Search workspace file contents with regex or literal patterns, scoped by path and optional glob."
-    }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
@@ -556,10 +553,7 @@ mod tests {
         assert!(!result.is_error);
         assert!(result.content.contains("--- lib.rs ---"));
         assert!(result.content.contains("§fn needle() {}"));
-        assert!(
-            ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &file)
-        );
+        assert!(ctx.tool_runtime.has_line_anchor_state(&file));
     }
 
     #[tokio::test]

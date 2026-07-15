@@ -82,16 +82,16 @@ mod tests {
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
     ) -> ToolBatchMetadata {
-        let mode_selection = if state
-            .tool_ctx
-            .tool_runtime
-            .is_plan_mode(&state.tool_ctx.session_id)
-        {
-            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan)
+        let mode_selection = if state.tool_ctx.tool_runtime.is_plan_mode() {
+            crate::turn_mode::SelectedMode::new(
+                crate::turn_mode::TurnMode::Plan,
+                crate::turn_mode::ModeSelectionOrigin::Requested,
+            )
         } else {
-            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
-                crate::turn_mode::BuildSubmode::Code,
-            ))
+            crate::turn_mode::SelectedMode::new(
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+                crate::turn_mode::ModeSelectionOrigin::Requested,
+            )
         };
         ToolBatchMetadata {
             turn: 1,
@@ -137,10 +137,6 @@ mod tests {
             cersei_tools::ToolDisplayKind::Generic
         }
 
-        fn description(&self) -> &'static str {
-            "Write test tool"
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -162,10 +158,6 @@ mod tests {
 
         fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
             cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &'static str {
-            "Read test tool"
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -196,10 +188,6 @@ mod tests {
             cersei_tools::ToolDisplayKind::Generic
         }
 
-        fn description(&self) -> &'static str {
-            "Never completes without a runner deadline"
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -221,10 +209,6 @@ mod tests {
 
         fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
             cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &'static str {
-            "Observe runner grant cancellation"
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -254,10 +238,6 @@ mod tests {
 
         fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
             cersei_tools::ToolDisplayKind::Generic
-        }
-
-        fn description(&self) -> &'static str {
-            "Return this invocation's tool-call identifier"
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -409,8 +389,9 @@ mod tests {
             json!({}),
         )];
         let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::ModeSelection::single(
+            mode_selection: crate::turn_mode::SelectedMode::new(
                 crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
+                crate::turn_mode::ModeSelectionOrigin::Requested,
             ),
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
@@ -434,8 +415,9 @@ mod tests {
             .expect("agent should build");
         let state = tool_state(&agent);
         let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::ModeSelection::single(
+            mode_selection: crate::turn_mode::SelectedMode::new(
                 crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+                crate::turn_mode::ModeSelectionOrigin::Requested,
             ),
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
@@ -812,7 +794,7 @@ mod tests {
         let anchors = state
             .tool_ctx
             .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
+            .reconcile_line_anchors(&file, &split.lines)
             .expect("anchors should reconcile");
         let first_anchor = cersei_tools::line_anchors::format_line(&anchors[0], "fn first() {}");
         let second_anchor = cersei_tools::line_anchors::format_line(&anchors[1], "fn second() {}");
@@ -1057,7 +1039,7 @@ mod tests {
         let anchors = state
             .tool_ctx
             .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
+            .reconcile_line_anchors(&file, &split.lines)
             .expect("anchors should reconcile");
         observe_anchor_words(
             &mut state,

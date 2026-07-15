@@ -18,9 +18,9 @@ use crate::subagents::{
 
 use cersei_agent::{
     SessionMode,
-    turn_mode::{BuildSubmode, ModeSelection, TurnMode},
+    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use cersei_memory::{InMemorySessionStore, MimirMemory, SessionStore};
+use cersei_memory::{JsonlSessionStore, MimirMemory};
 use cersei_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
@@ -152,7 +152,7 @@ impl MimirAgentBuilder {
             mode: SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: Arc::new(InMemorySessionStore::new()),
+            session_memory: Arc::new(JsonlSessionStore::temporary()),
             subagents: None,
             tool_policy: Some(&policy),
             mcp_tool,
@@ -190,7 +190,7 @@ pub(crate) struct ParentAgentBuild<'a> {
     pub(crate) mode: SessionMode,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
     pub(crate) interactive: bool,
-    pub(crate) session_memory: Arc<dyn SessionStore>,
+    pub(crate) session_memory: Arc<JsonlSessionStore>,
     pub(crate) subagents: Option<SubagentRuns>,
 }
 
@@ -200,7 +200,7 @@ struct AgentBuild<'a> {
     mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
     interactive: bool,
-    session_memory: Arc<dyn SessionStore>,
+    session_memory: Arc<JsonlSessionStore>,
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&'a ToolPolicy>,
     mcp_tool: Option<McpTool>,
@@ -215,15 +215,19 @@ impl MimirAgentBuilder {
     fn shared_summary_provider(
         &self,
         connection: &Connection,
-    ) -> cersei_types::Result<Arc<dyn cersei_provider::Provider>> {
+    ) -> Arc<dyn cersei_provider::Provider> {
         if let Some(provider) = self.summary_provider.get() {
-            return Ok(Arc::clone(provider));
+            return Arc::clone(provider);
         }
-        let built = Arc::from(connection.build_provider()?);
+        let built = Arc::from(connection.build_provider());
         let _ = self.summary_provider.set(Arc::clone(&built));
-        Ok(self.summary_provider.get().map_or(built, Arc::clone))
+        self.summary_provider.get().map_or(built, Arc::clone)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one composition root keeps provider, tools, cache, and hooks auditable"
+    )]
     fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<cersei_agent::Agent> {
         let AgentBuild {
             connection,
@@ -247,9 +251,9 @@ impl MimirAgentBuilder {
             .provider_overrides
             .get(connection.provider_id())
             .cloned()
-            .map_or_else(|| connection.build_provider().map(Arc::from), Ok)?;
+            .unwrap_or_else(|| Arc::from(connection.build_provider()));
         #[cfg(not(test))]
-        let provider: Arc<dyn cersei_provider::Provider> = Arc::from(connection.build_provider()?);
+        let provider: Arc<dyn cersei_provider::Provider> = Arc::from(connection.build_provider());
         let summary_connection = self
             .explicit_summary_connection
             .as_ref()
@@ -262,10 +266,10 @@ impl MimirAgentBuilder {
             {
                 Arc::clone(provider)
             } else {
-                self.shared_summary_provider(summary_connection)?
+                self.shared_summary_provider(summary_connection)
             }
             #[cfg(not(test))]
-            self.shared_summary_provider(summary_connection)?
+            self.shared_summary_provider(summary_connection)
         } else {
             Arc::clone(&provider)
         };
@@ -280,24 +284,20 @@ impl MimirAgentBuilder {
             }),
         );
 
-        let classifier_router = classifier_connection
-            .map(|connection| {
-                connection.build_provider().map(|provider| {
-                    let options = reasoning_options_for_connection(
-                        connection,
-                        provider.capabilities(connection.model()),
-                        session
-                            .classifier
-                            .as_ref()
-                            .and_then(|settings| settings.thinking_effort),
-                    );
-                    (connection, provider, options)
-                })
-            })
-            .transpose()?;
+        let classifier_router = classifier_connection.map(|connection| {
+            let provider = connection.build_provider();
+            let options = reasoning_options_for_connection(
+                connection,
+                provider.capabilities(connection.model()),
+                session
+                    .classifier
+                    .as_ref()
+                    .and_then(|settings| settings.thinking_effort),
+            );
+            (connection, provider, options)
+        });
         let model = connection.model();
         let capabilities = provider.capabilities(model);
-        let tool_runtime = cersei_tools::ToolRuntimeState::new();
         let mcp_tool = mcp_tool.map(|tool| tool.with_vision_support(capabilities.vision));
         let toolset = mimir_toolset(
             session,
@@ -330,7 +330,6 @@ impl MimirAgentBuilder {
             .shared_memory(session_memory)
             .mimir_memory(self.mimir_memory.clone())
             .project_trusted(session.project_trusted)
-            .inherited_tool_runtime(tool_runtime)
             .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
@@ -390,7 +389,7 @@ impl MimirAgentBuilder {
     }
 }
 
-fn subagent_role_prompt(instructions: &str, selection: &ModeSelection) -> String {
+fn subagent_role_prompt(instructions: &str, selection: &ModeCandidates) -> String {
     let outcome = if selection.single_mode() == Some(TurnMode::Build(BuildSubmode::AdvancedChat)) {
         "Return concise findings with concrete evidence and any remaining concerns. Do not modify files."
     } else {

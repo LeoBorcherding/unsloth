@@ -176,10 +176,6 @@ impl Tool for WebSearchTool {
         )
     }
 
-    fn description(&self) -> &str {
-        "Search the web through the configured Perplexity, Exa, or Brave-compatible provider."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }

@@ -48,15 +48,15 @@ pub struct StatusSnapshot {
     pub next_step: Option<String>,
 }
 
-/// Get the current status snapshot for a session.
+/// Get the current status snapshot.
 #[must_use]
-pub fn get_status(state: &ToolRuntimeState, session_id: &str) -> Option<StatusSnapshot> {
-    state.get_status_update(session_id)
+pub fn get_status(state: &ToolRuntimeState) -> Option<StatusSnapshot> {
+    state.get_status_update()
 }
 
-/// Clear status for a session.
-pub fn clear_status(state: &ToolRuntimeState, session_id: &str) {
-    state.clear_status_update(session_id);
+/// Clear the current status snapshot.
+pub fn clear_status(state: &ToolRuntimeState) {
+    state.clear_status_update();
 }
 
 /// Rebuild the latest status snapshot from session messages.
@@ -106,17 +106,6 @@ impl Tool for StatusUpdateTool {
                 .success("Updated status")
                 .error("Status update failed"),
         )
-    }
-
-    fn description(&self) -> &str {
-        r"Maintain a concise structured work-status snapshot for the current session.
-
-Use this as the single transient progress surface for non-trivial, multi-step work.
-Send the complete current status on each call: analysis, items with step/status, and
-next_step. Keep analysis limited to critical findings, decisions, blockers, and verified
-outcomes; do not use it as a transcript or Plan Mode proposal. Keep exactly one item
-in_progress when work is actively underway; use pending, completed, failed, or cancelled
-for the rest."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -174,21 +163,20 @@ for the rest."
         let mut snapshot = match serde_json::from_value::<StatusSnapshot>(input) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                let current = ctx.tool_runtime.get_status_update(&ctx.session_id);
+                let current = ctx.tool_runtime.get_status_update();
                 return ToolResult::error(format!("Invalid input: {error}"))
                     .with_metadata(status_details(current.as_ref(), Some(&error.to_string())));
             }
         };
 
         normalize_status(&mut snapshot);
-        let current = ctx.tool_runtime.get_status_update(&ctx.session_id);
+        let current = ctx.tool_runtime.get_status_update();
         if let Err(error) = validate_status(&snapshot) {
             return ToolResult::error(error.clone())
                 .with_metadata(status_details(current.as_ref(), Some(&error)));
         }
 
-        ctx.tool_runtime
-            .set_status_update(&ctx.session_id, snapshot.clone());
+        ctx.tool_runtime.set_status_update(snapshot.clone());
 
         ToolResult::success(status_summary(&snapshot))
             .with_metadata(status_details(Some(&snapshot), None))
@@ -331,10 +319,11 @@ mod tests {
         let tool = StatusUpdateTool;
         let schema = tool.input_schema();
         let contract = tool.contract();
-        let description = tool.description().replace('\n', " ");
 
         assert!(
-            description.contains("critical findings, decisions, blockers, and verified outcomes")
+            contract
+                .usage
+                .contains("critical findings, decisions, blockers, and verified outcomes")
         );
         assert!(
             schema["properties"]["analysis"]["description"]
@@ -342,23 +331,17 @@ mod tests {
                 .expect("analysis description should be a string")
                 .contains("Do not write a transcript")
         );
-        assert!(description.contains("single transient progress surface"));
-        assert!(description.contains("Plan Mode proposal"));
+        assert!(contract.usage.contains("Plan Mode proposal"));
         assert_eq!(
             schema["properties"]["items"]["items"]["properties"]["status"]["enum"][3],
             "failed"
-        );
-        assert!(
-            contract
-                .usage
-                .contains("critical findings, decisions, blockers, and verified outcomes")
         );
     }
 
     #[tokio::test]
     async fn update_status_stores_structured_snapshot() {
         let ctx = test_ctx();
-        clear_status(&ctx.tool_runtime, "status-test");
+        clear_status(&ctx.tool_runtime);
         let tool = StatusUpdateTool;
         let result = tool
             .execute(
@@ -383,7 +366,7 @@ mod tests {
         assert_eq!(metadata["total"], 2);
         assert_eq!(metadata["analysis"], "Mapped relevant files.");
 
-        let status = get_status(&ctx.tool_runtime, "status-test").expect("status should be stored");
+        let status = get_status(&ctx.tool_runtime).expect("status should be stored");
         assert_eq!(status.items.len(), 2);
         assert_eq!(status.items[0].status, StatusItemStatus::InProgress);
         assert_eq!(status.items[1].status, StatusItemStatus::Pending);
@@ -396,7 +379,7 @@ mod tests {
             session_id: "status-test-many-active".into(),
             ..test_ctx()
         };
-        clear_status(&ctx.tool_runtime, "status-test-many-active");
+        clear_status(&ctx.tool_runtime);
 
         let result = tool
             .execute(
@@ -421,7 +404,7 @@ mod tests {
             session_id: "status-test-complete".into(),
             ..test_ctx()
         };
-        clear_status(&ctx.tool_runtime, "status-test-complete");
+        clear_status(&ctx.tool_runtime);
 
         let completed = tool
             .execute(
@@ -437,7 +420,7 @@ mod tests {
             .await;
         assert!(!completed.is_error);
         assert_eq!(
-            get_status(&ctx.tool_runtime, "status-test-complete")
+            get_status(&ctx.tool_runtime)
                 .expect("status should exist")
                 .items
                 .len(),
@@ -447,7 +430,7 @@ mod tests {
         let empty = tool.execute(serde_json::json!({ "items": [] }), &ctx).await;
         assert!(!empty.is_error);
         assert!(
-            get_status(&ctx.tool_runtime, "status-test-complete")
+            get_status(&ctx.tool_runtime)
                 .expect("status should exist")
                 .items
                 .is_empty()

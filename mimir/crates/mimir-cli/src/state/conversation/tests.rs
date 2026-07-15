@@ -32,14 +32,9 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
 }
 #[test]
 fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
-    use sha2::{Digest, Sha256};
-
     let temp = tempfile::tempdir().unwrap();
     let raw = "rich shell output";
-    let digest = Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -67,7 +62,8 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     .write_to_details(&mut details);
     let message = Message::user_with_details("canonical model shell context", details);
 
-    let turns = turns_from_messages_with_artifact_root(&[message.clone()], Some(temp.path()));
+    let turns =
+        turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     let shell = shell_part(&turns[0].parts[0]);
     assert_eq!(shell.command, "cargo test");
     assert_eq!(shell.output, "rich shell output\n\nterminal metadata");
@@ -75,7 +71,8 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     assert_eq!(shell.duration_ms, Some(321));
 
     std::fs::remove_file(&full).unwrap();
-    let turns = turns_from_messages_with_artifact_root(&[message.clone()], Some(temp.path()));
+    let turns =
+        turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     assert_eq!(
         shell_part(&turns[0].parts[0]).output,
         "bounded shell output\n\nterminal metadata"
@@ -450,14 +447,9 @@ fn projection_messages(details: serde_json::Value, model_text: &str) -> Vec<Mess
 
 #[test]
 fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
-    use sha2::{Digest, Sha256};
-
     let temp = tempfile::tempdir().unwrap();
     let raw = "rich cargo failure output";
-    let digest = Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -507,19 +499,9 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
 
 #[test]
 fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
-    use std::fmt::Write as _;
-
-    use sha2::{Digest, Sha256};
-
     let temp = tempfile::tempdir().unwrap();
     let raw = "live raw tool output";
-    let digest = Sha256::digest(raw.as_bytes()).iter().fold(
-        String::with_capacity(64),
-        |mut output, byte| {
-            write!(&mut output, "{byte:02x}").unwrap();
-            output
-        },
-    );
+    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -940,20 +922,26 @@ fn typed_subagent_completion_renders_as_a_human_notice() {
 #[test]
 fn plan_ready_lifecycle_renders_saved_artifact() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let path = tempdir.path().join("plan.md");
+    let plan_root = tempdir.path().join(".mimir").join("plans");
+    std::fs::create_dir_all(&plan_root).expect("plan root should be created");
+    let path = plan_root.join("plan.md");
     std::fs::write(
         &path,
         "---\nsessionId: session-a\n---\n\n# Delivery Plan\nShip it.\n",
     )
     .expect("plan should be written");
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_agent::PlanArtifactRef::new("plan", path, "plan", "Ship plan"),
+        artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Ship plan"),
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: Some("plan-1".to_string()),
     };
 
-    let turns =
-        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+    let turns = turns_from_display_items_with_artifact_root(
+        "session-a",
+        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        None,
+        Some(&plan_root),
+    );
 
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].role, TurnRole::Assistant);
@@ -968,18 +956,17 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
 #[test]
 fn plan_ready_lifecycle_renders_missing_artifact_error() {
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_agent::PlanArtifactRef::new(
-            "missing",
-            "/missing/plan.md",
-            "missing",
-            "Missing plan",
-        ),
+        artifact: cersei_types::PlanArtifactIdentity::new("missing", "missing", "Missing plan"),
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };
 
-    let turns =
-        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+    let turns = turns_from_display_items_with_artifact_root(
+        "session-a",
+        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        None,
+        Some(std::path::Path::new("/missing")),
+    );
 
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].role, TurnRole::System);
@@ -992,20 +979,26 @@ fn plan_ready_lifecycle_renders_missing_artifact_error() {
 #[test]
 fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let path = tempdir.path().join("plan.md");
+    let plan_root = tempdir.path().join(".mimir").join("plans");
+    std::fs::create_dir_all(&plan_root).expect("plan root should be created");
+    let path = plan_root.join("plan.md");
     std::fs::write(
         &path,
         "---\nsessionId: session-a\nstatus: review_pending\n---\n\n# Plan\nOld",
     )
     .expect("corrupt plan should be written");
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_agent::PlanArtifactRef::new("plan", path, "plan", "Old plan"),
+        artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Old plan"),
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };
 
-    let turns =
-        turns_from_display_items("session-a", &[SessionDisplayItem::PlanLifecycle(lifecycle)]);
+    let turns = turns_from_display_items_with_artifact_root(
+        "session-a",
+        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        None,
+        Some(&plan_root),
+    );
 
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].role, TurnRole::System);

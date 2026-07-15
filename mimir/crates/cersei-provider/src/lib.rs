@@ -10,15 +10,12 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::format_push_string,
-    clippy::manual_let_else,
     clippy::match_same_arms,
     clippy::match_wildcard_for_single_variants,
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
     clippy::struct_excessive_bools,
     clippy::unnecessary_literal_bound,
-    clippy::unused_async,
     reason = "cersei-provider has existing public API and parser code not yet pedantic-clean"
 )]
 
@@ -52,48 +49,6 @@ use tokio_util::sync::CancellationToken;
 /// remaining shorter than the harness's last-resort progress watchdog.
 pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
-/// Protocol-specific provider adapters.
-pub mod adapters {
-    /// Anthropic Messages adapter.
-    pub mod anthropic {
-        #[doc(inline)]
-        pub use crate::anthropic::{AnthropicMessages, AnthropicMessagesBuilder};
-    }
-
-    /// Google Generative AI adapter.
-    pub mod google {
-        #[doc(inline)]
-        pub use crate::gemini::{GoogleGenerativeAi, GoogleGenerativeAiBuilder};
-    }
-
-    /// OpenAI Chat Completions adapter.
-    pub mod openai_chat {
-        #[doc(inline)]
-        pub use crate::openai::{OpenAiChatCompletions, OpenAiChatCompletionsBuilder};
-    }
-
-    /// OpenAI Responses adapter.
-    pub mod openai_responses {
-        #[doc(inline)]
-        pub use crate::openai_responses::{OpenAiResponses, OpenAiResponsesBuilder};
-    }
-
-    /// ChatGPT Responses adapter.
-    pub mod chatgpt_responses {
-        #[doc(inline)]
-        pub use crate::chatgpt_responses::{
-            ChatGptResponses, ChatGptResponsesBuilder,
-        };
-    }
-}
-
-// Re-exports
-pub use adapters::anthropic::AnthropicMessages;
-pub use adapters::google::GoogleGenerativeAi;
-pub use adapters::openai_chat::OpenAiChatCompletions;
-pub use adapters::openai_responses::OpenAiResponses;
-
-pub use adapters::chatgpt_responses::ChatGptResponses;
 pub use stream::StreamAccumulator;
 
 // ─── Provider trait ──────────────────────────────────────────────────────────

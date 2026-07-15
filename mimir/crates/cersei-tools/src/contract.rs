@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use cersei_types::ToolDefinition;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt::Write as _;
 
@@ -11,14 +10,12 @@ use crate::tool_presentation::{ToolDisplayKind, ToolPresentation};
 // ─── Model-facing tool contracts ────────────────────────────────────────────
 
 /// Model-facing contract for one exposed tool.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolContract {
     pub name: String,
     pub summary: String,
     pub usage: String,
     pub schema: Value,
-    pub permission_level: PermissionLevel,
-    pub mode_scope: ToolUseScope,
     pub examples: Vec<String>,
     pub recovery: String,
 }
@@ -90,8 +87,6 @@ pub fn explicit_contract<T: Tool + ?Sized>(
         summary: summary.into(),
         usage: usage.into(),
         schema: normalize_builtin_input_schema(tool.input_schema()),
-        permission_level: tool.permission_level(),
-        mode_scope: tool.use_scope(),
         examples: examples
             .iter()
             .map(|example| (*example).to_string())
@@ -153,9 +148,6 @@ pub trait Tool: Send + Sync {
         ToolPresentation::new(self.display_kind())
     }
 
-    /// Human-readable description shown to the model.
-    fn description(&self) -> &str;
-
     /// JSON Schema for the tool's input parameters.
     fn input_schema(&self) -> Value;
 
@@ -181,24 +173,12 @@ pub trait Tool: Send + Sync {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: self.name().to_string(),
-            summary: self
-                .description()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-            usage: self.description().to_string(),
+            summary: self.name().replace('_', " "),
+            usage: String::new(),
             schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: self.use_scope(),
             examples: Vec::new(),
             recovery: String::new(),
         }
-    }
-
-    /// Convert to a `ToolDefinition` for the provider.
-    fn to_definition(&self) -> ToolDefinition {
-        self.contract().to_definition()
     }
 }
 
@@ -211,8 +191,6 @@ pub enum PermissionLevel {
     ReadOnly,
     Write,
     Execute,
-    Dangerous,
-    Forbidden,
 }
 
 // ─── Tool use scopes ────────────────────────────────────────────────────────
@@ -221,10 +199,8 @@ pub enum PermissionLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseScope {
-    /// Visible in default toolsets.
+    /// Visible in build and plan modes.
     AllModes,
-    /// Visible only in the default built-in toolset.
-    DefaultModeOnly,
     /// The tool is only visible while plan mode is active.
     PlanOnly,
 }
@@ -235,28 +211,15 @@ impl ToolUseScope {
     pub const fn visible_in_build_mode(self) -> bool {
         !matches!(self, Self::PlanOnly)
     }
-
-    /// Returns whether this scope can be exposed during plan turns.
-    #[must_use]
-    pub const fn visible_in_plan_mode(self) -> bool {
-        matches!(self, Self::AllModes | Self::PlanOnly)
-    }
-
-    /// Returns whether this scope belongs in the default Mimir toolset.
-    #[must_use]
-    pub const fn visible_in_default_mode(self) -> bool {
-        matches!(self, Self::AllModes | Self::DefaultModeOnly)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        anchor_edit::EditFileTool, code_search::CodeSearchTool, file_create::CreateFileTool,
-        file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool,
-        intermediate_answer::IntermediateAnswerTool, shell::ShellTool, submit::SubmitTool,
-        web_fetch::WebFetchTool, web_search::WebSearchTool,
+        anchor_edit::EditFileTool, file_create::CreateFileTool, file_read::ReadFileTool,
+        glob_tool::GlobTool, grep_tool::GrepTool, intermediate_answer::IntermediateAnswerTool,
+        shell::ShellTool, submit::SubmitTool, web_fetch::WebFetchTool, web_search::WebSearchTool,
     };
 
     #[test]
@@ -289,7 +252,6 @@ mod tests {
             ShellTool.contract(),
             GrepTool.contract(),
             GlobTool.contract(),
-            CodeSearchTool::new().contract(),
             EditFileTool.contract(),
             CreateFileTool.contract(),
             WebFetchTool.contract(),
@@ -314,7 +276,6 @@ mod tests {
     }
     #[test]
     fn core_contracts_keep_selective_cross_tool_reinforcement() {
-        let code_search = CodeSearchTool::new().contract();
         let grep = GrepTool.contract();
         let read = ReadFileTool.contract();
         let edit = EditFileTool.contract();
@@ -322,13 +283,6 @@ mod tests {
         let submit = SubmitTool.contract();
         let side_answer = IntermediateAnswerTool.contract();
 
-        assert!(
-            code_search
-                .usage
-                .contains("inspect exact files with read_file")
-        );
-        assert!(code_search.recovery.contains("search_contents_by_grep"));
-        assert!(code_search.recovery.contains("search_paths_by_glob"));
         assert!(
             grep.recovery
                 .contains("include_anchors=true before editing")

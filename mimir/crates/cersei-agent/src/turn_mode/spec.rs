@@ -1,7 +1,7 @@
 //! Canonical Build-mode routing, prompt, and capability contracts.
 
 use cersei_tools::PermissionLevel;
-use cersei_types::{BuildSubmode, ModeSelection, PromptIntent, TurnMode};
+use cersei_types::{BuildSubmode, ModeCandidates, PromptIntent, TurnMode};
 
 use super::prompts::{
     BuildPromptContext, advanced_chat_workflow, brainstorm_workflow, chat_workflow, code_workflow,
@@ -258,6 +258,9 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
 ];
 
 /// Returns the canonical contract for a Build mode.
+///
+/// # Panics
+/// Panics if the static catalog omits the requested Build mode.
 #[must_use]
 pub fn build_mode_spec(mode: BuildSubmode) -> &'static BuildModeSpec {
     BUILD_MODE_SPECS
@@ -267,8 +270,11 @@ pub fn build_mode_spec(mode: BuildSubmode) -> &'static BuildModeSpec {
 }
 
 /// Returns the catalog-owned default Build selection.
+///
+/// # Panics
+/// Panics unless the static catalog defines exactly one session default.
 #[must_use]
-pub fn default_build_selection() -> ModeSelection {
+pub fn default_build_selection() -> ModeCandidates {
     let defaults = BUILD_MODE_SPECS
         .iter()
         .filter(|spec| spec.routing.session_default)
@@ -276,18 +282,18 @@ pub fn default_build_selection() -> ModeSelection {
     let [spec] = defaults.as_slice() else {
         panic!("Build mode catalog must define exactly one session default");
     };
-    ModeSelection::single(TurnMode::Build(spec.mode))
+    ModeCandidates::single(TurnMode::Build(spec.mode))
 }
 
 /// Returns the catalog-owned fallback selection for a prompt intent.
 #[must_use]
-pub fn prompt_fallback_selection(prompt_intent: PromptIntent) -> ModeSelection {
-    ModeSelection::single(preferred_build_mode(prompt_intent))
+pub fn prompt_fallback_selection(prompt_intent: PromptIntent) -> ModeCandidates {
+    ModeCandidates::single(preferred_build_mode(prompt_intent))
 }
 
 /// Chooses the catalog-preferred fallback from an allowed Build candidate set.
 #[must_use]
-pub fn candidate_fallback(candidates: &ModeSelection, prompt_intent: PromptIntent) -> TurnMode {
+pub fn candidate_fallback(candidates: &ModeCandidates, prompt_intent: PromptIntent) -> TurnMode {
     let preferred = preferred_build_mode(prompt_intent);
     if candidates.contains(preferred) {
         return preferred;
@@ -308,15 +314,15 @@ fn preferred_build_mode(prompt_intent: PromptIntent) -> TurnMode {
 
 /// Returns Mimir's default candidate set for a coding task.
 #[must_use]
-pub fn code_task_selection() -> ModeSelection {
-    let selection = ModeSelection::new(
+pub fn code_task_selection() -> ModeCandidates {
+    let selection = ModeCandidates::new(
         BUILD_MODE_SPECS
             .iter()
             .filter(|spec| spec.code_task_candidate)
             .map(|spec| TurnMode::Build(spec.mode))
             .collect(),
     );
-    ModeSelection::new(ordered_candidate_modes(&selection))
+    ModeCandidates::new(ordered_candidate_modes(&selection))
 }
 
 /// Returns Build-mode specs in canonical decision-tree order.
@@ -329,7 +335,7 @@ pub fn decision_ordered_specs() -> Vec<&'static BuildModeSpec> {
 
 /// Returns candidate modes in canonical decision-tree order.
 #[must_use]
-pub fn ordered_candidate_modes(selection: &ModeSelection) -> Vec<TurnMode> {
+pub fn ordered_candidate_modes(selection: &ModeCandidates) -> Vec<TurnMode> {
     let mut modes = selection.modes().to_vec();
     modes.sort_by_key(|mode| match mode {
         TurnMode::Plan => 0,

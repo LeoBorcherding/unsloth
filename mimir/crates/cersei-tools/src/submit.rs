@@ -57,20 +57,6 @@ impl Tool for SubmitTool {
         )
     }
 
-    fn description(&self) -> &str {
-        r"Submit a complete structured implementation plan for review.
-
-Use this after enough read-only exploration to produce a useful plan. The submitted plan
-replaces any previous plan proposal in this session. The proposal tabs are separate from
-delivery_plan; misplaced delivery sections in proposal are repaired. The plan name is normalized
-to a kebab-case identifier. The submitted plan must contain executable stages. Stages must be
-meaningful implementation milestones, not micro-tasks or a final generic testing chore. For
-codebase tasks, cite concrete files, symbols, APIs, and test/verification strategy from the
-investigation. If investigation proved requested functionality already exists, submit only the
-real remaining delta (tests, docs, hardening, validation, or no code change), and do not include
-stages that add already-existing files, constants, functions, routes, or dependencies."
-    }
-
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
     }
@@ -106,7 +92,7 @@ stages that add already-existing files, constants, functions, routes, or depende
         if let Err(error) = validate_plan(&plan) {
             return ToolResult::error(error.clone()).with_metadata(error_details(&error));
         }
-        crate::status_update::clear_status(&ctx.tool_runtime, &ctx.session_id);
+        crate::status_update::clear_status(&ctx.tool_runtime);
         let content = format!(
             "Plan submitted: {}\nTabs: {}\nDelivery stages: {}",
             plan.name,
@@ -238,7 +224,7 @@ fn plan_from_submit_input(
     input: Value,
     ctx: &ToolContext,
 ) -> std::result::Result<PlanProposal, String> {
-    if let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) {
+    if let Some(artifact) = ctx.tool_runtime.plan_file() {
         if !empty_submit_input(&input) {
             return Err(
                 "Existing plan refinement requires submit without parameters; edit the active saved plan artifact first"
@@ -773,10 +759,10 @@ The submit tool reads the edited artifact.
         .expect("plan artifact should be written");
         let tool = SubmitTool;
         let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
-        ctx.tool_runtime.set_plan_file(
-            &ctx.session_id,
-            crate::PlanFileArtifact::new(plan_path, Some("refine-plan".into())),
-        );
+        ctx.tool_runtime.set_plan_file(crate::PlanFileArtifact::new(
+            plan_path,
+            Some("refine-plan".into()),
+        ));
 
         let result = tool.execute(serde_json::json!({}), &ctx).await;
 
@@ -804,10 +790,10 @@ The submit tool reads the edited artifact.
         .expect("plan artifact should be written");
         let tool = SubmitTool;
         let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
-        ctx.tool_runtime.set_plan_file(
-            &ctx.session_id,
-            crate::PlanFileArtifact::new(plan_path, Some("refine-plan".into())),
-        );
+        ctx.tool_runtime.set_plan_file(crate::PlanFileArtifact::new(
+            plan_path,
+            Some("refine-plan".into()),
+        ));
 
         let result = tool.execute(valid_plan_json("bypass-plan"), &ctx).await;
 
@@ -849,10 +835,10 @@ The submit tool reads the edited artifact.
         .expect("plan artifact should be written");
         let tool = SubmitTool;
         let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
-        ctx.tool_runtime.set_plan_file(
-            &ctx.session_id,
-            crate::PlanFileArtifact::new(plan_path, Some("accepted-plan".into())),
-        );
+        ctx.tool_runtime.set_plan_file(crate::PlanFileArtifact::new(
+            plan_path,
+            Some("accepted-plan".into()),
+        ));
 
         let result = tool.execute(serde_json::json!({}), &ctx).await;
 

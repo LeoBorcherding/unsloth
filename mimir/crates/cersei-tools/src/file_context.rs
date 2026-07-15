@@ -1,4 +1,4 @@
-//! Session-scoped file context tracking.
+//! Agent-runtime file context tracking.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,11 +36,11 @@ pub struct FileContextStore {
 #[derive(Default)]
 struct FileContextStoreInner {
     contexts: dashmap::DashMap<String, FileContextRecord>,
-    pending: parking_lot::Mutex<HashMap<String, Vec<FileContextRecord>>>,
+    pending: parking_lot::Mutex<Vec<FileContextRecord>>,
     mimir_writes: parking_lot::Mutex<HashMap<String, usize>>,
 }
 
-/// Guard that marks one session file write as Mimir-owned for watcher events.
+/// Guard that marks one file write as Mimir-owned for watcher events.
 pub struct MimirFileWriteGuard {
     inner: Arc<FileContextStoreInner>,
     key: String,
@@ -49,9 +49,9 @@ pub struct MimirFileWriteGuard {
 impl FileContextStore {
     /// Marks an in-flight Mimir write so watcher events do not stale the editing session.
     #[must_use]
-    pub fn begin_mimir_write(&self, session_id: &str, path: &Path) -> MimirFileWriteGuard {
+    pub fn begin_mimir_write(&self, path: &Path) -> MimirFileWriteGuard {
         let path = canonical_runtime_path(path);
-        let key = file_context_key(session_id, &path);
+        let key = file_context_key(&path);
         *self
             .inner
             .mimir_writes
@@ -65,32 +65,19 @@ impl FileContextStore {
     }
 
     /// Records visible or newly written file content.
-    pub fn record_content(
-        &self,
-        session_id: &str,
-        path: &Path,
-        content: &str,
-        source: FileContextSource,
-    ) {
-        self.record_fingerprint(
-            session_id,
-            path,
-            sha256_hex(content.as_bytes()),
-            source,
-            false,
-        );
+    pub fn record_content(&self, path: &Path, content: &str, source: FileContextSource) {
+        self.record_fingerprint(path, sha256_hex(content.as_bytes()), source, false);
     }
 
     /// Records an already-computed file fingerprint.
     pub fn record_fingerprint(
         &self,
-        session_id: &str,
         path: &Path,
         content_fingerprint: String,
         source: FileContextSource,
         requires_reread: bool,
     ) {
-        if session_id.trim().is_empty() || content_fingerprint.trim().is_empty() {
+        if content_fingerprint.trim().is_empty() {
             return;
         }
         let path = canonical_runtime_path(path);
@@ -101,42 +88,26 @@ impl FileContextStore {
             observed_at: timestamp(),
             requires_reread,
         };
-        self.record_for_session(session_id, record, true);
+        self.record(record, true);
     }
 
-    /// Replaces restored file context for one session without marking it pending.
-    pub fn restore_session(
-        &self,
-        session_id: &str,
-        records: impl IntoIterator<Item = FileContextRecord>,
-    ) {
-        let prefix = file_context_session_prefix(session_id);
-        let keys = self
-            .inner
-            .contexts
-            .iter()
-            .filter(|entry| entry.key().starts_with(&prefix))
-            .map(|entry| entry.key().clone())
-            .collect::<Vec<_>>();
-        for key in keys {
-            self.inner.contexts.remove(&key);
-        }
-        self.inner.pending.lock().remove(session_id);
+    /// Replaces restored file context without marking it pending.
+    pub fn restore(&self, records: impl IntoIterator<Item = FileContextRecord>) {
+        self.inner.contexts.clear();
+        self.inner.pending.lock().clear();
 
         for mut record in records {
             record.path = canonical_runtime_path(&record.path);
-            self.record_for_session(session_id, record, false);
+            self.record(record, false);
         }
     }
 
     /// Marks any tracked files whose current content differs from stored state.
-    pub fn refresh_stale_files(&self, session_id: &str) {
-        let prefix = file_context_session_prefix(session_id);
+    pub fn refresh_stale_files(&self) {
         let keys = self
             .inner
             .contexts
             .iter()
-            .filter(|entry| entry.key().starts_with(&prefix))
             .map(|entry| entry.key().clone())
             .collect::<Vec<_>>();
         for key in keys {
@@ -146,14 +117,12 @@ impl FileContextStore {
 
     /// Returns files that must be reread before further edits.
     #[must_use]
-    pub fn stale_paths(&self, session_id: &str) -> Vec<PathBuf> {
-        self.refresh_stale_files(session_id);
-        let prefix = file_context_session_prefix(session_id);
+    pub fn stale_paths(&self) -> Vec<PathBuf> {
+        self.refresh_stale_files();
         let mut paths = self
             .inner
             .contexts
             .iter()
-            .filter(|entry| entry.key().starts_with(&prefix))
             .filter(|entry| entry.value().requires_reread)
             .map(|entry| entry.value().path.clone())
             .collect::<Vec<_>>();
@@ -164,13 +133,11 @@ impl FileContextStore {
 
     /// Returns the latest tracked context for compaction snapshots.
     #[must_use]
-    pub fn snapshot(&self, session_id: &str) -> Vec<FileContextRecord> {
-        let prefix = file_context_session_prefix(session_id);
+    pub fn snapshot(&self) -> Vec<FileContextRecord> {
         let mut records = self
             .inner
             .contexts
             .iter()
-            .filter(|entry| entry.key().starts_with(&prefix))
             .map(|entry| entry.value().clone())
             .collect::<Vec<_>>();
         records.sort_by(|left, right| left.path.cmp(&right.path));
@@ -179,28 +146,22 @@ impl FileContextStore {
 
     /// Drains records that should be appended to ordered session storage.
     #[must_use]
-    pub fn drain_pending(&self, session_id: &str) -> Vec<FileContextRecord> {
-        self.inner
-            .pending
-            .lock()
-            .remove(session_id)
-            .unwrap_or_default()
+    pub fn drain_pending(&self) -> Vec<FileContextRecord> {
+        std::mem::take(&mut *self.inner.pending.lock())
     }
 
     /// Requeues records that were drained but not persisted.
-    pub fn requeue_pending_front(&self, session_id: &str, mut records: Vec<FileContextRecord>) {
+    pub fn requeue_pending_front(&self, mut records: Vec<FileContextRecord>) {
         if records.is_empty() {
             return;
         }
         let mut pending = self.inner.pending.lock();
-        if let Some(existing) = pending.remove(session_id) {
-            records.extend(existing);
-        }
-        pending.insert(session_id.to_string(), records);
+        records.append(&mut pending);
+        *pending = records;
     }
 
-    fn record_for_session(&self, session_id: &str, record: FileContextRecord, pending: bool) {
-        let key = file_context_key(session_id, &record.path);
+    fn record(&self, record: FileContextRecord, pending: bool) {
+        let key = file_context_key(&record.path);
         if pending
             && self
                 .inner
@@ -212,12 +173,7 @@ impl FileContextStore {
         }
 
         if pending {
-            self.inner
-                .pending
-                .lock()
-                .entry(session_id.to_string())
-                .or_default()
-                .push(record.clone());
+            self.inner.pending.lock().push(record.clone());
         }
         self.inner.contexts.insert(key, record);
     }
@@ -248,14 +204,7 @@ impl FileContextStoreInner {
         tracked.observed_at = timestamp();
         tracked.requires_reread = true;
         let record = tracked.clone();
-        let Some(session_id) = session_id_from_key(key) else {
-            return;
-        };
-        self.pending
-            .lock()
-            .entry(session_id)
-            .or_default()
-            .push(record);
+        self.pending.lock().push(record);
     }
 }
 
@@ -275,21 +224,8 @@ fn canonical_runtime_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn file_context_session_prefix(session_id: &str) -> String {
-    format!("{session_id}\0")
-}
-
-fn file_context_key(session_id: &str, path: &Path) -> String {
-    format!(
-        "{}{}",
-        file_context_session_prefix(session_id),
-        path.to_string_lossy().replace('\\', "/")
-    )
-}
-
-fn session_id_from_key(key: &str) -> Option<String> {
-    key.split_once('\0')
-        .map(|(session_id, _)| session_id.to_string())
+fn file_context_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn same_observation(left: &FileContextRecord, right: &FileContextRecord) -> bool {
@@ -325,19 +261,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_latest_context_by_session_and_path() {
+    fn records_latest_context_by_path() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let file = temp.path().join("a.txt");
         std::fs::write(&file, "one").expect("fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
-        store.record_content("s1", &file, "two", FileContextSource::MimirEdited);
+        store.record_content(&file, "one", FileContextSource::ReadTool);
+        store.record_content(&file, "two", FileContextSource::MimirEdited);
 
-        let snapshot = store.snapshot("s1");
+        let snapshot = store.snapshot();
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].source, FileContextSource::MimirEdited);
-        assert_eq!(store.drain_pending("s1").len(), 2);
+        assert_eq!(store.drain_pending().len(), 2);
     }
 
     #[test]
@@ -347,14 +283,14 @@ mod tests {
         std::fs::write(&file, "one").expect("fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
+        store.record_content(&file, "one", FileContextSource::ReadTool);
+        store.record_content(&file, "one", FileContextSource::ReadTool);
 
-        assert_eq!(store.drain_pending("s1").len(), 1);
+        assert_eq!(store.drain_pending().len(), 1);
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
+        store.record_content(&file, "one", FileContextSource::ReadTool);
 
-        assert!(store.drain_pending("s1").is_empty());
+        assert!(store.drain_pending().is_empty());
     }
 
     #[test]
@@ -364,51 +300,44 @@ mod tests {
         std::fs::write(&file, "one").expect("fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending("s1");
+        store.record_content(&file, "one", FileContextSource::ReadTool);
+        let _ = store.drain_pending();
         std::fs::write(&file, "two").expect("external edit should be written");
-        store.refresh_stale_files("s1");
+        store.refresh_stale_files();
 
-        let stale = store.snapshot("s1");
+        let stale = store.snapshot();
         assert_eq!(stale.len(), 1);
         assert!(stale[0].requires_reread);
         assert_eq!(stale[0].source, FileContextSource::UserEdited);
 
-        store.record_content("s1", &file, "two", FileContextSource::MimirEdited);
+        store.record_content(&file, "two", FileContextSource::MimirEdited);
 
-        assert!(store.stale_paths("s1").is_empty());
-        let cleared = store.snapshot("s1");
+        assert!(store.stale_paths().is_empty());
+        let cleared = store.snapshot();
         assert_eq!(cleared[0].source, FileContextSource::MimirEdited);
         assert!(!cleared[0].requires_reread);
     }
 
     #[test]
-    fn mimir_write_suppression_is_session_scoped() {
+    fn mimir_write_suppresses_stale_detection() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let file = temp.path().join("a.txt");
         std::fs::write(&file, "one").expect("fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
-        store.record_content("s2", &file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending("s1");
-        let _ = store.drain_pending("s2");
+        store.record_content(&file, "one", FileContextSource::ReadTool);
+        let _ = store.drain_pending();
 
-        let mimir_write = store.begin_mimir_write("s1", &file);
+        let mimir_write = store.begin_mimir_write(&file);
         std::fs::write(&file, "two").expect("mimir edit should be written");
-        store.refresh_stale_files("s1");
-        store.refresh_stale_files("s2");
+        store.refresh_stale_files();
 
-        assert!(!store.snapshot("s1")[0].requires_reread);
-        assert!(store.snapshot("s2")[0].requires_reread);
-        store.record_content("s1", &file, "two", FileContextSource::MimirEdited);
+        assert!(!store.snapshot()[0].requires_reread);
+        store.record_content(&file, "two", FileContextSource::MimirEdited);
         drop(mimir_write);
 
-        assert!(store.stale_paths("s1").is_empty());
-        assert_eq!(
-            store.snapshot("s2")[0].source,
-            FileContextSource::UserEdited
-        );
+        assert!(store.stale_paths().is_empty());
+        assert_eq!(store.snapshot()[0].source, FileContextSource::MimirEdited);
     }
 
     #[test]
@@ -420,12 +349,12 @@ mod tests {
         std::fs::write(&second, "two").expect("second fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &first, "one", FileContextSource::ReadTool);
-        let drained = store.drain_pending("s1");
-        store.record_content("s1", &second, "two", FileContextSource::FileMentioned);
-        store.requeue_pending_front("s1", drained);
+        store.record_content(&first, "one", FileContextSource::ReadTool);
+        let drained = store.drain_pending();
+        store.record_content(&second, "two", FileContextSource::FileMentioned);
+        store.requeue_pending_front(drained);
 
-        let pending = store.drain_pending("s1");
+        let pending = store.drain_pending();
         assert_eq!(pending.len(), 2);
         assert_eq!(pending[0].path, first);
         assert_eq!(pending[1].path, second);
@@ -438,13 +367,13 @@ mod tests {
         std::fs::write(&file, "one").expect("fixture should be written");
         let store = FileContextStore::default();
 
-        store.record_content("s1", &file, "one", FileContextSource::ReadTool);
-        let _ = store.drain_pending("s1");
+        store.record_content(&file, "one", FileContextSource::ReadTool);
+        let _ = store.drain_pending();
         std::fs::write(&file, "two").expect("external edit should be written");
 
-        store.refresh_stale_files("s1");
+        store.refresh_stale_files();
 
-        let pending = store.drain_pending("s1");
+        let pending = store.drain_pending();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].source, FileContextSource::UserEdited);
         assert!(pending[0].requires_reread);

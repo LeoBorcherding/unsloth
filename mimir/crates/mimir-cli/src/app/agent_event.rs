@@ -119,8 +119,8 @@ impl App {
                 self.handle_plan_proposal(plan.id, plan.session_id, plan.plan)
                     .await;
             }
-            EventOutcome::ModeSelected { mode_selection, .. } => {
-                self.sync_input_mode_to_session_mode(mode_selection.session_mode());
+            EventOutcome::ModeSelected { selected } => {
+                self.sync_input_mode_to_session_mode(selected.session_mode());
             }
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => {
@@ -128,7 +128,7 @@ impl App {
                 self.state.request_redraw();
             }
             EventOutcome::HistoryCheckpoint(checkpoint) => {
-                self.state.apply_history_checkpoint(checkpoint.clone());
+                self.state.apply_history_checkpoint(checkpoint);
             }
             EventOutcome::ContextProjection(projection) => {
                 self.apply_live_session_projection(projection);

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use cersei_agent::PlanArtifactRef;
 use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
+use cersei_types::PlanArtifactIdentity;
 use cersei_types::PlanProposal;
 
 use super::frontmatter::slug_for_prompt;
@@ -71,15 +71,14 @@ impl PlanDocument {
         source_tool_id: Option<String>,
     ) -> SessionPlanLifecycle {
         SessionPlanLifecycle {
-            artifact: PlanArtifactRef::new(
-                self.slug.clone(),
-                self.path.clone(),
-                self.slug.clone(),
-                self.display_name(),
-            ),
+            artifact: self.identity(),
             status,
             source_tool_id,
         }
+    }
+
+    pub fn identity(&self) -> PlanArtifactIdentity {
+        PlanArtifactIdentity::new(self.slug.clone(), self.slug.clone(), self.display_name())
     }
 
     pub fn selected_section(&self, selected: usize) -> Option<&PlanSection> {

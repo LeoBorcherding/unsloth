@@ -14,7 +14,7 @@ use crate::{
     contract::RequestGuidance,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
-        ModeSelection, ModeSelectionOrigin, default_selection_for_session_mode,
+        ModeCandidates, ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode,
         spec::{candidate_fallback, default_build_selection, prompt_fallback_selection},
         tool_policy::ModelRequestKind,
     },
@@ -266,11 +266,7 @@ pub async fn run_agent_streaming(
     }
     .await;
 
-    agent
-        .runtime
-        .tool_runtime
-        .terminate_shell_processes(agent.session_id())
-        .await;
+    agent.runtime.tool_runtime.terminate_shell_processes().await;
     let lifecycle_result = lifecycle.finish(agent, &result, &execution).await;
     let terminal_summary = if lifecycle_result.is_err() {
         execution.finish(ExecutionTerminalCause::Error)
@@ -571,7 +567,7 @@ struct StreamingRunState {
     tool_calls: Vec<ToolCallRecord>,
     last_stop_reason: StopReason,
     turn: u32,
-    selection: ModeSelection,
+    selection: SelectedMode,
 }
 
 impl StreamingRunState {
@@ -579,11 +575,11 @@ impl StreamingRunState {
         agent: &Agent,
         input: &RunInput,
         tool_cancel: CancellationToken,
-        selection: ModeSelection,
+        selection: SelectedMode,
     ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
-        guidance.push_plan_intent(input);
+        guidance.push_plan_intent(input, &agent.runtime.working_dir);
 
         Self {
             guidance,
@@ -603,19 +599,21 @@ impl StreamingRunState {
 }
 
 fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
-    let session_id = agent.session_id();
     match input.task_intent() {
         TaskIntent::PlanRefine { artifact } | TaskIntent::PlanImplement { artifact, .. } => {
-            agent.runtime.tool_runtime.set_plan_file(
-                session_id,
-                cersei_tools::PlanFileArtifact::new(
-                    artifact.path.clone(),
+            agent
+                .runtime
+                .tool_runtime
+                .set_plan_file(cersei_tools::PlanFileArtifact::new(
+                    artifact.path_in(&agent.runtime.working_dir),
                     Some(artifact.display_name.clone()),
-                ),
-            );
+                ));
         }
-        TaskIntent::AutoRoute | TaskIntent::Mode { .. } | TaskIntent::PlanDraft => {
-            agent.runtime.tool_runtime.clear_plan_file(session_id);
+        TaskIntent::AutoRoute
+        | TaskIntent::CodeTask
+        | TaskIntent::Mode { .. }
+        | TaskIntent::PlanDraft => {
+            agent.runtime.tool_runtime.clear_plan_file();
         }
     }
 }
@@ -634,12 +632,12 @@ async fn select_mode_for_run(
     requested_mode: SessionMode,
 
     execution: &ExecutionController,
-) -> Result<ModeSelection> {
+) -> Result<SelectedMode> {
     if let Some((selection, origin)) = request_local_mode_selection(agent, input, requested_mode) {
-        let (selection, origin) =
+        let selected =
             resolve_mode_candidates(agent, event_tx, input, selection, origin, execution).await;
-        activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
-        return Ok(selection);
+        activate_selected_mode(agent, event_tx, selected).await?;
+        return Ok(selected);
     }
 
     if requested_mode == SessionMode::Build
@@ -654,14 +652,11 @@ async fn select_mode_for_run(
     } else {
         default_selection_for_session_mode(requested_mode)
     };
-    activate_mode_selection(
-        agent,
-        event_tx,
-        selection.clone(),
-        ModeSelectionOrigin::Default,
-    )
-    .await?;
-    Ok(selection)
+    let selected = selection
+        .resolve(ModeSelectionOrigin::Default)
+        .expect("default session candidates contain one mode");
+    activate_selected_mode(agent, event_tx, selected).await?;
+    Ok(selected)
 }
 
 async fn route_fresh_build_request(
@@ -669,15 +664,15 @@ async fn route_fresh_build_request(
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
     execution: &ExecutionController,
-) -> Result<Option<ModeSelection>> {
+) -> Result<Option<SelectedMode>> {
     let Some(router) = &agent.router else {
         return Ok(None);
     };
     let messages = router_history_messages(agent, input);
     let active_selection = agent
-        .mode_selection()
+        .selected_mode()
         .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
-    let (selection, origin) = match classify_mode(
+    let selected = match classify_mode(
         router,
         input,
         &messages,
@@ -687,7 +682,7 @@ async fn route_fresh_build_request(
     )
     .await
     {
-        Ok(selection) => (selection, ModeSelectionOrigin::Router),
+        Ok(mode) => SelectedMode::new(mode, ModeSelectionOrigin::Router),
         Err(error) => {
             emit_status(
                 agent,
@@ -695,21 +690,23 @@ async fn route_fresh_build_request(
                 &format!("Mode router failed; using default mode selection: {error}"),
             )
             .await;
-            (default_build_selection(), ModeSelectionOrigin::Default)
+            default_build_selection()
+                .resolve(ModeSelectionOrigin::Default)
+                .expect("default Build candidates contain one mode")
         }
     };
-    activate_mode_selection(agent, event_tx, selection.clone(), origin).await?;
-    Ok(Some(selection))
+    activate_selected_mode(agent, event_tx, selected).await?;
+    Ok(Some(selected))
 }
 
 async fn classify_mode(
     router: &crate::turn_mode::router::ModeRouter,
     input: &RunInput,
     messages: &[cersei_types::Message],
-    active_selection: Option<&ModeSelection>,
+    active_selection: Option<&SelectedMode>,
     brainstorm_enabled: bool,
     execution: &ExecutionController,
-) -> Result<ModeSelection> {
+) -> Result<crate::turn_mode::TurnMode> {
     request::admit_provider_call(
         execution,
         execution.provider_grant(false),
@@ -738,7 +735,7 @@ fn request_local_mode_selection(
     agent: &Agent,
     input: &RunInput,
     requested_mode: SessionMode,
-) -> Option<(ModeSelection, ModeSelectionOrigin)> {
+) -> Option<(ModeCandidates, ModeSelectionOrigin)> {
     match input.task_intent() {
         TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => Some((
             default_selection_for_session_mode(SessionMode::Plan),
@@ -747,7 +744,14 @@ fn request_local_mode_selection(
         TaskIntent::PlanImplement { .. } => {
             Some((default_build_selection(), ModeSelectionOrigin::Requested))
         }
-        TaskIntent::Mode { selection } => Some((selection.clone(), ModeSelectionOrigin::Requested)),
+        TaskIntent::CodeTask => Some((
+            crate::turn_mode::code_task_selection(),
+            ModeSelectionOrigin::Requested,
+        )),
+        TaskIntent::Mode { mode } => Some((
+            ModeCandidates::single(*mode),
+            ModeSelectionOrigin::Requested,
+        )),
         TaskIntent::AutoRoute if requested_mode == SessionMode::Plan => Some((
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
@@ -767,12 +771,14 @@ async fn resolve_mode_candidates(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
-    candidates: ModeSelection,
+    candidates: ModeCandidates,
     origin: ModeSelectionOrigin,
     execution: &ExecutionController,
-) -> (ModeSelection, ModeSelectionOrigin) {
+) -> SelectedMode {
     if candidates.single_mode().is_some() {
-        return (candidates, origin);
+        return candidates
+            .resolve(origin)
+            .expect("single mode candidate resolves");
     }
 
     if matches!(
@@ -783,7 +789,7 @@ async fn resolve_mode_candidates(
     {
         let messages = router_history_messages(agent, input);
         let active_selection = agent
-            .mode_selection()
+            .selected_mode()
             .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
         match classify_mode(
             router,
@@ -795,12 +801,8 @@ async fn resolve_mode_candidates(
         )
         .await
         {
-            Ok(selection)
-                if selection
-                    .single_mode()
-                    .is_some_and(|mode| candidates.contains(mode)) =>
-            {
-                return (selection, ModeSelectionOrigin::Router);
+            Ok(mode) if candidates.contains(mode) => {
+                return SelectedMode::new(mode, ModeSelectionOrigin::Router);
             }
             Ok(_) => {
                 emit_status(
@@ -821,8 +823,8 @@ async fn resolve_mode_candidates(
         }
     }
 
-    (
-        ModeSelection::single(candidate_fallback(&candidates, input.prompt_intent())),
+    SelectedMode::new(
+        candidate_fallback(&candidates, input.prompt_intent()),
         ModeSelectionOrigin::Default,
     )
 }
@@ -830,12 +832,15 @@ async fn resolve_mode_candidates(
 fn continued_mode_selection(
     agent: &Agent,
     requested_mode: SessionMode,
-) -> (ModeSelection, ModeSelectionOrigin) {
+) -> (ModeCandidates, ModeSelectionOrigin) {
     if let Some(selection) = agent
-        .mode_selection()
+        .selected_mode()
         .filter(|selection| selection.compatible_with_session_mode(requested_mode))
     {
-        (selection, ModeSelectionOrigin::Persisted)
+        (
+            ModeCandidates::single(selection.mode()),
+            ModeSelectionOrigin::Persisted,
+        )
     } else {
         (
             default_selection_for_session_mode(requested_mode),
@@ -875,37 +880,31 @@ fn continuation_visible_text(agent: &Agent) -> String {
         )
 }
 
-async fn activate_mode_selection(
+async fn activate_selected_mode(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    selection: ModeSelection,
-    origin: ModeSelectionOrigin,
+    selected: SelectedMode,
 ) -> Result<()> {
-    agent.remember_mode_selection(selection.clone());
-    agent.set_mode(selection.session_mode());
-    persist_mode_selection(agent, selection.clone()).await?;
-    emit_mode_selected_event(agent, event_tx, &selection, origin).await;
+    agent.remember_selected_mode(selected);
+    persist_selected_mode(agent, selected).await?;
+    emit_mode_selected_event(agent, event_tx, selected).await;
     Ok(())
 }
 
 async fn emit_mode_selected_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    selection: &ModeSelection,
-    origin: ModeSelectionOrigin,
+    selected: SelectedMode,
 ) {
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::Turn(crate::events::TurnEvent::ModeSelected {
-            mode_selection: selection.clone(),
-            origin,
-        }),
+        SessionEvent::Turn(crate::events::TurnEvent::ModeSelected { selected }),
     )
     .await;
 }
 
-async fn persist_mode_selection(agent: &Agent, selection: ModeSelection) -> Result<()> {
+async fn persist_selected_mode(agent: &Agent, selected: SelectedMode) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
@@ -915,7 +914,7 @@ async fn persist_mode_selection(agent: &Agent, selection: ModeSelection) -> Resu
         .append_entries(
             session_id,
             SessionAppendParent::Active,
-            &[SessionAppendItem::ModeSelection(selection)],
+            &[SessionAppendItem::SelectedMode(selected)],
         )
         .await
         .map_err(CerseiError::from)?;
@@ -967,11 +966,7 @@ async fn prepare_next_turn(
     }
 
     if execution.snapshot().hard_deadline_reached {
-        agent
-            .runtime
-            .tool_runtime
-            .terminate_shell_processes(agent.session_id())
-            .await;
+        agent.runtime.tool_runtime.terminate_shell_processes().await;
         state.last_stop_reason = StopReason::Deadline;
         return Ok(None);
     }
@@ -986,11 +981,7 @@ async fn prepare_next_turn(
     )
     .await;
     let request_kind = if execution.snapshot().work_cutoff_reached {
-        agent
-            .runtime
-            .tool_runtime
-            .terminate_shell_processes(agent.session_id())
-            .await;
+        agent.runtime.tool_runtime.terminate_shell_processes().await;
         ModelRequestKind::Finalization
     } else {
         ModelRequestKind::Ordinary
@@ -1254,7 +1245,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     execution: &ExecutionController,
     request_kind: &mut ModelRequestKind,
     request_guidance: &mut Vec<RequestGuidance>,
@@ -1295,7 +1286,7 @@ async fn checkpoint_and_rebuild_after_overflow(
         context_frame::build_analyzed_request(
             agent,
             request_guidance,
-            selection,
+            *selection,
             execution,
             *request_kind,
         )?;
@@ -1358,7 +1349,7 @@ async fn stream_model_turn(
     turn: u32,
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     execution: &ExecutionController,
     mut request_kind: ModelRequestKind,
     graceful_cancel: &CancellationToken,
@@ -1373,7 +1364,7 @@ async fn stream_model_turn(
         context_frame::build_analyzed_request(
             agent,
             &request_guidance,
-            selection,
+            *selection,
             execution,
             request_kind,
         )?;
@@ -1411,7 +1402,7 @@ async fn stream_model_turn(
             (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 &request_guidance,
-                selection,
+                *selection,
                 execution,
                 request_kind,
             )?;
@@ -1436,7 +1427,7 @@ async fn stream_model_turn(
             (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 &request_guidance,
-                selection,
+                *selection,
                 execution,
                 request_kind,
             )?;
@@ -1520,11 +1511,7 @@ async fn stream_model_turn(
                     continue;
                 }
                 crate::execution::ExecutionBoundary::HardDeadline => {
-                    agent
-                        .runtime
-                        .tool_runtime
-                        .terminate_shell_processes(agent.session_id())
-                        .await;
+                    agent.runtime.tool_runtime.terminate_shell_processes().await;
                     return Ok((
                         response.unwrap_or_else(|| {
                             request::deadline_response(request::cancelled_response(
@@ -1704,11 +1691,7 @@ async fn stream_model_turn(
                     ));
                 }
                 crate::execution::ExecutionBoundary::HardDeadline => {
-                    agent
-                        .runtime
-                        .tool_runtime
-                        .terminate_shell_processes(agent.session_id())
-                        .await;
+                    agent.runtime.tool_runtime.terminate_shell_processes().await;
                     return Ok((
                         response.unwrap_or_else(|| {
                             request::deadline_response(request::cancelled_response(
@@ -1853,7 +1836,7 @@ async fn rebuild_retry_request(
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_state: &mut ToolExecutionState,
     turn: u32,
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     execution: &ExecutionController,
     request_kind: &mut ModelRequestKind,
     request_guidance: &mut Vec<RequestGuidance>,
@@ -1867,7 +1850,7 @@ async fn rebuild_retry_request(
         context_frame::build_analyzed_request(
             agent,
             request_guidance,
-            selection,
+            *selection,
             execution,
             *request_kind,
         )?;
@@ -2193,7 +2176,7 @@ async fn handle_stop_reason(
                 tool_pipeline::ToolExecutionRunContext {
                     turn,
                     cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-                    mode_selection: state.selection.clone(),
+                    mode_selection: state.selection,
 
                     request_kind,
                     execution,

@@ -30,9 +30,6 @@ impl Tool for WebFetchTool {
         )
     }
 
-    fn description(&self) -> &str {
-        "Fetch a URL and return its content as readable text. HTML is converted to markdown."
-    }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }

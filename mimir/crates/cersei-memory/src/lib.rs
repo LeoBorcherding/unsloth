@@ -1,17 +1,15 @@
 //! `cersei-memory`: Session persistence and Markdown long-term memory for Mimir.
 //!
-//! Session transcripts are handled by [`SessionStore`]. Durable user and
+//! Session transcripts are handled by [`JsonlSessionStore`]. Durable user and
 //! project memory is handled by [`MimirMemory`].
 
 mod append;
 #[doc(hidden)]
 pub mod contained_fs;
-mod in_memory;
 pub mod instructions;
 mod jsonl;
 pub mod long_term;
 mod paths;
-mod session_store;
 mod session_tree;
 
 #[doc(inline)]
@@ -20,9 +18,10 @@ pub use append::{
     SessionAppendResult, SessionRevisionAppendOutcome,
 };
 #[doc(inline)]
-pub use in_memory::InMemorySessionStore;
-#[doc(inline)]
-pub use jsonl::JsonlSessionStore;
+pub use jsonl::{
+    JsonlSessionStore, SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
+    SessionFileDiagnostic, SessionListing,
+};
 #[doc(inline)]
 pub use long_term::{
     DailyLogRequest, MemoryOrigin, MemoryRetrievalHit, MemoryScope, MemoryStats,
@@ -32,11 +31,6 @@ pub use long_term::{
 pub use paths::{
     is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
     validate_session_id,
-};
-#[doc(inline)]
-pub use session_store::{
-    SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionFileDiagnostic, SessionListing, SessionStore,
 };
 #[doc(inline)]
 pub use session_tree::{

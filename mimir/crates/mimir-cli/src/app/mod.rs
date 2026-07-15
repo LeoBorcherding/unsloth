@@ -815,7 +815,7 @@ impl App {
             if self.session.is_streaming() {
                 match self.next_streaming_action().await? {
                     StreamingAction::Event(event) => {
-                        self.handle_event(event).await?;
+                        self.handle_event(*event).await?;
                     }
                     StreamingAction::Agent { kind, event } => {
                         self.handle_agent_event_for_stream(kind, event.map(|event| *event))
@@ -852,7 +852,7 @@ impl App {
         let stream_kind = self.session.active_stream_kind();
         tokio::select! {
             biased;
-            event = self.events.next() => Ok(StreamingAction::Event(event?)),
+            event = self.events.next() => Ok(StreamingAction::Event(Box::new(event?))),
             agent_event = self.session.next_event() => {
                 Ok(StreamingAction::Agent {
                     kind: stream_kind,
@@ -1137,11 +1137,11 @@ impl App {
             };
             self.state.update_agent_launch(
                 tool_call_id,
-                crate::ui::subagents::inline_progress(
+                &crate::ui::subagents::inline_progress(
                     &snapshot,
                     widget_visibility.has_rows && widget_mode.shows(snapshot.background),
                 ),
-                snapshot.presentation(),
+                &snapshot.presentation(),
             );
         }
         if widget_visibility.animation_active {
@@ -1217,7 +1217,7 @@ impl Default for App {
 }
 
 enum StreamingAction {
-    Event(Event),
+    Event(Box<Event>),
     Agent {
         kind: Option<crate::session::ActiveStreamKind>,
         event: Option<Box<SessionEvent>>,

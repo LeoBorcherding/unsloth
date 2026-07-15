@@ -1,6 +1,6 @@
 use super::{
     spec::{BuildWorkflowContext, build_mode_spec},
-    types::{BuildSubmode, ModeSelection, TurnMode},
+    types::{BuildSubmode, SelectedMode, TurnMode},
 };
 
 /// Build prompt switches derived from the visible Mimir tool surface.
@@ -58,7 +58,7 @@ const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contain
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
 pub fn build_selection_contract(
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     brainstorm_spec_path: Option<&str>,
     context: BuildPromptContext,
 ) -> String {
@@ -77,14 +77,14 @@ pub fn build_selection_contract(
 /// Renders Build interaction-mode workflow details.
 #[must_use]
 pub fn build_interaction_modes_contract(
-    selection: &ModeSelection,
+    selection: &SelectedMode,
     brainstorm_spec_path: Option<&str>,
     context: BuildPromptContext,
 ) -> String {
     if selection.session_mode() != cersei_types::SessionMode::Build {
         return String::new();
     }
-    let Some(TurnMode::Build(submode)) = selection.single_mode() else {
+    let TurnMode::Build(submode) = selection.mode() else {
         return String::new();
     };
     format!(
@@ -95,14 +95,11 @@ pub fn build_interaction_modes_contract(
 
 /// Renders mode-selection guidance for Build-mode selections.
 #[must_use]
-pub fn selection_contract(selection: &ModeSelection) -> String {
+pub fn selection_contract(selection: &SelectedMode) -> String {
     if selection.session_mode() != cersei_types::SessionMode::Build {
         return String::new();
     }
-    let Some(mode) = selection.single_mode() else {
-        return "### ACTIVE MODE\nThe runtime did not resolve an active mode; do not invoke tools."
-            .to_string();
-    };
+    let mode = selection.mode();
     format!(
         "### ACTIVE MODE\nYou are operating in [{}] mode. This runtime-selected mode and its tool surface remain fixed for the entire request. Follow only this workflow and tool policy.",
         mode.mode_id()
@@ -275,6 +272,10 @@ Constraints: read-only on original artifacts unless recovery/fix requires modifi
 mod tests {
     use super::*;
 
+    fn selected(mode: TurnMode) -> SelectedMode {
+        SelectedMode::new(mode, crate::turn_mode::ModeSelectionOrigin::Requested)
+    }
+
     fn prompt_context() -> BuildPromptContext {
         BuildPromptContext {
             update_status_available: true,
@@ -443,7 +444,7 @@ mod tests {
 
     #[test]
     fn single_mode_selection_contract_is_compact() {
-        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+        let selection = selected(TurnMode::Build(BuildSubmode::AdvancedChat));
 
         let rendered = build_selection_contract(&selection, None, prompt_context());
 
@@ -459,7 +460,7 @@ mod tests {
 
     #[test]
     fn selection_contract_does_not_render_plan_mode() {
-        let selection = ModeSelection::single(TurnMode::Plan);
+        let selection = selected(TurnMode::Plan);
 
         let rendered = selection_contract(&selection);
 
@@ -467,15 +468,14 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_multi_mode_selection_does_not_render_union_contract() {
-        let selection = super::super::spec::code_task_selection();
+    fn selected_mode_does_not_render_union_contract() {
+        let selection = selected(TurnMode::Build(BuildSubmode::Code));
 
         let rendered = build_selection_contract(&selection, None, prompt_context());
 
-        assert!(rendered.contains("runtime did not resolve an active mode"));
         assert!(!rendered.contains("Selected-mode set"));
         assert!(!rendered.contains("[RUN_VERIFY] - Run & Verify"));
-        assert!(!rendered.contains("[CODE] - Code Mode"));
+        assert!(rendered.contains("[CODE] - Code Mode"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Active branch reducers for persisted session state.
 
-use cersei_types::{ModeSelection, Result};
+use cersei_types::{Result, SelectedMode};
 use std::collections::HashSet;
 
 use super::leaf::SessionLeafTarget;
@@ -16,11 +16,8 @@ impl SessionTranscript {
     /// # Errors
     ///
     /// Returns an error if the active path is invalid.
-    pub fn active_mode_selection(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<Option<ModeSelection>> {
-        Ok(active_mode_selection_from_path(
+    pub fn active_selected_mode(&self, target: &SessionLeafTarget) -> Result<Option<SelectedMode>> {
+        Ok(active_selected_mode_from_path(
             &self.active_path_entries(target)?,
         ))
     }
@@ -82,10 +79,10 @@ impl SessionTranscript {
     }
 }
 
-pub(crate) fn active_mode_selection_from_path(path: &[&SessionEntry]) -> Option<ModeSelection> {
+pub(crate) fn active_selected_mode_from_path(path: &[&SessionEntry]) -> Option<SelectedMode> {
     path.iter()
         .rev()
-        .find_map(|entry| entry.mode_selection().cloned())
+        .find_map(|entry| entry.selected_mode().copied())
 }
 
 pub(crate) fn latest_plan_lifecycle_from_path(

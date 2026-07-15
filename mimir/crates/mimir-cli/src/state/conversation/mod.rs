@@ -591,7 +591,7 @@ fn turns_from_messages_with_artifact_root(
                 });
             }
             Role::ToolResult => {
-                apply_tool_result_message(message, &mut turns, &tool_locations, artifact_root)
+                apply_tool_result_message(message, &mut turns, &tool_locations, artifact_root);
             }
         }
     }
@@ -616,20 +616,19 @@ pub(crate) fn turns_from_transcript_target(
         .header
         .as_ref()
         .map_or_else(String::new, |header| header.id.clone());
-    let projection =
-        SessionProjectionSnapshot::from_transcript(session_id, 0, transcript, target.clone())?;
+    let projection = SessionProjectionSnapshot::from_transcript(session_id, 0, transcript, target)?;
     let artifact_root = transcript
         .path
         .as_deref()
         .and_then(Path::parent)
-        .map(|session_dir| {
+        .and_then(|session_dir| {
             crate::session::tool_output_artifact_dir(session_dir, &projection.session_id).ok()
-        })
-        .flatten();
+        });
     Ok(turns_from_display_items_with_artifact_root(
         &projection.session_id,
         &projection.display_items,
         artifact_root.as_deref(),
+        None,
     ))
 }
 
@@ -637,17 +636,18 @@ pub(crate) fn turns_from_display_items(
     session_id: &str,
     items: &[SessionDisplayItem],
 ) -> Vec<Turn> {
-    turns_from_display_items_with_artifact_root(session_id, items, None)
+    turns_from_display_items_with_artifact_root(session_id, items, None, None)
 }
 
 pub(crate) fn turns_from_display_items_with_artifact_root(
     session_id: &str,
     items: &[SessionDisplayItem],
     artifact_root: Option<&Path>,
+    plan_root: Option<&Path>,
 ) -> Vec<Turn> {
     let items = items
         .iter()
-        .filter_map(|item| transcript_item_from_display_item(session_id, item))
+        .filter_map(|item| transcript_item_from_display_item(session_id, item, plan_root))
         .collect::<Vec<_>>();
     turns_from_transcript_items(&items, artifact_root)
 }
@@ -666,6 +666,7 @@ enum TranscriptItem {
 fn transcript_item_from_display_item(
     session_id: &str,
     item: &SessionDisplayItem,
+    plan_root: Option<&Path>,
 ) -> Option<TranscriptItem> {
     match item {
         SessionDisplayItem::Message(message) => Some(TranscriptItem::Message(message.clone())),
@@ -673,7 +674,7 @@ fn transcript_item_from_display_item(
             Some(TranscriptItem::SubagentCompletions(completions.clone()))
         }
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
-            plan_ready_item_from_lifecycle(session_id, lifecycle)
+            plan_ready_item_from_lifecycle(session_id, lifecycle, plan_root)
         }
         SessionDisplayItem::Compaction(compaction)
             if compaction.trigger != cersei_memory::SessionCompactionTrigger::Automatic =>
@@ -692,11 +693,18 @@ fn transcript_item_from_display_item(
 fn plan_ready_item_from_lifecycle(
     session_id: &str,
     lifecycle: &SessionPlanLifecycle,
+    plan_root: Option<&Path>,
 ) -> Option<TranscriptItem> {
     if lifecycle.status != PlanLifecycleStatus::ReviewPending {
         return None;
     }
-    let snapshot = PlanArtifactSnapshot::from_artifact_ref(session_id, &lifecycle.artifact);
+    let Some(plan_root) = plan_root else {
+        return Some(TranscriptItem::PlanArtifactError(format!(
+            "Plan unavailable · {} · session working directory is unavailable",
+            lifecycle.artifact.display_name
+        )));
+    };
+    let snapshot = PlanArtifactSnapshot::from_identity(session_id, plan_root, &lifecycle.artifact);
     let item = match PlanStore::load_artifact(&snapshot) {
         Ok(Some(document)) => {
             let mut preview = PlanReadyPreview::from_document(&document);

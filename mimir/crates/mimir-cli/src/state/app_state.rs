@@ -107,8 +107,8 @@ impl AppState {
     pub(crate) fn update_agent_launch(
         &mut self,
         tool_call_id: &str,
-        output: String,
-        run: cersei_types::SubagentRunPresentation,
+        output: &str,
+        run: &cersei_types::SubagentRunPresentation,
     ) -> bool {
         let changed = self
             .transcript
@@ -190,8 +190,8 @@ impl AppState {
         cleared
     }
 
-    pub fn apply_history_checkpoint(&mut self, event: HistoryCheckpointEvent) {
-        if !self.checkpoint.apply(event.clone()) {
+    pub fn apply_history_checkpoint(&mut self, event: &HistoryCheckpointEvent) {
+        if !self.checkpoint.apply(event) {
             return;
         }
         if event.trigger == cersei_memory::SessionCompactionTrigger::Automatic {
@@ -199,7 +199,7 @@ impl AppState {
             return;
         }
 
-        let notice = HistoryCheckpointNotice::from_event(&event);
+        let notice = HistoryCheckpointNotice::from_event(event);
         self.transcript.upsert_history_checkpoint(notice.clone());
         self.scroll_to_bottom();
         self.view.set_status(format!(
@@ -313,12 +313,14 @@ impl AppState {
         &mut self,
         projection: &SessionProjectionSnapshot,
         artifact_root: &std::path::Path,
+        plan_root: &std::path::Path,
     ) {
         self.transcript
             .replace_history_display_items_with_artifact_root(
                 &projection.session_id,
                 &projection.display_items,
                 artifact_root,
+                plan_root,
             );
         self.finish_projection_restore(projection);
     }

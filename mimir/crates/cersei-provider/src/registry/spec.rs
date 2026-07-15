@@ -1,4 +1,5 @@
 use crate::{ProviderCacheHintPolicy, ProviderCapabilities};
+use cersei_types::{CerseiError, Result};
 use std::{
     fmt::{self, Debug, Formatter},
     net::ToSocketAddrs,
@@ -19,6 +20,23 @@ pub enum ApiFormat {
     ChatGptResponses,
     /// Google Generative AI API.
     GoogleGenerativeAi,
+}
+
+/// Normalizes an OpenAI Chat Completions base URL to its `/v1` root.
+///
+/// # Errors
+/// Returns a configuration error when `raw` is empty.
+pub fn normalize_openai_chat_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(CerseiError::Config("Base URL is required".to_string()));
+    }
+
+    if trimmed.ends_with("/v1") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}/v1"))
+    }
 }
 
 impl ApiFormat {
@@ -366,48 +384,6 @@ fn default_reasoning_label(effort: ReasoningEffort) -> Option<&'static str> {
     }
 }
 
-/// Input or output modality advertised for a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ModelModality {
-    /// Plain text content.
-    Text,
-    /// Image content.
-    Image,
-    /// Audio content.
-    Audio,
-    /// Video content.
-    Video,
-    /// PDF document content.
-    Pdf,
-}
-
-impl ModelModality {
-    /// Returns the config spelling for this modality.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Image => "image",
-            Self::Audio => "audio",
-            Self::Video => "video",
-            Self::Pdf => "pdf",
-        }
-    }
-
-    /// Parses a config modality string.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
-            "text" => Some(Self::Text),
-            "image" => Some(Self::Image),
-            "audio" => Some(Self::Audio),
-            "video" => Some(Self::Video),
-            "pdf" => Some(Self::Pdf),
-            _ => None,
-        }
-    }
-}
-
 /// A model supported by a provider.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelSpec {
@@ -423,20 +399,12 @@ pub struct ModelSpec {
     pub context_window: Option<u64>,
     /// Maximum output tokens.
     pub max_output_tokens: Option<u32>,
-    /// Modalities accepted as model input.
-    pub input_modalities: Vec<ModelModality>,
-    /// Modalities emitted as model output.
-    pub output_modalities: Vec<ModelModality>,
-
     /// Provider capabilities for this model.
     pub capabilities: ProviderCapabilities,
     /// Provider-specific thinking effort label map.
     pub thinking_level_map: Option<ThinkingLevelMap>,
     /// Whether this model uses a boolean provider thinking toggle.
     pub thinking_toggle: bool,
-    /// Raw reasoning option kinds advertised by the catalog.
-    pub reasoning_options: Vec<String>,
-
     /// Static headers sent only when this model is selected.
     pub headers: Vec<HeaderSpec>,
     /// Static OpenAI-compatible request body parameters.
@@ -454,9 +422,6 @@ impl ModelSpec {
             api_format: None,
             context_window: None,
             max_output_tokens: None,
-            input_modalities: vec![ModelModality::Text],
-            output_modalities: vec![ModelModality::Text],
-
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,
@@ -467,8 +432,6 @@ impl ModelSpec {
             },
             thinking_level_map: None,
             thinking_toggle: false,
-            reasoning_options: Vec::new(),
-
             headers: Vec::new(),
             body_params: serde_json::Map::new(),
         }
@@ -477,7 +440,7 @@ impl ModelSpec {
     /// Returns true when the model accepts image input.
     #[must_use]
     pub fn supports_image_input(&self) -> bool {
-        self.input_modalities.contains(&ModelModality::Image)
+        self.capabilities.vision
     }
 
     /// Returns the configured maximum output tokens.
@@ -590,8 +553,8 @@ impl ProviderSpec {
 /// Resolved provider/model metadata ready for adapter construction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedModel {
-    /// Provider metadata.
-    pub provider: ProviderSpec,
+    /// Stable provider ID.
+    pub provider_id: String,
     /// Model metadata.
     pub model: ModelSpec,
     /// Effective API format.
@@ -625,7 +588,7 @@ impl ResolvedModel {
     /// Returns the stable provider ID.
     #[must_use]
     pub fn provider_id(&self) -> &str {
-        &self.provider.id
+        &self.provider_id
     }
 
     /// Returns model capabilities.

@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions adapter for OpenAI-format providers.
 
-use crate::registry::{HeaderSpec, ThinkingLevelMap};
+use crate::registry::{HeaderSpec, ResolvedModel, ThinkingLevelMap};
 use crate::*;
 use cersei_types::*;
 use serde::Deserialize;
@@ -11,7 +11,7 @@ mod stream;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
-pub struct OpenAiChatCompletions {
+pub(crate) struct OpenAiChatCompletions {
     auth: Auth,
     base_url: String,
     default_model: String,
@@ -25,46 +25,19 @@ pub struct OpenAiChatCompletions {
 }
 
 impl OpenAiChatCompletions {
-    pub fn new(auth: Auth) -> Self {
-        let base_url = std::env::var("OPENAI_BASE_URL")
-            .ok()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| OPENAI_API_BASE.to_string());
+    pub(crate) fn from_resolved(resolved: &ResolvedModel) -> Self {
+        let base_url = resolved.base_url.clone();
         Self {
-            auth,
+            auth: resolved.auth.adapter_auth(),
             reasoning_content_replay: Self::default_reasoning_content_replay(&base_url),
             base_url,
-            default_model: String::new(),
-            headers: Vec::new(),
-            cache_hints: ProviderCacheHintPolicy::disabled(),
-            thinking_level_map: None,
-            thinking_toggle: false,
-            body_params: serde_json::Map::new(),
+            default_model: resolved.api_model_id().to_string(),
+            headers: resolved.headers.clone(),
+            cache_hints: resolved.cache_hints,
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            thinking_toggle: resolved.model.thinking_toggle,
+            body_params: resolved.model.body_params.clone(),
             client: reqwest::Client::new(),
-        }
-    }
-
-    pub fn from_env() -> Result<Self> {
-        let key = std::env::var("OPENAI_API_KEY")
-            .map_err(|_| CerseiError::Auth("OPENAI_API_KEY not set".into()))?;
-        Ok(Self::new(Auth::ApiKey(key)))
-    }
-
-    pub fn builder() -> OpenAiChatCompletionsBuilder {
-        OpenAiChatCompletionsBuilder::default()
-    }
-
-    /// Normalizes a base URL for OpenAI Chat Completions `/v1` APIs.
-    pub fn normalize_chat_completions_base_url(raw: &str) -> Result<String> {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
-            return Err(CerseiError::Config("Base URL is required".to_string()));
-        }
-
-        if trimmed.ends_with("/v1") {
-            Ok(trimmed.to_string())
-        } else {
-            Ok(format!("{trimmed}/v1"))
         }
     }
 
@@ -73,7 +46,7 @@ impl OpenAiChatCompletions {
     }
 
     /// Lists models from the OpenAI Chat Completions `/models` endpoint.
-    pub async fn list_models(&self) -> Result<Vec<String>> {
+    async fn list_models(&self) -> Result<Vec<String>> {
         #[derive(Deserialize)]
         struct ModelsResponse {
             data: Vec<ModelEntry>,
@@ -201,174 +174,25 @@ impl Provider for OpenAiChatCompletions {
     }
 }
 
-// ─── Builder ─────────────────────────────────────────────────────────────────
-
-#[derive(Default)]
-pub struct OpenAiChatCompletionsBuilder {
-    auth: Option<Auth>,
-    base_url: Option<String>,
-    model: Option<String>,
-    headers: Vec<HeaderSpec>,
-    cache_hints: ProviderCacheHintPolicy,
-    reasoning_content_replay: Option<bool>,
-    thinking_level_map: Option<ThinkingLevelMap>,
-    thinking_toggle: bool,
-    body_params: serde_json::Map<String, serde_json::Value>,
-}
-
-impl OpenAiChatCompletionsBuilder {
-    pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.auth = Some(Auth::ApiKey(key.into()));
-        self
-    }
-
-    pub fn auth(mut self, auth: Auth) -> Self {
-        self.auth = Some(auth);
-        self
-    }
-
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
-    pub fn chat_completions_base_url(mut self, url: impl AsRef<str>) -> Result<Self> {
-        self.base_url = Some(OpenAiChatCompletions::normalize_chat_completions_base_url(
-            url.as_ref(),
-        )?);
-        Ok(self)
-    }
-
-    pub fn model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-
-    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
-        self.headers = headers;
-        self
-    }
-
-    /// Configures which automatic prompt-cache hints this adapter may send.
-    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
-        self.cache_hints = policy;
-        self
-    }
-
-    /// Configures OpenAI Chat Completions `reasoning_content` replay.
-    pub fn reasoning_content_replay(mut self, enabled: bool) -> Self {
-        self.reasoning_content_replay = Some(enabled);
-        self
-    }
-
-    /// Sets the provider-specific thinking effort map.
-    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
-        self.thinking_level_map = map;
-        self
-    }
-
-    /// Sets whether this model uses the OpenAI-compatible `enable_thinking` toggle.
-    pub fn thinking_toggle(mut self, supported: bool) -> Self {
-        self.thinking_toggle = supported;
-        self
-    }
-
-    /// Sets static request body parameters merged into each completion.
-    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
-        self.body_params = params;
-        self
-    }
-
-    pub fn build(self) -> Result<OpenAiChatCompletions> {
-        let auth = if let Some(auth) = self.auth {
-            auth
-        } else {
-            return Err(CerseiError::Auth(
-                "No API key provided. Set OPENAI_API_KEY or use .api_key()".into(),
-            ));
-        };
-
-        let base_url = self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string());
-        let reasoning_content_replay = self
-            .reasoning_content_replay
-            .unwrap_or_else(|| OpenAiChatCompletions::default_reasoning_content_replay(&base_url));
-
-        Ok(OpenAiChatCompletions {
-            auth,
-            base_url,
-            default_model: self.model.unwrap_or_default(),
-            headers: self.headers,
-            cache_hints: self.cache_hints,
-            reasoning_content_replay,
-            thinking_level_map: self.thinking_level_map,
-            thinking_toggle: self.thinking_toggle,
-            body_params: self.body_params,
-            client: reqwest::Client::new(),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn exact_base_url_is_not_normalized() {
-        let provider = OpenAiChatCompletions::builder()
-            .base_url("http://localhost:11434")
-            .api_key("test")
-            .build()
-            .expect("provider should build");
-
-        assert_eq!(provider.base_url, "http://localhost:11434");
-        assert!(provider.reasoning_content_replay);
-    }
-
-    #[test]
     fn chat_completions_base_url_normalizes_to_v1() {
-        let provider = OpenAiChatCompletions::builder()
-            .chat_completions_base_url("http://localhost:11434")
-            .expect("base url should normalize")
-            .api_key("test")
-            .build()
-            .expect("provider should build");
+        let base_url = crate::registry::normalize_openai_chat_base_url("http://localhost:11434")
+            .expect("base URL should normalize");
 
-        assert_eq!(provider.base_url, "http://localhost:11434/v1");
-        assert!(provider.reasoning_content_replay);
+        assert_eq!(base_url, "http://localhost:11434/v1");
     }
 
     #[test]
-    fn official_openai_base_disables_reasoning_content_replay_by_default() {
-        let provider = OpenAiChatCompletions::builder()
-            .api_key("test")
-            .build()
-            .expect("provider should build");
-
-        assert_eq!(provider.base_url, OPENAI_API_BASE);
-        assert!(!provider.reasoning_content_replay);
-    }
-
-    #[test]
-    fn configured_reasoning_models_report_thinking_capability() {
-        let provider = OpenAiChatCompletions::builder()
-            .api_key("test")
-            .thinking_level_map(Some(crate::registry::ThinkingLevelMap::provider_default()))
-            .build()
-            .expect("provider should build");
-
-        assert!(provider.capabilities("catalog-model").thinking);
-    }
-
-    #[test]
-    fn reasoning_content_replay_can_be_overridden() {
-        let provider = OpenAiChatCompletions::builder()
-            .chat_completions_base_url("http://localhost:11434")
-            .expect("base url should normalize")
-            .reasoning_content_replay(false)
-            .api_key("test")
-            .build()
-            .expect("provider should build");
-
-        assert!(!provider.reasoning_content_replay);
+    fn reasoning_content_replay_is_enabled_only_for_compatible_proxies() {
+        assert!(!OpenAiChatCompletions::default_reasoning_content_replay(
+            OPENAI_API_BASE
+        ));
+        assert!(OpenAiChatCompletions::default_reasoning_content_replay(
+            "http://localhost:11434/v1"
+        ));
     }
 }

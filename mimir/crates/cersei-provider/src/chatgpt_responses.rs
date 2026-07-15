@@ -2,12 +2,11 @@
 
 use crate::body_params::apply_body_params;
 use crate::openai_responses::{
-    OpenAiResponsesParseOptions, OpenAiResponsesStreamState, parse_byte_stream_with_options,
-    parse_json_stream_event,
+    OpenAiResponsesStreamState, parse_byte_stream, parse_json_stream_event,
 };
 #[cfg(test)]
 use crate::openai_responses_request::message_item;
-use crate::registry::{HeaderSpec, ReasoningEffort, ThinkingLevelMap};
+use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
 use futures::{SinkExt, StreamExt};
 
 use crate::*;
@@ -25,7 +24,6 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-const CHATGPT_API_BASE: &str = "https://chatgpt.com/backend-api";
 // The ChatGPT backend gates model availability on the official client identity.
 // Using a product-specific identity makes listed models such as GPT-5.6 Luna return 404.
 const ORIGINATOR: &str = "codex_cli_rs";
@@ -97,7 +95,6 @@ struct ChatGptWebSocketRun {
     session_created_at: Instant,
     existing_session: Option<ChatGptWebSocketSession>,
     websocket_pool: Arc<Mutex<ChatGptWebSocketPool>>,
-    parse_options: OpenAiResponsesParseOptions,
     sse_req: reqwest::Request,
     tx: mpsc::Sender<StreamEvent>,
 }
@@ -163,7 +160,7 @@ impl ChatGptWebSocketPool {
 }
 
 /// ChatGPT OAuth-backed Responses provider.
-pub struct ChatGptResponses {
+pub(crate) struct ChatGptResponses {
     auth: Auth,
     account_id: Option<String>,
     base_url: String,
@@ -177,10 +174,19 @@ pub struct ChatGptResponses {
 }
 
 impl ChatGptResponses {
-    /// Creates a builder.
-    #[must_use]
-    pub fn builder() -> ChatGptResponsesBuilder {
-        ChatGptResponsesBuilder::default()
+    pub(crate) fn from_resolved(resolved: &ResolvedModel) -> Self {
+        Self {
+            auth: resolved.auth.adapter_auth(),
+            account_id: resolved.auth.account_id().map(str::to_string),
+            base_url: resolved.base_url.clone(),
+            default_model: resolved.api_model_id().to_string(),
+            headers: resolved.headers.clone(),
+            cache_hints: resolved.cache_hints,
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            body_params: resolved.model.body_params.clone(),
+            client: reqwest::Client::new(),
+            websocket_pool: Arc::new(Mutex::new(ChatGptWebSocketPool::default())),
+        }
     }
 }
 
@@ -262,7 +268,6 @@ impl Provider for ChatGptResponses {
             session_id,
             &body,
         )?;
-        let parse_options = OpenAiResponsesParseOptions;
         let ws_url = resolve_chatgpt_websocket_url(&self.base_url)?;
         let ws_headers = websocket_headers(&auth_header, &account_id, &self.headers, &request_id);
 
@@ -313,7 +318,6 @@ impl Provider for ChatGptResponses {
                             session_created_at,
                             existing_session,
                             websocket_pool,
-                            parse_options,
                             sse_req,
                             tx,
                         },
@@ -323,106 +327,11 @@ impl Provider for ChatGptResponses {
                 } else {
                     tokio::select! {
                         () = transport_cancel.cancelled() => {}
-                        () = run_sse(client, sse_req, tx, parse_options) => {}
+                        () = run_sse(client, sse_req, tx) => {}
                     }
                 }
             },
         ))
-    }
-}
-
-/// Builder for [`ChatGptResponses`].
-#[derive(Default)]
-pub struct ChatGptResponsesBuilder {
-    auth: Option<Auth>,
-    account_id: Option<String>,
-    base_url: Option<String>,
-    model: Option<String>,
-    headers: Vec<HeaderSpec>,
-    cache_hints: Option<ProviderCacheHintPolicy>,
-    thinking_level_map: Option<ThinkingLevelMap>,
-    body_params: serde_json::Map<String, serde_json::Value>,
-}
-
-impl ChatGptResponsesBuilder {
-    /// Sets resolved auth.
-    #[must_use]
-    pub fn auth(mut self, auth: Auth) -> Self {
-        self.auth = Some(auth);
-        self
-    }
-
-    /// Sets provider-specific account metadata.
-    #[must_use]
-    pub fn account_id(mut self, account_id: Option<String>) -> Self {
-        self.account_id = account_id;
-        self
-    }
-
-    /// Sets the base URL.
-    #[must_use]
-    pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
-        self
-    }
-
-    /// Sets the default model.
-    #[must_use]
-    pub fn model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-
-    /// Sets static request headers.
-    #[must_use]
-    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
-        self.headers = headers;
-        self
-    }
-
-    /// Configures which automatic prompt-cache hints this adapter may send.
-    #[must_use]
-    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
-        self.cache_hints = Some(policy);
-        self
-    }
-
-    /// Sets provider reasoning effort labels.
-    #[must_use]
-    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
-        self.thinking_level_map = map;
-        self
-    }
-
-    /// Sets static request body parameters.
-    #[must_use]
-    pub fn body_params(mut self, params: serde_json::Map<String, serde_json::Value>) -> Self {
-        self.body_params = params;
-        self
-    }
-
-    /// Builds the provider.
-    ///
-    /// # Errors
-    /// Returns an auth error when no auth was supplied.
-    pub fn build(self) -> Result<ChatGptResponses> {
-        let auth = self.auth.ok_or_else(|| {
-            CerseiError::Auth("No ChatGPT OAuth credentials provided".to_string())
-        })?;
-        Ok(ChatGptResponses {
-            auth,
-            account_id: self.account_id,
-            base_url: self.base_url.unwrap_or_else(|| CHATGPT_API_BASE.to_string()),
-            default_model: self.model.unwrap_or_default(),
-            headers: self.headers,
-            cache_hints: self
-                .cache_hints
-                .unwrap_or_else(ProviderCacheHintPolicy::chatgpt_responses),
-            thinking_level_map: self.thinking_level_map,
-            body_params: self.body_params,
-            client: reqwest::Client::new(),
-            websocket_pool: Arc::new(Mutex::new(ChatGptWebSocketPool::default())),
-        })
     }
 }
 
@@ -760,7 +669,6 @@ async fn run_with_websocket_fallback(
         mut session_created_at,
         mut existing_session,
         websocket_pool,
-        parse_options,
         sse_req,
         tx,
     } = run;
@@ -773,7 +681,6 @@ async fn run_with_websocket_fallback(
                 ws_headers.clone(),
                 attempt_body,
                 existing_session.take(),
-                parse_options,
                 tx.clone(),
             )
             .await;
@@ -828,7 +735,7 @@ async fn run_with_websocket_fallback(
                             pool.active.remove(&active_key);
                         }
                     }
-                    run_sse(client, sse_req, tx, parse_options).await;
+                    run_sse(client, sse_req, tx).await;
                     return;
                 }
             }
@@ -909,7 +816,6 @@ async fn run_websocket(
     headers: Vec<(String, String)>,
     body: serde_json::Value,
     existing_session: Option<ChatGptWebSocketSession>,
-    parse_options: OpenAiResponsesParseOptions,
     tx: mpsc::Sender<StreamEvent>,
 ) -> std::result::Result<ChatGptWebSocketOutcome, WebSocketFailure> {
     let mut socket = if let Some(session) = existing_session {
@@ -927,7 +833,7 @@ async fn run_websocket(
     .map_err(|_| WebSocketFailure::before_output("ChatGPT WebSocket request send timed out"))?
     .map_err(|error| WebSocketFailure::before_output(error.to_string()))?;
 
-    let mut state = OpenAiResponsesStreamState::with_parse_options(parse_options);
+    let mut state = OpenAiResponsesStreamState::default();
     let mut events = BufferedStreamEvents::new(tx);
     let mut response_started = false;
     let response_deadline = tokio::time::Instant::now() + WEBSOCKET_ACK_TIMEOUT;
@@ -1245,12 +1151,7 @@ fn websocket_request(url: &str, headers: &[(String, String)]) -> Result<WsReques
         .map_err(|error| CerseiError::Provider(error.to_string()))
 }
 
-async fn run_sse(
-    client: reqwest::Client,
-    req: reqwest::Request,
-    tx: mpsc::Sender<StreamEvent>,
-    parse_options: OpenAiResponsesParseOptions,
-) {
+async fn run_sse(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
     let Some(response) = crate::provider_http::execute_stream_request_with_timeout(
         &client,
         req,
@@ -1271,13 +1172,7 @@ async fn run_sse(
         .await;
         return;
     }
-    parse_byte_stream_with_options(
-        response.bytes_stream(),
-        tx,
-        STREAM_IDLE_TIMEOUT,
-        parse_options,
-    )
-    .await;
+    parse_byte_stream(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 #[cfg(test)]
@@ -1691,7 +1586,7 @@ mod tests {
     async fn websocket_parser_drains_large_terminal_event_without_deadlock() {
         let (tx, mut rx) = mpsc::channel(256);
         let mut events = BufferedStreamEvents::new(tx);
-        let mut state = OpenAiResponsesStreamState::with_parse_options(OpenAiResponsesParseOptions);
+        let mut state = OpenAiResponsesStreamState::default();
 
         for index in 0..10 {
             let event = serde_json::json!({
@@ -1780,12 +1675,18 @@ mod tests {
             .local_addr()
             .expect("test listener should have an address");
 
-        let provider = ChatGptResponses::builder()
-            .auth(Auth::Bearer("test-token".to_string()))
-            .account_id(Some("test-account".to_string()))
-            .base_url(format!("http://{address}"))
-            .build()
-            .expect("test provider should build");
+        let provider = ChatGptResponses {
+            auth: Auth::Bearer("test-token".to_string()),
+            account_id: Some("test-account".to_string()),
+            base_url: format!("http://{address}"),
+            default_model: String::new(),
+            headers: Vec::new(),
+            cache_hints: ProviderCacheHintPolicy::chatgpt_responses(),
+            thinking_level_map: None,
+            body_params: serde_json::Map::new(),
+            client: reqwest::Client::new(),
+            websocket_pool: Arc::new(Mutex::new(ChatGptWebSocketPool::default())),
+        };
         let session_key = "drop-active-session".to_string();
         let mut request = CompletionRequest::new("gpt-test");
         request.options.cache_hints.provider_session_id = Some(session_key.clone());

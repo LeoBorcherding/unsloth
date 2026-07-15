@@ -175,7 +175,6 @@ fn record_runtime_observation(
     result: &ToolResult,
     duration: Duration,
 ) {
-    let session_id = agent.session_id();
     let duration_millis = duration_millis(duration);
     let command = tool_input
         .get("command")
@@ -192,7 +191,7 @@ fn record_runtime_observation(
     agent
         .runtime
         .tool_runtime
-        .record_runtime_observation(session_id, observation);
+        .record_runtime_observation(observation);
 }
 
 #[expect(
@@ -235,7 +234,7 @@ fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_memory::{InMemorySessionStore, SessionStore as _};
+    use cersei_memory::JsonlSessionStore;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{
         FileChangeFile, FileChangeProfile, FileChangeStatus, RuntimeObservationKind,
@@ -267,7 +266,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn event_timeout_persists_completed_tool_result_before_failing_run() {
-        let memory = InMemorySessionStore::new();
+        let memory = JsonlSessionStore::temporary();
         let agent = Agent::builder()
             .provider(NoopProvider)
             .memory(memory.clone())

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cersei_hooks::Hook;
-use cersei_memory::{MimirMemory, SessionStore};
+use cersei_memory::{JsonlSessionStore, MimirMemory};
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 
@@ -33,7 +33,6 @@ pub struct AgentBuilder {
 struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
-    tool_runtime: cersei_tools::ToolRuntimeState,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
@@ -43,7 +42,7 @@ struct BuilderRuntimeSettings {
 }
 
 struct BuilderIntegrations {
-    memory: Option<Arc<dyn SessionStore>>,
+    memory: Option<Arc<JsonlSessionStore>>,
 
     mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
@@ -81,7 +80,6 @@ impl Default for AgentBuilder {
             runtime: BuilderRuntimeSettings {
                 working_dir: None,
                 tool_output_artifact_dir: None,
-                tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
@@ -259,22 +257,16 @@ impl AgentBuilder {
         self
     }
 
-    #[must_use]
-    pub fn inherited_tool_runtime(mut self, state: cersei_tools::ToolRuntimeState) -> Self {
-        self.runtime.tool_runtime = state;
-        self
-    }
-
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn memory(mut self, m: impl SessionStore + 'static) -> Self {
-        self.integrations.memory = Some(Arc::new(m));
+    pub(crate) fn memory(mut self, memory: JsonlSessionStore) -> Self {
+        self.integrations.memory = Some(Arc::new(memory));
         self
     }
 
     /// Uses an existing shared session store.
     #[must_use]
-    pub fn shared_memory(mut self, memory: Arc<dyn SessionStore>) -> Self {
+    pub fn shared_memory(mut self, memory: Arc<JsonlSessionStore>) -> Self {
         self.integrations.memory = Some(memory);
         self
     }
@@ -413,7 +405,7 @@ impl AgentBuilder {
                 artifact_filesystem,
                 #[cfg(test)]
                 artifact_delete_fail_once: std::sync::atomic::AtomicBool::new(false),
-                tool_runtime: self.runtime.tool_runtime,
+                tool_runtime: cersei_tools::ToolRuntimeState::new(),
 
                 artifact_lifecycle: tokio::sync::Mutex::new(()),
                 in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -423,7 +415,7 @@ impl AgentBuilder {
                 summary,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
-                mode_selection: parking_lot::Mutex::new(None),
+                selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
 

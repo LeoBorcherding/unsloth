@@ -1,87 +1,28 @@
+use super::spec::{ApiFormat, ResolvedModel};
 use crate::{
     CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
-    adapters::{
-        anthropic::AnthropicMessages, google::GoogleGenerativeAi,
-        openai_chat::OpenAiChatCompletions, chatgpt_responses::ChatGptResponses,
-        openai_responses::OpenAiResponses,
-    },
+    anthropic::AnthropicMessages, gemini::GoogleGenerativeAi, openai::OpenAiChatCompletions,
+    chatgpt_responses::ChatGptResponses, openai_responses::OpenAiResponses,
 };
-use cersei_types::Result;
 
-use super::spec::{ApiFormat, ResolvedModel};
-
-pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
-    let transport = build_transport(resolved)?;
-    Ok(Box::new(ResolvedProvider {
-        transport,
+pub(super) fn build_provider(resolved: &ResolvedModel) -> Box<dyn Provider> {
+    Box::new(ResolvedProvider {
+        transport: build_transport(resolved),
         resolved: resolved.clone(),
-    }))
+    })
 }
 
-pub(super) fn build_transport(resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
-    let auth = resolved.auth.adapter_auth();
-    let headers = resolved.headers.clone();
+pub(super) fn build_transport(resolved: &ResolvedModel) -> Box<dyn Provider> {
     let provider: Box<dyn Provider> = match resolved.api_format {
-        ApiFormat::AnthropicMessages => Box::new(
-            AnthropicMessages::builder()
-                .base_url(&resolved.base_url)
-                .auth(auth)
-                .headers(headers)
-                .cache_hint_policy(resolved.cache_hints)
-                .model(resolved.api_model_id())
-                .body_params(resolved.model.body_params.clone())
-                .build()?,
-        ),
-        ApiFormat::OpenAiChatCompletions => Box::new(
-            OpenAiChatCompletions::builder()
-                .base_url(&resolved.base_url)
-                .auth(auth)
-                .headers(headers)
-                .cache_hint_policy(resolved.cache_hints)
-                .model(resolved.api_model_id())
-                .thinking_level_map(resolved.model.thinking_level_map.clone())
-                .thinking_toggle(resolved.model.thinking_toggle)
-                .body_params(resolved.model.body_params.clone())
-                .build()?,
-        ),
-        ApiFormat::OpenAiResponses => Box::new(
-            OpenAiResponses::builder()
-                .base_url(&resolved.base_url)
-                .auth(auth)
-                .headers(headers)
-                .cache_hint_policy(resolved.cache_hints)
-                .model(resolved.api_model_id())
-                .thinking(resolved.capabilities().thinking)
-                .thinking_level_map(resolved.model.thinking_level_map.clone())
-                .body_params(resolved.model.body_params.clone())
-                .build()?,
-        ),
-
-        ApiFormat::ChatGptResponses => Box::new(
-            ChatGptResponses::builder()
-                .base_url(&resolved.base_url)
-                .auth(auth)
-                .account_id(resolved.auth.account_id().map(str::to_string))
-                .headers(headers)
-                .cache_hint_policy(resolved.cache_hints)
-                .model(resolved.api_model_id())
-                .thinking_level_map(resolved.model.thinking_level_map.clone())
-                .body_params(resolved.model.body_params.clone())
-                .build()?,
-        ),
-        ApiFormat::GoogleGenerativeAi => Box::new(
-            GoogleGenerativeAi::builder()
-                .base_url(&resolved.base_url)
-                .auth(auth)
-                .headers(headers)
-                .model(resolved.api_model_id())
-                .thinking_level_map(resolved.model.thinking_level_map.clone())
-                .thinking_toggle(resolved.model.thinking_toggle)
-                .body_params(resolved.model.body_params.clone())
-                .build()?,
-        ),
+        ApiFormat::AnthropicMessages => Box::new(AnthropicMessages::from_resolved(resolved)),
+        ApiFormat::OpenAiChatCompletions => {
+            Box::new(OpenAiChatCompletions::from_resolved(resolved))
+        }
+        ApiFormat::OpenAiResponses => Box::new(OpenAiResponses::from_resolved(resolved)),
+        ApiFormat::ChatGptResponses => Box::new(ChatGptResponses::from_resolved(resolved)),
+        ApiFormat::GoogleGenerativeAi => Box::new(GoogleGenerativeAi::from_resolved(resolved)),
     };
-    Ok(provider)
+    provider
 }
 
 struct ResolvedProvider {
@@ -107,12 +48,15 @@ impl Provider for ResolvedProvider {
         self.resolved.cache_hints
     }
 
-    async fn complete(&self, mut request: CompletionRequest) -> Result<CompletionStream> {
+    async fn complete(
+        &self,
+        mut request: CompletionRequest,
+    ) -> cersei_types::Result<CompletionStream> {
         self.rewrite_model(&mut request.model);
         self.transport.complete(request).await
     }
 
-    async fn list_models(&self) -> Result<Vec<String>> {
+    async fn list_models(&self) -> cersei_types::Result<Vec<String>> {
         self.transport.list_models().await
     }
 }

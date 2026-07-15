@@ -31,9 +31,6 @@ impl Tool for GlobTool {
         )
     }
 
-    fn description(&self) -> &'static str {
-        "Find repository or workspace paths by glob pattern, with optional scoping and pagination."
-    }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }

@@ -194,15 +194,12 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
-        TurnEvent::ModeSelected {
-            mode_selection,
-            origin,
-        } => (
+        TurnEvent::ModeSelected { selected } => (
             "mode_selected",
             json!({
-                "mode": mode_selection.session_mode().as_str(),
-                "modes": mode_selection.mode_labels(),
-                "origin": origin.as_str(),
+                "session_mode": selected.session_mode().as_str(),
+                "mode": selected.label(),
+                "origin": selected.origin().as_str(),
             }),
         ),
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),

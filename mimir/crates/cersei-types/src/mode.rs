@@ -1,6 +1,6 @@
 //! Request mode selection types.
 
-use serde::{Deserialize, Serialize, ser::SerializeStruct};
+use serde::{Deserialize, Serialize};
 
 /// Agent session access mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -165,14 +165,14 @@ impl ModeSelectionOrigin {
     }
 }
 
-/// Candidate modes supplied to routing, or one resolved active mode.
+/// Candidate modes supplied to request routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModeSelection {
+pub struct ModeCandidates {
     modes: Vec<TurnMode>,
 }
 
-impl ModeSelection {
-    /// Creates a mode selection.
+impl ModeCandidates {
+    /// Creates a candidate set.
     ///
     /// # Panics
     /// Panics when the mode set is empty, duplicated, or crosses session modes.
@@ -181,7 +181,7 @@ impl ModeSelection {
         Self::try_new(modes).expect("invalid mode selection")
     }
 
-    /// Creates a mode selection and reports validation errors.
+    /// Creates a candidate set and reports validation errors.
     ///
     /// # Errors
     /// Returns an error when the mode set violates selection invariants.
@@ -191,13 +191,13 @@ impl ModeSelection {
         Ok(selection)
     }
 
-    /// Returns candidate modes, or the single resolved active mode.
+    /// Returns the candidate modes.
     #[must_use]
     pub fn modes(&self) -> &[TurnMode] {
         &self.modes
     }
 
-    /// Returns the only mode, when the set is single-mode.
+    /// Returns the only candidate when the set is single-mode.
     #[must_use]
     pub fn single_mode(&self) -> Option<TurnMode> {
         match self.modes.as_slice() {
@@ -206,7 +206,14 @@ impl ModeSelection {
         }
     }
 
-    /// Returns the coarse session mode for this selection.
+    /// Resolves a single candidate with the supplied origin.
+    #[must_use]
+    pub fn resolve(&self, origin: ModeSelectionOrigin) -> Option<SelectedMode> {
+        self.single_mode()
+            .map(|mode| SelectedMode::new(mode, origin))
+    }
+
+    /// Returns the common coarse session mode.
     #[must_use]
     pub fn session_mode(&self) -> SessionMode {
         self.modes[0].session_mode()
@@ -238,7 +245,7 @@ impl ModeSelection {
         Ok(())
     }
 
-    /// Creates a single-mode selection.
+    /// Creates a single candidate.
     #[must_use]
     pub fn single(mode: TurnMode) -> Self {
         Self::new(vec![mode])
@@ -259,39 +266,49 @@ impl ModeSelection {
     }
 }
 
-impl Serialize for ModeSelection {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut state = serializer.serialize_struct("ModeSelection", 1)?;
-        state.serialize_field("modes", &self.mode_labels())?;
-        state.end()
-    }
+/// One resolved mode and its selection origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedMode {
+    mode: TurnMode,
+    origin: ModeSelectionOrigin,
 }
 
-impl<'de> Deserialize<'de> for ModeSelection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RawModeSelection {
-            modes: Vec<String>,
-        }
+impl SelectedMode {
+    /// Creates a resolved mode.
+    #[must_use]
+    pub const fn new(mode: TurnMode, origin: ModeSelectionOrigin) -> Self {
+        Self { mode, origin }
+    }
 
-        let raw = RawModeSelection::deserialize(deserializer)?;
-        let modes = raw
-            .modes
-            .iter()
-            .map(|mode| {
-                TurnMode::parse(mode).ok_or_else(|| {
-                    serde::de::Error::custom(format!("mode '{mode}' is not recognized"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::try_new(modes).map_err(serde::de::Error::custom)
+    /// Returns the resolved request mode.
+    #[must_use]
+    pub const fn mode(self) -> TurnMode {
+        self.mode
+    }
+
+    /// Returns where the mode selection originated.
+    #[must_use]
+    pub const fn origin(self) -> ModeSelectionOrigin {
+        self.origin
+    }
+
+    /// Returns the coarse session mode.
+    #[must_use]
+    pub const fn session_mode(self) -> SessionMode {
+        self.mode.session_mode()
+    }
+
+    /// Returns the selected mode's stable label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.mode.as_str()
+    }
+
+    /// Returns whether this mode belongs to the requested session mode.
+    #[must_use]
+    pub fn compatible_with_session_mode(self, mode: SessionMode) -> bool {
+        self.session_mode() == mode
     }
 }
 
@@ -301,34 +318,4 @@ fn normalize_mode_token(value: &str) -> String {
         .trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == '`' || ch == '[' || ch == ']')
         .replace('-', "_")
         .to_ascii_uppercase()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mode_selection_deserialization_rejects_duplicates() {
-        let error = serde_json::from_value::<ModeSelection>(serde_json::json!({
-            "modes": ["code", "code"]
-        }))
-        .expect_err("duplicates are invalid");
-
-        assert!(error.to_string().contains("duplicate mode 'code'"));
-    }
-
-    #[test]
-    fn mode_selection_serializes_with_stable_labels() {
-        let selection = ModeSelection::new(vec![
-            TurnMode::Build(BuildSubmode::FastCode),
-            TurnMode::Build(BuildSubmode::Code),
-        ]);
-
-        assert_eq!(
-            serde_json::to_value(selection).expect("selection should serialize"),
-            serde_json::json!({
-                "modes": ["fast_code", "code"]
-            })
-        );
-    }
 }
