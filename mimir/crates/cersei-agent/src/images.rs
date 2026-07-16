@@ -4,6 +4,7 @@
 //! is the single place that reads, validates, resizes, encodes, and caches those
 //! sources before provider request construction sees them.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -28,8 +29,11 @@ const WEBP_MEDIA_TYPE: &str = "image/webp";
 const MAX_IMAGE_DIMENSION: u32 = 2048;
 const PATCH_SIZE: u32 = 32;
 const MAX_IMAGE_PATCHES: u32 = 1536;
-const MAX_MODEL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+// Limit inline data to 4.5 MiB across all images replayed in one request.
+const MAX_REQUEST_IMAGE_BASE64_BYTES: usize = 9 * 1024 * 1024 / 2;
+const MAX_MODEL_IMAGE_BYTES: usize = MAX_REQUEST_IMAGE_BASE64_BYTES / 4 * 3;
 const JPEG_QUALITY_STEPS: &[u8] = &[85, 75, 60, 45];
+const OMITTED_IMAGE_CONTEXT: &str = "[Image omitted from request replay.]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedImageMetadata {
@@ -75,15 +79,24 @@ pub(crate) fn prepare_image_block(agent: &Agent, source: &ImageSource) -> Result
         source: image.source,
     })
 }
+
 pub(crate) fn prepare_message_images(agent: &Agent, messages: &mut [Message]) -> Result<()> {
-    for message in messages {
+    let mut seen = HashSet::new();
+    let mut remaining = MAX_REQUEST_IMAGE_BASE64_BYTES;
+    for message in messages.iter_mut().rev() {
         match message {
-            Message::User(message) => prepare_message_content(agent, &mut message.content)?,
-            Message::Assistant(message) => prepare_message_content(agent, &mut message.content)?,
-            Message::System(message) => prepare_message_content(agent, &mut message.content)?,
+            Message::User(message) => {
+                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
+            }
+            Message::Assistant(message) => {
+                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
+            }
+            Message::System(message) => {
+                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
+            }
             Message::ToolResult(message) => {
                 if let ToolResultContent::Blocks(blocks) = &mut message.content {
-                    prepare_content_blocks(agent, blocks)?;
+                    prepare_content_blocks(agent, blocks, &mut seen, &mut remaining)?;
                 }
             }
         }
@@ -91,17 +104,40 @@ pub(crate) fn prepare_message_images(agent: &Agent, messages: &mut [Message]) ->
     Ok(())
 }
 
-fn prepare_message_content(agent: &Agent, content: &mut MessageContent) -> Result<()> {
+fn prepare_message_content(
+    agent: &Agent,
+    content: &mut MessageContent,
+    seen: &mut HashSet<ImageCacheKey>,
+    remaining: &mut usize,
+) -> Result<()> {
     if let MessageContent::Blocks(blocks) = content {
-        prepare_content_blocks(agent, blocks)?;
+        prepare_content_blocks(agent, blocks, seen, remaining)?;
     }
     Ok(())
 }
 
-fn prepare_content_blocks(agent: &Agent, blocks: &mut [ContentBlock]) -> Result<()> {
+fn prepare_content_blocks(
+    agent: &Agent,
+    blocks: &mut [ContentBlock],
+    seen: &mut HashSet<ImageCacheKey>,
+    remaining: &mut usize,
+) -> Result<()> {
     for block in blocks {
         if let ContentBlock::Image { source } = block {
-            *source = prepare_image(agent, source)?.source;
+            let prepared = prepare_image(agent, source)?;
+            let bytes = prepared.source.data.as_deref().map_or(0, str::len);
+            let key = ImageCacheKey {
+                sha256: prepared.metadata.sha256,
+                detail: prepared.source.detail,
+            };
+            if bytes > *remaining || !seen.insert(key) {
+                *block = ContentBlock::ModelContext {
+                    text: OMITTED_IMAGE_CONTEXT.to_string(),
+                };
+            } else {
+                *remaining -= bytes;
+                *source = prepared.source;
+            }
         }
     }
     Ok(())
@@ -506,6 +542,44 @@ mod tests {
                     .as_str()
             )
         );
+    }
+
+    #[test]
+    fn request_replay_deduplicates_and_honors_image_budget() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("duplicate.png");
+        write_png(&path, 8, 8);
+        let source = ImageSource::local_path(path.to_string_lossy().into_owned(), None);
+        let runtime = agent(temp.path());
+        let mut messages = vec![
+            Message::user_blocks(vec![ContentBlock::Image {
+                source: source.clone(),
+            }]),
+            Message::user_blocks(vec![ContentBlock::Image { source }]),
+        ];
+
+        prepare_message_images(&runtime, &mut messages).expect("images should prepare");
+
+        let Message::User(old) = &messages[0] else {
+            panic!("expected user message");
+        };
+        let Message::User(new) = &messages[1] else {
+            panic!("expected user message");
+        };
+        let (MessageContent::Blocks(old), MessageContent::Blocks(new)) =
+            (&old.content, &new.content)
+        else {
+            panic!("expected blocks");
+        };
+        assert!(matches!(old[0], ContentBlock::ModelContext { .. }));
+        assert!(matches!(new[0], ContentBlock::Image { .. }));
+
+        let mut blocks = vec![ContentBlock::Image {
+            source: ImageSource::local_path(path.to_string_lossy().into_owned(), None),
+        }];
+        prepare_content_blocks(&runtime, &mut blocks, &mut HashSet::new(), &mut 0)
+            .expect("image should prepare");
+        assert!(matches!(blocks[0], ContentBlock::ModelContext { .. }));
     }
 
     #[test]
