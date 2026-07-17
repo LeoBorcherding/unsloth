@@ -1,4 +1,4 @@
-use cersei_tools::ask_user::{AskUserOption, AskUserQuestion};
+use cersei_tools::ask_user::{AskUserAnswer, AskUserOption, AskUserQuestion, AskUserResponse};
 
 use crate::state::conversation::{ToolCall, ToolStartedUpdate};
 
@@ -313,91 +313,53 @@ impl ActiveRequest {
         true
     }
 
-    pub fn selected_response(&self) -> Option<String> {
+    pub fn selected_response(&self) -> Option<AskUserResponse> {
         if self.question_count() == 0 {
             return None;
         }
 
-        let mut lines = Vec::new();
-        for (question_index, question) in self.tool.input.ask_questions.iter().enumerate() {
-            let mut answers = self
-                .selected_option_indices
-                .get(question_index)
-                .into_iter()
-                .flatten()
-                .filter_map(|option_index| question.options.get(*option_index))
-                .map(|option| option.label.clone())
-                .collect::<Vec<_>>();
-            if let Some(freeform) = self.freeform_answers.get(question_index) {
-                let freeform = freeform.trim();
-                if !freeform.is_empty() {
-                    answers.push(freeform.to_string());
-                }
-            }
-            if answers.is_empty()
-                && self
+        let answers = self
+            .tool
+            .input
+            .ask_questions
+            .iter()
+            .enumerate()
+            .map(|(question_index, question)| {
+                let selected_options = self
+                    .selected_option_indices
+                    .get(question_index)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|option_index| question.options.get(*option_index))
+                    .map(|option| option.label.clone())
+                    .collect::<Vec<_>>();
+                let freeform_text = self
+                    .freeform_answers
+                    .get(question_index)
+                    .filter(|answer| !answer.trim().is_empty())
+                    .cloned();
+                let committed = self
                     .answer_committed
                     .get(question_index)
                     .copied()
-                    .unwrap_or_default()
-                && !question.options.is_empty()
-            {
-                lines.push(format!("{}: None of the above", question.id));
-            } else if answers.is_empty() {
-                lines.push(format!("{}: ", question.id));
-            } else {
-                lines.push(format!("{}: {}", question.id, answers.join(", ")));
-            }
-        }
+                    .unwrap_or_default();
 
-        Some(lines.join("\n"))
+                AskUserAnswer {
+                    question_id: question.id.clone(),
+                    none_of_above: committed
+                        && !question.options.is_empty()
+                        && selected_options.is_empty(),
+                    selected_options,
+                    freeform_text,
+                }
+            })
+            .collect();
+
+        Some(AskUserResponse { answers })
     }
 
-    pub fn selected_transcript(&self) -> Option<String> {
-        if self.question_count() == 0 {
-            return None;
-        }
-
-        let total = self.question_count();
-        let answered = total.saturating_sub(self.unanswered_count());
-        let mut lines = vec![format!("Questions {answered}/{total} answered")];
-        for (question_index, question) in self.tool.input.ask_questions.iter().enumerate() {
-            lines.push(format!("- {}", question.prompt));
-            let mut wrote_option_answer = false;
-            for answer in self
-                .selected_option_indices
-                .get(question_index)
-                .into_iter()
-                .flatten()
-                .filter_map(|option_index| question.options.get(*option_index))
-                .map(|option| option.label.as_str())
-            {
-                lines.push(format!("  answer: {answer}"));
-                wrote_option_answer = true;
-            }
-            if !wrote_option_answer
-                && self
-                    .answer_committed
-                    .get(question_index)
-                    .copied()
-                    .unwrap_or_default()
-                && !question.options.is_empty()
-            {
-                lines.push("  answer: None of the above".to_string());
-            }
-            if let Some(freeform) = self.freeform_answers.get(question_index) {
-                let freeform = freeform.trim();
-                if !freeform.is_empty() {
-                    let label = if question.options.is_empty() {
-                        "answer"
-                    } else {
-                        "note"
-                    };
-                    lines.push(format!("  {label}: {freeform}"));
-                }
-            }
-        }
-
-        Some(lines.join("\n"))
+    pub(crate) fn into_completed_tool(mut self, response: AskUserResponse) -> ToolCall {
+        self.tool.complete_user_request(response);
+        self.tool
     }
 }

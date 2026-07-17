@@ -1,5 +1,7 @@
 //! `ask_user` prompts the user during agent execution.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,6 +33,50 @@ pub struct AskUserQuestion {
 pub struct AskUserOption {
     pub label: String,
     pub description: String,
+}
+
+/// Records one structured answer returned by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskUserAnswer {
+    /// Stable identifier of the answered question.
+    pub question_id: String,
+    /// Labels selected from the question's predefined options.
+    pub selected_options: Vec<String>,
+    /// Verbatim freeform answer or note supplied by the user.
+    pub freeform_text: Option<String>,
+    /// Whether the user selected the generated none-of-the-above choice.
+    pub none_of_above: bool,
+}
+
+/// Carries structured answers for one `ask_user` invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskUserResponse {
+    /// Answers in the same order as the original questions.
+    pub answers: Vec<AskUserAnswer>,
+}
+
+impl AskUserResponse {
+    const DETAILS_KEY: &'static str = "ask_user_response";
+
+    /// Reads an `ask_user` response from tool-result details.
+    #[must_use]
+    pub fn from_details(details: &Value) -> Option<Self> {
+        serde_json::from_value(details.get(Self::DETAILS_KEY)?.clone()).ok()
+    }
+
+    /// Writes this response into tool-result details.
+    pub fn write_to_details(&self, details: &mut Value) {
+        if !details.is_object() {
+            *details = serde_json::json!({});
+        }
+        if let Some(map) = details.as_object_mut()
+            && let Ok(response) = serde_json::to_value(self)
+        {
+            map.insert(Self::DETAILS_KEY.to_string(), response);
+        }
+    }
 }
 
 pub struct AskUserQuestionTool;
@@ -73,7 +119,7 @@ impl Tool for AskUserQuestionTool {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "id": { "type": "string", "description": "Stable snake_case identifier for this question." },
+                            "id": { "type": "string", "description": "Stable unique snake_case identifier for this question." },
                             "prompt": { "type": "string", "description": "Single-sentence question." },
                             "allow_multiple": { "type": "boolean", "description": "Whether more than one option may be selected.", "default": false },
                             "options": {
@@ -109,7 +155,7 @@ impl Tool for AskUserQuestionTool {
             &[
                 r#"{"questions":[{"id":"target_file","prompt":"Which file should I edit?","options":[{"label":"Current file","description":"Use the file already under discussion."},{"label":"Nearest match","description":"Use the closest codebase match."}]}]}"#,
             ],
-            "If validation fails, remove Other-style choices, keep option counts to two to four, use snake_case ids, and add Mermaid diagrams for architecture choices.",
+            "If validation fails, remove Other-style choices, keep option counts to two to four, use unique snake_case ids, and add Mermaid diagrams for architecture choices.",
         )
     }
 
@@ -134,14 +180,15 @@ impl Tool for AskUserQuestionTool {
         };
 
         match response_rx.await {
-            Ok(response) => ToolResult::success(format!("User replied:\n{response}"))
-                .with_metadata(serde_json::json!({
-                    "questions": input.questions,
-                    "response": response,
-                }))
-                .with_presentation(self.presentation(&Value::Null)),
+            Ok(response) => {
+                let content = format_response_for_model(&input.questions, &response);
+                let mut details = Value::Null;
+                response.write_to_details(&mut details);
+                ToolResult::success(format!("User replied:\n{content}"))
+                    .with_metadata(details)
+                    .with_presentation(self.presentation(&Value::Null))
+            }
             Err(_) => ToolResult::error("ask_user was cancelled before the user replied")
-                .with_metadata(serde_json::json!({ "questions": input.questions }))
                 .with_presentation(self.presentation(&Value::Null)),
         }
     }
@@ -157,16 +204,51 @@ impl Drop for AskUserRequestGuard {
     }
 }
 
+fn format_response_for_model(questions: &[AskUserQuestion], response: &AskUserResponse) -> String {
+    let mut lines = Vec::new();
+    for question in questions {
+        let Some(answer) = response
+            .answers
+            .iter()
+            .find(|answer| answer.question_id == question.id)
+        else {
+            continue;
+        };
+        let mut selected = answer.selected_options.clone();
+        if answer.none_of_above {
+            selected.push("None of the above".to_string());
+        }
+
+        if question.options.is_empty() {
+            lines.push(format!(
+                "{}: {}",
+                question.id,
+                answer.freeform_text.as_deref().unwrap_or_default()
+            ));
+        } else {
+            lines.push(format!("{}: {}", question.id, selected.join(", ")));
+            if let Some(note) = &answer.freeform_text {
+                lines.push(format!("  note: {note}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 fn validate_input(input: &AskUserInput) -> std::result::Result<(), String> {
     if input.questions.is_empty() || input.questions.len() > 3 {
         return Err("ask_user requires between one and three questions".to_string());
     }
+    let mut question_ids = HashSet::with_capacity(input.questions.len());
     for question in &input.questions {
         if question.id.trim().is_empty() || question.prompt.trim().is_empty() {
             return Err("ask_user questions require non-empty id and prompt".to_string());
         }
         if !is_snake_case_identifier(&question.id) {
             return Err("ask_user question id must be snake_case".to_string());
+        }
+        if !question_ids.insert(question.id.as_str()) {
+            return Err("ask_user question ids must be unique".to_string());
         }
         if question.options.len() == 1 || question.options.len() > 4 {
             return Err(
@@ -271,29 +353,34 @@ mod tests {
             .await
         });
         tokio::task::yield_now().await;
-        assert!(runtime.answer_ask_user("Current file"));
+        let response = AskUserResponse {
+            answers: vec![AskUserAnswer {
+                question_id: "target_file".to_string(),
+                selected_options: Vec::new(),
+                freeform_text: Some("  Keep commas, exactly,\nwith a second line  ".to_string()),
+                none_of_above: true,
+            }],
+        };
+        assert!(runtime.answer_ask_user(response.clone()));
         let result = task.await.expect("ask_user task should finish");
 
         assert!(!result.is_error);
-        assert_eq!(result.content, "User replied:\nCurrent file");
         assert_eq!(
-            result
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("response"))
-                .and_then(Value::as_str),
-            Some("Current file")
+            result.content,
+            "User replied:\ntarget_file: None of the above\n  note:   Keep commas, exactly,\nwith a second line  "
         );
         assert_eq!(
             result
                 .metadata
                 .as_ref()
-                .and_then(|metadata| metadata.get("questions"))
-                .and_then(Value::as_array)
-                .and_then(|questions| questions.first())
-                .and_then(|question| question.get("prompt"))
-                .and_then(Value::as_str),
-            Some("Which file should I edit?")
+                .and_then(AskUserResponse::from_details),
+            Some(response)
+        );
+        assert!(
+            result
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.get("questions").is_none())
         );
         assert_eq!(
             result
@@ -327,5 +414,26 @@ mod tests {
 
         assert!(result.is_error);
         assert!(result.content.contains("Mermaid diagrams"));
+    }
+
+    #[tokio::test]
+    async fn ask_user_rejects_duplicate_question_ids() {
+        let tool = AskUserQuestionTool;
+        let ctx = crate::test_support::tool_context(std::env::temp_dir());
+
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "questions": [
+                        {"id": "provider", "prompt": "Which provider?"},
+                        {"id": "provider", "prompt": "Which fallback provider?"}
+                    ]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert_eq!(result.content, "ask_user question ids must be unique");
     }
 }

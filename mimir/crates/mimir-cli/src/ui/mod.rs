@@ -178,16 +178,15 @@ pub(crate) fn update_selection_snapshot(
         .highlight(buffer, text_selection_style());
 }
 
-pub(crate) fn mark_streaming_message_cells_for_repaint(
+pub(crate) fn mark_input_and_streaming_transcript_for_repaint(
     app: &App,
     prepared: &PreparedAppFrame,
     buffer: &mut Buffer,
 ) {
-    if !app.state.view.is_streaming {
-        return;
+    mark_area_for_repaint(prepared.areas.input, buffer);
+    if app.state.view.is_streaming {
+        mark_area_for_repaint(prepared.areas.messages, buffer);
     }
-
-    mark_area_for_repaint(prepared.areas.messages, buffer);
 }
 
 fn mark_area_for_repaint(area: Rect, buffer: &mut Buffer) {
@@ -611,7 +610,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streaming_marks_message_cells_for_repaint_without_touching_prompt() {
+    async fn streaming_marks_transcript_and_input_cells_for_repaint() {
         let mut app = App::new();
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();
@@ -624,7 +623,7 @@ mod tests {
         let forced_width = std::num::NonZeroU16::new(3).expect("forced width is non-zero");
         let forced_cell = (prepared.areas.messages.x, prepared.areas.messages.y);
         buffer[forced_cell].set_diff_option(CellDiffOption::ForcedWidth(forced_width));
-        mark_streaming_message_cells_for_repaint(&app, &prepared, &mut buffer);
+        mark_input_and_streaming_transcript_for_repaint(&app, &prepared, &mut buffer);
 
         assert_eq!(
             buffer[forced_cell].diff_option,
@@ -638,8 +637,41 @@ mod tests {
                 }
             }
         }
+        for y in prepared.areas.input.top()..prepared.areas.input.bottom() {
+            for x in prepared.areas.input.left()..prepared.areas.input.right() {
+                assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
+            }
+        }
         assert_eq!(
-            buffer[(prepared.areas.input.x, prepared.areas.input.y)].diff_option,
+            buffer[(prepared.areas.status.x, prepared.areas.status.y)].diff_option,
+            CellDiffOption::None
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_shell_frame_still_marks_input_cells_for_repaint() {
+        let mut app = App::new();
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        app.state.begin_stream();
+        app.state
+            .push_shell_transcript("printf done", "done", false, None);
+        app.state.view.finish_stream("Shell completed");
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+        mark_input_and_streaming_transcript_for_repaint(&app, &prepared, &mut buffer);
+
+        assert!(!app.state.view.is_streaming);
+        for y in prepared.areas.input.top()..prepared.areas.input.bottom() {
+            for x in prepared.areas.input.left()..prepared.areas.input.right() {
+                assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
+            }
+        }
+        assert_eq!(
+            buffer[(prepared.areas.messages.x, prepared.areas.messages.y)].diff_option,
             CellDiffOption::None
         );
     }

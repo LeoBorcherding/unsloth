@@ -53,7 +53,8 @@ fn render_plan_action_chooser(app: &App, action: &PlanActionChooser, area: Rect,
         .map(|(index, option)| ActionChoice {
             label: plan_action_label(*option, app.state.plan.is_view_open()),
             description: plan_action_description(*option, app.state.plan.is_view_open()),
-            selected: index == action.selected_index(),
+            selected: app.state.plan.control_focus() == PlanControlFocus::Actions
+                && index == action.selected_index(),
         })
         .collect::<Vec<_>>();
     render_action_chooser("Plan is ready", &options, area, buf);

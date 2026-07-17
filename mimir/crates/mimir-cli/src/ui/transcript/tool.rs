@@ -41,6 +41,14 @@ pub(super) fn tool_lines(
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let kind = tool_display_kind(tool);
+    if kind == cersei_tools::ToolDisplayKind::UserRequest && tool.status == ToolStatus::Done {
+        return tool
+            .ask_user_response
+            .as_ref()
+            .map_or_else(Vec::new, |response| {
+                render::answered_user_request_lines(tool, response, width)
+            });
+    }
     let view = tool_transcript_view(tool, kind, output_mode);
     let header_status = if view.grouping == ToolGrouping::Explore {
         exploration_header_status(tool.status)

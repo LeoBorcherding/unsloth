@@ -734,7 +734,7 @@ impl App {
             Ok(statuses) => {
                 let mut message = format_mcp_statuses(&statuses);
                 if !warnings.is_empty() {
-                    let _ = write!(message, "\n\nWarnings:\n- {}", warnings.join("\n- "));
+                    let _ = write!(message, "\nWarnings:\n• {}", warnings.join("\n• "));
                 }
                 self.state.push_system(message);
                 self.state.set_status(action);
@@ -911,7 +911,7 @@ fn format_mcp_statuses(statuses: &[crate::mcp::McpServerStatus]) -> String {
         .iter()
         .map(|status| {
             let mut line = format!(
-                "- {}: {} · {}",
+                "• {}: {} · {}",
                 status.name,
                 status.state.as_str(),
                 status.transport
@@ -1004,7 +1004,7 @@ mod tests {
 
         assert_eq!(
             message,
-            "MCP servers\n- docs: failed · http · 3 tools · request timed out"
+            "MCP servers\n• docs: failed · http · 3 tools · request timed out"
         );
         assert_eq!(format_mcp_statuses(&[]), "MCP: no servers configured");
     }

@@ -400,7 +400,15 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     };
     markdown::render_markdown(content, usize_to_u16_saturating(content_width))
         .into_iter()
-        .map(|line| prefixed_line(Span::styled("● ", theme::system_marker_style()), line))
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 {
+                Span::styled(ASSISTANT_MARKER, theme::system_marker_style())
+            } else {
+                Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style())
+            };
+            prefixed_line(prefix, line)
+        })
         .collect()
 }
 
@@ -711,6 +719,14 @@ mod tests {
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert_eq!(rendered, ["● Section", "│ ", "│ Body text"]);
+    }
+
+    #[test]
+    fn system_message_uses_one_marker_with_continuation_rails() {
+        let lines = system_message_lines("MCP servers\n• docs: connected · http", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["● MCP servers", "│ • docs: connected · http"]);
     }
 
     #[test]

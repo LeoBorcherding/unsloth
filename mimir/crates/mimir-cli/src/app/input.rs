@@ -6,7 +6,8 @@ mod tree_action;
 mod user_request;
 
 use crate::state::{
-    SelectionPoint, SelectionScrollDirection, TranscriptPoint, normalize_paste_newlines,
+    InputSurface, SelectionPoint, SelectionScrollDirection, TranscriptPoint,
+    normalize_paste_newlines,
 };
 use crate::ui::{clipboard, plan_tab_at};
 use ratatui::termina::event::{
@@ -25,7 +26,19 @@ impl App {
             return Ok(());
         }
 
-        if key_event.code == KeyCode::Escape && self.stream_escape_is_available() {
+        let input_surface = self.state.input_surface();
+        let local_escape = key_event.code == KeyCode::Escape
+            && match input_surface {
+                InputSurface::TranscriptExpansion => true,
+                InputSurface::UserRequest => self
+                    .state
+                    .transcript
+                    .active_user_request()
+                    .is_some_and(crate::state::ActiveRequest::notes_visible),
+                _ => false,
+            };
+
+        if key_event.code == KeyCode::Escape && !local_escape && self.stream_escape_is_available() {
             self.handle_stream_escape().await?;
             return Ok(());
         }
@@ -34,7 +47,7 @@ impl App {
             return Ok(());
         }
 
-        let action = UiAction::from_key(self.state.input_surface(), key_event);
+        let action = UiAction::from_key(input_surface, key_event);
         self.handle_ui_action(action).await
     }
 

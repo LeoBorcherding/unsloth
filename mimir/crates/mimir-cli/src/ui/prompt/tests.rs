@@ -557,6 +557,32 @@ async fn plan_review_actions_render_above_prompt_editor() {
 }
 
 #[tokio::test]
+async fn plan_review_action_highlight_only_shows_while_actions_are_focused() {
+    let mut app = App::new();
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            "plan.md".into(),
+            None,
+            "# Plan\nDo it".to_string(),
+        ));
+    app.state.plan.focus_control_prompt();
+    let area = Rect::new(0, 0, 100, 10);
+    let mut buffer = Buffer::empty(area);
+    let mut cache = PromptRenderCache::default();
+
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+
+    assert!(row_text(&buffer, area, 3).starts_with("  1. Confirm and implement"));
+    assert!((3..=5).all(|row| !row_text(&buffer, area, row).starts_with('→')));
+    assert!(row_has_cursor_background(&buffer, area, 8));
+}
+
+#[tokio::test]
 async fn plan_view_control_renders_above_prompt_editor() {
     let mut app = App::new();
     app.state.plan.start_session("session-a");

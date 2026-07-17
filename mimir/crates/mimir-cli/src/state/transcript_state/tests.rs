@@ -749,10 +749,17 @@ fn answered_user_request_is_removed_when_completed() {
     assert_eq!(transcript.active_requests()[0].id(), "ask-1");
     assert!(transcript.select_highlighted_user_request_option());
     assert!(transcript.commit_current_user_request_answer());
-    assert_eq!(
-        transcript.selected_user_request_response().as_deref(),
-        Some("target_file: Current file")
-    );
+    let response = transcript
+        .selected_user_request_response()
+        .expect("committed request should have a response");
+    assert_eq!(response.answers[0].question_id, "target_file");
+    assert_eq!(response.answers[0].selected_options, ["Current file"]);
+    assert!(transcript.promote_answered_user_request(response.clone()));
+
+    assert!(transcript.active_requests().is_empty());
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.ask_user_response.as_ref(), Some(&response));
 
     assert!(transcript.finish_tool(&finished(
         "ask-1",
@@ -762,9 +769,15 @@ fn answered_user_request_is_removed_when_completed() {
         presentation,
     )));
 
-    assert!(transcript.active_requests().is_empty());
-    assert!(!transcript.commit_assistant());
-    assert!(transcript.turns.is_empty());
+    assert!(transcript.commit_assistant());
+    assert_eq!(transcript.turns.len(), 1);
+    assert_eq!(transcript.turns[0].role, TurnRole::Assistant);
+    assert_eq!(
+        tool_part(&transcript.turns[0].parts[0])
+            .ask_user_response
+            .as_ref(),
+        Some(&response)
+    );
 }
 
 #[test]
@@ -852,19 +865,21 @@ fn multi_question_user_request_aggregates_committed_answers() {
     assert!(transcript.commit_current_user_request_answer());
 
     let response = transcript.selected_user_request_response().unwrap();
-    assert!(response.contains("provider: Both"));
-    assert!(response.contains("details: preserve current CLI flags"));
-    let display = transcript.selected_user_request_transcript().unwrap();
-    assert!(display.contains("Questions 2/2 answered"));
-    assert!(display.contains("- Which provider?"));
-    assert!(display.contains("  answer: Both"));
-    assert!(display.contains("- What should I preserve?"));
-    assert!(display.contains("  answer: preserve current CLI flags"));
+    assert_eq!(response.answers.len(), 2);
+    assert_eq!(response.answers[0].question_id, "provider");
+    assert_eq!(response.answers[0].selected_options, ["Both"]);
+    assert_eq!(response.answers[0].freeform_text, None);
+    assert_eq!(response.answers[1].question_id, "details");
+    assert!(response.answers[1].selected_options.is_empty());
+    assert_eq!(
+        response.answers[1].freeform_text.as_deref(),
+        Some("preserve current CLI flags")
+    );
     assert!(transcript.all_user_request_answers_committed());
 }
 
 #[test]
-fn user_request_transcript_separates_option_answers_from_notes() {
+fn user_request_response_preserves_option_notes_verbatim() {
     let mut transcript = TranscriptState::default();
 
     transcript.start_tool(started(
@@ -883,17 +898,13 @@ fn user_request_transcript_separates_option_answers_from_notes() {
         user_request_presentation(),
     ));
 
-    assert!(
-        transcript.set_current_user_request_freeform_answer("keep existing defaults".to_string())
-    );
+    let note = "  keep commas, exactly,\nand trailing content  ";
+    assert!(transcript.set_current_user_request_freeform_answer(note.to_string()));
     assert!(transcript.commit_current_user_request_answer());
 
-    assert_eq!(
-        transcript.selected_user_request_transcript().as_deref(),
-        Some(
-            "Questions 1/1 answered\n- Which provider?\n  answer: Both\n  note: keep existing defaults"
-        )
-    );
+    let response = transcript.selected_user_request_response().unwrap();
+    assert_eq!(response.answers[0].selected_options, ["Both"]);
+    assert_eq!(response.answers[0].freeform_text.as_deref(), Some(note));
 }
 
 #[test]

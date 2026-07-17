@@ -199,6 +199,72 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
 }
 
 #[test]
+fn turns_from_messages_restores_ask_user_response_verbatim() {
+    let arguments = serde_json::json!({
+        "questions": [
+            {
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            },
+            {
+                "id": "details",
+                "prompt": "What should I preserve?"
+            }
+        ]
+    });
+    let response = AskUserResponse {
+        answers: vec![
+            cersei_tools::ask_user::AskUserAnswer {
+                question_id: "provider".to_string(),
+                selected_options: vec!["Both".to_string()],
+                freeform_text: Some("  commas, stay,\nand trailing text  ".to_string()),
+                none_of_above: false,
+            },
+            cersei_tools::ask_user::AskUserAnswer {
+                question_id: "details".to_string(),
+                selected_options: Vec::new(),
+                freeform_text: Some("Keep the CLI exactly.".to_string()),
+                none_of_above: false,
+            },
+        ],
+    };
+    let presentation = ToolPresentation::new(ToolDisplayKind::UserRequest);
+    let mut details = serde_json::Value::Null;
+    response.write_to_details(&mut details);
+    presentation.write_to_details(&mut details);
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "ask-1".to_string(),
+            name: cersei_tools::tool_names::ASK_USER.to_string(),
+            arguments,
+            provider_data: serde_json::Value::Null,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        }]),
+        Message::tool_result_with_details(
+            "ask-1",
+            cersei_tools::tool_names::ASK_USER,
+            ToolResultContent::Text("User replied".to_string()),
+            false,
+            details,
+        ),
+    ]);
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].role, TurnRole::Assistant);
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.presentation.display_kind, ToolDisplayKind::UserRequest);
+    assert_eq!(tool.input.ask_questions.len(), 2);
+    assert_eq!(tool.ask_user_response.as_ref(), Some(&response));
+}
+
+#[test]
 fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "mcp-1".to_string(),

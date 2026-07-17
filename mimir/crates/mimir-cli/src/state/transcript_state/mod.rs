@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use cersei_agent::events::{StreamEvent, ToolResultCompaction};
 #[cfg(test)]
 use cersei_memory::SessionLeafTarget;
-use cersei_tools::{ToolDisplayKind, ToolPresentation};
+use cersei_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
 use cersei_types::{Message, SubagentRunPresentation, ThinkingKind};
 
 #[cfg(test)]
@@ -203,12 +203,17 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn selected_user_request_response(&self) -> Option<String> {
+    pub(crate) fn selected_user_request_response(&self) -> Option<AskUserResponse> {
         self.active_requests.selected_response()
     }
 
-    pub(crate) fn selected_user_request_transcript(&self) -> Option<String> {
-        self.active_requests.selected_transcript()
+    pub(crate) fn promote_answered_user_request(&mut self, response: AskUserResponse) -> bool {
+        let Some(tool) = self.active_requests.complete_current(response) else {
+            return false;
+        };
+        self.progressing.push_answered_user_request(tool);
+        self.mark_progressing_changed();
+        true
     }
 
     pub(crate) fn commit_current_user_request_answer(&mut self) -> bool {
@@ -871,6 +876,11 @@ impl ProgressingTranscript {
 
     fn parts(&self) -> &[TurnPart] {
         &self.parts
+    }
+
+    fn push_answered_user_request(&mut self, tool: ToolCall) {
+        self.ids.track(&tool.id);
+        self.parts.push(TurnPart::Tool(tool));
     }
 
     fn apply_stream_event(&mut self, event: &StreamEvent) -> bool {

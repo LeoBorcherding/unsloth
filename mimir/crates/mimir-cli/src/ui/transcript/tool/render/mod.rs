@@ -5,6 +5,7 @@ mod layout;
 mod read;
 mod search;
 mod shell;
+mod user_request;
 
 pub(super) use body::tool_output_lines;
 pub(super) use file_change::file_change_lead_lines;
@@ -16,3 +17,4 @@ pub(super) use search::search_result_output_lines;
 pub(super) use shell::{
     ActivitySummary, shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
 };
+pub(super) use user_request::answered_user_request_lines;

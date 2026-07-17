@@ -299,7 +299,7 @@ fn successful_subagent_notice_is_status_only_until_transcript_expands() {
 }
 
 fn standalone_request_tool(id: &str) -> ToolCall {
-    finished_presented_tool(
+    let mut tool = finished_presented_tool(
         id,
         "ask_user",
         &serde_json::json!({
@@ -309,7 +309,16 @@ fn standalone_request_tool(id: &str) -> ToolCall {
         ToolPresentation::new(ToolDisplayKind::UserRequest)
             .with_labels(ToolDisplayLabels::new().success("Question answered")),
         ToolOutputProfile::default(),
-    )
+    );
+    tool.ask_user_response = Some(cersei_tools::ask_user::AskUserResponse {
+        answers: vec![cersei_tools::ask_user::AskUserAnswer {
+            question_id: "choice".to_string(),
+            selected_options: Vec::new(),
+            freeform_text: Some("Use the default".to_string()),
+            none_of_above: false,
+        }],
+    });
+    tool
 }
 
 fn started(
@@ -1237,12 +1246,12 @@ fn standalone_tools_break_exploration_groups() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "● Question answered: Choose an option")
+            .any(|line| line.contains("Questions 1/1 answered"))
     );
     assert!(
-        !rendered
+        rendered
             .iter()
-            .any(|line| line.contains("Question answered."))
+            .any(|line| line.contains("answer: Use the default"))
     );
 }
 

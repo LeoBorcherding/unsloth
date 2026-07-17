@@ -164,7 +164,7 @@ impl MimirSession {
             .and_then(|agent| agent.plan_file_artifact())
     }
 
-    pub fn answer_user_question(&self, response: impl Into<String>) -> bool {
+    pub fn answer_user_question(&self, response: cersei_tools::ask_user::AskUserResponse) -> bool {
         self.agent
             .as_ref()
             .is_some_and(|agent| agent.answer_user_question(response))

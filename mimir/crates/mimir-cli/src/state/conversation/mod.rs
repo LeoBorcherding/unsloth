@@ -7,7 +7,7 @@ use cersei_agent::{RestoredToolDisplaySource, ToolOutputProjection};
 use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
-use cersei_tools::ask_user::AskUserQuestion;
+use cersei_tools::ask_user::{AskUserQuestion, AskUserResponse};
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{ContentBlock, Message, Role, ThinkingKind};
@@ -161,6 +161,7 @@ pub struct ToolCall {
     pub output_full: Option<String>,
     pub output_profile: Option<ToolOutputProfile>,
     pub presentation: ToolPresentation,
+    pub ask_user_response: Option<AskUserResponse>,
     pub model_compactions: Vec<ToolResultCompaction>,
     pub duration_ms: Option<u64>,
     pub transcript_group_id: Option<String>,
@@ -250,6 +251,7 @@ pub(crate) struct ToolFinishedUpdate {
     pub(crate) status: ToolStatus,
     pub(crate) output_profile: Option<ToolOutputProfile>,
     pub(crate) presentation: ToolPresentation,
+    pub(crate) ask_user_response: Option<AskUserResponse>,
     pub(crate) duration_ms: Option<u64>,
     pub(crate) transcript_group_id: Option<String>,
     pub(crate) context_visibility: Option<ToolContextVisibility>,
@@ -368,6 +370,7 @@ impl ToolCall {
             output_full: None,
             output_profile: None,
             presentation,
+            ask_user_response: None,
             model_compactions: Vec::new(),
             duration_ms: None,
             transcript_group_id: None,
@@ -402,6 +405,7 @@ impl ToolCall {
             output_full: None,
             output_profile: None,
             presentation: update.presentation,
+            ask_user_response: None,
             model_compactions: Vec::new(),
             duration_ms: None,
             transcript_group_id: None,
@@ -426,6 +430,9 @@ impl ToolCall {
         self.output_full = Some(update.output.clone());
         self.output_profile.clone_from(&update.output_profile);
         self.presentation.clone_from(&update.presentation);
+        if let Some(response) = &update.ask_user_response {
+            self.ask_user_response = Some(response.clone());
+        }
         self.duration_ms = update.duration_ms;
         self.transcript_group_id
             .clone_from(&update.transcript_group_id);
@@ -457,6 +464,11 @@ impl ToolCall {
         if !self.model_compactions.contains(&compaction) {
             self.model_compactions.push(compaction);
         }
+    }
+
+    pub(crate) fn complete_user_request(&mut self, response: AskUserResponse) {
+        self.status = ToolStatus::Done;
+        self.ask_user_response = Some(response);
     }
 
     pub(crate) fn set_live_output(&mut self, output: String) -> bool {
@@ -513,6 +525,7 @@ impl ToolFinishedUpdate {
             },
             output_profile: Some(output_profile),
             presentation,
+            ask_user_response: None,
             duration_ms: duration.map(duration_millis),
             transcript_group_id: None,
             context_visibility: None,
@@ -532,6 +545,7 @@ impl ToolFinishedUpdate {
     ) -> Self {
         self.transcript_group_id = transcript_group_id_from_details(details);
         self.context_visibility = context_visibility_from_details(details);
+        self.ask_user_response = AskUserResponse::from_details(details);
 
         if let Some(projection) = ToolOutputProjection::from_details(details, model_text) {
             self.restored_artifact_path = projection
@@ -1118,6 +1132,7 @@ fn apply_tool_result_message(
         status,
         output_profile: output_profile.clone(),
         presentation: presentation.unwrap_or_else(metadata_unavailable_presentation),
+        ask_user_response: AskUserResponse::from_details(&tool_result.details),
         duration_ms: duration_ms_from_details(&tool_result.details),
         transcript_group_id: transcript_group_id_from_details(&tool_result.details),
         context_visibility: context_visibility_from_details(&tool_result.details),

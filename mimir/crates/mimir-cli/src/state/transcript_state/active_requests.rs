@@ -1,5 +1,6 @@
 use super::{ActiveRequest, ToolIdTracker};
-use crate::state::conversation::ToolStartedUpdate;
+use crate::state::conversation::{ToolCall, ToolStartedUpdate};
+use cersei_tools::ask_user::AskUserResponse;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ActiveRequests {
@@ -44,12 +45,15 @@ impl ActiveRequests {
             .is_some_and(ActiveRequest::select_highlighted_option)
     }
 
-    pub(super) fn selected_response(&self) -> Option<String> {
+    pub(super) fn selected_response(&self) -> Option<AskUserResponse> {
         self.current()?.selected_response()
     }
 
-    pub(super) fn selected_transcript(&self) -> Option<String> {
-        self.current()?.selected_transcript()
+    pub(super) fn complete_current(&mut self, response: AskUserResponse) -> Option<ToolCall> {
+        let request = (!self.requests.is_empty()).then(|| self.requests.remove(0))?;
+        let id = request.id().to_string();
+        self.ids.complete(&id);
+        Some(request.into_completed_tool(response))
     }
 
     pub(super) fn commit_current_answer(&mut self) -> bool {

@@ -297,7 +297,7 @@ impl Agent {
     /// Answer the pending `ask_user` request for this session.
     ///
     /// Returns `false` when no user question is currently pending.
-    pub fn answer_user_question(&self, response: impl Into<String>) -> bool {
+    pub fn answer_user_question(&self, response: cersei_tools::ask_user::AskUserResponse) -> bool {
         self.runtime.tool_runtime.answer_ask_user(response)
     }
 

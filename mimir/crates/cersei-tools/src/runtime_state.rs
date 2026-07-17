@@ -98,7 +98,8 @@ impl PlanFileArtifact {
 
 struct AskUserPending {
     questions: Vec<ask_user::AskUserQuestion>,
-    response_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+    response_tx:
+        parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<ask_user::AskUserResponse>>>,
 }
 
 impl ToolRuntimeState {
@@ -165,7 +166,8 @@ impl ToolRuntimeState {
     pub fn begin_ask_user(
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
-    ) -> std::result::Result<tokio::sync::oneshot::Receiver<String>, String> {
+    ) -> std::result::Result<tokio::sync::oneshot::Receiver<ask_user::AskUserResponse>, String>
+    {
         let mut pending = self.ask_user_request.lock();
         if pending.is_some() {
             return Err("ask_user is already awaiting a response for this session".to_string());
@@ -181,14 +183,14 @@ impl ToolRuntimeState {
     /// Answers the pending `ask_user` request for a session.
     ///
     /// Returns `false` when no request is pending or the waiter was cancelled.
-    pub fn answer_ask_user(&self, response: impl Into<String>) -> bool {
+    pub fn answer_ask_user(&self, response: ask_user::AskUserResponse) -> bool {
         let Some(pending) = self.ask_user_request.lock().take() else {
             return false;
         };
         let Some(response_tx) = pending.response_tx.lock().take() else {
             return false;
         };
-        response_tx.send(response.into()).is_ok()
+        response_tx.send(response).is_ok()
     }
 
     /// Returns the currently pending `ask_user` questions for a session.

@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy};
+use futures::FutureExt;
 
 use crate::{
     Agent,
@@ -244,11 +245,19 @@ async fn execute_with_cancel(
     let execution = tool.execute(input, &invocation_ctx);
     tokio::pin!(execution);
 
+    // A submitted user answer is durable input and wins over a simultaneous interrupt.
+    let prefer_completed_result = tool.name() == cersei_tools::tool_names::ASK_USER;
+
     // Shell consumes the typed work-cutoff deadline itself so its structured timeout result wins.
     if tool.name() == cersei_tools::tool_names::SHELL || ctx.invocation_deadline.is_none() {
         return tokio::select! {
             biased;
             () = ctx.cancel_token.cancelled() => {
+                if prefer_completed_result
+                    && let Some(result) = execution.as_mut().now_or_never()
+                {
+                    return result;
+                }
                 invocation_cancel.cancel();
                 ctx.tool_runtime
                     .terminate_shell_processes()
@@ -265,6 +274,11 @@ async fn execute_with_cancel(
     tokio::select! {
         biased;
         () = ctx.cancel_token.cancelled() => {
+            if prefer_completed_result
+                && let Some(result) = execution.as_mut().now_or_never()
+            {
+                return result;
+            }
             invocation_cancel.cancel();
             ctx.tool_runtime
                 .terminate_shell_processes()
@@ -273,11 +287,82 @@ async fn execute_with_cancel(
         }
         result = &mut execution => result,
         () = tokio::time::sleep_until(deadline.instant()) => {
+            if prefer_completed_result
+                && let Some(result) = execution.as_mut().now_or_never()
+            {
+                return result;
+            }
             invocation_cancel.cancel();
             ctx.tool_runtime
                 .terminate_shell_processes()
                 .await;
             ToolResult::error("Tool execution stopped at the run work cutoff")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cersei_tools::{
+        Extensions, ToolContext, ToolRuntimeState,
+        ask_user::{AskUserAnswer, AskUserQuestionTool, AskUserResponse},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    use super::execute_with_cancel;
+
+    #[tokio::test]
+    async fn ready_ask_user_answer_wins_over_immediate_cancellation() {
+        let cancel_token = CancellationToken::new();
+        let ctx = ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "ask-user-cancel-test".to_string(),
+            cancel_token: cancel_token.clone(),
+            tool_call_id: Some("ask-1".to_string()),
+            invocation_deadline: None,
+            tool_runtime: ToolRuntimeState::default(),
+            extensions: Extensions::default(),
+        };
+        let runtime = ctx.tool_runtime.clone();
+        let task = tokio::spawn(async move {
+            execute_with_cancel(
+                &AskUserQuestionTool,
+                serde_json::json!({
+                    "questions": [{"id": "provider", "prompt": "Which provider?"}]
+                }),
+                &ctx,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while runtime.pending_ask_user_questions().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("ask_user should become ready");
+        let response = AskUserResponse {
+            answers: vec![AskUserAnswer {
+                question_id: "provider".to_string(),
+                selected_options: Vec::new(),
+                freeform_text: Some("Use both".to_string()),
+                none_of_above: false,
+            }],
+        };
+
+        assert!(runtime.answer_ask_user(response.clone()));
+        cancel_token.cancel();
+        let result = task.await.expect("ask_user execution should finish");
+
+        assert!(!result.is_error);
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .and_then(AskUserResponse::from_details),
+            Some(response)
+        );
     }
 }

@@ -121,15 +121,11 @@ impl App {
             self.state.request_redraw();
             return;
         };
-        let Some(display_response) = self.state.transcript.selected_user_request_transcript()
-        else {
-            self.state.set_status("Type reply and press Enter");
-            self.state.request_redraw();
-            return;
-        };
 
-        if self.session.answer_user_question(&response) {
-            self.state.push_user(display_response);
+        if self.session.answer_user_question(response.clone()) {
+            self.state
+                .transcript
+                .promote_answered_user_request(response);
             self.state.clear_input();
             self.state.set_status("Sent response");
             self.state.scroll_to_bottom();

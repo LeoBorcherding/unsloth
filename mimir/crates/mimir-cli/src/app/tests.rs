@@ -194,6 +194,10 @@ impl cersei_provider::Provider for RecordingProvider {
 
 struct PendingProvider;
 
+struct AskUserProvider {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
 #[async_trait::async_trait]
 impl cersei_provider::Provider for PendingProvider {
     fn name(&self) -> &'static str {
@@ -213,6 +217,77 @@ impl cersei_provider::Provider for PendingProvider {
         _: cersei_provider::CompletionRequest,
     ) -> cersei_types::Result<cersei_provider::CompletionStream> {
         std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for AskUserProvider {
+    fn name(&self) -> &'static str {
+        "ask-user"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            system_prompt: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(
+        &self,
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if call > 0 {
+            return std::future::pending().await;
+        }
+
+        let input = json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        });
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for event in [
+            cersei_types::StreamEvent::MessageStart {
+                id: "response-1".to_string(),
+                model: "test-model".to_string(),
+            },
+            cersei_types::StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("ask-1".to_string()),
+                name: Some(cersei_tools::tool_names::ASK_USER.to_string()),
+                provider_data: serde_json::Value::Null,
+            },
+            cersei_types::StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: input.to_string(),
+            },
+            cersei_types::StreamEvent::ContentBlockStop { index: 0 },
+            cersei_types::StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(Usage::default()),
+            },
+            cersei_types::StreamEvent::MessageStop,
+        ] {
+            tx.send(event)
+                .await
+                .expect("ask_user provider stream should stay open");
+        }
+        drop(tx);
+        Ok(cersei_provider::CompletionStream::new(rx))
     }
 }
 
@@ -391,6 +466,18 @@ fn attach_pending_agent_with_memory(app: &mut App, memory: cersei_memory::JsonlS
         .working_dir(app.session_config.cwd.clone())
         .build()
         .expect("pending agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsize>) {
+    let agent = cersei_agent::Agent::builder()
+        .provider(AskUserProvider { calls })
+        .tool(cersei_tools::ask_user::AskUserQuestionTool)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .build()
+        .expect("ask_user agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
 }
@@ -680,7 +767,7 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
 }
 
 #[tokio::test]
-async fn escape_during_transcript_expansion_routes_to_stream_control() {
+async fn escape_closes_transcript_expansion_without_cancelling_stream() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
@@ -696,8 +783,10 @@ async fn escape_during_transcript_expansion_routes_to_stream_control() {
         .await
         .unwrap();
 
-    assert!(app.state.transcript_expansion_is_open());
-    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(!app.state.transcript_expansion_is_open());
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -1208,6 +1297,79 @@ async fn expired_user_request_submit_exits_question_ui() {
 }
 
 #[tokio::test]
+async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, calls.clone());
+    app.submit_prompt(prompt_submission("ask me"));
+
+    for _ in 0..32 {
+        if app.state.transcript.active_user_request().is_some() {
+            break;
+        }
+        handle_next_session_event(&mut app, "ask_user should emit a start event").await;
+    }
+    assert!(app.state.transcript.active_user_request().is_some());
+    let user_turns_before = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .filter(|turn| turn.role == crate::state::TurnRole::User)
+        .count();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let note = "  Keep commas, exactly,\nand trailing text  ";
+    app.state.insert_str(note);
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(app.state.input_is_empty());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| turn.role == crate::state::TurnRole::User)
+            .count(),
+        user_turns_before
+    );
+    let answered = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            TurnPart::Tool(tool) => tool.ask_user_response.as_ref(),
+            _ => None,
+        })
+        .expect("answered request should remain as a tool transcript row");
+    assert_eq!(answered.answers[0].selected_options, ["Both"]);
+    assert_eq!(answered.answers[0].freeform_text.as_deref(), Some(note));
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while calls.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("agent should resume after the answer");
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    drain_until_stream_cancelled(&mut app).await;
+}
+
+#[tokio::test]
 async fn user_request_notes_accept_text_after_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
@@ -1251,6 +1413,58 @@ async fn user_request_notes_accept_text_after_tab() {
             .active_user_request()
             .is_some_and(crate::state::ActiveRequest::notes_visible)
     );
+}
+
+#[tokio::test]
+async fn escape_leaves_user_request_notes_before_cancelling_question() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("ask a question"));
+    wait_for_active_session_entry(&app).await;
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.state.insert_str("draft notes");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let request = app
+        .state
+        .transcript
+        .active_user_request()
+        .expect("question should remain active after leaving notes");
+    assert!(!request.notes_visible());
+    assert_eq!(request.current_freeform_answer(), "draft notes");
+    assert_eq!(app.state.prompt.text(), "draft notes");
+    assert!(app.session.is_streaming());
+    assert!(!app.state.view.is_cancelling_stream());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert!(app.state.prompt.is_empty());
+    assert!(app.state.view.is_cancelling_stream());
 }
 
 #[tokio::test]

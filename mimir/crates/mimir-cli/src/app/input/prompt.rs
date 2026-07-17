@@ -41,11 +41,6 @@ impl App {
             if self.state.is_shell_mode() {
                 self.state.commit_input_submission(&prompt);
                 self.run_user_shell(prompt.text());
-            } else if self.session.answer_user_question(prompt.text()) {
-                self.state.commit_input_submission(&prompt);
-                self.state.push_user(prompt.text());
-                self.state.set_status("Sent response");
-                self.state.scroll_to_bottom();
             } else if self.session.is_streaming() {
                 self.state.commit_input_submission(&prompt);
                 self.enqueue_realtime_follow_up(prompt);
