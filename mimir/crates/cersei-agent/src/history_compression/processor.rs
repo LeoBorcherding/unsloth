@@ -694,6 +694,8 @@ impl HistoryProcessor {
                 kind,
                 represented_observation_sequence,
             } = prepared;
+            let live_active_status = (kind == CheckpointKind::ActiveRun)
+                .then(|| agent.runtime.tool_runtime.get_status_update());
             let checkpoint_text = facts.render_for(trigger, kind);
             let checkpoint_details =
                 crate::runner::tool_output::checkpoint_artifact_details(&facts.artifacts);
@@ -737,7 +739,11 @@ impl HistoryProcessor {
                 .clone_from(&projection.model_messages);
             *agent.conversation.cumulative_usage.lock() =
                 crate::conversation::persisted_usage_from_messages(&projection.model_messages);
-            agent.restore_status_state(&projection.model_messages);
+            match live_active_status {
+                Some(Some(snapshot)) => agent.runtime.tool_runtime.set_status_update(snapshot),
+                Some(None) => agent.runtime.tool_runtime.clear_status_update(),
+                None => agent.restore_status_state(&projection.model_messages),
+            }
             crate::runner::history::restore_session_projection(agent, &projection).await?;
             agent.runtime.tool_runtime.clear_file_state();
 

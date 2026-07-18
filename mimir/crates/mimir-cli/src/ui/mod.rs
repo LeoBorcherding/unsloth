@@ -39,7 +39,7 @@ use self::prompt::{
     render_prompt_area_cached,
 };
 use self::status::{render_status_area, render_working_status_area};
-use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
+use self::status_band::{MAX_STATUS_HEIGHT, render_compact_status, render_status_band};
 use self::theme::{app_bg, text_color, text_selection_style};
 use self::transcript::{
     PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
@@ -281,10 +281,11 @@ fn prepare_app_layout(
     let prompt_full_width = prompt_area_uses_full_width(app);
     let prompt_width = prompt_area_width(area.width, prompt_full_width);
     let agents = subagents::prepare(app, area);
-    let work_status_height = if agents.is_some() {
-        0
+    let full_status_height = work_status_height(app);
+    let work_status_height = if agents.is_some() && full_status_height > 0 {
+        1
     } else {
-        work_status_height(app)
+        full_status_height
     };
     let prompt_gap_height = idle_prompt_gap_height(
         work_status_height,
@@ -321,7 +322,7 @@ fn render_app_parts(
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
-    render_optional_work_status(app, areas.work_status, buf);
+    render_optional_work_status(app, areas.work_status, prepared.agents.is_some(), buf);
     render_prepared_agents(prepared, buf);
     render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area_cached(app, areas.input, prompt_cache, buf);
@@ -336,9 +337,13 @@ fn render_prepared_agents(prepared: &PreparedAppFrame, buf: &mut Buffer) {
     }
 }
 
-fn render_optional_work_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {
+fn render_optional_work_status(app: &App, area: Option<Rect>, compact: bool, buf: &mut Buffer) {
     if let Some(area) = area {
-        render_status_band(&app.state.status, area, buf);
+        if compact {
+            render_compact_status(&app.state.status, area, buf);
+        } else {
+            render_status_band(&app.state.status, area, buf);
+        }
     }
 }
 
@@ -870,14 +875,14 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("● Work Status (0/1)"));
-        assert!(text.contains("◐ #1 Map repository"));
+        assert!(text.contains("Tasks  0/1"));
+        assert!(text.contains("● Map repository"));
         assert!(text.contains("Type a prompt and press Enter"));
         assert!(!text.contains("mimir coding agent"));
     }
 
     #[tokio::test]
-    async fn visible_agents_widget_replaces_work_status_band() {
+    async fn visible_agents_widget_keeps_compact_tasks_summary() {
         let mut app = App::new();
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
@@ -895,12 +900,19 @@ mod tests {
 
         assert!(prepared.agents.is_some());
         assert!(prepared.areas.agents.is_some());
-        assert!(prepared.areas.work_status.is_none());
+        let tasks = prepared.areas.work_status.expect("compact tasks area");
+        assert_eq!(tasks.height, 1);
         let text = buffer_text(&buffer);
+        assert!(text.contains("Tasks  0/1 · ● Map repository"));
         assert!(text.contains("● Agents"));
         assert!(text.contains("Find auth"), "{text}");
-        assert!(!text.contains("● Work Status"));
-        assert!(!text.contains("Map repository"));
+        let tasks_row = (area.top()..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Tasks"))
+            .expect("tasks summary");
+        let agents_row = (area.top()..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Agents"))
+            .expect("agents title");
+        assert!(tasks_row < agents_row);
     }
 
     #[test]
@@ -950,8 +962,9 @@ mod tests {
         render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
         let agents = prepared.areas.agents.expect("agent widget area");
-        assert!(prepared.areas.work_status.is_none());
-        assert_eq!(prepared.areas.messages.bottom(), agents.top());
+        let tasks = prepared.areas.work_status.expect("compact tasks area");
+        assert_eq!(prepared.areas.messages.bottom(), tasks.top());
+        assert_eq!(tasks.bottom(), agents.top());
         assert!(agents.bottom() <= prepared.areas.input.top());
         assert!(prepared.areas.input.bottom() <= prepared.areas.status.top());
         assert!(prepared.areas.status.bottom() <= area.bottom());
@@ -962,7 +975,7 @@ mod tests {
             .find(|row| row_text(&buffer, area, *row).contains("Type a prompt"))
             .expect("prompt placeholder");
         assert!(agents_row < prompt_row);
-        assert!(!buffer_text(&buffer).contains("Work Status"));
+        assert!(buffer_text(&buffer).contains("Tasks  0/1 · ● A status"));
     }
 
     #[tokio::test]
@@ -1173,7 +1186,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Plan · ship-feature"));
-        assert!(!text.contains("● Work Status"));
-        assert!(!text.contains("◐ #1 Map repository"));
+        assert!(!text.contains("Tasks  0/1"));
+        assert!(!text.contains("● Map repository"));
     }
 }

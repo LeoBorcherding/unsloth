@@ -199,6 +199,180 @@ fn prompt_command_terminal_status_matches_run_result() {
     );
 }
 
+#[test]
+fn status_reminder_cadence_is_one_shot_until_a_successful_update() {
+    let mut cadence = StatusReminderCadence::default();
+
+    cadence.record_tool_batch(false, true);
+    assert!(!cadence.should_attach(StatusSnapshotKind::Absent));
+    cadence.record_tool_batch(false, true);
+    assert!(cadence.should_attach(StatusSnapshotKind::Absent));
+
+    cadence.reminded = true;
+    cadence.record_tool_batch(false, true);
+    assert!(!cadence.should_attach(StatusSnapshotKind::Absent));
+
+    cadence.record_tool_batch(true, false);
+    assert!(!cadence.reminded);
+    assert!(!cadence.should_attach(StatusSnapshotKind::Absent));
+}
+
+#[test]
+fn status_reminder_uses_the_longer_active_snapshot_cadence() {
+    let mut cadence = StatusReminderCadence::default();
+
+    for _ in 0..3 {
+        cadence.record_tool_batch(false, true);
+    }
+    assert!(!cadence.should_attach(StatusSnapshotKind::Active));
+    cadence.record_tool_batch(false, true);
+    assert!(cadence.should_attach(StatusSnapshotKind::Active));
+    assert!(!cadence.should_attach(StatusSnapshotKind::Terminal));
+}
+
+#[test]
+fn status_reminder_excludes_control_only_tools_from_substantive_work() {
+    for name in [
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_tools::tool_names::ASK_USER,
+        cersei_tools::tool_names::SUBMIT,
+        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+    ] {
+        assert!(!is_substantive_tool_name(name), "{name}");
+    }
+    assert!(is_substantive_tool_name(cersei_tools::tool_names::SHELL));
+}
+
+#[test]
+fn non_empty_build_run_clears_only_an_all_terminal_snapshot() {
+    use cersei_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
+
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let terminal = StatusSnapshot {
+        analysis: None,
+        items: vec![StatusItem {
+            step: "Done".to_string(),
+            status: StatusItemStatus::Completed,
+        }],
+        next_step: None,
+    };
+
+    agent
+        .runtime
+        .tool_runtime
+        .set_status_update(terminal.clone());
+    assert!(!clear_terminal_status_for_run(&agent, &RunInput::new("")));
+    assert_eq!(
+        agent.runtime.tool_runtime.get_status_update(),
+        Some(terminal.clone())
+    );
+
+    assert!(!clear_terminal_status_for_run(
+        &agent,
+        &RunInput::new("Draft a plan").with_task_intent(TaskIntent::PlanDraft),
+    ));
+    assert_eq!(
+        agent.runtime.tool_runtime.get_status_update(),
+        Some(terminal)
+    );
+
+    assert!(clear_terminal_status_for_run(
+        &agent,
+        &RunInput::new("Start the next task")
+    ));
+    assert!(agent.runtime.tool_runtime.get_status_update().is_none());
+}
+
+#[tokio::test]
+async fn non_empty_build_run_clears_terminal_status_restored_from_cold_history() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    memory
+        .append_entries(
+            "cold-terminal-status",
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("finish old work")),
+                cersei_memory::SessionAppendItem::Message(checkpoint_tool_call(
+                    "status-old",
+                    cersei_tools::tool_names::UPDATE_STATUS,
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::tool_result_with_details(
+                    "status-old",
+                    cersei_tools::tool_names::UPDATE_STATUS,
+                    cersei_types::ToolResultContent::Text("Status updated".to_string()),
+                    false,
+                    serde_json::json!({
+                        "tool": cersei_tools::tool_names::UPDATE_STATUS,
+                        "items": [{"step": "Old work", "status": "completed"}],
+                        "completed": 1,
+                        "total": 1
+                    }),
+                )),
+            ],
+        )
+        .await
+        .expect("terminal status history should append");
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory.clone())
+        .session_id("cold-terminal-status")
+        .model("model")
+        .build()
+        .expect("agent should build");
+
+    run_agent(&agent, RunInput::new("start the next task"))
+        .await
+        .expect("new build run should complete");
+
+    assert!(agent.runtime.tool_runtime.get_status_update().is_none());
+
+    let restored_history = memory
+        .load("cold-terminal-status")
+        .await
+        .expect("updated history should load");
+    let restored_agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("restored agent should build");
+    restored_agent.restore_status_state(&restored_history);
+    assert!(
+        restored_agent
+            .runtime
+            .tool_runtime
+            .get_status_update()
+            .is_none()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn finalization_transitions_remove_status_reminder_guidance() {
+    let mut request_kind = ModelRequestKind::Ordinary;
+    let mut guidance = vec![RequestGuidance::StatusReminder];
+    let mut names = guidance_trace_names(&guidance);
+
+    enter_finalization(&mut request_kind, &mut guidance, &mut names, None);
+    assert_eq!(guidance, vec![RequestGuidance::Finalization]);
+    assert_eq!(names, vec!["finalization"]);
+
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    tokio::time::advance(Duration::from_secs(95)).await;
+    assert!(execution.snapshot().work_cutoff_reached);
+    request_kind = ModelRequestKind::Ordinary;
+    guidance = vec![RequestGuidance::StatusReminder];
+    names = guidance_trace_names(&guidance);
+
+    promote_to_finalization(&execution, &mut request_kind, &mut guidance, &mut names);
+    assert_eq!(guidance, vec![RequestGuidance::Finalization]);
+    assert_eq!(names, vec!["finalization"]);
+}
+
 #[derive(Clone)]
 struct CapturingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
@@ -351,6 +525,12 @@ struct FastToolThenEndProvider {
 }
 
 #[derive(Clone, Default)]
+struct TwoFastToolsThenEndProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
 struct CreateThenEndProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
@@ -437,6 +617,12 @@ impl AdvanceThenFinalizeProvider {
 impl FastToolThenEndProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl TwoFastToolsThenEndProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests.lock().expect("request capture mutex").clone()
     }
 }
 
@@ -1056,6 +1242,41 @@ impl Provider for FastToolThenEndProvider {
     async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                "FastTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for TwoFastToolsThenEndProvider {
+    fn name(&self) -> &'static str {
+        "two-fast-tools-then-end"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex")
+            .push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index < 2 {
             Ok(streaming_tool_call_response(
                 "FastTool",
                 serde_json::json!({}),
@@ -2603,6 +2824,38 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
 }
 
 #[tokio::test]
+async fn status_reminder_joins_the_existing_request_after_two_substantive_batches() {
+    let provider = TwoFastToolsThenEndProvider::default();
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(FastTool)
+        .tool(cersei_tools::status_update::StatusUpdateTool)
+        .build()
+        .expect("agent should build");
+
+    let output = run_agent(&agent, RunInput::new("complete a multi-step task"))
+        .await
+        .expect("agent should complete");
+
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 3, "the reminder must not create a request");
+    assert_eq!(output.turns, 3);
+    let reminders = requests
+        .iter()
+        .filter(|request| {
+            request.system.as_deref().is_some_and(|system| {
+                system.contains("Never replace an otherwise-ready final response")
+            })
+        })
+        .count();
+    assert_eq!(reminders, 1);
+    assert!(requests[2].system.as_deref().is_some_and(|system| {
+        system.contains("Never replace an otherwise-ready final response")
+    }));
+}
+
+#[tokio::test]
 async fn fake_provider_leaked_minimax_control_protocol_is_terminal_error() {
     let raw_protocol =
         "]<]minimax[>[<tool_call>\n]<]minimax[>[<invoke name=\"shell\">\n]<]minimax[>[</tool_call>";
@@ -3326,6 +3579,88 @@ async fn active_checkpoint_stops_at_work_cutoff() {
                 && checkpoint.duration_ms == Some(9_000)
                 && checkpoint.execution.as_ref().is_some_and(|snapshot| snapshot.work_cutoff_reached)
     )));
+}
+
+#[tokio::test]
+async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_round() {
+    use cersei_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
+
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let snapshot = StatusSnapshot {
+        analysis: Some("Cadence implementation is active".to_string()),
+        items: vec![StatusItem {
+            step: "Implement cadence".to_string(),
+            status: StatusItemStatus::InProgress,
+        }],
+        next_step: Some("Run focused tests".to_string()),
+    };
+    let messages = vec![
+        Message::user("preserve the live work status"),
+        checkpoint_tool_call("status-old", cersei_tools::tool_names::UPDATE_STATUS),
+        Message::tool_result_with_details(
+            "status-old",
+            cersei_tools::tool_names::UPDATE_STATUS,
+            cersei_types::ToolResultContent::Text("Status updated".to_string()),
+            false,
+            serde_json::json!({
+                "tool": cersei_tools::tool_names::UPDATE_STATUS,
+                "analysis": snapshot.analysis,
+                "items": snapshot.items,
+                "next_step": snapshot.next_step,
+                "completed": 0,
+                "total": 1
+            }),
+        ),
+        checkpoint_tool_call("read-old", "read_file"),
+        Message::tool_result("read-old", "read_file", "old output ".repeat(20_000), false),
+        checkpoint_tool_call("shell-recent", "shell"),
+        Message::tool_result(
+            "shell-recent",
+            "shell",
+            "recent output ".repeat(20_000),
+            false,
+        ),
+    ];
+    persist_active_checkpoint_history(&memory, "status-active-checkpoint", &messages).await;
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory)
+        .session_id("status-active-checkpoint")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    agent
+        .runtime
+        .tool_runtime
+        .set_status_update(snapshot.clone());
+    let (event_tx, _event_rx) = mpsc::channel(16);
+
+    let outcome = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &CancellationToken::new(),
+        &CancellationToken::new(),
+        &ExecutionController::new(None),
+        Some(80_000),
+        "status preservation test",
+    )
+    .await
+    .expect("active checkpoint should succeed")
+    .expect("active checkpoint should return an outcome");
+    let crate::HistoryCompressionOutcome::Applied(projection) = outcome else {
+        panic!("active checkpoint should apply");
+    };
+
+    assert!(
+        cersei_tools::status_update::latest_status_from_messages(&projection.model_messages)
+            .is_none(),
+        "the old status tool round should be removed from the projection"
+    );
+    assert_eq!(
+        agent.runtime.tool_runtime.get_status_update(),
+        Some(snapshot)
+    );
 }
 
 #[tokio::test]

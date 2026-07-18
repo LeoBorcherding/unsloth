@@ -9,6 +9,8 @@ use cersei_types::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+const STATUS_BOUNDARY_DETAILS_KEY: &str = "status_boundary";
+
 /// One model-supplied status item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,12 +61,28 @@ pub fn clear_status(state: &ToolRuntimeState) {
     state.clear_status_update();
 }
 
+/// Mark an existing user message as the start of work after a terminal snapshot.
+pub fn mark_status_boundary(message: &mut Message) {
+    let Message::User(user) = message else {
+        return;
+    };
+    if !user.details.is_object() {
+        user.details = serde_json::json!({});
+    }
+    user.details[STATUS_BOUNDARY_DETAILS_KEY] = Value::Bool(true);
+}
+
 /// Rebuild the latest status snapshot from session messages.
 #[must_use]
 pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapshot> {
     let mut latest = None;
 
     for message in messages {
+        if matches!(message, Message::User(user) if user.details[STATUS_BOUNDARY_DETAILS_KEY].as_bool() == Some(true))
+        {
+            latest = None;
+            continue;
+        }
         let Some(tool_result) = message.as_tool_result() else {
             continue;
         };
@@ -519,6 +537,29 @@ mod tests {
                     "delivery_stages": 1
                 }),
             ),
+        ];
+
+        assert!(latest_status_from_messages(&messages).is_none());
+    }
+
+    #[test]
+    fn latest_status_from_messages_clears_at_a_persisted_status_boundary() {
+        let mut boundary = Message::user("start the next build task");
+        mark_status_boundary(&mut boundary);
+        let messages = vec![
+            Message::tool_result_with_details(
+                "status-1",
+                crate::tool_names::UPDATE_STATUS,
+                ToolResultContent::Text("ok".to_string()),
+                false,
+                serde_json::json!({
+                    "tool": crate::tool_names::UPDATE_STATUS,
+                    "items": [{"step": "Old task", "status": "completed"}],
+                    "completed": 1,
+                    "total": 1
+                }),
+            ),
+            boundary,
         ];
 
         assert!(latest_status_from_messages(&messages).is_none());

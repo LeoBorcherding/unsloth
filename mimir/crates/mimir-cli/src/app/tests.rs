@@ -482,6 +482,71 @@ fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsiz
     app.sync_agent_mode();
 }
 
+#[test]
+fn execution_started_refreshes_status_from_the_session_agent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let agent = app.session.agent().expect("agent should be attached");
+    agent.restore_session_messages(&[Message::tool_result_with_details(
+        "status-1",
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_types::ToolResultContent::Text("Status updated".to_string()),
+        false,
+        json!({
+            "tool": cersei_tools::tool_names::UPDATE_STATUS,
+            "items": [{"step": "Fresh session status", "status": "in_progress"}],
+            "completed": 0,
+            "total": 1
+        }),
+    )]);
+    app.state
+        .set_status_items(vec![in_progress_status("Stale UI status")]);
+
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionStarted(
+        cersei_agent::ExecutionController::new(None).snapshot(),
+    ))));
+
+    assert_eq!(app.state.status.items()[0].step, "Fresh session status");
+}
+
+#[tokio::test]
+async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
+    let temp = tempfile::tempdir().expect("tempdir should open");
+    let session_id = "live-status-projection";
+    let mut app = App::new_with_session_config(
+        EventHandler::new_for_test(),
+        SessionConfig::with_id(temp.path(), session_id),
+    );
+    attach_noop_agent(&mut app);
+    let agent = app.session.agent().expect("agent should be attached");
+    agent.restore_session_messages(&[Message::tool_result_with_details(
+        "status-live",
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_types::ToolResultContent::Text("Status updated".to_string()),
+        false,
+        json!({
+            "tool": cersei_tools::tool_names::UPDATE_STATUS,
+            "items": [{"step": "Preserve live status", "status": "in_progress"}],
+            "completed": 0,
+            "total": 1
+        }),
+    )]);
+    app.memory
+        .checkpoint(session_id, &[Message::user("compacted history")], &[])
+        .await
+        .expect("projection history should checkpoint");
+    let projection = app
+        .memory
+        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+
+    app.apply_live_session_projection(&projection);
+
+    assert_eq!(agent.status_items()[0].step, "Preserve live status");
+    assert_eq!(app.state.status.items()[0].step, "Preserve live status");
+}
+
 fn completed_subagent_snapshot(
     id: &str,
     description: &str,

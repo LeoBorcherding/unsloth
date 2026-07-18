@@ -950,7 +950,7 @@ impl App {
             &artifact_root,
             &self.session_config.cwd.join(".mimir").join("plans"),
         );
-        self.apply_projection_runtime_state(projection);
+        self.apply_projection_runtime_state(projection, true);
     }
 
     pub(super) fn apply_live_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
@@ -958,10 +958,15 @@ impl App {
             return;
         }
         self.state.apply_live_history_projection(projection);
-        self.apply_projection_runtime_state(projection);
+        self.apply_projection_runtime_state(projection, false);
+        self.refresh_status_from_session();
     }
 
-    fn apply_projection_runtime_state(&mut self, projection: &SessionProjectionSnapshot) {
+    fn apply_projection_runtime_state(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        restore_agent_messages: bool,
+    ) {
         self.session_active_leaf = projection.active_leaf.clone();
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
@@ -971,7 +976,7 @@ impl App {
                 selected.session_mode()
             });
         self.sync_input_mode_to_session_mode(session_mode);
-        if let Some(agent) = self.session.agent() {
+        if restore_agent_messages && let Some(agent) = self.session.agent() {
             agent.restore_session_messages(&projection.model_messages);
         }
         self.sync_runtime_plan_artifact();

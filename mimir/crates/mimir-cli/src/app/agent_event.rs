@@ -143,8 +143,12 @@ impl App {
                     .view
                     .set_model_retry(retry.attempt, retry.max_attempts, retry.delay);
             }
-            EventOutcome::ExecutionStarted(snapshot)
-            | EventOutcome::ExecutionPhaseChanged(snapshot) => {
+            EventOutcome::ExecutionStarted(snapshot) => {
+                self.refresh_status_from_session();
+                self.state
+                    .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
+            }
+            EventOutcome::ExecutionPhaseChanged(snapshot) => {
                 self.state
                     .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
             }
@@ -168,8 +172,8 @@ impl App {
                 self.handle_run_complete(stream_kind, output).await;
             }
             EventOutcome::ModelResponseStarted { .. } => self.state.view.clear_model_retry(),
-            EventOutcome::TurnStarted { .. }
-            | EventOutcome::ModelRequestStarted(_)
+            EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
+            EventOutcome::ModelRequestStarted(_)
             | EventOutcome::TokenWarning
             | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::ExecutionFinished(_)

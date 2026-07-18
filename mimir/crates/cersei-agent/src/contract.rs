@@ -53,6 +53,7 @@ pub enum RequestGuidance {
     RepeatedToolErrors,
     MaxTokenContinuation,
     Finalization,
+    StatusReminder,
     ToolOutcome(String),
     PlanIntent(String),
     FileContextChanged(Vec<String>),
@@ -68,6 +69,7 @@ impl RequestGuidance {
 
             Self::Finalization => "finalization",
             Self::MaxTokenContinuation => "max_token_continuation",
+            Self::StatusReminder => "status_reminder",
             Self::ToolOutcome(_) => "tool_outcome",
 
             Self::PlanIntent(_) => "plan_intent",
@@ -87,6 +89,7 @@ impl RequestGuidance {
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
 
             Self::Finalization => "Finalize now in one concise response. Preserve the best result, state what was verified and what time pressure prevented, and do not start or continue ordinary work. In Plan mode, use only `submit` or `intermediate_answer` when a terminal tool is required.".to_string(),
+            Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
             Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
@@ -1065,6 +1068,34 @@ mod tests {
                 .contains("Recent tool outcome guidance:\nsearch_contents_by_grep")
         );
         assert_eq!(opts.request_guidance[0].trace_name(), "tool_outcome");
+    }
+
+    #[test]
+    fn status_reminder_is_conditional_and_does_not_request_an_extra_turn() {
+        let opts = AgentContractOptions {
+            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            request_guidance: vec![RequestGuidance::StatusReminder],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("the current snapshot remains accurate")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("finish or continue normally")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Never replace an otherwise-ready final response")
+        );
+        assert_eq!(opts.request_guidance[0].trace_name(), "status_reminder");
     }
 
     #[test]

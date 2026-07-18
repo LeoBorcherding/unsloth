@@ -20,6 +20,10 @@ impl GuidanceQueue {
         self.push(RequestGuidance::MaxTokenContinuation);
     }
 
+    pub(super) fn push_status_reminder(&mut self) {
+        self.push(RequestGuidance::StatusReminder);
+    }
+
     pub(super) fn push_tool_outcome(&mut self, guidance: impl Into<String>) {
         let guidance = trim_tool_outcome_guidance(guidance.into());
         let already_pending = self.pending.iter().any(
@@ -101,5 +105,14 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn status_reminder_is_request_local() {
+        let mut queue = GuidanceQueue::new();
+        queue.push_status_reminder();
+
+        assert_eq!(queue.drain(), vec![RequestGuidance::StatusReminder]);
+        assert!(queue.drain().is_empty());
     }
 }

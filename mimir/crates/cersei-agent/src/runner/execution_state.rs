@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use cersei_tools::status_update::StatusItemStatus;
 use cersei_tools::{RuntimeObservation, RuntimeObservationKind, ToolOutputProfile};
 use cersei_types::{Message, text::truncate_middle_with_marker};
 
@@ -44,11 +45,44 @@ pub(super) fn assemble(
         "- Progress: {} model call(s); {} tool call(s)",
         snapshot.model_calls, snapshot.tool_calls
     );
+    append_status_fact(&mut text, agent);
 
     append_context_fact(&mut text, agent, request_messages);
     append_shell_facts(&mut text, agent);
     append_observations(&mut text, agent, request_messages);
     text.trim_end().to_string()
+}
+
+fn append_status_fact(text: &mut String, agent: &Agent) {
+    let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
+        return;
+    };
+    let count = |status| {
+        snapshot
+            .items
+            .iter()
+            .filter(|item| item.status == status)
+            .count()
+    };
+    let terminal = snapshot.items.iter().all(|item| item.status.is_terminal());
+    let _ = write!(
+        text,
+        "- Work status: {}; {} completed, {} in progress, {} pending, {} failed, {} cancelled",
+        if terminal { "terminal" } else { "active" },
+        count(StatusItemStatus::Completed),
+        count(StatusItemStatus::InProgress),
+        count(StatusItemStatus::Pending),
+        count(StatusItemStatus::Failed),
+        count(StatusItemStatus::Cancelled),
+    );
+    if let Some(active) = snapshot
+        .items
+        .iter()
+        .find(|item| item.status == StatusItemStatus::InProgress)
+    {
+        let _ = write!(text, "; current: {}", bounded_runtime_text(&active.step));
+    }
+    text.push('\n');
 }
 
 pub(super) fn observation_from_tool_result(
@@ -410,5 +444,49 @@ mod tests {
         for (index, item) in guidance.iter().enumerate() {
             assert!(guidance[..index].iter().all(|earlier| earlier != item));
         }
+    }
+
+    #[test]
+    fn execution_state_includes_compact_live_status_facts() {
+        use cersei_tools::status_update::{StatusItem, StatusSnapshot};
+
+        let agent = agent();
+        agent
+            .runtime
+            .tool_runtime
+            .set_status_update(StatusSnapshot {
+                analysis: Some("internal detail omitted from execution facts".to_string()),
+                items: vec![
+                    StatusItem {
+                        step: "Inspect runner".to_string(),
+                        status: StatusItemStatus::Completed,
+                    },
+                    StatusItem {
+                        step: "Implement cadence".to_string(),
+                        status: StatusItemStatus::InProgress,
+                    },
+                    StatusItem {
+                        step: "Run tests".to_string(),
+                        status: StatusItemStatus::Pending,
+                    },
+                ],
+                next_step: Some("Patch the run loop".to_string()),
+            });
+
+        let rendered = assemble(&agent, &ExecutionController::new(None), &[]);
+
+        assert!(rendered.contains(
+            "Work status: active; 1 completed, 1 in progress, 1 pending, 0 failed, 0 cancelled"
+        ));
+        assert!(rendered.contains("current: Implement cadence"));
+        assert!(!rendered.contains("Patch the run loop"));
+        assert!(!rendered.contains("internal detail omitted"));
+    }
+
+    #[test]
+    fn execution_state_omits_absent_status_snapshot() {
+        let rendered = assemble(&agent(), &ExecutionController::new(None), &[]);
+
+        assert!(!rendered.contains("Work status:"));
     }
 }

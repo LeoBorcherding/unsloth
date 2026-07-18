@@ -188,9 +188,19 @@ pub(super) fn fast_code_workflow(_context: BuildWorkflowContext<'_>) -> String {
 pub(super) fn code_workflow(context: BuildWorkflowContext<'_>) -> String {
     let context = context.prompt;
     let initial_plan = if context.update_status_available {
-        " Privately identify the necessary work steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal this private working outline during the first step of the current session. Once enough context has been gathered, use the `update_status` tool to publish or refresh the concise work status for the User."
+        " Privately identify the necessary work steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal this private working outline during the first step of the current session. Once enough context has been gathered and the work is clearly non-trivial and multi-step, initialize the concise work status with the `update_status` tool."
     } else {
         " Privately identify the necessary work steps to resolve <issue_description> as a private working outline, using both the recommended steps provided below and any requirements from <issue_description>."
+    };
+    let implementation_status = if context.update_status_available {
+        "\n    - At a meaningful workflow transition, refresh the complete `update_status` snapshot before advancing: mark the previous active step terminal and the next step `in_progress` in the same call. Do not update status after every tool call."
+    } else {
+        ""
+    };
+    let final_status = if context.update_status_available {
+        " Before the final response, reconcile any existing `update_status` snapshot with the actual outcomes. Keep this within the ordinary workflow; do not add a separate status-only round after the work is otherwise complete."
+    } else {
+        ""
     };
     format!(
         r"Scope: any modifications including refactorings, writing/fixing tests, changing settings, and documentation/KDoc/CHANGELOG updates.
@@ -203,7 +213,7 @@ Workflow:
     - Refactoring: rely on existing tests for the affected code. Add new tests only if coverage is clearly missing or the refactoring changes behavior assumptions.
     - Stochastic/ML/Statistical tasks: set random seeds for reproducibility where applicable. Identify all validation metrics required to solve the issue and include them in your validation pipeline. Before running the full training pipeline, test all components on a small data sample and/or with a few training iterations.
     - Non-code tasks such as documentation-only or comments-only changes: skip build and tests when they are not relevant.
-  4. Implement the minimal changes only if code changes are required. Edit the project to resolve the issue, ensuring edge cases are properly handled.
+  4. Implement the minimal changes only if code changes are required. Edit the project to resolve the issue, ensuring edge cases are properly handled.{implementation_status}
   5. Execute & Validate Tests.
     - If a reproducer script was created, execute it again after your fix to confirm that <issue_description> is resolved.
     - For trivial changes, running the directly affected test file(s) may suffice.
@@ -220,7 +230,7 @@ Workflow:
       - Using skip flags (for example, -DskipTests, --testPathIgnorePatterns).
   6. Run the application when applicable.
     - If <issue_description> or the User's guidelines suggest running the code/application, launch it to verify correct behavior.
-  7. Submit the result in the final assistant response. Provide a concise summary of the solution, the changes made if any, and the final status of the issue.
+  7. Submit the result in the final assistant response. Provide a concise summary of the solution, the changes made if any, and the final status of the issue.{final_status}
 Constraints:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
@@ -437,9 +447,16 @@ mod tests {
         assert!(brainstorm.contains("update_status"));
         assert!(code.contains("private working outline"));
         assert!(code.contains("update_status"));
+        assert!(code.contains("non-trivial and multi-step"));
+        assert!(code.contains("meaningful workflow transition"));
+        assert!(code.contains("Do not update status after every tool call"));
+        assert!(code.contains("reconcile any existing `update_status` snapshot"));
+        assert!(code.contains("do not add a separate status-only round"));
         assert!(code.contains("Define Test Strategy"));
         assert!(!brainstorm_without_status.contains("update_status"));
         assert!(!code_without_status.contains("update_status"));
+        assert!(!code_without_status.contains("meaningful workflow transition"));
+        assert!(!code_without_status.contains("status-only round"));
     }
 
     #[test]

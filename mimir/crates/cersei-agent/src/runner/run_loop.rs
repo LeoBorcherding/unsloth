@@ -93,6 +93,7 @@ pub async fn run_agent_streaming(
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
     let execution = ExecutionController::new(input.execution_window());
+    let status_boundary = clear_terminal_status_for_run(agent, &input);
 
     emit_agent_event(
         agent,
@@ -135,6 +136,7 @@ pub async fn run_agent_streaming(
         &run_cancel,
         &graceful_cancel,
         &execution,
+        status_boundary,
     )
     .await
     {
@@ -562,6 +564,7 @@ async fn complete_cancelled_before_turn(
 
 struct StreamingRunState {
     guidance: GuidanceQueue,
+    status_reminder: StatusReminderCadence,
     tool_state: ToolExecutionState,
     stop_policy: StopPolicy,
     tool_calls: Vec<ToolCallRecord>,
@@ -583,6 +586,7 @@ impl StreamingRunState {
 
         Self {
             guidance,
+            status_reminder: StatusReminderCadence::default(),
             tool_state: ToolExecutionState::new(agent, tool_cancel),
             stop_policy: StopPolicy::new(),
             tool_calls: Vec::new(),
@@ -596,6 +600,105 @@ impl StreamingRunState {
         self.turn = self.turn.saturating_add(1);
         self.turn
     }
+}
+
+const STATUS_REMINDER_ABSENT_BATCHES: u8 = 2;
+const STATUS_REMINDER_ACTIVE_BATCHES: u8 = 4;
+
+#[derive(Debug, Default)]
+struct StatusReminderCadence {
+    substantive_batches: u8,
+    reminded: bool,
+}
+
+impl StatusReminderCadence {
+    fn record_tool_batch(
+        &mut self,
+        successful_status_update: bool,
+        successful_substantive_tool: bool,
+    ) {
+        if successful_status_update {
+            self.substantive_batches = 0;
+            self.reminded = false;
+            return;
+        }
+
+        if successful_substantive_tool {
+            self.substantive_batches = self.substantive_batches.saturating_add(1);
+        }
+    }
+
+    fn should_attach(&self, status: StatusSnapshotKind) -> bool {
+        if self.reminded {
+            return false;
+        }
+        let threshold = match status {
+            StatusSnapshotKind::Absent => STATUS_REMINDER_ABSENT_BATCHES,
+            StatusSnapshotKind::Active => STATUS_REMINDER_ACTIVE_BATCHES,
+            StatusSnapshotKind::Terminal => return false,
+        };
+        self.substantive_batches >= threshold
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusSnapshotKind {
+    Absent,
+    Active,
+    Terminal,
+}
+
+fn status_snapshot_kind(agent: &Agent) -> StatusSnapshotKind {
+    let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
+        return StatusSnapshotKind::Absent;
+    };
+    if snapshot.items.iter().all(|item| item.status.is_terminal()) {
+        StatusSnapshotKind::Terminal
+    } else {
+        StatusSnapshotKind::Active
+    }
+}
+
+fn clear_terminal_status_for_run(agent: &Agent, input: &RunInput) -> bool {
+    if input.visible_text().trim().is_empty() || !input_targets_build(agent, input) {
+        return false;
+    }
+    if status_snapshot_kind(agent) == StatusSnapshotKind::Terminal {
+        agent.runtime.tool_runtime.clear_status_update();
+        return true;
+    }
+    false
+}
+
+fn input_targets_build(agent: &Agent, input: &RunInput) -> bool {
+    match input.task_intent() {
+        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => false,
+        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask => true,
+        TaskIntent::Mode { mode } => mode.session_mode() == SessionMode::Build,
+        TaskIntent::AutoRoute => agent.mode() == SessionMode::Build,
+    }
+}
+
+fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
+    agent.tools.iter().any(|tool| {
+        tool.name() == cersei_tools::tool_names::UPDATE_STATUS
+            && crate::turn_mode::tool_policy::model_visible_tool(
+                &selection,
+                tool.as_ref(),
+                false,
+                ModelRequestKind::Ordinary,
+            )
+    })
+}
+
+fn is_substantive_tool_name(name: &str) -> bool {
+    !matches!(
+        name,
+        cersei_tools::tool_names::UPDATE_STATUS
+            | cersei_tools::tool_names::ASK_USER
+            | cersei_tools::tool_names::SUBMIT
+            | cersei_tools::tool_names::INTERMEDIATE_ANSWER
+    )
 }
 
 fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
@@ -928,8 +1031,10 @@ async fn load_context_for_run(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
+    status_boundary: bool,
 ) -> Result<RunInput> {
     history::load_session_history(agent, event_tx).await?;
+    let status_boundary = clear_terminal_status_for_run(agent, &input) || status_boundary;
     reconcile_interrupted_run(agent).await?;
     agent
         .runtime
@@ -937,7 +1042,10 @@ async fn load_context_for_run(
         .process_before_run(agent, event_tx, run_cancel, graceful_cancel, execution)
         .await?;
     let input = effective_input_for_run(agent, input);
-    let user_message = reference_context::user_message_for_input(agent, &input)?;
+    let mut user_message = reference_context::user_message_for_input(agent, &input)?;
+    if status_boundary {
+        cersei_tools::status_update::mark_status_boundary(&mut user_message);
+    }
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
     Ok(input)
 }
@@ -986,6 +1094,15 @@ async fn prepare_next_turn(
     } else {
         ModelRequestKind::Ordinary
     };
+    if request_kind == ModelRequestKind::Ordinary
+        && status_tool_available(agent, state.selection)
+        && state
+            .status_reminder
+            .should_attach(status_snapshot_kind(agent))
+    {
+        state.guidance.push_status_reminder();
+        state.status_reminder.reminded = true;
+    }
     Ok(Some((turn, request_kind)))
 }
 
@@ -2100,6 +2217,7 @@ fn enter_finalization(
     reason: Option<String>,
 ) {
     *request_kind = ModelRequestKind::Finalization;
+    request_guidance.retain(|guidance| !matches!(guidance, RequestGuidance::StatusReminder));
     request_guidance.push(RequestGuidance::Finalization);
     if let Some(reason) = reason {
         request_guidance.push(RequestGuidance::Custom(reason));
@@ -2115,6 +2233,7 @@ fn promote_to_finalization(
 ) {
     if *request_kind == ModelRequestKind::Ordinary && execution.snapshot().work_cutoff_reached {
         *request_kind = ModelRequestKind::Finalization;
+        request_guidance.retain(|guidance| !matches!(guidance, RequestGuidance::StatusReminder));
         request_guidance.push(RequestGuidance::Finalization);
         *guidance_names = guidance_trace_names(request_guidance);
     }
@@ -2167,6 +2286,7 @@ async fn handle_stop_reason(
                 record_cutoff_tool_results(agent, response).await?;
                 return Ok(TurnAction::ContinueImmediately);
             }
+            let first_new_tool_call = state.tool_calls.len();
             tool_pipeline::execute_tool_calls(
                 agent,
                 &mut state.tool_state,
@@ -2184,6 +2304,16 @@ async fn handle_stop_reason(
                 &mut state.guidance,
             )
             .await?;
+            let new_tool_calls = &state.tool_calls[first_new_tool_call..];
+            let successful_status_update = new_tool_calls
+                .iter()
+                .any(|call| call.name == cersei_tools::tool_names::UPDATE_STATUS && !call.is_error);
+            let successful_substantive_tool = new_tool_calls
+                .iter()
+                .any(|call| !call.is_error && is_substantive_tool_name(&call.name));
+            state
+                .status_reminder
+                .record_tool_batch(successful_status_update, successful_substantive_tool);
             if request_kind == ModelRequestKind::Finalization {
                 return Ok(TurnAction::Break);
             }
