@@ -102,11 +102,7 @@ impl App {
 
     fn start_agent_input_with_user_echo(&mut self, input: cersei_agent::RunInput, echo_user: bool) {
         self.clear_stream_control();
-        let input = if input.prompt_intent() == cersei_types::PromptIntent::RealtimeFollowUp {
-            input.with_active_subagents(self.subagents.active_background_presentations())
-        } else {
-            input
-        };
+        let input = input.with_active_subagents(self.subagents.active_background_presentations());
         if echo_user {
             let prompt = input.visible_text().to_string();
             self.state.push_user(&prompt);
@@ -363,6 +359,12 @@ impl App {
         if self.session.has_pending_follow_ups() {
             return;
         }
+        if self.state.plan.lifecycle().is_some_and(|lifecycle| {
+            lifecycle.status == cersei_memory::PlanLifecycleStatus::ReviewPending
+        }) {
+            self.persist_plan_subagent_completions();
+            return;
+        }
         while !self.pending_subagent_completions.is_empty() {
             let batch_len = self
                 .pending_subagent_completions
@@ -394,6 +396,45 @@ impl App {
         }
     }
 
+    fn persist_plan_subagent_completions(&mut self) {
+        while !self.pending_subagent_completions.is_empty() {
+            let batch_len = self
+                .pending_subagent_completions
+                .len()
+                .min(crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS);
+            let completions = self
+                .pending_subagent_completions
+                .drain(..batch_len)
+                .filter(|run_id| self.subagents.claim_completion(run_id))
+                .filter_map(|run_id| self.subagents.outcome(&run_id).ok().flatten())
+                .filter_map(|outcome| {
+                    crate::subagents::runs::completion_context(
+                        &outcome,
+                        crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if completions.is_empty() {
+                continue;
+            }
+            let Some(agent) = self.session.agent() else {
+                return;
+            };
+            let command_id = format!("prompt-plan-{}", cersei_memory::new_session_id());
+            let command = cersei_agent::RunInput::subagent_completion_follow_up(completions)
+                .prompt_command(command_id, cersei_memory::PromptCommandStatus::Started);
+            tokio::spawn(async move {
+                if let Err(error) = agent.append_prompt_command(command).await {
+                    tracing::warn!(
+                        target: "mimir_cli",
+                        error = %error,
+                        "failed to persist plan subagent completion notice"
+                    );
+                }
+            });
+        }
+    }
+
     pub(super) fn handle_subagent_completed(&mut self, session_id: &str, run_id: &str) {
         if session_id != self.session_config.id {
             return;
@@ -410,13 +451,6 @@ impl App {
             return;
         };
 
-        if let Some(tool_call_id) = outcome.snapshot.parent_tool_call_id.as_deref() {
-            self.state.update_agent_launch(
-                tool_call_id,
-                &crate::ui::subagents::inline_progress(&outcome.snapshot, false),
-                &outcome.snapshot.presentation(),
-            );
-        }
         let Some(completion) = crate::subagents::runs::completion_context(
             &outcome,
             crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
@@ -592,6 +626,7 @@ impl App {
         } else if self.state.is_plan_mode() {
             input
                 .with_task_intent(cersei_agent::TaskIntent::PlanRefine { artifact })
+                .with_prompt_intent(cersei_agent::PromptIntent::Continue)
                 .with_plan_markdown(plan.markdown.as_str())
         } else {
             input

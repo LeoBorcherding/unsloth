@@ -317,14 +317,7 @@ async fn replace_agent_projection(
     agent: &Agent,
     projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
-    agent
-        .conversation
-        .messages
-        .lock()
-        .clone_from(&projection.model_messages);
-    *agent.conversation.cumulative_usage.lock() =
-        crate::conversation::persisted_usage_from_messages(&projection.model_messages);
-    agent.restore_status_state(&projection.model_messages);
+    agent.restore_session_projection(projection);
     history::restore_session_projection(agent, projection).await
 }
 

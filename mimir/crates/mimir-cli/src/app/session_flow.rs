@@ -966,7 +966,7 @@ impl App {
             });
         self.sync_input_mode_to_session_mode(session_mode);
         if restore_agent_messages && let Some(agent) = self.session.agent() {
-            agent.restore_session_messages(&projection.model_messages);
+            agent.restore_session_projection(projection);
         }
         self.sync_runtime_plan_artifact();
     }

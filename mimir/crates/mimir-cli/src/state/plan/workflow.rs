@@ -81,6 +81,12 @@ impl PlanWorkflow {
         true
     }
 
+    pub(super) fn finish_review_finalization(&mut self) {
+        if !self.restore_review_pending_after_refinement() {
+            self.mark_review_pending();
+        }
+    }
+
     /// Restores transient review controls from durable session lifecycle state.
     pub(super) fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
         match status {

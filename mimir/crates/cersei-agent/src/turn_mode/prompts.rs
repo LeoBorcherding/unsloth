@@ -53,7 +53,7 @@ pub fn build_mode_contract(
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context. Keep small, tightly coupled, or rapidly iterative work in the parent. Use foreground when the child's result determines the parent's next useful action. Use background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently; never invent filler work, poll, or sleep while waiting.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context. Keep small, tightly coupled, or rapidly iterative work in the parent. Use foreground when the child's result determines the parent's next useful action. Use background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently. After a background launch, continue that concrete independent work. When required results remain and no useful independent work is left, call `get_subagent_result` once with `wait=true` for each required ID. Do not finalize result-dependent work until those results are incorporated; optional background work may finish in a later automatic turn; never invent filler work, poll, or sleep while waiting. After a checkpoint or completion, launch another child only for genuinely new independent work, never to duplicate an active assignment.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]

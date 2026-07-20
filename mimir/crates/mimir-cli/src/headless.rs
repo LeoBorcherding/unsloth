@@ -169,7 +169,8 @@ async fn run_prepared_headless(
         RunInput::new(prompt).with_execution_window(window)
     } else {
         RunInput::new(prompt)
-    };
+    }
+    .with_active_subagents(subagents.active_background_presentations());
     session.start(input)?;
     loop {
         while let Some(event) = session.next_event().await {
@@ -183,6 +184,40 @@ async fn run_prepared_headless(
                 )
                 .await?;
             output.write_event(&event, &state)?;
+        }
+        if args.mode == SessionMode::Plan {
+            let mut completions = Vec::new();
+            while let Ok(completion) = completion_rx.try_recv() {
+                if completion.session_id != session_config.id
+                    || !subagents.claim_completion(&completion.run_id)
+                {
+                    continue;
+                }
+                if let Some(completion) = subagents
+                    .outcome(&completion.run_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|outcome| {
+                        crate::subagents::runs::completion_context(
+                            &outcome,
+                            crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
+                        )
+                    })
+                {
+                    completions.push(completion);
+                }
+            }
+            for batch in completions.chunks(crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS)
+            {
+                let command_id = format!("prompt-headless-{}", cersei_memory::new_session_id());
+                let command = RunInput::subagent_completion_follow_up(batch.to_vec())
+                    .prompt_command(command_id, cersei_memory::PromptCommandStatus::Started);
+                session.append_prompt_command(command).await?;
+            }
+            for active in subagents.active_background_presentations() {
+                let _ = subagents.stop(&active.agent_id);
+            }
+            break;
         }
         match next_subagent_follow_up(
             &subagents,
@@ -201,7 +236,8 @@ async fn run_prepared_headless(
                         .with_execution_window(window)
                 } else {
                     RunInput::subagent_completion_follow_up(completions)
-                };
+                }
+                .with_active_subagents(subagents.active_background_presentations());
                 session.start(input)?;
             }
             HeadlessFollowUp::Deferred(completions) => {
@@ -1002,6 +1038,26 @@ mod tests {
                 })
                 .expect("completion receiver should remain open");
         }
+        runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+            id: "agent-still-running".to_string(),
+            nickname: "Juno".to_string(),
+            agent: "explore".to_string(),
+            model: String::new(),
+            description: "Inspect sibling work".to_string(),
+            status: crate::subagents::runs::SubagentStatus::Running,
+            background: true,
+            parent_tool_call_id: None,
+            turns: 1,
+            timeout: Duration::from_mins(30),
+            remaining: Duration::from_mins(10),
+            phase: "work".to_string(),
+            tool_uses: 1,
+            tokens: 256,
+            context_percent: 2.0,
+            compactions: 0,
+            elapsed: Duration::from_secs(1),
+            activity: "working".to_string(),
+        });
 
         let HeadlessFollowUp::FollowUp(first_batch) =
             next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await
@@ -1015,7 +1071,8 @@ mod tests {
         );
         assert_eq!(first_batch[0].agent_id(), "agent-one");
         assert_eq!(first_batch[3].agent_id(), "agent-four");
-        let input = RunInput::subagent_completion_follow_up(first_batch);
+        let input = RunInput::subagent_completion_follow_up(first_batch)
+            .with_active_subagents(runs.active_background_presentations());
         assert!(input.visible_text().is_empty());
 
         assert_eq!(input.prompt_intent(), cersei_types::PromptIntent::Continue);
@@ -1024,6 +1081,8 @@ mod tests {
             input.subagent_completions().len(),
             crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
         );
+        assert_eq!(input.active_subagents().len(), 1);
+        assert_eq!(input.active_subagents()[0].agent_id, "agent-still-running");
 
         let HeadlessFollowUp::FollowUp(second_batch) =
             next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await

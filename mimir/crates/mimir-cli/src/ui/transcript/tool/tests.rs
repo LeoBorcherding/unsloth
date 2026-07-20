@@ -2225,7 +2225,7 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Explore: Map runtime contracts"]);
+    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
     assert!(
         !rendered
             .iter()
@@ -2266,8 +2266,13 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].starts_with("● Atlas started in background: Map runtime contracts"));
-    assert!(rendered.join("\n").contains("chatgpt/gpt-5.5"));
+    assert_eq!(rendered, ["● Atlas started: Map runtime contracts"]);
+    let expanded = tool_lines(&tool, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(expanded, rendered);
+    assert!(!rendered.join("\n").contains("chatgpt/gpt-5.5"));
     assert!(!rendered.join("\n").contains("agent-2026-opaque"));
 }
 

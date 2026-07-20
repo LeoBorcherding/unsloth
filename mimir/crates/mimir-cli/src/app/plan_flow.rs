@@ -171,7 +171,7 @@ impl App {
             return;
         }
 
-        if self.state.plan.restore_review_pending_after_refinement() {
+        if self.state.plan.finish_review_finalization() {
             self.sync_runtime_plan_artifact();
             self.refresh_plan_status();
             return;
@@ -220,31 +220,27 @@ impl App {
         match saved {
             Ok(document) => {
                 let preview = PlanReadyPreview::from_document(&document);
-                self.state.plan.review_submitted_plan(document);
-                let work_duration = self.state.stream_elapsed();
-                if self.state.view.is_streaming {
-                    self.state.commit_assistant();
-                }
+                self.state.plan.set_document(document);
                 if let Some(document) = self.state.plan.document().cloned() {
-                    self.persist_plan_lifecycle_for_document(
-                        &document,
+                    let lifecycle = document.lifecycle(
                         cersei_memory::PlanLifecycleStatus::ReviewPending,
-                        Some(tool_id),
-                    )
-                    .await
-                    .unwrap_or_else(|error| {
+                        Some(tool_id.to_string()),
+                    );
+                    if self.session.has_agent()
+                        && let Err(error) =
+                            self.session.append_plan_lifecycle(lifecycle.clone()).await
+                    {
                         self.state
                             .push_system(format!("Error saving plan lifecycle: {error}"));
                         self.state.set_status("Plan lifecycle save failed");
-                    });
+                    }
+                    self.state.plan.set_finalizing_lifecycle(lifecycle);
+                    self.sync_runtime_plan_artifact();
                 }
                 self.state.transcript.show_plan_ready(tool_id, preview);
-                self.state
-                    .transcript
-                    .append_work_duration_to_latest_assistant(work_duration);
                 self.sync_plan_artifact_watch();
                 self.refresh_status_from_session();
-                self.refresh_plan_status();
+                self.state.set_status("Plan finalization is finishing");
             }
             Err(error) => {
                 self.state

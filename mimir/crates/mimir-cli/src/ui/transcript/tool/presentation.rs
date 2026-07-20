@@ -212,22 +212,34 @@ fn image_basename(path: &str) -> &str {
 fn agent_heading(tool: &ToolCall) -> ToolHeading {
     let run = tool.presentation.subagent.as_ref();
     match tool.input.subagent.as_ref() {
-        Some(SubagentToolInput::Launch { agent, description }) => {
+        Some(SubagentToolInput::Launch {
+            agent,
+            description,
+            background,
+        }) => {
             if let Some(run) = run {
-                let title = if tool.status.is_error() {
+                let title = if *background && tool.status == ToolStatus::Done {
+                    format!("{} started", presentation_identity(run))
+                } else if tool.status.is_error() {
                     format!("{} failed", presentation_identity(run))
                 } else if run.status.is_terminal() {
                     format!("{} {}", presentation_identity(run), run.status.as_str())
-                } else if run.background && tool.status == ToolStatus::Done {
-                    format!("{} started in background", presentation_identity(run))
                 } else {
                     presentation_label(run)
                 };
-                return ToolHeading::plain(title).with_colon_summary(agent_run_summary(run, true));
+                return ToolHeading::plain(title)
+                    .with_colon_summary(agent_run_summary(run, !*background));
             }
-            let title = agent
-                .as_deref()
-                .map_or_else(|| lifecycle_title(tool, "Agent"), display_agent_name);
+            let title = if *background && tool.status == ToolStatus::Done {
+                agent.as_deref().map_or_else(
+                    || "Agent started".to_string(),
+                    |agent| format!("{} started", display_agent_name(agent)),
+                )
+            } else {
+                agent
+                    .as_deref()
+                    .map_or_else(|| lifecycle_title(tool, "Agent"), display_agent_name)
+            };
             ToolHeading::plain(title).with_colon_summary(description.clone())
         }
         Some(SubagentToolInput::Result { wait }) => {
@@ -311,6 +323,18 @@ fn detail_policy(
     output_mode: ToolOutputMode,
 ) -> ToolDetailPolicy {
     match kind {
+        ToolDisplayKind::Agent
+            if tool.status == ToolStatus::Done
+                && matches!(
+                    tool.input.subagent,
+                    Some(SubagentToolInput::Launch {
+                        background: true,
+                        ..
+                    })
+                ) =>
+        {
+            ToolDetailPolicy::Hidden
+        }
         ToolDisplayKind::FileRead if output_mode == ToolOutputMode::Preview => {
             ToolDetailPolicy::Hidden
         }

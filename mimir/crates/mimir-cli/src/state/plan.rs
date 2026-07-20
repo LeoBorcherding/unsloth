@@ -82,6 +82,26 @@ impl PlanState {
         self.workflow.restore_review_pending_after_refinement()
     }
 
+    pub fn finish_review_finalization(&mut self) -> bool {
+        if !self
+            .lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| lifecycle.status == PlanLifecycleStatus::ReviewPending)
+        {
+            return false;
+        }
+        self.control_focus = PlanControlFocus::Actions;
+        self.workflow.finish_review_finalization();
+        true
+    }
+
+    pub fn review_finalization_pending(&self) -> bool {
+        self.lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| lifecycle.status == PlanLifecycleStatus::ReviewPending)
+            && self.workflow.review_action().is_none()
+    }
+
     pub fn lifecycle(&self) -> Option<&SessionPlanLifecycle> {
         self.lifecycle.as_ref()
     }
@@ -89,6 +109,10 @@ impl PlanState {
     pub fn set_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
         self.control_focus = PlanControlFocus::Actions;
         self.workflow.restore_lifecycle(lifecycle.status);
+        self.lifecycle = Some(lifecycle);
+    }
+
+    pub fn set_finalizing_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
         self.lifecycle = Some(lifecycle);
     }
 

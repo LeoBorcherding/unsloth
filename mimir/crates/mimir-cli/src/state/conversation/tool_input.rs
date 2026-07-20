@@ -124,6 +124,10 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
             agent: string_argument(arguments, "agent"),
             description: string_argument(arguments, "description")
                 .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
+            background: arguments
+                .get("run_in_background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         });
     }
     None

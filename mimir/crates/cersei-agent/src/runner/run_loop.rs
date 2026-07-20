@@ -243,7 +243,7 @@ pub async fn run_agent_streaming(
             )
             .await?
             {
-                TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
+                TurnAction::ContinueImmediately => {}
                 TurnAction::Break => {
                     if request_kind == ModelRequestKind::Ordinary
                         && !execution.snapshot().work_cutoff_reached
@@ -724,7 +724,6 @@ fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TurnAction {
     ContinueImmediately,
-    ContinueAfterCompact,
     Break,
 }
 
@@ -1036,16 +1035,23 @@ async fn load_context_for_run(
     history::load_session_history(agent, event_tx).await?;
     let status_boundary = clear_terminal_status_for_run(agent, &input) || status_boundary;
     reconcile_interrupted_run(agent).await?;
-    agent
-        .runtime
-        .history_compression
-        .process_before_run(agent, event_tx, run_cancel, graceful_cancel, execution)
-        .await?;
     let input = effective_input_for_run(agent, input);
     let mut user_message = reference_context::user_message_for_input(agent, &input)?;
     if status_boundary {
         cersei_tools::status_update::mark_status_boundary(&mut user_message);
     }
+    agent
+        .runtime
+        .history_compression
+        .process_before_run(
+            agent,
+            event_tx,
+            run_cancel,
+            graceful_cancel,
+            execution,
+            &user_message,
+        )
+        .await?;
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
     Ok(input)
 }
@@ -1218,11 +1224,10 @@ fn request_needs_checkpoint(
     analysis: &ContextAnalysis,
     context_window: u64,
 ) -> bool {
-    context_window > 0
-        && request_input_tokens(request_bundle, analysis)
-            .saturating_add(u64::from(request_bundle.request.max_tokens))
-            .saturating_add(CONTEXT_SAFETY_TOKENS)
-            > context_window
+    crate::history_compression::checkpoint_input_pressure(
+        request_input_tokens(request_bundle, analysis),
+        context_window,
+    )
 }
 
 fn fit_request_output_budget(
@@ -1323,7 +1328,6 @@ async fn process_active_checkpoint(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
-    _before_request_tokens: Option<u64>,
     cause: &str,
 ) -> Result<Option<crate::HistoryCompressionOutcome>> {
     match agent
@@ -1380,7 +1384,6 @@ async fn checkpoint_and_rebuild_after_overflow(
         run_cancel,
         graceful_cancel,
         execution,
-        Some(before_request_tokens),
         "provider context overflow",
     )
     .await?
@@ -1505,7 +1508,6 @@ async fn stream_model_turn(
             run_cancel,
             graceful_cancel,
             execution,
-            Some(before_checkpoint_tokens),
             "assembled request pressure",
         )
         .await?
@@ -2329,7 +2331,7 @@ async fn handle_stop_reason(
                 state.guidance.push_doom_loop();
                 emit_status(agent, event_tx, "Repeated failing tool pattern detected").await;
             }
-            Ok(TurnAction::ContinueAfterCompact)
+            Ok(TurnAction::ContinueImmediately)
         }
         StopReason::MaxTokens => {
             if request_kind == ModelRequestKind::Finalization {
@@ -2338,7 +2340,7 @@ async fn handle_stop_reason(
             if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
                 return Ok(handle_terminal_stop());
             }
-            Ok(TurnAction::ContinueAfterCompact)
+            Ok(TurnAction::ContinueImmediately)
         }
         StopReason::StopSequence | StopReason::ContentFilter | StopReason::Error => {
             Ok(handle_terminal_stop())

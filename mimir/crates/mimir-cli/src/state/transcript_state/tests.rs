@@ -150,7 +150,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 }
 
 #[test]
-fn done_background_agent_launch_accepts_live_progress_without_changing_status() {
+fn done_background_agent_launch_remains_a_static_receipt() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent);
     transcript.start_tool(started(
@@ -172,15 +172,17 @@ fn done_background_agent_launch_accepts_live_progress_without_changing_status() 
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
 
-    assert!(transcript.update_agent_launch(
+    let mut run = cersei_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Find auth files",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    run.background = true;
+    assert!(!transcript.update_agent_launch(
         "agent-call",
         "↻3≤30 · 2 tool uses\n⎿ searching…",
-        &cersei_types::SubagentRunPresentation::new(
-            "agent-1",
-            "explore",
-            "Find auth files",
-            cersei_types::SubagentRunStatus::Running,
-        )
+        &run
     ));
     assert!(!transcript.update_agent_launch(
         "missing-call",
@@ -194,14 +196,11 @@ fn done_background_agent_launch_accepts_live_progress_without_changing_status() 
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(
-        tool.output_full(),
-        Some("↻3≤30 · 2 tool uses\n⎿ searching…")
-    );
+    assert_eq!(tool.output_full(), Some("Subagent started in background."));
 }
 
 #[test]
-fn committed_agent_launch_progress_invalidates_only_its_render() {
+fn committed_foreground_agent_progress_invalidates_only_its_render() {
     let mut transcript = TranscriptState::default();
     transcript.start_tool(started(
         "agent-call",
@@ -210,7 +209,7 @@ fn committed_agent_launch_progress_invalidates_only_its_render() {
             "agent": "explore",
             "task": "Inspect auth",
             "description": "Find auth files",
-            "run_in_background": true
+            "run_in_background": false
         }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));

@@ -254,7 +254,10 @@ fn plan_from_existing_artifact(
         .name()
         .map_or_else(|| plan_name_from_path(artifact.path()), ToString::to_string);
     proposal_from_markdown(&markdown, &fallback_name)
-        .ok_or_else(|| "Saved plan file is not complete enough to submit".to_string())
+        .ok_or_else(|| {
+            "Saved plan must contain non-empty proposal sections and at least one non-empty delivery stage"
+                .to_string()
+        })
 }
 
 fn empty_submit_input(input: &Value) -> bool {
@@ -491,9 +494,23 @@ fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
     let mut stages = Vec::new();
     let mut current_title: Option<String> = None;
     let mut current_body = Vec::new();
+    let numbered = body
+        .lines()
+        .any(|line| ordered_list_title(line.trim()).is_some());
+    let headings = !numbered
+        && body
+            .lines()
+            .any(|line| markdown_heading_title(line).is_some());
 
     for line in body.lines() {
-        if let Some(title) = delivery_stage_title(line) {
+        let title = if numbered {
+            ordered_list_title(line.trim())
+        } else if headings {
+            markdown_heading_title(line)
+        } else {
+            unordered_list_title(line.trim())
+        };
+        if let Some(title) = title {
             if let Some(previous_title) = current_title.replace(title) {
                 push_delivery_stage(&mut stages, previous_title, &current_body);
                 current_body.clear();
@@ -508,25 +525,6 @@ fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
     }
 
     stages
-}
-
-fn delivery_stage_title(line: &str) -> Option<String> {
-    let line = line.trim();
-    if line.is_empty() {
-        return None;
-    }
-
-    if let Some(heading) = markdown_heading_title(line) {
-        if let Some((prefix, title)) = heading.split_once(':')
-            && prefix.trim().to_ascii_lowercase().starts_with("stage")
-        {
-            let title = title.trim();
-            return has_reviewable_text(title).then(|| title.to_string());
-        }
-        return has_reviewable_text(&heading).then(|| heading.clone());
-    }
-
-    ordered_list_title(line).or_else(|| unordered_list_title(line))
 }
 
 fn ordered_list_title(line: &str) -> Option<String> {
@@ -967,5 +965,75 @@ The submit tool reads the edited artifact.
         let result = tool.execute(input, &test_ctx()).await;
 
         assert!(!result.is_error, "{}", result.content);
+    }
+
+    #[test]
+    fn saved_plan_numbered_stages_keep_nested_markdown_in_their_bodies() {
+        let plan = proposal_from_markdown(
+            r"# Requirements
+Preserve the terminal Plan barrier.
+
+# Delivery Plan
+1. Finalize the Plan run
+Persist the submitted artifact before the run completes.
+## Completion handling
+- Keep full child results available by ID.
+- Persist a durable completion notice.
+
+2. Verify saved-plan refinement
+Round-trip the canonical saved plan.
+### Focused checks
+- Submit with `{}`.
+- Run the Plan lifecycle tests.",
+            "plan-finalization",
+        )
+        .expect("canonical saved plan should parse");
+
+        assert_eq!(plan.delivery_steps.len(), 2);
+        assert_eq!(plan.delivery_steps[0].title, "Finalize the Plan run");
+        assert!(
+            plan.delivery_steps[0]
+                .body
+                .contains("## Completion handling")
+        );
+        assert!(
+            plan.delivery_steps[0]
+                .body
+                .contains("- Persist a durable completion notice.")
+        );
+        assert_eq!(plan.delivery_steps[1].title, "Verify saved-plan refinement");
+        assert!(plan.delivery_steps[1].body.contains("### Focused checks"));
+        assert!(plan.delivery_steps[1].body.contains("- Submit with `{}`."));
+    }
+
+    #[test]
+    fn saved_plan_delivery_stages_fall_back_to_headings_then_unordered_bullets() {
+        let heading_plan = proposal_from_markdown(
+            "# Requirements\nKeep compatibility.\n# Delivery Plan\n## Patch parser\nUpdate parsing.\n## Verify parser\nRun tests.",
+            "heading-plan",
+        )
+        .expect("heading-only stages should parse");
+        assert_eq!(
+            heading_plan
+                .delivery_steps
+                .iter()
+                .map(|stage| stage.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Patch parser", "Verify parser"]
+        );
+
+        let unordered_plan = proposal_from_markdown(
+            "# Requirements\nKeep compatibility.\n# Delivery Plan\n- Patch parser\nUpdate parsing.\n- Verify parser\nRun tests.",
+            "unordered-plan",
+        )
+        .expect("unordered-only stages should parse");
+        assert_eq!(
+            unordered_plan
+                .delivery_steps
+                .iter()
+                .map(|stage| stage.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Patch parser", "Verify parser"]
+        );
     }
 }

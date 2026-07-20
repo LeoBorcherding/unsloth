@@ -378,6 +378,7 @@ struct CapturingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     stop_reasons: Arc<Mutex<VecDeque<StopReason>>>,
     context_window: u64,
+    input_tokens: u64,
 }
 
 #[derive(Clone, Default)]
@@ -560,6 +561,7 @@ impl CapturingProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             stop_reasons: Arc::new(Mutex::new(stop_reasons.into_iter().collect())),
             context_window: TEST_CONTEXT_WINDOW,
+            input_tokens: 10,
         }
     }
 
@@ -569,6 +571,16 @@ impl CapturingProvider {
     ) -> Self {
         Self {
             context_window,
+            ..Self::new(stop_reasons)
+        }
+    }
+
+    fn with_input_tokens(
+        stop_reasons: impl IntoIterator<Item = StopReason>,
+        input_tokens: u64,
+    ) -> Self {
+        Self {
+            input_tokens,
             ..Self::new(stop_reasons)
         }
     }
@@ -843,7 +855,10 @@ impl Provider for CapturingProvider {
             .expect("stop reason mutex should not be poisoned")
             .pop_front()
             .unwrap_or(StopReason::EndTurn);
-        Ok(streaming_text_response(stop_reason))
+        Ok(streaming_text_response_with_input(
+            stop_reason,
+            self.input_tokens,
+        ))
     }
 }
 
@@ -1558,10 +1573,25 @@ impl Provider for ContextOverflowCheckpointProvider {
 }
 
 fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
-    streaming_text_content_response("answer", stop_reason)
+    streaming_text_response_with_input(stop_reason, 10)
+}
+
+fn streaming_text_response_with_input(
+    stop_reason: StopReason,
+    input_tokens: u64,
+) -> CompletionStream {
+    streaming_text_content_response_with_input("answer", stop_reason, input_tokens)
 }
 
 fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> CompletionStream {
+    streaming_text_content_response_with_input(text, stop_reason, 10)
+}
+
+fn streaming_text_content_response_with_input(
+    text: &str,
+    stop_reason: StopReason,
+    input_tokens: u64,
+) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     let text = text.to_string();
     tokio::spawn(async move {
@@ -1586,7 +1616,7 @@ fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> Compl
             .send(StreamEvent::MessageDelta {
                 stop_reason: Some(stop_reason),
                 usage: Some(Usage {
-                    input_tokens: 10,
+                    input_tokens,
                     output_tokens: 5,
                     ..Default::default()
                 }),
@@ -1877,10 +1907,20 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
                     "{}MANUAL_RAW_USER_TAIL",
                     "old task ".repeat(2_000)
                 ))),
-                cersei_memory::SessionAppendItem::Message(Message::assistant(format!(
-                    "{}MANUAL_RAW_ASSISTANT_TAIL",
-                    "old outcome ".repeat(1_000)
-                ))),
+                cersei_memory::SessionAppendItem::Message(Message::assistant_with_metadata(
+                    MessageContent::Text(format!(
+                        "{}MANUAL_RAW_ASSISTANT_TAIL",
+                        "old outcome ".repeat(1_000)
+                    )),
+                    MessageMetadata {
+                        usage: Some(Usage {
+                            input_tokens: 30,
+                            output_tokens: 12,
+                            ..Usage::default()
+                        }),
+                        ..MessageMetadata::default()
+                    },
+                )),
                 cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
                     "old-run",
                     cersei_memory::RunLifecycleStatus::Completed,
@@ -1903,12 +1943,16 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
         .compress_history(&CancellationToken::new())
         .await
         .expect("history compression should succeed");
+    assert_eq!(agent.usage().input_tokens, 30);
+    assert_eq!(agent.usage().output_tokens, 12);
 
     let events = collect_stream_events(Arc::clone(&agent), "new task").await;
     assert!(matches!(
         events.last(),
         Some(SessionEvent::Run(RunEvent::Complete(_)))
     ));
+    assert_eq!(agent.usage().input_tokens, 40);
+    assert_eq!(agent.usage().output_tokens, 17);
     let transcript = memory
         .load_transcript("checkpoint-order")
         .await
@@ -1954,7 +1998,7 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
 }
 
 #[tokio::test]
-async fn prepared_history_applies_to_every_post_response_input_kind_without_pressure() {
+async fn completed_history_stays_uncompressed_for_every_input_kind_below_pressure() {
     let completion = cersei_types::PromptCommandSubagentCompletion::new(
         "agent-42",
         "explore",
@@ -1999,15 +2043,15 @@ async fn prepared_history_applies_to_every_post_response_input_kind_without_pres
         ));
         let next = collect_stream_events_input(agent, input).await;
         assert!(
-            next.iter().any(|event| {
-                matches!(
+            next.iter().all(|event| {
+                !matches!(
                     event,
                     SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
                         if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
                             && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
                 )
             }),
-            "input kind {kind} did not apply prepared history: {next:?}"
+            "input kind {kind} unexpectedly applied a checkpoint: {next:?}"
         );
 
         let transcript = memory
@@ -2020,7 +2064,7 @@ async fn prepared_history_applies_to_every_post_response_input_kind_without_pres
                 .iter()
                 .filter_map(cersei_memory::SessionEntry::compaction)
                 .count(),
-            1,
+            0,
             "input kind {kind}"
         );
     }
@@ -2031,10 +2075,10 @@ async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let agent = Arc::new(
         Agent::builder()
-            .provider(CapturingProvider::new([
-                StopReason::EndTurn,
-                StopReason::EndTurn,
-            ]))
+            .provider(CapturingProvider::with_input_tokens(
+                [StopReason::EndTurn, StopReason::EndTurn],
+                116_000,
+            ))
             .memory(memory.clone())
             .session_id("automatic-cas")
             .model("model")
@@ -2079,7 +2123,8 @@ async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
 #[tokio::test]
 async fn completed_run_preparation_changes_the_next_provider_request() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
-    let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+    let provider =
+        CapturingProvider::with_input_tokens([StopReason::EndTurn, StopReason::EndTurn], 116_000);
     let agent = Arc::new(
         Agent::builder()
             .provider(provider.clone())
@@ -2180,6 +2225,8 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         .join("\n");
     assert!(visible_context.contains("AUTO_RAW_TAIL"));
     assert!(visible_context.contains("automatic next task"));
+    assert_eq!(agent.usage().input_tokens, 232_000);
+    assert_eq!(agent.usage().output_tokens, 10);
 }
 #[tokio::test]
 async fn cold_reopen_applies_one_incremental_checkpoint_before_incoming_user_turn() {
@@ -2256,6 +2303,76 @@ async fn cold_reopen_applies_one_incremental_checkpoint_before_incoming_user_tur
 }
 
 #[tokio::test]
+async fn prospective_user_message_can_cross_the_checkpoint_threshold() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    memory
+        .append_entries(
+            "prospective-checkpoint",
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user(
+                    "completed task ".repeat(1_000),
+                )),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "completed-run",
+                    cersei_memory::RunLifecycleStatus::Started,
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("completed facts")),
+                cersei_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "completed-run",
+                    cersei_memory::RunLifecycleStatus::Completed,
+                )),
+            ],
+        )
+        .await
+        .expect("completed history should persist");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::with_context_window(
+                [StopReason::EndTurn],
+                10_000,
+            ))
+            .memory(memory.clone())
+            .session_id("prospective-checkpoint")
+            .model("model")
+            .build()
+            .expect("reopened agent should build"),
+    );
+
+    let events = collect_stream_events(agent, &"incoming task ".repeat(20_000)).await;
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
+        )
+    }));
+    let transcript = memory
+        .load_transcript("prospective-checkpoint")
+        .await
+        .expect("transcript should load");
+    let checkpoint_index = transcript
+        .entries
+        .iter()
+        .position(|entry| entry.compaction().is_some())
+        .expect("prospective pressure should checkpoint");
+    let incoming_index = transcript
+        .entries
+        .iter()
+        .position(|entry| {
+            entry.message().is_some_and(|message| {
+                message
+                    .display_text()
+                    .starts_with("incoming task incoming task")
+            })
+        })
+        .expect("incoming task should persist");
+    assert!(checkpoint_index < incoming_index);
+}
+
+#[tokio::test]
 async fn cold_reopen_never_processes_an_unfinished_latest_run() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     memory
@@ -2308,11 +2425,14 @@ async fn two_automatic_processing_cycles_keep_older_and_later_task_facts() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let agent = Arc::new(
         Agent::builder()
-            .provider(CapturingProvider::new([
-                StopReason::EndTurn,
-                StopReason::EndTurn,
-                StopReason::EndTurn,
-            ]))
+            .provider(CapturingProvider::with_input_tokens(
+                [
+                    StopReason::EndTurn,
+                    StopReason::EndTurn,
+                    StopReason::EndTurn,
+                ],
+                116_000,
+            ))
             .memory(memory.clone())
             .session_id("two-automatic-cycles")
             .model("model")
@@ -3388,9 +3508,9 @@ async fn persist_active_checkpoint_history(
 }
 
 #[test]
-fn request_pressure_prefers_latest_provider_observed_input_usage() {
+fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
     let mut request = CompletionRequest::new("model");
-    request.max_tokens = 16_000;
+    request.max_tokens = 128_000;
     request.messages = vec![
         Message::user("estimated prefix"),
         Message::assistant_with_metadata(
@@ -3415,9 +3535,19 @@ fn request_pressure_prefers_latest_provider_observed_input_usage() {
 
     assert!(accounted > 200_000);
     assert!(accounted > analysis.total_tokens);
-    let exact_fit = accounted + u64::from(bundle.request.max_tokens) + CONTEXT_SAFETY_TOKENS;
-    assert!(!request_needs_checkpoint(&bundle, &analysis, exact_fit));
-    assert!(request_needs_checkpoint(&bundle, &analysis, exact_fit - 1,));
+    let sixty_percent_window = accounted.saturating_mul(5).div_ceil(3);
+    assert!(!request_needs_checkpoint(
+        &bundle,
+        &analysis,
+        sixty_percent_window
+    ));
+
+    let ninety_percent_window = accounted.saturating_mul(10) / 9;
+    assert!(request_needs_checkpoint(
+        &bundle,
+        &analysis,
+        ninety_percent_window
+    ));
 }
 
 #[tokio::test(start_paused = true)]
@@ -3558,7 +3688,6 @@ async fn active_checkpoint_stops_at_work_cutoff() {
         &run_cancel,
         &graceful_cancel,
         &execution,
-        Some(80_000),
         "timeout test",
     )
     .await
@@ -3642,7 +3771,6 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         &CancellationToken::new(),
         &CancellationToken::new(),
         &ExecutionController::new(None),
-        Some(80_000),
         "status preservation test",
     )
     .await
@@ -3682,7 +3810,6 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &run_cancel,
         &graceful_cancel,
         &ExecutionController::new(None),
-        None,
         "test graceful cancellation",
     )
     .await
@@ -3698,7 +3825,6 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &hard_cancel,
         &no_graceful_cancel,
         &ExecutionController::new(None),
-        None,
         "test hard cancellation",
     )
     .await;

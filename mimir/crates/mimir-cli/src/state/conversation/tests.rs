@@ -891,7 +891,7 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
 }
 
 #[test]
-fn typed_completion_reconciles_the_earlier_agent_launch() {
+fn typed_completion_keeps_the_earlier_background_launch_static() {
     let mut launch = cersei_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
@@ -899,6 +899,7 @@ fn typed_completion_reconciles_the_earlier_agent_launch() {
         cersei_types::SubagentRunStatus::Running,
     );
     launch.background = true;
+    let expected_launch = launch.clone();
     let mut launch_details = serde_json::Value::Null;
     ToolPresentation::new(ToolDisplayKind::Agent)
         .with_subagent(launch)
@@ -951,7 +952,10 @@ fn typed_completion_reconciles_the_earlier_agent_launch() {
     assert_eq!(turns.len(), 2, "completion notice should remain separate");
     let launch_tool = tool_part(&turns[0].parts[0]);
     assert_eq!(launch_tool.status, ToolStatus::Done);
-    assert_eq!(launch_tool.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(
+        launch_tool.presentation.subagent.as_ref(),
+        Some(&expected_launch)
+    );
     assert_eq!(turns[1].role, TurnRole::System);
     assert!(matches!(
         turns[1].parts.as_slice(),

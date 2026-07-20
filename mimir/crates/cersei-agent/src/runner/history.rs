@@ -63,8 +63,6 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
     crate::conversation::normalize_cancelled_tool_call_artifacts(&mut history);
     let count = history.len();
     agent.restore_status_state(&history);
-    *agent.conversation.cumulative_usage.lock() =
-        crate::conversation::persisted_usage_from_messages(&history);
     restore_read_file_hashes(agent, &history);
     agent.conversation.messages.lock().extend(history);
     restore_persisted_mode_selection(agent).await?;
@@ -256,6 +254,7 @@ pub(crate) async fn restore_session_projection(
     agent: &Agent,
     projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
+    *agent.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
     if let Some(selected) = projection.selected_mode {
         agent.remember_selected_mode(selected);
     } else {

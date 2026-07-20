@@ -4,6 +4,23 @@ mod processor;
 
 pub(crate) use processor::{ActiveCheckpointContext, HistoryProcessor};
 
+pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window: u64) -> bool {
+    context_window > 0 && input_tokens >= context_window.saturating_sub(context_window / 10)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn checkpoint_pressure_starts_at_ninety_percent_without_overflow() {
+        assert!(!super::checkpoint_input_pressure(89, 100));
+        assert!(super::checkpoint_input_pressure(90, 100));
+        assert!(super::checkpoint_input_pressure(
+            u64::MAX.saturating_sub(u64::MAX / 10),
+            u64::MAX
+        ));
+    }
+}
+
 /// Result of an idle manual history-compression request.
 #[derive(Debug, Clone)]
 pub enum HistoryCompressionOutcome {

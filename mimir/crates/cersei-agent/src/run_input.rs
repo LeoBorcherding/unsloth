@@ -157,15 +157,15 @@ impl RunInput {
         input
     }
 
-    /// Adds a bounded point-in-time snapshot of active background subagents.
+    /// Sets the bounded point-in-time snapshot of active background subagents.
     #[must_use]
     pub fn with_active_subagents(
         mut self,
         subagents: impl IntoIterator<Item = SubagentRunPresentation>,
     ) -> Self {
-        let remaining = MAX_ACTIVE_SUBAGENT_CONTEXT.saturating_sub(self.active_subagents.len());
+        self.active_subagents.clear();
         self.active_subagents
-            .extend(subagents.into_iter().take(remaining));
+            .extend(subagents.into_iter().take(MAX_ACTIVE_SUBAGENT_CONTEXT));
         self
     }
 
@@ -1008,8 +1008,17 @@ mod tests {
         let input = RunInput::new("steer this")
             .realtime_follow_up()
             .with_active_subagents(subagents);
-
         assert_eq!(input.active_subagents().len(), MAX_ACTIVE_SUBAGENT_CONTEXT);
+
+        let input = input.with_active_subagents([SubagentRunPresentation::new(
+            "agent-current",
+            "explore",
+            "Current snapshot",
+            cersei_types::SubagentRunStatus::Running,
+        )]);
+
+        assert_eq!(input.active_subagents().len(), 1);
+        assert_eq!(input.active_subagents()[0].agent_id, "agent-current");
         let restored = RunInput::from_prompt_command(
             input.prompt_command("prompt-1", PromptCommandStatus::Queued),
         );

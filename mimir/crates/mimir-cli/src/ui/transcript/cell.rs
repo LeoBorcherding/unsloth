@@ -472,35 +472,32 @@ fn subagent_completion_lines(
     })
     .collect::<Vec<_>>();
 
-    let show_preview = output_mode == ToolOutputMode::Full
-        || matches!(
-            completion.status(),
-            cersei_types::SubagentRunStatus::Failed
-                | cersei_types::SubagentRunStatus::Deadline
-                | cersei_types::SubagentRunStatus::Stopped
-        );
-    if !show_preview {
-        return lines;
-    }
-    let preview = crate::subagents::notice::completion_preview(completion);
     let Some(preview_width) = usable_content_width(width, 4) else {
         return lines;
     };
-    if preview.is_empty() {
+    if completion.result_preview().trim().is_empty() {
         return lines;
     }
-    lines.extend(
-        wrap::adaptive_wrap_line(
-            &Line::from(Span::styled(preview, theme::muted_style())),
-            &WrapOptions::new(preview_width),
-        )
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let prefix = if index == 0 { "  ⎿ " } else { "    " };
-            prefixed_line(Span::styled(prefix, theme::muted_style()), line)
-        }),
-    );
+    let preview_limit = if output_mode == ToolOutputMode::Preview {
+        3
+    } else {
+        usize::MAX
+    };
+    let preview_lines = completion
+        .result_preview()
+        .lines()
+        .flat_map(|line| {
+            wrap::adaptive_wrap_line(
+                &Line::from(Span::styled(line.to_string(), theme::muted_style())),
+                &WrapOptions::new(preview_width),
+            )
+        })
+        .take(preview_limit)
+        .collect::<Vec<_>>();
+    lines.extend(preview_lines.into_iter().enumerate().map(|(index, line)| {
+        let prefix = if index == 0 { "  ⎿ " } else { "  │ " };
+        prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
+    }));
     lines
 }
 

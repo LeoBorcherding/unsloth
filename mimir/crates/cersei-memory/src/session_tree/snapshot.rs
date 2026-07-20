@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cersei_types::{Message, PromptCommandSubagentCompletion, Result, SelectedMode};
+use cersei_types::{Message, PromptCommandSubagentCompletion, Result, SelectedMode, Usage};
 
 use super::{
     ProjectedSessionEntry, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
@@ -48,6 +48,7 @@ pub struct SessionProjectionSnapshot {
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub transcript_counts: SessionTranscriptCounts,
+    pub cumulative_usage: Usage,
 }
 
 /// Checkpoint data for the newest completed run.
@@ -190,7 +191,13 @@ impl SessionProjectionSnapshot {
             .iter()
             .map(ProjectedSessionEntry::message)
             .collect::<Vec<_>>();
-        let transcript_counts = SessionTranscriptCounts::from_messages(&model_messages);
+        let raw_messages = active_path
+            .iter()
+            .filter_map(|entry| entry.message())
+            .cloned()
+            .collect::<Vec<_>>();
+        let transcript_counts = SessionTranscriptCounts::from_messages(&raw_messages);
+        let cumulative_usage = cumulative_usage(&raw_messages);
         let display_items = display_items_from_path(active_path);
         let selected_mode = active_selected_mode_from_path(active_path);
         let plan_lifecycle = active_plan_lifecycle_from_path(active_path);
@@ -220,6 +227,7 @@ impl SessionProjectionSnapshot {
             run_lifecycle,
             file_context_records,
             transcript_counts,
+            cumulative_usage,
         }
     }
 }
@@ -351,6 +359,17 @@ impl SessionProjectionSnapshot {
             SessionRevisionLeaf::from_normalized_target(self.active_leaf.clone()),
         )
     }
+}
+
+fn cumulative_usage(messages: &[Message]) -> Usage {
+    let mut cumulative = Usage::default();
+    for usage in messages.iter().filter_map(|message| match message {
+        Message::Assistant(assistant) => assistant.usage.as_ref(),
+        Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+    }) {
+        cumulative.merge(usage);
+    }
+    cumulative
 }
 
 impl SessionTranscriptCounts {

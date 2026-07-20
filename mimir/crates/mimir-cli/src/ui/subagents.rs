@@ -176,10 +176,26 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
     }
     if has_tail && lines.len() < usize::from(area.height) {
         let summary = tail_summary(hidden_running, hidden_terminal, queued);
-        lines.push(Line::from(Span::styled(
-            truncate_to_width_with_ellipsis(&summary, usize::from(area.width)),
-            Style::default().fg(muted_color()),
-        )));
+        let connector = "└─ ";
+        let connector_width = usize::from(connector.cell_width());
+        let width = usize::from(area.width);
+        if connector_width >= width {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(connector, width),
+                Style::default().fg(accent_color()),
+            )));
+        } else {
+            lines.push(Line::from(vec![
+                Span::styled(connector, Style::default().fg(accent_color())),
+                Span::styled(
+                    truncate_to_width_with_ellipsis(
+                        &summary,
+                        width.saturating_sub(connector_width),
+                    ),
+                    Style::default().fg(muted_color()),
+                ),
+            ]));
+        }
     }
     Paragraph::new(lines).render(area, buffer);
 }
@@ -448,11 +464,23 @@ fn activity_line(
     } else {
         activity.trim_end_matches(['.', '…']).to_string()
     };
-    let text = format!("{connector}{activity}…");
-    Line::from(Span::styled(
-        truncate_to_width_with_ellipsis(&text, width),
-        Style::default().fg(muted_color()),
-    ))
+    let connector_width = usize::from(connector.cell_width());
+    if connector_width >= width {
+        return Line::from(Span::styled(
+            truncate_to_width(connector, width),
+            Style::default().fg(accent_color()),
+        ));
+    }
+    Line::from(vec![
+        Span::styled(connector, Style::default().fg(accent_color())),
+        Span::styled(
+            truncate_to_width_with_ellipsis(
+                &format!("{activity}…"),
+                width.saturating_sub(connector_width),
+            ),
+            Style::default().fg(muted_color()),
+        ),
+    ])
 }
 
 fn tail_summary(hidden_running: usize, hidden_terminal: usize, queued: usize) -> String {
@@ -466,7 +494,7 @@ fn tail_summary(hidden_running: usize, hidden_terminal: usize, queued: usize) ->
     if queued > 0 {
         parts.push(format!("{queued} queued"));
     }
-    format!("└─ {}", parts.join(" · "))
+    parts.join(" · ")
 }
 
 pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool) -> String {
@@ -683,6 +711,66 @@ mod tests {
             .map(|row| row.trim_end().to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn every_widget_tree_glyph_uses_the_primary_accent() {
+        fn render_buffer(app: &App, height: u16) -> Buffer {
+            let area = Rect::new(0, 0, 100, height);
+            let mut buffer = Buffer::empty(area);
+            prepare(app, Rect::new(0, 0, 100, 24))
+                .expect("widget should render")
+                .render(Some(area), &mut buffer);
+            buffer
+        }
+
+        let single = app_with_mode(AgentWidgetMode::Background);
+        insert(
+            &single,
+            snapshot("single", SubagentStatus::Running, true, "Last agent"),
+        );
+        let overflow = app_with_mode(AgentWidgetMode::Background);
+        for index in 0..5 {
+            insert(
+                &overflow,
+                snapshot(
+                    &format!("running-{index}"),
+                    SubagentStatus::Running,
+                    true,
+                    "Overflow agent",
+                ),
+            );
+        }
+        insert(
+            &overflow,
+            snapshot("queued", SubagentStatus::Queued, true, "Queued agent"),
+        );
+
+        let buffers = [
+            render_buffer(&single, 3),
+            render_buffer(&overflow, MAX_WIDGET_HEIGHT),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for buffer in &buffers {
+            for cell in buffer.content() {
+                if ["├", "└", "─", "│", "⎿"].contains(&cell.symbol()) {
+                    assert_eq!(
+                        cell.fg,
+                        accent_color(),
+                        "connector {} was not accented",
+                        cell.symbol()
+                    );
+                    seen.insert(cell.symbol().to_string());
+                }
+            }
+        }
+        assert_eq!(
+            seen,
+            ["├", "└", "─", "│", "⎿"]
+                .into_iter()
+                .map(ToString::to_string)
+                .collect()
+        );
     }
 
     #[test]

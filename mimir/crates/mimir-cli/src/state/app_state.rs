@@ -343,8 +343,8 @@ impl AppState {
         history_replaced: bool,
     ) {
         self.status = StatusState::from_messages(&projection.model_messages);
-        let usage = cersei_agent::persisted_usage_from_messages(&projection.model_messages);
-        self.stats.update_cumulative_usage_from_usage(&usage);
+        self.stats
+            .update_cumulative_usage_from_usage(&projection.cumulative_usage);
 
         self.stats.reset_context_estimate();
         self.stats.replace_transcript_counts(

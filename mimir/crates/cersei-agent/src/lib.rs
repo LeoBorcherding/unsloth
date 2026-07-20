@@ -50,7 +50,7 @@ pub use runner::tool_output::{
 use cersei_hooks::Hook;
 use cersei_memory::{
     JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
-    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
+    SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
@@ -415,6 +415,13 @@ impl Agent {
         self.restore_status_state(messages);
     }
 
+    /// Replace conversation history and lifetime usage from a persisted branch projection.
+    pub fn restore_session_projection(&self, projection: &SessionProjectionSnapshot) {
+        *self.conversation.messages.lock() = projection.model_messages.clone();
+        *self.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
+        self.restore_status_state(&projection.model_messages);
+    }
+
     /// Return the current persisted session tree target.
     ///
     /// # Errors
@@ -504,12 +511,11 @@ impl Agent {
             && let (Some(memory), Some(session_id)) =
                 (&self.integrations.memory, &self.conversation.session_id)
         {
-            let history = memory.load(session_id).await?;
-            if !history.is_empty() {
-                self.restore_status_state(&history);
-                *self.conversation.cumulative_usage.lock() =
-                    conversation::persisted_usage_from_messages(&history);
-                self.conversation.messages.lock().extend(history);
+            let projection = memory
+                .project_session(session_id, SessionLeafTarget::Default)
+                .await?;
+            if !projection.model_messages.is_empty() {
+                self.restore_session_projection(&projection);
             }
         }
 

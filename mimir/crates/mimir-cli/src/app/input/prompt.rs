@@ -24,6 +24,11 @@ impl App {
 
     fn submit_current_input(&mut self) {
         self.disarm_quit();
+        if self.state.view.is_streaming && self.state.plan.review_finalization_pending() {
+            self.state
+                .set_status("Plan finalization is finishing; draft retained");
+            return;
+        }
         if self.pending_session_resume.is_some() {
             self.state.set_status("Resuming session...");
             return;

@@ -228,6 +228,7 @@ pub enum SubagentToolInput {
     Launch {
         agent: Option<String>,
         description: Option<String>,
+        background: bool,
     },
     Result {
         wait: bool,
@@ -755,7 +756,6 @@ fn turns_from_transcript_items(
                     artifact_root,
                 ));
 
-                reconcile_subagent_completions(&mut turns, completions);
                 messages.clear();
                 turns.extend(completions.iter().map(|completion| Turn {
                     role: TurnRole::System,
@@ -812,32 +812,6 @@ fn turns_from_transcript_items(
         artifact_root,
     ));
     turns
-}
-
-fn reconcile_subagent_completions(
-    turns: &mut [Turn],
-    completions: &[cersei_types::PromptCommandSubagentCompletion],
-) {
-    for completion in completions {
-        let Some(tool) = turns.iter_mut().rev().find_map(|turn| {
-            turn.parts.iter_mut().rev().find_map(|part| match part {
-                TurnPart::Tool(tool)
-                    if matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
-                        && tool
-                            .presentation
-                            .subagent
-                            .as_ref()
-                            .is_some_and(|run| run.agent_id == completion.run.agent_id) =>
-                {
-                    Some(tool)
-                }
-                _ => None,
-            })
-        }) else {
-            continue;
-        };
-        tool.presentation.subagent = Some(completion.run.clone());
-    }
 }
 
 pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {

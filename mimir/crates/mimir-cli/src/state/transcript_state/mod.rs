@@ -34,6 +34,7 @@ fn update_agent_launch_tool(
 ) -> bool {
     if tool.presentation.display_kind != ToolDisplayKind::Agent
         || !matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
+        || run.background
     {
         return false;
     }

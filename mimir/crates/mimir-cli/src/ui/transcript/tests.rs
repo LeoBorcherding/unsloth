@@ -264,13 +264,13 @@ fn adjacent_subagent_waits_render_as_one_named_group() {
 }
 
 #[test]
-fn successful_subagent_notice_is_status_only_until_transcript_expands() {
+fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() {
     let mut completion = PromptCommandSubagentCompletion::new(
         "agent-private",
         "explore",
         "Map runtime",
         SubagentRunStatus::Completed,
-        "Detailed retained result",
+        "first result line\nsecond result line\nthird result line\nfourth result line",
     );
     completion.run.nickname = "Atlas".to_string();
     completion.run.model = "chatgpt/gpt-5.5".to_string();
@@ -285,16 +285,58 @@ fn successful_subagent_notice_is_status_only_until_transcript_expands() {
         .collect::<Vec<_>>();
     assert_eq!(
         preview,
-        ["● Atlas completed: Map runtime · chatgpt/gpt-5.5"]
+        [
+            "● Atlas completed: Map runtime",
+            "  ⎿ first result line",
+            "  │ second result line",
+            "  │ third result line",
+        ]
+    );
+    assert_eq!(
+        span_fg(
+            &turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)[1],
+            "  ⎿ "
+        ),
+        Some(theme::accent_color())
+    );
+    assert_eq!(
+        span_fg(
+            &turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)[1],
+            "first result line"
+        ),
+        theme::muted_style().fg
     );
 
     let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(
-        full.iter()
-            .any(|line| line.contains("Detailed retained result"))
+    assert!(full.iter().any(|line| line.contains("fourth result line")));
+    assert!(!full.join("\n").contains("chatgpt/gpt-5.5"));
+}
+
+#[test]
+fn failed_subagent_notice_also_shows_its_result_preview() {
+    let completion = PromptCommandSubagentCompletion::new(
+        "agent-private",
+        "explore",
+        "Map runtime",
+        SubagentRunStatus::Failed,
+        "Provider request failed",
+    );
+    let turn = Turn {
+        role: TurnRole::System,
+        parts: vec![TurnPart::SubagentCompletion(completion)],
+    };
+
+    let preview = turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        preview,
+        ["● Agent failed: Map runtime", "  ⎿ Provider request failed"]
     );
 }
 

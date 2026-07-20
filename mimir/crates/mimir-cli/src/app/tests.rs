@@ -408,6 +408,12 @@ fn empty_agent_output() -> cersei_agent::AgentOutput {
     }
 }
 
+fn complete_agent_turn(app: &mut App) {
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+        empty_agent_output(),
+    )))));
+}
+
 async fn open_sessions_and_wait(app: &mut App) {
     app.open_sessions();
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
@@ -2439,19 +2445,21 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     assert!(document.sections[3].body.contains("1. Tool metadata"));
     assert!(document.markdown.contains("# Delivery Plan"));
     assert!(!app.state.plan.is_view_open());
-    assert!(app.state.plan.review_is_pending());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(app.state.plan.review_finalization_pending());
     assert!(
         app.state.status.is_empty(),
         "submitted plan should clear the visible work-status list"
     );
-    assert!(!app.state.view.is_streaming);
+    assert!(app.state.view.is_streaming);
+    app.state.insert_str("keep this draft");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "keep this draft");
     assert_eq!(
-        app.state.input_surface(),
-        crate::state::InputSurface::PlanReview {
-            plan_view_open: false,
-            prompt_empty: true,
-            focus: crate::state::PlanControlFocus::Actions
-        }
+        app.state.view.status,
+        "Plan finalization is finishing; draft retained"
     );
     let transcript_parts = app
         .state
@@ -2513,6 +2521,18 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
             .exists()
     );
 
+    complete_agent_turn(&mut app);
+    assert!(!app.state.view.is_streaming);
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: false,
+            focus: crate::state::PlanControlFocus::Actions
+        }
+    );
+
     app.state.plan.close_view();
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -2538,6 +2558,7 @@ async fn plan_submitted_event_commits_work_duration_footer() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Structured plan"),
     })));
+    complete_agent_turn(&mut app);
 
     let parts = app
         .state
@@ -2670,12 +2691,17 @@ fn plan_updated_replaces_content_without_moving_current_artifact() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Original plan"),
     })));
+    complete_agent_turn(&mut app);
+    app.state.plan.mark_submit_pending();
     app.state.begin_stream();
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Updated {
         id: "plan-2".to_string(),
         session_id: "session-a".to_string(),
         plan: submitted_plan("Replacement plan"),
     })));
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.plan.review_is_pending());
+    complete_agent_turn(&mut app);
 
     let document = app
         .state
@@ -3349,6 +3375,7 @@ async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Ship feature"),
     })));
+    complete_agent_turn(&mut app);
     let document = app
         .state
         .plan
@@ -3402,6 +3429,14 @@ async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
             .system
             .contains(&document.path.display().to_string())
     );
+    let model_text = recorded
+        .messages
+        .iter()
+        .map(Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(model_text.contains("<issue_update>\ntighten the saved plan\n</issue_update>"));
+    assert!(!model_text.contains("<real_time_follow_up>"));
     assert!(
         recorded
             .tool_names
@@ -3495,6 +3530,7 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Ship feature"),
     })));
+    complete_agent_turn(&mut app);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
         .await
@@ -3672,10 +3708,100 @@ async fn explicit_follow_up_runs_before_pending_subagent_completions() {
 }
 
 #[tokio::test]
+async fn plan_review_persists_subagent_completions_without_starting_another_turn() {
+    for completion_before_run_complete in [true, false] {
+        let temp = tempfile::tempdir().expect("temporary project should open");
+        let session_id = if completion_before_run_complete {
+            "plan-completion-before"
+        } else {
+            "plan-completion-after"
+        };
+        let memory = cersei_memory::JsonlSessionStore::temporary();
+        let mut app = App::new_with_session_config(
+            EventHandler::new_for_test(),
+            SessionConfig::with_id(temp.path(), session_id),
+        );
+        attach_noop_agent_with_memory(&mut app, memory.clone());
+        app.state.set_input_mode(crate::state::InputMode::Plan);
+        app.state.begin_stream();
+        app.handle_agent_event_for_stream(
+            Some(ActiveStreamKind::AgentTurn),
+            Some(SessionEvent::Plan(PlanEvent::Submitted {
+                id: "plan-1".to_string(),
+                session_id: session_id.to_string(),
+                plan: submitted_plan("Completion barrier"),
+            })),
+        )
+        .await;
+
+        let run_id = format!("agent-{session_id}");
+        let record_completion = |app: &mut App| {
+            app.subagents
+                .insert_snapshot_for_test(completed_subagent_snapshot(
+                    &run_id,
+                    "Inspect Plan completion",
+                ));
+            app.handle_subagent_completed(session_id, &run_id);
+        };
+        if completion_before_run_complete {
+            record_completion(&mut app);
+        }
+        complete_agent_turn(&mut app);
+        if !completion_before_run_complete {
+            record_completion(&mut app);
+        }
+
+        app.start_next_follow_up_if_idle();
+
+        assert!(!app.session.is_streaming());
+        assert!(app.pending_subagent_completions.is_empty());
+        assert!(
+            app.subagents
+                .outcome(&run_id)
+                .expect("subagent should remain addressable")
+                .is_some()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let projection = loop {
+            assert!(
+                Instant::now() < deadline,
+                "completion notice should reach session persistence"
+            );
+            let projection = memory
+                .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+                .await
+                .expect("session should project");
+            if projection.prompt_commands.iter().any(|command| {
+                command.status == cersei_memory::PromptCommandStatus::Started
+                    && command
+                        .subagent_completions
+                        .iter()
+                        .any(|completion| completion.agent_id() == run_id)
+            }) {
+                break projection;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(projection.display_items.iter().any(|item| {
+            matches!(
+                item,
+                cersei_memory::SessionDisplayItem::SubagentCompletions(completions)
+                    if completions.iter().any(|completion| completion.agent_id() == run_id)
+            )
+        }));
+    }
+}
+
+#[tokio::test]
 async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let captured = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&captured));
+    let mut active_sibling =
+        completed_subagent_snapshot("agent-still-running", "Inspect sibling work");
+    active_sibling.status = crate::subagents::runs::SubagentStatus::Running;
+    app.subagents.insert_snapshot_for_test(active_sibling);
     for (id, description) in [
         ("agent-one", "Find auth files"),
         ("agent-two", "Trace auth callers"),
@@ -3719,6 +3845,8 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     assert!(model_text.contains("agent-one"));
     assert!(model_text.contains("agent-four"));
     assert!(!model_text.contains("agent-five"));
+    assert!(model_text.contains("<active_subagents_snapshot>"));
+    assert!(model_text.contains("agent-still-running"));
     assert!(model_text.contains("continue the current task"));
     assert!(!model_text.contains("[SUBAGENT_COMPLETION]"));
     let completion_notices = app
@@ -3809,7 +3937,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
 }
 
 #[test]
-fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
+fn terminal_background_outcome_keeps_committed_launch_static_and_adds_one_notice() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -3823,6 +3951,13 @@ fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
             }),
             ToolPresentation::new(ToolDisplayKind::Agent),
         ));
+    let mut launch = cersei_types::SubagentRunPresentation::new(
+        "agent-terminal",
+        "explore",
+        "Find auth files",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    launch.background = true;
     app.state
         .finish_tool(&crate::state::ToolFinishedUpdate::from_event(
             "parent-agent-call",
@@ -3830,7 +3965,7 @@ fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
             "Subagent started in background.",
             false,
             ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::Agent),
+            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(launch),
             None,
         ));
     assert!(app.state.commit_assistant());
@@ -3855,10 +3990,10 @@ fn terminal_background_outcome_reconciles_committed_launch_and_keeps_notice() {
         .presentation
         .subagent
         .as_ref()
-        .expect("terminal outcome should update launch presentation");
-    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
-    assert_eq!(run.turns, 8);
-    assert_eq!(run.tool_uses, 5);
+        .expect("launch receipt should retain its presentation");
+    assert_eq!(run.status, cersei_types::SubagentRunStatus::Running);
+    assert_eq!(run.turns, 0);
+    assert_eq!(run.tool_uses, 0);
     assert_eq!(
         app.state
             .transcript
@@ -4172,7 +4307,7 @@ async fn realtime_follow_up_persists_one_chronological_visible_turn() {
 }
 
 #[tokio::test]
-async fn realtime_follow_up_includes_fresh_active_background_subagents() {
+async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     let request = Arc::new(std::sync::Mutex::new(None));
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_recording_agent(&mut app, Arc::clone(&request));
@@ -4181,9 +4316,7 @@ async fn realtime_follow_up_includes_fresh_active_background_subagents() {
     active.remaining = Duration::from_mins(10);
     app.subagents.insert_snapshot_for_test(active);
 
-    app.start_agent_input(
-        cersei_agent::RunInput::new("also inspect mode continuity").realtime_follow_up(),
-    );
+    app.start_agent_input(cersei_agent::RunInput::new("also inspect mode continuity"));
     let _event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
         .await
         .expect("recording provider should finish")
@@ -4653,6 +4786,7 @@ async fn save_plan_and_stop_saves_without_implementing() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Ship feature"),
     })));
+    complete_agent_turn(&mut app);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await

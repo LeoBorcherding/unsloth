@@ -1119,6 +1119,9 @@ impl App {
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
         for snapshot in snapshots {
+            if snapshot.background {
+                continue;
+            }
             let Some(tool_call_id) = snapshot.parent_tool_call_id.as_deref() else {
                 continue;
             };

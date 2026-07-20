@@ -1,9 +1,9 @@
 use super::*;
 use crate::session_tree::validate::validate_canonical_transcript;
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
-    PromptCommandSubagentCompletion, PromptIntent, Role, SelectedMode, SubagentRunStatus,
-    TaskIntent,
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, MessageContent,
+    MessageMetadata, PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent, Role,
+    SelectedMode, SubagentRunStatus, TaskIntent, Usage,
 };
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
@@ -663,6 +663,63 @@ fn compaction_projects_embedded_messages_then_incoming_messages() {
         .expect("compaction should remain visible");
     assert_eq!(notice.trigger, SessionCompactionTrigger::Automatic);
     assert_eq!(notice.checkpoint_id, "compact-1");
+}
+
+#[test]
+fn compaction_preserves_raw_branch_usage_and_visible_counts() {
+    let usage = |input_tokens, output_tokens| Usage {
+        input_tokens,
+        output_tokens,
+        ..Usage::default()
+    };
+    let assistant = |text: &str, usage| {
+        Message::assistant_with_metadata(
+            MessageContent::Text(text.to_string()),
+            MessageMetadata {
+                usage: Some(usage),
+                ..MessageMetadata::default()
+            },
+        )
+    };
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("old prompt")),
+        message_entry("02", Some("01"), assistant("old answer", usage(10, 5))),
+        message_entry(
+            "03",
+            Some("02"),
+            Message::tool_result("old-call", "shell", "old result", false),
+        ),
+        SessionEntry::new_compaction(
+            "compact-1".to_string(),
+            Some("03".to_string()),
+            "2026-06-24T12:02:00.000Z".to_string(),
+            SessionCompaction {
+                trigger: SessionCompactionTrigger::Automatic,
+                source_revision: SessionRevision::new(3, SessionRevisionLeaf::entry("03")),
+                source_boundary: "03".to_string(),
+                messages: vec![
+                    Message::user("History processor:\ncheckpoint"),
+                    assistant("embedded duplicate", usage(1_000, 1_000)),
+                    Message::tool_result("embedded-call", "shell", "embedded duplicate", false),
+                ],
+            },
+        ),
+        message_entry("04", Some("compact-1"), Message::user("new prompt")),
+        message_entry("05", Some("04"), assistant("new answer", usage(20, 7))),
+    ]);
+
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        6,
+        &transcript,
+        &SessionLeafTarget::Default,
+    )
+    .expect("projection should succeed");
+
+    assert_eq!(projection.transcript_counts.assistant_turns, 2);
+    assert_eq!(projection.transcript_counts.tool_results, 1);
+    assert_eq!(projection.cumulative_usage.input_tokens, 30);
+    assert_eq!(projection.cumulative_usage.output_tokens, 12);
 }
 
 #[test]
