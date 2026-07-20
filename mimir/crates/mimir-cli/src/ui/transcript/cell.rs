@@ -233,37 +233,62 @@ fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
 }
 
 fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
-    let mut previous = None;
+    let text = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+    let ranges = inline_reference_ranges(&text);
+    if ranges.is_empty() {
+        return line;
+    }
+
     let mut spans = Vec::new();
+    let mut span_start = 0;
     for span in line.spans {
         let text = span.content.into_owned();
-        let ranges = reference_mention_ranges(&text, previous);
-        previous = text.chars().last().or(previous);
-        if ranges.is_empty() {
-            spans.push(Span::styled(text, span.style));
-            continue;
-        }
-
         let mut cursor = 0;
-        for range in ranges {
-            if cursor < range.start {
-                spans.push(Span::styled(
-                    text[cursor..range.start].to_string(),
-                    span.style,
-                ));
+        let span_end = span_start + text.len();
+        for range in &ranges {
+            let start = range.start.max(span_start);
+            let end = range.end.min(span_end);
+            if start >= end {
+                continue;
+            }
+            let start = start - span_start;
+            let end = end - span_start;
+            if cursor < start {
+                spans.push(Span::styled(text[cursor..start].to_string(), span.style));
             }
             spans.push(Span::styled(
-                text[range.clone()].to_string(),
+                text[start..end].to_string(),
                 theme::reference_mention_style(),
             ));
-            cursor = range.end;
+            cursor = end;
         }
         if cursor < text.len() {
             spans.push(Span::styled(text[cursor..].to_string(), span.style));
         }
+        span_start = span_end;
     }
     line.spans = spans;
     line
+}
+
+fn inline_reference_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = reference_mention_ranges(text, None);
+    ranges.extend(image_placeholder_ranges(text));
+    ranges.sort_unstable_by_key(|range| range.start);
+    ranges.into_iter().fold(Vec::new(), |mut merged, range| {
+        if let Some(previous) = merged.last_mut()
+            && range.start <= previous.end
+        {
+            previous.end = previous.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+        merged
+    })
 }
 
 fn reference_mention_ranges(text: &str, previous: Option<char>) -> Vec<Range<usize>> {
@@ -291,6 +316,20 @@ fn reference_mention_ranges(text: &str, previous: Option<char>) -> Vec<Range<usi
         ranges.push(start_index..text.len());
     }
     ranges
+}
+
+fn image_placeholder_ranges(text: &str) -> Vec<Range<usize>> {
+    const PREFIX: &str = "[Image #";
+
+    text.match_indices(PREFIX)
+        .filter_map(|(start, _)| {
+            let number_start = start + PREFIX.len();
+            let number_end = number_start + text[number_start..].find(']')?;
+            let number = &text[number_start..number_end];
+            (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+                .then_some(start..number_end + 1)
+        })
+        .collect()
 }
 
 fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<Line<'static>> {
@@ -759,6 +798,35 @@ mod tests {
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         );
+    }
+
+    #[test]
+    fn user_message_styles_image_placeholders_like_references() {
+        let lines = user_message_lines("[Image #1] whats on the image?", 100);
+
+        let placeholder = lines[0]
+            .spans
+            .iter()
+            .filter(|span| span.style.fg == Some(theme::link_color()))
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(placeholder, "[Image #1]");
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .filter(|span| { ["[", "Image #1", "]"].contains(&span.content.as_ref()) })
+                .all(|span| span
+                    .style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::ITALIC))
+        );
+        let prompt = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("whats on the image?"))
+            .expect("surrounding prompt span");
+        assert_ne!(prompt.style.fg, Some(theme::link_color()));
     }
 
     #[test]
