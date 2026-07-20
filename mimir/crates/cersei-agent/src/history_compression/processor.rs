@@ -2570,6 +2570,54 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn pasted_user_image_checkpoint_keeps_request_and_result_text() {
+        use cersei_types::ImageSource;
+
+        let entries = vec![
+            projected_message(
+                "task",
+                Message::user_blocks(vec![
+                    ContentBlock::Text {
+                        text: "inspect [Image #1] for the layout bug".to_string(),
+                        provider_metadata: ProviderMetadata::default(),
+                    },
+                    ContentBlock::Image {
+                        source: ImageSource::session_artifact(
+                            "artifacts/images/screenshot.png",
+                            None,
+                        ),
+                    },
+                ]),
+            ),
+            projected_message(
+                "answer",
+                Message::assistant("The screenshot shows an extra blank prompt row."),
+            ),
+        ];
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+        let mut facts = CheckpointFacts::default();
+
+        facts
+            .ingest_messages(&entries, &summary, &test_cancellation())
+            .await
+            .expect("image-bearing history should checkpoint");
+
+        assert_eq!(
+            facts.tasks,
+            [TaskFact {
+                request: "inspect [Image #1] for the layout bug".to_string(),
+                updates: Vec::new(),
+                answer: Some("The screenshot shows an extra blank prompt row.".to_string()),
+            }]
+        );
+        assert!(
+            !facts
+                .render(SessionCompactionTrigger::Automatic)
+                .contains("artifacts/images/screenshot.png")
+        );
+    }
+
     fn tool_call_message(id: &str, name: &str) -> Message {
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: id.to_string(),

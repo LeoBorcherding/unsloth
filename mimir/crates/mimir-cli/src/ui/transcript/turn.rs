@@ -32,10 +32,13 @@ pub(super) fn assistant_turn_closes_rail(turn: &Turn) -> bool {
         .is_some_and(|part| matches!(part, TurnPart::WorkDuration(_)))
 }
 
-pub(super) fn separator_before_live_turn(last_turn: Option<&Turn>) -> Line<'static> {
-    if last_turn
-        .is_some_and(|turn| turn.role == TurnRole::Assistant && !assistant_turn_closes_rail(turn))
-    {
+pub(super) fn separator_before_live_turn(turns: &[Turn]) -> Line<'static> {
+    let connects = turns.iter().rev().find_map(|turn| match turn.role {
+        TurnRole::Assistant => Some(!assistant_turn_closes_rail(turn)),
+        TurnRole::User => Some(false),
+        TurnRole::System => None,
+    });
+    if connects.unwrap_or(false) {
         rail_gap_line()
     } else {
         Line::default()

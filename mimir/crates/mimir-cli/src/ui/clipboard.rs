@@ -71,12 +71,20 @@ impl fmt::Display for ImageReadError {
 
 impl std::error::Error for ImageReadError {}
 
-pub(crate) fn read_image_paste() -> Result<ClipboardImage, ImageReadError> {
-    read_clipboard_image()
-}
-
-fn read_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
-    read_native_clipboard_image()
+pub(crate) fn read_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
+    match read_native_clipboard_image() {
+        Ok(image) => Ok(image),
+        Err(error) => {
+            #[cfg(target_os = "linux")]
+            {
+                try_wsl_clipboard_image(&error).or(Err(error))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Err(error)
+            }
+        }
+    }
 }
 
 fn read_native_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
@@ -90,9 +98,11 @@ fn read_native_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
 
 fn clipboard_file_list_image(clipboard: &mut arboard::Clipboard) -> Option<ClipboardImage> {
     let files = clipboard.get().file_list().unwrap_or_default();
-    files
-        .into_iter()
-        .find_map(|path| read_image_path(&path).ok())
+    files.into_iter().find_map(|path| {
+        image::open(path)
+            .ok()
+            .and_then(|image| encode_png_bytes(&image).ok())
+    })
 }
 
 fn read_direct_clipboard_image(
@@ -205,6 +215,45 @@ fn normalize_windows_path(input: &str) -> Option<PathBuf> {
     }
 
     Some(PathBuf::from(input))
+}
+
+#[cfg(target_os = "linux")]
+fn try_wsl_clipboard_image(error: &ImageReadError) -> Result<ClipboardImage, ImageReadError> {
+    if !is_probably_wsl()
+        || !matches!(
+            error,
+            ImageReadError::ClipboardUnavailable(_) | ImageReadError::NoImage(_)
+        )
+    {
+        return Err(error.clone());
+    }
+
+    let script = r"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $img = Get-Clipboard -Format Image; if ($null -eq $img) { exit 1 }; $path = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), 'png'); $img.Save($path, [System.Drawing.Imaging.ImageFormat]::Png); Write-Output $path";
+    for program in ["powershell.exe", "pwsh", "powershell"] {
+        let output = Command::new(program)
+            .args(["-NoProfile", "-Command", script])
+            .output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let windows_path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let Some(path) = convert_windows_path_to_wsl(&windows_path) else {
+            continue;
+        };
+        let bytes =
+            fs::read(&path).map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
+        image::load_from_memory(&bytes)
+            .map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
+        let _ = fs::remove_file(path);
+        return Ok(ClipboardImage::bytes(PNG_MEDIA_TYPE, bytes));
+    }
+
+    Err(ImageReadError::NoImage(
+        "Windows clipboard did not contain an image".to_string(),
+    ))
 }
 
 #[cfg(target_os = "linux")]

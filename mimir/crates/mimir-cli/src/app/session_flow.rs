@@ -538,6 +538,7 @@ impl App {
         self.clear_stream_control();
         self.pending_session_resume = None;
         self.pending_mcp_command = None;
+        self.pending_clipboard_paste = None;
 
         self.cancel_pending_compression();
         self.session.detach_agent();
@@ -681,6 +682,7 @@ impl App {
         self.clear_stream_control();
         self.session.hard_cancel();
         self.pending_mcp_command = None;
+        self.pending_clipboard_paste = None;
 
         self.cancel_pending_compression();
         self.session.clear_plan_artifact();

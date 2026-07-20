@@ -240,6 +240,7 @@ impl AppState {
 
     pub fn abort_stream(&mut self) {
         self.clear_active_user_requests();
+        self.commit_assistant();
         self.view.finish_stream("Operation aborted");
     }
 

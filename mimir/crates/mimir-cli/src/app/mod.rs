@@ -1077,16 +1077,11 @@ impl App {
     }
 
     async fn handle_agent_turn_cancel_app_event(&mut self) {
-        if self.session.is_cancelling_stream() {
-            self.clear_stream_control();
-            self.cancel_pending_follow_ups().await;
-            self.session.hard_cancel();
-            self.active_agent_turn_interruption = AgentTurnInterruption::None;
-            self.state.abort_stream();
-            return;
-        }
-
-        self.begin_agent_turn_cancel().await;
+        self.clear_stream_control();
+        self.cancel_pending_follow_ups().await;
+        self.session.hard_cancel();
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        self.state.abort_stream();
     }
 
     pub(super) fn cancel_pending_compression(&mut self) {

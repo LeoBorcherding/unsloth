@@ -103,7 +103,7 @@ pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) ->
             }
         };
         if options.preserve_break_spaces && range.start > cursor {
-            append_preserved_tail(line, cursor..range.start, &mut lines, options);
+            append_preserved_tail(line, cursor..range.start, &mut lines, options, false);
         }
         cursor = cursor.max(range.end);
 
@@ -117,7 +117,7 @@ pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) ->
             source_range: range,
         });
     }
-    append_preserved_tail(line, cursor..text.len(), &mut lines, options);
+    append_preserved_tail(line, cursor..text.len(), &mut lines, options, true);
     lines
 }
 
@@ -157,6 +157,7 @@ fn append_preserved_tail(
     tail: Range<usize>,
     lines: &mut Vec<WrappedLine>,
     options: &WrapOptions,
+    allow_wrap: bool,
 ) {
     if tail.is_empty() {
         return;
@@ -170,6 +171,9 @@ fn append_preserved_tail(
         let ch_width = usize::from(text.as_str().cell_width());
         let current_width = lines.last().map_or(0, |wrapped| line_width(&wrapped.line));
         if current_width > 0 && current_width.saturating_add(ch_width) > options.width {
+            if !allow_wrap {
+                break;
+            }
             lines.push(indented_wrapped_line(&options.subsequent_indent, offset));
         }
         if let Some(wrapped) = lines.last_mut() {

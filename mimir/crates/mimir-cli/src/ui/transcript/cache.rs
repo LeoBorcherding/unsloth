@@ -658,11 +658,7 @@ impl TranscriptRenderCache {
 
                 theme_revision: theme::theme_revision(),
             },
-            || {
-                vec![separator_before_live_turn(
-                    app.state.transcript.turns.last(),
-                )]
-            },
+            || vec![separator_before_live_turn(&app.state.transcript.turns)],
         )
     }
 

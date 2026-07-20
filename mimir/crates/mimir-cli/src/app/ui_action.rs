@@ -133,7 +133,6 @@ fn ctrl_c_is_global(surface: InputSurface, key_event: KeyEvent) -> bool {
 
 fn paste_shortcut_is_prompt_action(surface: InputSurface, key_event: KeyEvent) -> bool {
     if !key_event.modifiers.contains(KeyModifiers::CONTROL)
-        || !key_event.modifiers.contains(KeyModifiers::ALT)
         || !matches!(key_event.code, KeyCode::Char('v' | 'V'))
     {
         return false;
@@ -404,10 +403,7 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         (modifiers, KeyCode::Char('u' | 'U')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::ClearInput
         }
-        (modifiers, KeyCode::Char('v' | 'V'))
-            if modifiers.contains(KeyModifiers::CONTROL)
-                && modifiers.contains(KeyModifiers::ALT) =>
-        {
+        (modifiers, KeyCode::Char('v' | 'V')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::PasteClipboard
         }
 
@@ -562,15 +558,15 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_alt_v_attaches_clipboard_image_without_hijacking_text_paste() {
-        assert_ne!(
+    fn ctrl_v_and_ctrl_alt_v_attach_clipboard_images() {
+        assert_eq!(
             UiAction::from_key(
                 InputSurface::Prompt,
                 modified_key(KeyCode::Char('v'), KeyModifiers::CONTROL)
             ),
             UiAction::Prompt(PromptInputAction::PasteClipboard)
         );
-        assert_ne!(
+        assert_eq!(
             UiAction::from_key(
                 InputSurface::Prompt,
                 modified_key(KeyCode::Char('V'), KeyModifiers::CONTROL)

@@ -1545,6 +1545,36 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
 }
 
 #[tokio::test]
+async fn live_assistant_progress_keeps_rail_across_local_system_output() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(standalone_request_tool("ask-1"))],
+    });
+    app.state
+        .transcript
+        .push_system("MCP servers\n• docs: connected");
+    stream_text(&mut app, 0, "continuing after the answer");
+
+    let rendered = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let mcp = rendered
+        .iter()
+        .position(|line| line.contains("MCP servers"))
+        .expect("local MCP output should render");
+    let continuing = rendered
+        .iter()
+        .position(|line| line.contains("continuing after the answer"))
+        .expect("live assistant text should render");
+
+    assert_eq!(rendered[mcp - 1], "");
+    assert_eq!(rendered[continuing - 1], "│");
+}
+
+#[tokio::test]
 async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();

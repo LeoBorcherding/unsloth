@@ -176,7 +176,7 @@ impl App {
         self.state.set_status("Reading image clipboard...");
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
-            let result = clipboard::read_image_paste().map_err(|error| error.to_string());
+            let result = clipboard::read_clipboard_image().map_err(|error| error.to_string());
             let _ = sender.send(Event::App(AppEvent::ClipboardPasteFinished {
                 request_id,
                 result,

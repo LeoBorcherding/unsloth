@@ -361,6 +361,7 @@ impl App {
 
         match clipboard::read_image_path(&path) {
             Ok(image) => {
+                self.pending_clipboard_paste = None;
                 self.insert_clipboard_image(image);
                 true
             }

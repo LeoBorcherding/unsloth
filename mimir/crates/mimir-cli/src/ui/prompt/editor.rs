@@ -7,7 +7,7 @@ use std::{
 };
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -25,7 +25,7 @@ use super::{
     PROMPT_PLACEHOLDER, SHELL_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
 };
 use crate::ui::{
-    text::wrap::{WrapOptions, adaptive_wrap_line_with_ranges},
+    text::wrap::{WrapOptions, WrappedLine, adaptive_wrap_line_with_ranges},
     theme::{
         accent_color, cursor_style, info_color, input_border_style, prompt_bg, prompt_marker_style,
         prompt_style, shell_prompt_marker_style, subtle_color, text_color, theme_revision,
@@ -278,11 +278,18 @@ fn build_prompt_projection(
             render_cursor && cursor_col >= text.chars().count(),
             &style_ranges,
         );
-        let wrapped = adaptive_wrap_line_with_ranges(&line, &options);
+        let mut wrapped = adaptive_wrap_line_with_ranges(&line, &options);
         let cursor_index = cursor_range.as_ref().and_then(|cursor_range| {
             wrapped
                 .iter()
                 .position(|line| range_contains_cursor(&line.source_range, cursor_range))
+                .or_else(|| {
+                    restore_cursor_on_skipped_wrap_space(
+                        &mut wrapped,
+                        cursor_range,
+                        usize::from(content_width.max(1)),
+                    )
+                })
         });
         if let Some(index) = cursor_index {
             cursor_line = Some(lines.len().saturating_add(index));
@@ -302,6 +309,41 @@ fn build_prompt_projection(
         lines: Arc::from(lines.into_boxed_slice()),
         cursor_line,
     }
+}
+
+fn restore_cursor_on_skipped_wrap_space(
+    wrapped: &mut Vec<WrappedLine>,
+    cursor_range: &Range<usize>,
+    width: usize,
+) -> Option<usize> {
+    let previous = wrapped
+        .iter()
+        .rposition(|line| line.source_range.end <= cursor_range.start)?;
+    let previous_width = wrapped[previous]
+        .line
+        .spans
+        .iter()
+        .map(|span| usize::from(span.content.as_ref().cell_width()))
+        .sum::<usize>();
+
+    if previous_width < width {
+        wrapped[previous]
+            .line
+            .spans
+            .push(Span::styled(" ", cursor_style()));
+        wrapped[previous].source_range.end = cursor_range.end;
+        return Some(previous);
+    }
+
+    let index = previous.saturating_add(1);
+    wrapped.insert(
+        index,
+        WrappedLine {
+            line: Line::from(Span::styled(" ", cursor_style())),
+            source_range: cursor_range.clone(),
+        },
+    );
+    Some(index)
 }
 
 fn cursor_render_range(
@@ -661,6 +703,18 @@ mod tests {
         assert_eq!(projection.cursor_line, Some(1));
         assert!(line_has_cursor(&projection.lines[1]));
         assert!(!line_has_cursor(&projection.lines[0]));
+    }
+
+    #[test]
+    fn wrapped_break_spaces_do_not_create_gap_rows() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("hello  world");
+
+        let projection = projected_lines(&prompt, 6);
+        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(lines, ["hello ", "world "]);
+        assert_eq!(projection.cursor_line, Some(1));
     }
 
     #[test]

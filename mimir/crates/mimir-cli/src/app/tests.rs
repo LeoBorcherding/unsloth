@@ -1227,16 +1227,11 @@ async fn cancel_app_event_marks_stream_as_cancelling() {
 }
 
 #[tokio::test]
-async fn second_cancel_while_cancelling_hard_aborts_active_stream() {
+async fn first_cancel_hard_aborts_active_agent_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     app.submit_prompt(prompt_submission("cancel me"));
     assert!(app.session.is_streaming());
-
-    app.handle_app_event(AppEvent::Cancel).await.unwrap();
-    assert!(app.session.is_streaming());
-    assert!(app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Cancelling");
 
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
         index: 0,
@@ -1244,9 +1239,19 @@ async fn second_cancel_while_cancelling_hard_aborts_active_stream() {
     })));
     app.state.view.set_model_retry(1, 3, Duration::from_secs(1));
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
     assert!(!app.session.is_streaming());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Operation aborted");
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .expect("partial assistant turn should remain visible")
+            .text_content(),
+        "partial"
+    );
 }
 
 #[tokio::test]
@@ -5594,7 +5599,7 @@ async fn paste_normalizes_carriage_return_newlines() {
 }
 
 #[tokio::test]
-async fn ctrl_v_does_not_read_native_clipboard_text() {
+async fn ctrl_v_requests_a_native_clipboard_image() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.handle_event(Event::Terminal(TerminalEvent::Key(KeyEvent::new(
@@ -5604,7 +5609,7 @@ async fn ctrl_v_does_not_read_native_clipboard_text() {
     .await
     .unwrap();
 
-    assert!(app.pending_clipboard_paste.is_none());
+    assert!(app.pending_clipboard_paste.is_some());
     assert!(app.state.prompt.is_empty());
 }
 
@@ -5687,6 +5692,39 @@ fn clipboard_paste_error_is_visible_and_actionable() {
             .iter()
             .any(|turn| { turn.text_content().contains("try Ctrl+Alt+V") })
     );
+}
+
+#[tokio::test]
+async fn pasted_image_path_invalidates_stale_clipboard_completion() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let url = url::Url::from_file_path(&path).expect("file URL should be built");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.pending_clipboard_paste = Some(7);
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
+        .await
+        .unwrap();
+    app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Attached [Image #1]");
+}
+
+#[test]
+fn new_session_invalidates_pending_clipboard_completion() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.pending_clipboard_paste = Some(7);
+
+    app.start_new_session().expect("new session should start");
+    let status = app.state.view.status.clone();
+    app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
+
+    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.prompt.image_count(), 0);
+    assert_eq!(app.state.view.status, status);
 }
 
 #[tokio::test]
