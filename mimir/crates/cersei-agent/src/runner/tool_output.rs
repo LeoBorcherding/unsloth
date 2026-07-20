@@ -888,7 +888,7 @@ pub(crate) async fn release_unpersisted_artifacts(
     let result: cersei_types::Result<()> = async {
         let memory = agent.integrations.memory.as_ref().ok_or_else(|| {
             cersei_types::CerseiError::Config(
-                "Artifact release requires ordered session memory".to_string(),
+                "Artifact release requires an ordered session store".to_string(),
             )
         })?;
         let _cross_process = lock_artifact_lifecycle(filesystem, true).await?;
@@ -985,7 +985,7 @@ pub(crate) async fn cleanup_artifacts(
 pub(crate) async fn delete_session(agent: &Agent) -> cersei_types::Result<()> {
     let memory = agent.integrations.memory.as_ref().ok_or_else(|| {
         cersei_types::CerseiError::Config(
-            "Session deletion requires ordered session memory".to_string(),
+            "Session deletion requires an ordered session store".to_string(),
         )
     })?;
     let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;

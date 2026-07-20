@@ -81,7 +81,7 @@ impl PlanWorkflow {
         true
     }
 
-    /// Restores transient review controls from durable memory lifecycle state.
+    /// Restores transient review controls from durable session lifecycle state.
     pub(super) fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
         match status {
             cersei_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),

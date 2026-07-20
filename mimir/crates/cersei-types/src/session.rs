@@ -1,4 +1,4 @@
-//! Session listing and memory search result types.
+//! Session listing types.
 
 use serde::{Deserialize, Serialize};
 

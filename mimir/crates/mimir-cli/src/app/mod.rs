@@ -27,7 +27,7 @@ use crate::ui::theme;
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::{TreeNavigationRequest, TreeSummaryMode, events::SessionEvent};
 use cersei_memory::{
-    JsonlSessionStore, MimirMemory, SessionLeafTarget,
+    JsonlSessionStore, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
 };
 use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers};
@@ -183,8 +183,6 @@ pub struct App {
     session_config: SessionConfig,
     startup_splash: StartupSplashInfo,
     memory: JsonlSessionStore,
-
-    mimir_memory: MimirMemory,
     mcp: McpRuntime,
     config_store: ConfigStore,
     plan_store: PlanStore,
@@ -424,8 +422,6 @@ impl App {
 
         let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
 
-        let mimir_memory = MimirMemory::for_agent_dir(config_store.agent_dir())
-            .expect("Mimir memory database should open");
         #[cfg(test)]
         let (mcp, mcp_warnings) = (McpRuntime::empty(), Vec::new());
         #[cfg(not(test))]
@@ -456,8 +452,6 @@ impl App {
             session_config,
             startup_splash,
             memory,
-
-            mimir_memory,
             mcp,
             config_store,
             connected_provider: None,
@@ -594,7 +588,6 @@ impl App {
         };
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             self.session_config.clone(),
-            self.mimir_memory.clone(),
             self.mcp.clone(),
             &self.provider_credentials,
         );
@@ -1044,7 +1037,6 @@ impl App {
             AppEvent::Quit => {
                 self.cancel_pending_compression();
                 self.subagents.reset(self.session_config.id.clone());
-                self.spawn_exit_summary_for_quit();
                 self.state.quit();
             }
         }

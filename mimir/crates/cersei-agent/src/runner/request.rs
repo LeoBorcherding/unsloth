@@ -796,8 +796,6 @@ fn contract_options_for_turn(
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
         subordinate_guidelines: subordinate_guidelines(agent),
 
-        memory_context: memory_context_snapshot(agent),
-
         execution_state: Some(execution_state::assemble(agent, execution, messages)),
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
@@ -805,18 +803,6 @@ fn contract_options_for_turn(
         available_skills: agent.runtime.available_skills.clone(),
         ..Default::default()
     }
-}
-
-fn memory_context_snapshot(agent: &Agent) -> Option<String> {
-    if !agent.runtime.project_trusted {
-        return None;
-    }
-    let memory = agent.integrations.mimir_memory.as_ref()?;
-    let project = cersei_memory::ProjectIdentity::for_cwd(&agent.runtime.working_dir);
-    memory
-        .stable_context_snapshot(Some(&project), agent.runtime.project_trusted)
-        .ok()
-        .flatten()
 }
 
 pub(super) fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
@@ -1127,10 +1113,6 @@ mod tests {
         SelectedMode::new(turn_mode, crate::turn_mode::ModeSelectionOrigin::Requested)
     }
 
-    fn execution_controller() -> ExecutionController {
-        ExecutionController::new(None)
-    }
-
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
         request.tools.iter().any(|tool| tool.name == name)
     }
@@ -1239,95 +1221,6 @@ mod tests {
             plan.request_context
                 .as_deref()
                 .is_some_and(|context| { context.contains("<execution_state>") })
-        );
-    }
-
-    #[test]
-    fn stable_memory_snapshot_is_injected_by_default() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let memory = cersei_memory::MimirMemory::for_agent_dir(temp.path()).expect("memory opens");
-        memory
-            .write_memory(cersei_memory::MemoryWriteRequest::user(
-                "user.preference.editor",
-                "Prefers helix for Rust editing.",
-                cersei_memory::MemoryScope::Global,
-                None,
-                None,
-            ))
-            .expect("memory write succeeds");
-        memory
-            .write_memory(cersei_memory::MemoryWriteRequest::user(
-                "user.preference.formatter",
-                "Uses prettier for web formatting.",
-                cersei_memory::MemoryScope::Global,
-                None,
-                None,
-            ))
-            .expect("memory write succeeds");
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(temp.path())
-            .session_id("session-a")
-            .mimir_memory(memory.clone())
-            .build()
-            .expect("agent builds");
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
-
-        let editor = build_completion_request_with_guidance(
-            &agent,
-            vec![Message::user(
-                "which editor preference matters here: helix?",
-            )],
-            Vec::new(),
-            selection,
-            &execution_controller(),
-            ModelRequestKind::Ordinary,
-        );
-        let formatter = build_completion_request_with_guidance(
-            &agent,
-            vec![Message::user(
-                "which formatter preference matters here: prettier?",
-            )],
-            Vec::new(),
-            selection,
-            &execution_controller(),
-            ModelRequestKind::Ordinary,
-        );
-        let editor_system = editor.request.system.as_deref().expect("system prompt");
-        let formatter_system = formatter.request.system.as_deref().expect("system prompt");
-        assert!(editor_system.contains("## Memory"));
-        assert!(editor_system.contains("helix"));
-        assert!(editor_system.contains("prettier"));
-        assert!(formatter_system.contains("helix"));
-        assert!(formatter_system.contains("prettier"));
-        assert_eq!(
-            editor.request.options.cache_hints.cache_family,
-            formatter.request.options.cache_hints.cache_family,
-            "stable memory snapshot must not change by prompt text"
-        );
-
-        memory
-            .append_daily_log(
-                cersei_memory::DailyLogRequest::user("Fresh daily note", None, None),
-                true,
-            )
-            .expect("daily write succeeds");
-        let after_daily = build_completion_request_with_guidance(
-            &agent,
-            vec![Message::user("daily")],
-            Vec::new(),
-            selection,
-            &execution_controller(),
-            ModelRequestKind::Ordinary,
-        );
-        assert!(
-            !after_daily
-                .request
-                .system
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Fresh daily note"),
-            "daily writes should not dirty the stable snapshot"
         );
     }
 

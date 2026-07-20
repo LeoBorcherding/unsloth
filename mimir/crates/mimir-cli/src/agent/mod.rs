@@ -1,5 +1,3 @@
-mod memory_tools;
-
 pub(crate) mod tools;
 
 #[cfg(test)]
@@ -20,7 +18,7 @@ use cersei_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use cersei_memory::{JsonlSessionStore, MimirMemory};
+use cersei_memory::JsonlSessionStore;
 use cersei_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
@@ -33,7 +31,6 @@ pub(crate) struct MimirAgentBuilder {
     explicit_summary_connection: Option<Connection>,
 
     summary_provider: Arc<std::sync::OnceLock<Arc<dyn cersei_provider::Provider>>>,
-    mimir_memory: MimirMemory,
     mcp: McpRuntime,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn cersei_provider::Provider>>,
@@ -49,7 +46,7 @@ impl std::fmt::Debug for MimirAgentBuilder {
 }
 
 impl MimirAgentBuilder {
-    pub(crate) fn new(session: SessionConfig, mimir_memory: MimirMemory, mcp: McpRuntime) -> Self {
+    pub(crate) fn new(session: SessionConfig, mcp: McpRuntime) -> Self {
         let artifact_sessions = session.dir.join("artifacts").join("sessions");
         if let Err(error) =
             cersei_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
@@ -66,7 +63,6 @@ impl MimirAgentBuilder {
             explicit_summary_connection: None,
 
             summary_provider: Arc::new(std::sync::OnceLock::new()),
-            mimir_memory,
             mcp,
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
@@ -75,7 +71,6 @@ impl MimirAgentBuilder {
 
     pub(crate) fn for_session(
         session: SessionConfig,
-        mimir_memory: MimirMemory,
         mcp: McpRuntime,
         credentials: &std::collections::HashMap<
             String,
@@ -84,7 +79,7 @@ impl MimirAgentBuilder {
     ) -> (Self, Option<String>) {
         let (explicit_summary_connection, warning) =
             crate::llm::connection::configured_summary_connection(&session, credentials);
-        let mut builder = Self::new(session, mimir_memory, mcp);
+        let mut builder = Self::new(session, mcp);
         builder.explicit_summary_connection = explicit_summary_connection;
         (builder, warning)
     }
@@ -100,10 +95,6 @@ impl MimirAgentBuilder {
 
     pub(crate) fn session(&self) -> &SessionConfig {
         &self.session
-    }
-
-    pub(crate) fn mimir_memory(&self) -> MimirMemory {
-        self.mimir_memory.clone()
     }
 
     pub(crate) fn mcp_runtime(&self) -> McpRuntime {
@@ -302,7 +293,6 @@ impl MimirAgentBuilder {
         let toolset = mimir_toolset(
             session,
             interactive,
-            self.mimir_memory.clone(),
             capabilities.vision,
             subagents,
             tool_policy,
@@ -328,8 +318,6 @@ impl MimirAgentBuilder {
             .system_prompt(guideline_context)
             .working_dir(session.cwd.clone())
             .shared_memory(session_memory)
-            .mimir_memory(self.mimir_memory.clone())
-            .project_trusted(session.project_trusted)
             .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)

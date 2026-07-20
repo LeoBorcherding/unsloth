@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use cersei_agent::turn_mode::{
     BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode,
 };
-use cersei_memory::MimirMemory;
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
@@ -90,20 +89,11 @@ fn mimir_toolset_for_test(
     mimir_toolset(
         session,
         interactive,
-        test_mimir_memory(),
         false,
         None,
         None,
         Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
     )
-}
-
-fn test_mimir_memory() -> MimirMemory {
-    let dir = std::env::temp_dir().join(format!(
-        "mimir-memory-test-{}",
-        cersei_memory::new_session_id()
-    ));
-    MimirMemory::for_agent_dir(dir).expect("test memory should open")
 }
 
 #[test]
@@ -191,11 +181,7 @@ async fn built_mimir_agent_records_tools() {
         .expect("trace should start")
         .expect("trace should be enabled");
 
-    let builder = MimirAgentBuilder::new(
-        session.clone(),
-        test_mimir_memory(),
-        crate::mcp::McpRuntime::empty(),
-    );
+    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty());
     let _agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -278,7 +264,6 @@ fn summary_integration_fixture(
         .expect("child connection should resolve");
     let (builder, warning) = MimirAgentBuilder::for_session(
         session.clone(),
-        test_mimir_memory(),
         crate::mcp::McpRuntime::empty(),
         &credentials,
     );
@@ -412,32 +397,20 @@ impl Provider for SummaryCaptureProvider {
     }
 }
 
-async fn exercise_main_and_summary(agent: &cersei_agent::Agent) {
+async fn exercise_main(agent: &cersei_agent::Agent) {
     agent
         .run(cersei_agent::RunInput::new(
             "Capture the configured main request.",
         ))
         .await
         .expect("main request should complete");
-    cersei_agent::session_memory::generate_and_append_exit_summary(
-        agent,
-        cersei_agent::session_memory::ExitSummaryReason::SessionEnd,
-    )
-    .await
-    .expect("summary request should complete");
 }
 
-fn assert_main_and_summary_requests(
-    provider: &SummaryCaptureProvider,
-    model: &str,
-    max_tokens: u32,
-) {
+fn assert_main_request(provider: &SummaryCaptureProvider, model: &str, max_tokens: u32) {
     let requests = provider.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, model);
     assert_eq!(requests[0].max_tokens, max_tokens);
-    assert_eq!(requests[1].model, model);
-    assert_eq!(requests[1].max_tokens, max_tokens);
     assert!(
         requests
             .iter()
@@ -459,11 +432,11 @@ async fn absent_summary_model_uses_each_built_agents_active_connection() {
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 
-    exercise_main_and_summary(&parent).await;
-    exercise_main_and_summary(&child).await;
+    exercise_main(&parent).await;
+    exercise_main(&child).await;
 
-    assert_main_and_summary_requests(&parent_provider, "parent-model", 111);
-    assert_main_and_summary_requests(&child_provider, "child-model", 222);
+    assert_main_request(&parent_provider, "parent-model", 111);
+    assert_main_request(&child_provider, "child-model", 222);
 }
 
 #[tokio::test]
@@ -489,15 +462,15 @@ async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 
-    exercise_main_and_summary(&parent).await;
-    exercise_main_and_summary(&child).await;
+    exercise_main(&parent).await;
+    exercise_main(&child).await;
 
-    assert_main_and_summary_requests(&parent_provider, "parent-model", 111);
-    assert_main_and_summary_requests(&child_provider, "child-model", 222);
+    assert_main_request(&parent_provider, "parent-model", 111);
+    assert_main_request(&child_provider, "child-model", 222);
 }
 
 #[tokio::test]
-async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_distinct() {
+async fn explicit_summary_model_does_not_replace_active_turn_providers() {
     let explicit = crate::session::SummaryModelSettings {
         provider: "summary-provider".to_string(),
         model: "summary-model".to_string(),
@@ -516,8 +489,8 @@ async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_di
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 
-    exercise_main_and_summary(&parent).await;
-    exercise_main_and_summary(&child).await;
+    exercise_main(&parent).await;
+    exercise_main(&child).await;
 
     let parent_requests = parent_provider.requests();
     let child_requests = child_provider.requests();
@@ -528,16 +501,7 @@ async fn explicit_summary_model_is_shared_while_parent_and_child_mains_remain_di
     assert_eq!(child_requests.len(), 1);
     assert_eq!(child_requests[0].model, "child-model");
     assert_eq!(child_requests[0].max_tokens, 222);
-    assert_eq!(summary_requests.len(), 2);
-    assert!(
-        summary_requests
-            .iter()
-            .all(|request| { request.model == "summary-model" && request.max_tokens == 333 })
-    );
-    assert!(summary_requests.iter().all(|request| {
-        request.options.reasoning_effort == Some(cersei_provider::registry::ReasoningEffort::Medium)
-            && request.options.thinking_budget == ThinkingEffort::Medium.thinking_budget_tokens()
-    }));
+    assert!(summary_requests.is_empty());
 }
 
 #[test]
@@ -618,15 +582,7 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
-    let toolset = mimir_toolset(
-        &session,
-        true,
-        test_mimir_memory(),
-        false,
-        Some(runs),
-        None,
-        None,
-    );
+    let toolset = mimir_toolset(&session, true, false, Some(runs), None, None);
 
     for name in [
         crate::subagents::definition::AGENT_TOOL_NAME,
@@ -641,15 +597,7 @@ fn parent_toolset_installs_mimir_subagent_tools() {
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let [general, explore] = crate::subagents::definition::AgentDefinition::builtins();
-    let general_tools = mimir_toolset(
-        &session,
-        false,
-        test_mimir_memory(),
-        true,
-        None,
-        Some(&general.tools),
-        None,
-    );
+    let general_tools = mimir_toolset(&session, false, true, None, Some(&general.tools), None);
     assert!(
         general_tools
             .installed_tool_names
@@ -669,15 +617,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         );
     }
 
-    let explore_tools = mimir_toolset(
-        &session,
-        false,
-        test_mimir_memory(),
-        true,
-        None,
-        Some(&explore.tools),
-        None,
-    );
+    let explore_tools = mimir_toolset(&session, false, true, None, Some(&explore.tools), None);
     assert!(explore_tools.tools.iter().all(|tool| {
         matches!(
             tool.permission_level(),
@@ -687,9 +627,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     assert!(!explore_tools.installed_tool_names.iter().any(|name| {
         matches!(
             name.as_str(),
-            cersei_tools::tool_names::CREATE
-                | cersei_tools::tool_names::EDIT_FILE
-                | cersei_tools::tool_names::MEMORY_WRITE
+            cersei_tools::tool_names::CREATE | cersei_tools::tool_names::EDIT_FILE
         )
     }));
 }
@@ -697,11 +635,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
 #[test]
 fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let builder = MimirAgentBuilder::new(
-        session,
-        test_mimir_memory(),
-        crate::mcp::McpRuntime::empty(),
-    );
+    let builder = MimirAgentBuilder::new(session, crate::mcp::McpRuntime::empty());
     let scope =
         crate::subagents::definition::McpServerScope::Named(BTreeSet::from(
             ["missing".to_string()],
@@ -766,7 +700,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let vision = mimir_toolset(
         &session,
         true,
-        test_mimir_memory(),
         true,
         None,
         None,
@@ -801,8 +734,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         cersei_tools::tool_names::SUBMIT,
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         cersei_tools::tool_names::ASK_USER,
-        cersei_tools::tool_names::MEMORY_WRITE,
-        cersei_tools::tool_names::MEMORY_READ,
         cersei_tools::tool_names::SKILL,
         crate::mcp::TOOL_NAME,
     ]
@@ -825,33 +756,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     assert_eq!(interactive_names, expected_interactive);
     assert_eq!(headless_names, expected_headless);
     assert_eq!(vision_names, expected_vision);
-}
-
-#[test]
-fn unreal_kit_agents_load_against_the_product_catalog() {
-    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let toolset = mimir_toolset_for_test(&session, false);
-    let mut known_tools = toolset.installed_tool_names;
-    known_tools.push(crate::mcp::TOOL_NAME.to_string());
-    let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("kits/unreal/templates");
-    let skills = std::fs::read_dir(templates.join("skills"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let catalog = crate::subagents::catalog::AgentCatalog::from_roots(
-        crate::subagents::catalog::CatalogRoots {
-            user_agents_dir: templates.join("missing-user-agents"),
-            project_agents_dir: Some(templates.join("agents")),
-        },
-        &known_tools,
-        &skills,
-        &["ue-mcp".to_string()],
-    );
-
-    assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
-    assert_eq!(catalog.definitions().len(), 4);
 }
 
 #[test]

@@ -4023,12 +4023,12 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
     let agent = Agent::builder()
         .provider(provider)
         .with_messages(vec![
-            cersei_types::Message::user("inspect session_memory.rs"),
+            cersei_types::Message::user("inspect summary_runtime.rs"),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "old_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "paths": ["src/session_memory.rs"],
+                    "paths": ["src/summary_runtime.rs"],
                     "start_line": 1
                 }),
                 provider_data: serde_json::Value::Null,
@@ -4061,7 +4061,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 id: "latest_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "paths": ["src/session_memory.rs"],
+                    "paths": ["src/summary_runtime.rs"],
                     "start_line": 225
                 }),
                 provider_data: serde_json::Value::Null,
@@ -4202,12 +4202,12 @@ async fn request_frame_preserves_persisted_history_content() {
     let old_source = "old source lines ".repeat(2_500);
     let latest_source = "latest source lines ".repeat(100);
     let persisted = vec![
-        cersei_types::Message::user("inspect session_memory.rs"),
+        cersei_types::Message::user("inspect summary_runtime.rs"),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "old_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "paths": ["src/session_memory.rs"],
+                "paths": ["src/summary_runtime.rs"],
                 "start_line": 1
             }),
             provider_data: serde_json::Value::Null,
@@ -4240,7 +4240,7 @@ async fn request_frame_preserves_persisted_history_content() {
             id: "latest_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "paths": ["src/session_memory.rs"],
+                "paths": ["src/summary_runtime.rs"],
                 "start_line": 225
             }),
             provider_data: serde_json::Value::Null,

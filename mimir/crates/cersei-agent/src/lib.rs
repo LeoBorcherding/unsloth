@@ -19,7 +19,6 @@ mod plan_guidance;
 pub mod plan_worker;
 mod run_input;
 mod runner;
-pub mod session_memory;
 mod summary_runtime;
 pub mod turn_mode;
 
@@ -50,7 +49,7 @@ pub use runner::tool_output::{
 
 use cersei_hooks::Hook;
 use cersei_memory::{
-    JsonlSessionStore, MimirMemory, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
+    JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
     SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
 };
 use cersei_provider::Provider;
@@ -177,15 +176,12 @@ struct RuntimeSettings {
     selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
-    project_trusted: bool,
 
     cache_environment: Vec<(String, String)>,
 }
 
 struct AgentIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
-
-    mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,
 }
@@ -316,7 +312,7 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when provider completion, tool execution, memory,
+    /// Returns an error when provider completion, tool execution, session persistence,
     /// or hook processing fails.
     pub async fn run(&self, input: RunInput) -> cersei_types::Result<AgentOutput> {
         runner::run_agent(self, input).await
@@ -362,7 +358,7 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when ordered session memory is unavailable, persistence fails,
+    /// Returns an error when the ordered session store is unavailable, persistence fails,
     /// or `cancel` is cancelled.
     pub async fn compress_history(
         &self,
@@ -423,13 +419,13 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when this agent was built without ordered session memory.
+    /// Returns an error when this agent was built without an ordered session store.
     pub async fn active_session_leaf_target(&self) -> cersei_types::Result<SessionLeafTarget> {
         let (Some(memory), Some(session_id)) =
             (&self.integrations.memory, &self.conversation.session_id)
         else {
             return Err(CerseiError::Config(
-                "Active session leaf requires ordered session memory".to_string(),
+                "Active session leaf requires an ordered session store".to_string(),
             ));
         };
         memory.active_leaf_target(session_id).await
@@ -439,7 +435,7 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when this agent has no ordered session memory or
+    /// Returns an error when this agent has no ordered session store or
     /// persistence fails.
     pub async fn append_prompt_command(
         &self,
@@ -449,7 +445,7 @@ impl Agent {
             (&self.integrations.memory, &self.conversation.session_id)
         else {
             return Err(CerseiError::Config(
-                "Prompt lifecycle requires ordered session memory".to_string(),
+                "Prompt lifecycle requires an ordered session store".to_string(),
             ));
         };
         Self::first_appended_entry_id(
@@ -468,7 +464,7 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// Returns an error when this agent has no ordered session memory or
+    /// Returns an error when this agent has no ordered session store or
     /// persistence fails.
     pub async fn append_plan_lifecycle(
         &self,
@@ -478,7 +474,7 @@ impl Agent {
             (&self.integrations.memory, &self.conversation.session_id)
         else {
             return Err(CerseiError::Config(
-                "Plan lifecycle requires ordered session memory".to_string(),
+                "Plan lifecycle requires an ordered session store".to_string(),
             ));
         };
         Self::first_appended_entry_id(

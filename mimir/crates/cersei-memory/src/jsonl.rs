@@ -112,7 +112,7 @@ impl std::fmt::Debug for JsonlSessionStore {
 }
 
 impl JsonlSessionStore {
-    /// Creates JSONL memory rooted at `dir`.
+    /// Creates a JSONL session store rooted at `dir`.
     ///
     /// The current process directory is recorded in new session headers.
     #[must_use]
@@ -133,7 +133,7 @@ impl JsonlSessionStore {
         }
     }
 
-    /// Creates JSONL memory rooted at `dir` for `cwd`.
+    /// Creates a JSONL session store rooted at `dir` for `cwd`.
     ///
     /// New session headers record `cwd`, while session files are still stored
     /// directly in `dir`.
@@ -3894,7 +3894,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn active_leaf_selection_persists_across_memory_reload() {
+    async fn active_leaf_selection_persists_across_store_reload() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 

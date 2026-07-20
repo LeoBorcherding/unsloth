@@ -625,11 +625,6 @@ impl App {
                 let focus = slash_command_tail_for_id(trimmed, CommandId::Init).unwrap_or_default();
                 self.submit_init_prompt(focus);
             }
-            CommandId::Memory => {
-                let command =
-                    slash_command_tail_for_id(trimmed, CommandId::Memory).unwrap_or_default();
-                self.handle_memory_command(command);
-            }
             CommandId::Mcp => {
                 let command =
                     slash_command_tail_for_id(trimmed, CommandId::Mcp).unwrap_or_default();
@@ -798,60 +793,6 @@ impl App {
             connection.model_supports_thinking(),
             connection.resolved().model.thinking_level_map.as_ref(),
         )
-    }
-
-    fn handle_memory_command(&mut self, command: &str) {
-        let command = command.trim();
-        if command.is_empty() || command == "stats" {
-            match self.mimir_memory.stats() {
-                Ok(stats) => self.state.push_system(format!(
-                    "Memory: {} long-term blocks · {} daily log blocks",
-                    stats.long_term_blocks, stats.daily_blocks
-                )),
-                Err(error) => self
-                    .state
-                    .push_system(format!("Memory stats error: {error}")),
-            }
-            self.state.set_status("Memory stats");
-            return;
-        }
-
-        let (verb, tail) = command
-            .split_once(char::is_whitespace)
-            .map_or((command, ""), |(verb, tail)| (verb, tail.trim()));
-        match verb {
-            "search" => self.memory_search_command(tail),
-            _ => self
-                .state
-                .push_system("Usage: /memory [stats] | /memory search <query>"),
-        }
-    }
-
-    fn memory_search_command(&mut self, query: &str) {
-        if query.trim().is_empty() {
-            self.state.push_system("Usage: /memory search <query>");
-            return;
-        }
-        let project = cersei_memory::ProjectIdentity::for_cwd(&self.session_config.cwd);
-        match self.mimir_memory.search(
-            query,
-            10,
-            Some(&project),
-            self.session_config.project_trusted,
-        ) {
-            Ok(hits) if hits.is_empty() => self.state.push_system("No matching memory found."),
-            Ok(hits) => {
-                let mut text = String::from("Memory retrieval diagnostics:");
-                for hit in hits {
-                    let _ = write!(text, "\n{}: {}", hit.title, hit.content);
-                }
-                self.state.push_system(text);
-            }
-            Err(error) => self
-                .state
-                .push_system(format!("Memory search error: {error}")),
-        }
-        self.state.set_status("Memory search");
     }
 
     pub(super) fn submit_init_prompt(&mut self, focus: &str) {

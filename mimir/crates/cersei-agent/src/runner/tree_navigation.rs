@@ -44,7 +44,7 @@ pub(crate) async fn navigate_tree_streaming(
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
         return Err(CerseiError::Config(
-            "Tree navigation requires ordered session memory".to_string(),
+            "Tree navigation requires an ordered session store".to_string(),
         ));
     };
 
@@ -280,7 +280,7 @@ async fn set_projection_without_summary(
 ) -> Result<Arc<SessionProjectionSnapshot>> {
     let Some(memory) = &agent.integrations.memory else {
         return Err(CerseiError::Config(
-            "Tree navigation requires ordered session memory".to_string(),
+            "Tree navigation requires an ordered session store".to_string(),
         ));
     };
     if cancel::hard_cancelled(agent, run_cancel) || graceful_cancel.is_cancelled() {

@@ -4,7 +4,6 @@ use cersei_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use cersei_memory::MimirMemory;
 use cersei_provider::registry::ProviderCredential;
 use cersei_tools::PermissionLevel;
 use std::collections::HashMap;
@@ -40,7 +39,6 @@ pub(crate) fn configure(
         parent_connection,
         builder.session(),
         credentials,
-        builder.mimir_memory(),
         builder.mcp_runtime(),
         interactive,
     );
@@ -63,7 +61,6 @@ pub(crate) fn refresh_catalog(
     parent_connection: &Connection,
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
-    mimir_memory: MimirMemory,
     mcp: crate::mcp::McpRuntime,
     interactive: bool,
 ) -> Vec<String> {
@@ -72,7 +69,6 @@ pub(crate) fn refresh_catalog(
         parent_connection,
         session,
         credentials,
-        mimir_memory,
         mcp,
         interactive,
     )
@@ -83,7 +79,6 @@ fn configure_catalog(
     parent_connection: &Connection,
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
-    mimir_memory: MimirMemory,
     mcp: crate::mcp::McpRuntime,
     interactive: bool,
 ) -> Vec<String> {
@@ -91,7 +86,6 @@ fn configure_catalog(
     let toolset = mimir_toolset(
         session,
         interactive,
-        mimir_memory,
         parent_connection.model_supports_image_input(),
         Some(runs.clone()),
         None,

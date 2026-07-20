@@ -211,7 +211,6 @@ impl App {
             connection,
             &self.session_config,
             &self.provider_credentials,
-            self.mimir_memory.clone(),
             self.mcp.clone(),
             true,
         );
@@ -337,14 +336,12 @@ impl App {
         let mode = self.session_mode();
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let memory = self.memory.clone();
-        let mimir_memory = self.mimir_memory.clone();
         let mcp = self.mcp.clone();
         let subagents = self.subagents.clone();
         let provider_credentials = self.provider_credentials.clone();
         let sender = self.events.sender();
         let (builder, summary_warning) = crate::agent::MimirAgentBuilder::for_session(
             session_config,
-            mimir_memory,
             mcp,
             &provider_credentials,
         );
@@ -518,16 +515,6 @@ impl App {
                     .push_system(format!("Model attach error: {error}"));
                 self.state.set_status("Model attach failed");
             }
-        }
-    }
-
-    pub(super) fn spawn_exit_summary_for_quit(&mut self) {
-        if let Err(error) = crate::headless::spawn_memory_exit_summary_worker(
-            &self.session_config,
-            cersei_agent::session_memory::ExitSummaryReason::SessionEnd,
-        ) {
-            self.state
-                .push_system(format!("Memory exit summary worker error: {error}"));
         }
     }
 

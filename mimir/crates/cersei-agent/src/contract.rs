@@ -123,7 +123,6 @@ pub struct AgentContractOptions {
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
 
-    pub memory_context: Option<String>,
     pub git_status: Option<GitSnapshot>,
 
     pub execution_state: Option<String>,
@@ -147,7 +146,6 @@ impl Default for AgentContractOptions {
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
 
-            memory_context: None,
             git_status: None,
 
             execution_state: None,
@@ -251,7 +249,6 @@ fn render_plan_system_prompt(
         latest_first_block(),
     );
 
-    push_prompt_block(&mut stable_blocks, &memory_context_block(opts));
     push_markdown_section(
         &mut stable_blocks,
         "Mode Contract",
@@ -346,7 +343,6 @@ fn build_stable_prompt_blocks(
         &mut stable_blocks,
         &guidelines_section_block(&static_guidelines_block(opts)),
     );
-    push_prompt_block(&mut stable_blocks, &memory_context_block(opts));
     push_prompt_block(
         &mut stable_blocks,
         &turn_mode_prompts::selection_contract(&selection),
@@ -742,10 +738,6 @@ fn response_format_block(selection: SelectedMode) -> String {
         }
         SessionMode::Plan => PlanWorker::response_format().to_string(),
     }
-}
-
-fn memory_context_block(opts: &AgentContractOptions) -> String {
-    opts.memory_context.clone().unwrap_or_default()
 }
 
 fn request_context_block(opts: &AgentContractOptions) -> Option<String> {

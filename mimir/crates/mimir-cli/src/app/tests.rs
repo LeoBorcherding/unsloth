@@ -437,16 +437,9 @@ fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
 ) {
-    let tools = crate::agent::tools::mimir_toolset(
-        &app.session_config,
-        false,
-        app.mimir_memory.clone(),
-        false,
-        None,
-        None,
-        None,
-    )
-    .tools;
+    let tools =
+        crate::agent::tools::mimir_toolset(&app.session_config, false, false, None, None, None)
+            .tools;
     let agent = cersei_agent::Agent::builder()
         .provider(RecordingProvider { request })
         .tools(tools)
@@ -6338,7 +6331,7 @@ async fn manual_compression_failure_is_visible() {
         .provider(NoopProvider)
         .session_id(app.session_config.id.clone())
         .build()
-        .expect("agent without memory should build");
+        .expect("agent without a session store should build");
     app.session.attach_agent(Arc::new(agent));
 
     app.submit_prompt(prompt_submission("/compress"));

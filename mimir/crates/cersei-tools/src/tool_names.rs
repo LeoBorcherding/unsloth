@@ -13,8 +13,6 @@ pub const WEB_SEARCH: &str = "web_search";
 
 pub const VIEW_IMAGE: &str = "view_image";
 
-pub const MEMORY_WRITE: &str = "memory_write";
-pub const MEMORY_READ: &str = "memory_read";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const SUBMIT: &str = "submit";
 pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";

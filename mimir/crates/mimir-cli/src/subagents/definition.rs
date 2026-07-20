@@ -276,7 +276,6 @@ fn builtin_explore() -> AgentDefinition {
         tool_names::SHELL,
         tool_names::WEB_FETCH,
         tool_names::WEB_SEARCH,
-        tool_names::MEMORY_READ,
         tool_names::SKILL,
         tool_names::VIEW_IMAGE,
         tool_names::UPDATE_STATUS,

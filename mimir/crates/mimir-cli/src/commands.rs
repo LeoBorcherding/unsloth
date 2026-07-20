@@ -14,7 +14,6 @@ pub enum CommandId {
 
     Effort,
 
-    Memory,
     Mcp,
     Quit,
     Help,
@@ -67,11 +66,6 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Plan,
         name: "/plan",
         description: "Toggle Plan Mode",
-    },
-    CommandItem {
-        id: CommandId::Memory,
-        name: "/memory",
-        description: "[stats|search] Inspect durable memory diagnostics",
     },
     CommandItem {
         id: CommandId::Mcp,
@@ -223,7 +217,7 @@ fn command_names(command: CommandId, canonical_name: &str) -> impl Iterator<Item
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init | CommandId::Plan | CommandId::Memory | CommandId::Mcp | CommandId::Effort
+        CommandId::Init | CommandId::Plan | CommandId::Mcp | CommandId::Effort
     )
 }
 
@@ -261,7 +255,6 @@ fn command_is_inline(command: CommandId) -> bool {
             | CommandId::Init
             | CommandId::Plan
             | CommandId::Compress
-            | CommandId::Memory
             | CommandId::Mcp
             | CommandId::Quit
             | CommandId::Effort
@@ -364,15 +357,6 @@ mod tests {
         assert_eq!(canonical[0].id, CommandId::Compress);
         assert_eq!(canonical[0].name, "/compress");
         assert_eq!(inline_command_id("/compress"), Some(CommandId::Compress));
-    }
-
-    #[test]
-    fn memory_command_advertises_subcommands() {
-        let commands = filtered_commands("memory");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Memory);
-        assert!(commands[0].description.contains("[stats|search]"));
     }
 
     #[test]

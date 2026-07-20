@@ -150,14 +150,14 @@ fn adjacent_paragraph_lines_do_not_get_extra_spacing() {
 #[test]
 fn html_like_placeholders_render_as_text() {
     let lines = render_markdown(
-        "Usage: /memory search <query> | memory_read {\"action\":\"status\"}",
+        "Usage: /mcp reconnect <server> | mcp {\"action\":\"status\"}",
         80,
     );
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(
         rendered,
-        ["Usage: /memory search <query> | memory_read {\"action\":\"status\"}"]
+        ["Usage: /mcp reconnect <server> | mcp {\"action\":\"status\"}"]
     );
 }
 

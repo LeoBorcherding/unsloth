@@ -1638,7 +1638,7 @@ fn retain_tail<T>(values: &mut Vec<T>, limit: usize) {
 
 fn memory(agent: &Agent) -> Result<&Arc<JsonlSessionStore>> {
     agent.integrations.memory.as_ref().ok_or_else(|| {
-        CerseiError::Config("History compression requires ordered session memory".to_string())
+        CerseiError::Config("History compression requires an ordered session store".to_string())
     })
 }
 

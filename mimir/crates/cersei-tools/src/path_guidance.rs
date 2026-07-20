@@ -190,7 +190,7 @@ mod tests {
             .join("crates")
             .join("cersei-agent")
             .join("src")
-            .join("session_memory.rs");
+            .join("summary_runtime.rs");
         std::fs::create_dir_all(file.parent().expect("fixture should have parent"))
             .expect("fixture directory should be created");
         std::fs::write(&file, "fn main() {}\n").expect("fixture file should be written");
@@ -200,7 +200,7 @@ mod tests {
             .join("crates")
             .join("cersei-agent")
             .join("src")
-            .join("session_memory.rs");
+            .join("summary_runtime.rs");
 
         let message = missing_path_error(
             "File",
@@ -210,7 +210,7 @@ mod tests {
             &workspace,
         );
 
-        assert!(message.contains("Did you mean: crates/cersei-agent/src/session_memory.rs"));
+        assert!(message.contains("Did you mean: crates/cersei-agent/src/summary_runtime.rs"));
     }
 
     #[test]

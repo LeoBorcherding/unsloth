@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cersei_hooks::Hook;
-use cersei_memory::{JsonlSessionStore, MimirMemory};
+use cersei_memory::JsonlSessionStore;
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 
@@ -36,15 +36,11 @@ struct BuilderRuntimeSettings {
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
-
-    project_trusted: bool,
     cache_environment: Vec<(String, String)>,
 }
 
 struct BuilderIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
-
-    mimir_memory: Option<MimirMemory>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,
 }
@@ -83,14 +79,11 @@ impl Default for AgentBuilder {
                 cancel_token: None,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
-                project_trusted: true,
 
                 cache_environment: Vec::new(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
-
-                mimir_memory: None,
                 hooks: Vec::new(),
                 event_handler: None,
             },
@@ -271,20 +264,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Attach the runtime-owned long-term Mimir memory store.
-    #[must_use]
-    pub fn mimir_memory(mut self, memory: MimirMemory) -> Self {
-        self.integrations.mimir_memory = Some(memory);
-        self
-    }
-
-    /// Records whether the current project is trusted for automatic learning.
-    #[must_use]
-    pub fn project_trusted(mut self, trusted: bool) -> Self {
-        self.runtime.project_trusted = trusted;
-        self
-    }
-
     #[must_use]
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.conversation.session_id = Some(id.into());
@@ -418,14 +397,10 @@ impl AgentBuilder {
                 selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
-
-                project_trusted: self.runtime.project_trusted,
                 cache_environment: self.runtime.cache_environment,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
-
-                mimir_memory: self.integrations.mimir_memory,
                 hooks: self.integrations.hooks,
                 event_handler: self.integrations.event_handler,
             },

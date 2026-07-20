@@ -1,5 +1,3 @@
-use super::memory_tools::{MemoryReadTool, MemoryWriteTool};
-
 use crate::mcp::McpTool;
 use crate::session::SessionConfig;
 use crate::subagents::{definition::ToolPolicy, runs::SubagentRuns, tools as subagent_tools};
@@ -7,8 +5,6 @@ use cersei_agent::{
     SessionMode,
     turn_mode::{ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode},
 };
-
-use cersei_memory::MimirMemory;
 
 pub(crate) struct MimirToolset {
     pub tools: Vec<Box<dyn cersei_tools::Tool>>,
@@ -18,8 +14,6 @@ pub(crate) struct MimirToolset {
 pub(crate) fn mimir_toolset(
     session: &SessionConfig,
     interactive: bool,
-    memory: MimirMemory,
-
     model_supports_images: bool,
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&ToolPolicy>,
@@ -39,11 +33,6 @@ pub(crate) fn mimir_toolset(
         Box::new(cersei_tools::status_update::StatusUpdateTool),
         Box::new(cersei_tools::submit::SubmitTool),
         Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
-        Box::new(MemoryWriteTool::new(
-            memory.clone(),
-            session.project_trusted,
-        )),
-        Box::new(MemoryReadTool::new(memory, session.project_trusted)),
     ];
     if model_supports_images {
         tools.push(Box::new(cersei_tools::view_image::ViewImageTool));

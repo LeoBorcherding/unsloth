@@ -151,7 +151,7 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     if slash_command_tail_for_id(&text, CommandId::Compress).is_some() {
         return Some(OverlayEffect::SubmitRawPrompt(text));
     }
-    if [CommandId::Memory, CommandId::Mcp, CommandId::Effort]
+    if [CommandId::Mcp, CommandId::Effort]
         .into_iter()
         .any(|command| slash_command_tail_for_id(&text, command).is_some())
     {
@@ -173,7 +173,6 @@ fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Compress) => OverlayEffect::SubmitRawPrompt("/compress".to_string()),
 
-        Some(CommandId::Memory) => OverlayEffect::SubmitRawPrompt("/memory".to_string()),
         Some(CommandId::Mcp) => OverlayEffect::SubmitRawPrompt("/mcp".to_string()),
         Some(CommandId::Effort) => OverlayEffect::SubmitRawPrompt("/effort".to_string()),
         Some(CommandId::Quit) => OverlayEffect::Quit,
