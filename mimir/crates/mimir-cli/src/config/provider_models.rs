@@ -334,8 +334,13 @@ fn apply_models_dev_provider_fields(
     spec: &mut ProviderSpec,
     base: Option<&ProviderSpec>,
 ) -> Result<(), String> {
+    let npm = provider
+        .get("npm")
+        .and_then(|value| optional_string(Some(value)));
     if let Some(base_url) = optional_string(provider.get("api")) {
         spec.base_url = base_url;
+    } else if spec.base_url.trim().is_empty() && npm.as_deref() == Some("@ai-sdk/gateway") {
+        spec.base_url = "https://ai-gateway.vercel.sh/v1".to_string();
     } else if spec.base_url.trim().is_empty() {
         return Err("api URL is required".to_string());
     }
@@ -343,10 +348,8 @@ fn apply_models_dev_provider_fields(
         spec.env_keys = parse_string_array(env, "env")?;
     }
     if base.is_none() {
-        let npm = provider
-            .get("npm")
-            .and_then(|value| optional_string(Some(value)))
-            .ok_or_else(|| "unsupported models.dev transport: missing npm family".to_string())?;
+        let npm =
+            npm.ok_or_else(|| "unsupported models.dev transport: missing npm family".to_string())?;
         spec.api_format = api_format_from_models_dev_npm(&npm)
             .ok_or_else(|| format!("unsupported models.dev npm family '{npm}'"))?;
         spec.credential_kind = CredentialKind::ApiKey;
@@ -591,6 +594,7 @@ fn api_format_from_models_dev_npm(npm: &str) -> Option<ApiFormat> {
         "@ai-sdk/google" | "@ai-sdk/google-vertex" => Some(ApiFormat::GoogleGenerativeAi),
         "@ai-sdk/openai"
         | "@ai-sdk/openai-compatible"
+        | "@ai-sdk/gateway"
         | "@ai-sdk/xai"
         | "@ai-sdk/groq"
         | "@ai-sdk/mistral"

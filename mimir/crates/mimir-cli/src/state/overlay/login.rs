@@ -20,6 +20,8 @@ pub struct LoginOverlay {
     pub stage: LoginStage,
     pub request_id: u64,
     pub selected_provider: usize,
+
+    pub provider_filter: TextEditor,
     pub model_filter: TextEditor,
     pub models: Vec<String>,
     pub selected_model: usize,
@@ -73,6 +75,8 @@ impl LoginOverlay {
             stage: LoginStage::ProviderList,
             request_id,
             selected_provider: 0,
+
+            provider_filter: TextEditor::new(),
             model_filter: TextEditor::new(),
             models: Vec::new(),
             selected_model: 0,
@@ -288,20 +292,36 @@ impl LoginOverlay {
         &self.providers
     }
 
+    pub fn filtered_providers(&self) -> Vec<&ProviderSpec> {
+        let filter = self.provider_filter.text().trim().to_lowercase();
+        self.providers()
+            .iter()
+            .filter(|entry| {
+                filter.is_empty()
+                    || entry.name.to_lowercase().contains(&filter)
+                    || entry.id.to_lowercase().contains(&filter)
+            })
+            .collect()
+    }
+
+    pub fn custom_provider_is_visible(&self) -> bool {
+        let filter = self.provider_filter.text().trim().to_lowercase();
+        filter.is_empty() || "custom provider".contains(&filter)
+    }
+
     pub fn provider_choice_count(&self) -> usize {
-        self.providers().len().saturating_add(1)
+        self.filtered_providers().len() + usize::from(self.custom_provider_is_visible())
     }
 
     pub fn selected_provider_is_custom(&self) -> bool {
-        self.selected_provider >= self.providers().len()
+        self.custom_provider_is_visible()
+            && self.selected_provider == self.filtered_providers().len()
     }
 
     pub fn selected_provider_entry(&self) -> Option<&ProviderSpec> {
-        if self.selected_provider_is_custom() {
-            None
-        } else {
-            self.providers().get(self.selected_provider)
-        }
+        self.filtered_providers()
+            .get(self.selected_provider)
+            .copied()
     }
 
     pub fn select_previous_provider(&mut self) {
@@ -312,6 +332,11 @@ impl LoginOverlay {
     pub fn select_next_provider(&mut self) {
         self.selected_provider =
             choice_index::next(self.selected_provider, self.provider_choice_count());
+    }
+
+    pub fn clamp_provider_selection(&mut self) {
+        self.selected_provider =
+            choice_index::clamp(self.selected_provider, self.provider_choice_count());
     }
 
     pub fn selected_provider_connection_draft(&self) -> Result<ConnectionDraft, String> {
@@ -438,7 +463,11 @@ impl LoginOverlay {
                 self.api_key.insert_str(text);
                 true
             }
-
+            LoginStage::ProviderList => {
+                self.provider_filter.insert_str(text);
+                self.clamp_provider_selection();
+                true
+            }
             LoginStage::CustomCredentials => {
                 self.active_editor_mut().insert_str(text);
                 true
@@ -448,10 +477,7 @@ impl LoginOverlay {
                 self.clamp_model_selection();
                 true
             }
-            LoginStage::ProviderList
-            | LoginStage::Validating
-            | LoginStage::OAuthMethod
-            | LoginStage::OAuthDeviceCode => false,
+            LoginStage::Validating | LoginStage::OAuthMethod | LoginStage::OAuthDeviceCode => false,
         }
     }
 
@@ -570,6 +596,20 @@ mod tests {
         let overlay = LoginOverlay::new(1);
 
         assert_eq!(overlay.stage, LoginStage::ProviderList);
+    }
+
+    #[test]
+    fn provider_filter_limits_choices_and_clamps_selection() {
+        let mut overlay = LoginOverlay::new(1);
+        overlay.selected_provider = overlay.provider_choice_count() - 1;
+        overlay.provider_filter.insert_str("openrouter");
+
+        overlay.clamp_provider_selection();
+
+        let providers = overlay.filtered_providers();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "openrouter");
+        assert_eq!(overlay.selected_provider, 0);
     }
 
     #[test]

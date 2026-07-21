@@ -403,6 +403,12 @@ fn handle_login_provider_list(
             login.select_next_provider();
             OverlayEffect::None
         }
+        OverlayInputAction::EditText(edit) => {
+            login.provider_filter.apply_edit(edit);
+            login.clamp_provider_selection();
+            OverlayEffect::None
+        }
+
         OverlayInputAction::Activate => {
             if login.selected_provider_is_custom() {
                 login.open_custom_connection();
@@ -573,6 +579,19 @@ mod tests {
             SessionTreeSnapshot::from_transcript("test-session".to_string(), 0, transcript, target)
                 .expect("test transcript should produce tree snapshot");
         TreeOverlay::from_snapshot(&snapshot)
+    }
+
+    #[test]
+    fn provider_picker_routes_text_to_filter() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+
+        let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char('z')));
+
+        assert_eq!(effect, OverlayEffect::None);
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.provider_filter.text(), "z");
     }
 
     #[test]

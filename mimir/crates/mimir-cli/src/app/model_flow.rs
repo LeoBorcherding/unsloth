@@ -855,7 +855,7 @@ impl App {
         login.remember_provider_credential("chatgpt".to_string(), credential);
         login.open_provider_list();
         if let Some(index) = login
-            .providers()
+            .filtered_providers()
             .iter()
             .position(|entry| entry.id == "chatgpt")
         {

@@ -31,8 +31,9 @@ const LOGIN_HEADER_LABEL: &str = "Connect provider";
 const CUSTOM_HEADER_LABEL: &str = "Custom provider";
 const MODEL_HEADER_LABEL: &str = "Select model";
 const CONTENT_INSET_X: u16 = 2;
-const PROVIDER_LIST_ROW: u16 = 2;
-const PROVIDER_VISIBLE_ROWS: u16 = 10;
+const PROVIDER_FILTER_ROW: u16 = 2;
+const PROVIDER_LIST_ROW: u16 = 4;
+const PROVIDER_VISIBLE_ROWS: u16 = 9;
 const NAME_LABEL_ROW: u16 = 2;
 const NAME_EDITOR_ROW: u16 = 3;
 const BASE_URL_LABEL_ROW: u16 = 5;
@@ -53,7 +54,9 @@ pub(super) fn render_login_overlay(
     buf: &mut Buffer,
 ) {
     match login.stage {
-        LoginStage::ProviderList => render_provider_picker(login, area, buf),
+        LoginStage::ProviderList => {
+            render_provider_picker(login, area, cursor_visible, buf);
+        }
         LoginStage::ProviderApiKey => render_provider_api_key(login, area, cursor_visible, buf),
         LoginStage::CustomCredentials => {
             render_custom_credentials(login, area, cursor_visible, buf);
@@ -68,12 +71,23 @@ pub(super) fn render_login_overlay(
     }
 }
 
-fn render_provider_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
+fn render_provider_picker(
+    login: &LoginOverlay,
+    area: Rect,
+    cursor_visible: bool,
+    buf: &mut Buffer,
+) {
     let inner = render_modal_shell(
         area,
         LOGIN_DIALOG_WIDTH,
         PROVIDER_PICKER_HEIGHT,
         LOGIN_HEADER_LABEL,
+        buf,
+    );
+    render_inline_editor(
+        &login.provider_filter,
+        content_row(inner, PROVIDER_FILTER_ROW),
+        cursor_visible,
         buf,
     );
     let provider_area = Rect::new(
@@ -85,7 +99,7 @@ fn render_provider_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
 
     render_selectable_list(
         provider_lines(login, provider_area.width),
-        Some(login.selected_provider),
+        (login.provider_choice_count() > 0).then_some(login.selected_provider),
         "",
         provider_area,
         Style::default().fg(text_color()).bg(modal_bg()),
@@ -428,8 +442,8 @@ fn render_error(login: &LoginOverlay, inner: Rect, row: u16, buf: &mut Buffer) {
 
 fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
     let mut lines = login
-        .providers()
-        .iter()
+        .filtered_providers()
+        .into_iter()
         .map(|entry| {
             let row = justify_between(
                 entry.name.as_str(),
@@ -442,10 +456,16 @@ fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
             ))
         })
         .collect::<Vec<_>>();
-    lines.push(Line::from(Span::styled(
-        pad_to_width("+ Custom provider".to_string(), row_width),
-        Style::default().fg(text_color()).bg(modal_bg()),
-    )));
+    if login.custom_provider_is_visible() {
+        lines.push(Line::from(Span::styled(
+            pad_to_width("+ Custom provider".to_string(), row_width),
+            Style::default().fg(text_color()).bg(modal_bg()),
+        )));
+    }
+
+    if lines.is_empty() {
+        lines.push(empty_list_line("No providers found", row_width));
+    }
     lines
 }
 
@@ -524,7 +544,7 @@ mod tests {
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = Buffer::empty(area);
 
-        render_provider_picker(&login, area, &mut buffer);
+        render_provider_picker(&login, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
         assert!(text.contains("OpenRouter"));
@@ -578,7 +598,7 @@ mod tests {
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = Buffer::empty(area);
 
-        render_provider_picker(&login, area, &mut buffer);
+        render_provider_picker(&login, area, true, &mut buffer);
 
         let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, PROVIDER_PICKER_HEIGHT);
         let top_row = buffer_row(&buffer, area, modal.y);

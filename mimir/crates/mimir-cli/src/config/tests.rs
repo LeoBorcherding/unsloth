@@ -779,6 +779,36 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
 }
 
 #[test]
+fn models_dev_vercel_gateway_uses_compatible_api_url() {
+    let mut settings = MimirSettings::default();
+    let mut warnings = Vec::new();
+
+    super::provider_models::apply_models_dev_value(
+        &serde_json::json!({
+            "vercel": {
+                "id": "vercel",
+                "name": "Vercel AI Gateway",
+                "env": ["AI_GATEWAY_API_KEY"],
+                "api": null,
+                "npm": "@ai-sdk/gateway",
+                "models": { "anthropic/claude-sonnet-4.5": {} }
+            }
+        }),
+        "test models.dev",
+        &mut settings,
+        &mut warnings,
+    );
+
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let provider = &settings.custom_providers["vercel"];
+    assert_eq!(provider.base_url, "https://ai-gateway.vercel.sh/v1");
+    assert_eq!(
+        provider.api_format,
+        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+    );
+}
+
+#[test]
 fn models_dev_unknown_transport_provider_is_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
