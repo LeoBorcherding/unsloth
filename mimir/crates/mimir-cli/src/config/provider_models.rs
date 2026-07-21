@@ -60,11 +60,16 @@ fn apply_catalog_value(
     let builtin = ProviderRegistry::builtin();
 
     for (provider_id, provider) in providers {
+        let builtin_id = if source == CatalogSource::ModelsDev && provider_id == "togetherai" {
+            "together"
+        } else {
+            provider_id
+        };
         let base = settings
             .custom_providers
             .get(provider_id)
             .cloned()
-            .or_else(|| builtin.provider(provider_id).cloned());
+            .or_else(|| builtin.provider(builtin_id).cloned());
         let catalog_fallbacks = catalog_model_fallbacks(provider_id, provider, source, settings);
         match parse_provider_spec(
             provider_id,
@@ -78,6 +83,10 @@ fn apply_catalog_value(
                     .custom_providers
                     .insert(provider_id.clone(), provider);
             }
+            Err(error)
+                if source == CatalogSource::ModelsDev
+                    && (error == "api URL is required"
+                        || error.starts_with("unsupported models.dev")) => {}
             Err(error) => warnings.push(format!("{label} provider '{provider_id}': {error}")),
         }
     }
@@ -339,10 +348,14 @@ fn apply_models_dev_provider_fields(
         .and_then(|value| optional_string(Some(value)));
     if let Some(base_url) = optional_string(provider.get("api")) {
         spec.base_url = base_url;
-    } else if spec.base_url.trim().is_empty() && npm.as_deref() == Some("@ai-sdk/gateway") {
-        spec.base_url = "https://ai-gateway.vercel.sh/v1".to_string();
     } else if spec.base_url.trim().is_empty() {
-        return Err("api URL is required".to_string());
+        spec.base_url = match npm.as_deref() {
+            Some("@ai-sdk/gateway") => "https://ai-gateway.vercel.sh/v1".to_string(),
+            Some("venice-ai-sdk-provider") => "https://api.venice.ai/api/v1".to_string(),
+
+            Some("@ai-sdk/vercel") => "https://api.v0.dev/v1".to_string(),
+            _ => return Err("api URL is required".to_string()),
+        };
     }
     if let Some(env) = provider.get("env") {
         spec.env_keys = parse_string_array(env, "env")?;
@@ -595,6 +608,8 @@ fn api_format_from_models_dev_npm(npm: &str) -> Option<ApiFormat> {
         "@ai-sdk/openai"
         | "@ai-sdk/openai-compatible"
         | "@ai-sdk/gateway"
+        | "venice-ai-sdk-provider"
+        | "@ai-sdk/vercel"
         | "@ai-sdk/xai"
         | "@ai-sdk/groq"
         | "@ai-sdk/mistral"

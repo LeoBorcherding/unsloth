@@ -779,7 +779,7 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
 }
 
 #[test]
-fn models_dev_vercel_gateway_uses_compatible_api_url() {
+fn models_dev_providers_with_implicit_urls_are_normalized() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
@@ -792,6 +792,30 @@ fn models_dev_vercel_gateway_uses_compatible_api_url() {
                 "api": null,
                 "npm": "@ai-sdk/gateway",
                 "models": { "anthropic/claude-sonnet-4.5": {} }
+            },
+            "venice": {
+                "id": "venice",
+                "name": "Venice AI",
+                "env": ["VENICE_API_KEY"],
+                "api": null,
+                "npm": "venice-ai-sdk-provider",
+                "models": { "venice-uncensored": {} }
+            },
+            "v0": {
+                "id": "v0",
+                "name": "v0",
+                "env": ["V0_API_KEY"],
+                "api": null,
+                "npm": "@ai-sdk/vercel",
+                "models": { "v0-1.5-md": {} }
+            },
+            "togetherai": {
+                "id": "togetherai",
+                "name": "Together AI",
+                "env": ["TOGETHER_API_KEY"],
+                "api": null,
+                "npm": "@ai-sdk/togetherai",
+                "models": { "meta-llama/Llama-3.3-70B-Instruct-Turbo": {} }
             }
         }),
         "test models.dev",
@@ -800,16 +824,36 @@ fn models_dev_vercel_gateway_uses_compatible_api_url() {
     );
 
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    let provider = &settings.custom_providers["vercel"];
-    assert_eq!(provider.base_url, "https://ai-gateway.vercel.sh/v1");
+    let vercel = &settings.custom_providers["vercel"];
+    assert_eq!(vercel.base_url, "https://ai-gateway.vercel.sh/v1");
     assert_eq!(
-        provider.api_format,
+        vercel.api_format,
+        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+    );
+    let venice = &settings.custom_providers["venice"];
+    assert_eq!(venice.base_url, "https://api.venice.ai/api/v1");
+    assert_eq!(
+        venice.api_format,
+        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+    );
+
+    let v0 = &settings.custom_providers["v0"];
+    assert_eq!(v0.base_url, "https://api.v0.dev/v1");
+    assert_eq!(
+        v0.api_format,
+        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+    );
+
+    let together = &settings.custom_providers["togetherai"];
+    assert_eq!(together.base_url, "https://api.together.xyz/v1");
+    assert_eq!(
+        together.api_format,
         cersei_provider::registry::ApiFormat::OpenAiChatCompletions
     );
 }
 
 #[test]
-fn models_dev_unknown_transport_provider_is_skipped() {
+fn models_dev_unknown_transport_provider_is_silently_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
@@ -828,8 +872,7 @@ fn models_dev_unknown_transport_provider_is_skipped() {
     );
 
     assert!(!settings.custom_providers.contains_key("future-provider"));
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("unsupported models.dev npm family"));
+    assert!(warnings.is_empty());
 }
 
 #[test]
