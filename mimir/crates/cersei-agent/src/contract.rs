@@ -808,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn build_contract_uses_mimir_style_sections_and_tool_definitions() {
+    fn build_contract_uses_structured_sections_and_tool_definitions() {
         let opts = AgentContractOptions {
             mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
             working_directory: Some("/repo".to_string()),

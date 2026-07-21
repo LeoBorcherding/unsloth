@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn footer_context_meter_uses_provider_input_and_mimir_thresholds() {
+    async fn footer_context_meter_uses_provider_input_and_context_thresholds() {
         let cases = [
             (699_u64, "69.9%", success_color()),
             (700, "70.0%", warning_color()),

@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span};
 use super::{MarkdownLine, MarkdownLineKind};
 use mermaid_text::layout::LayoutBackend;
 
-// Mimir runs `mermaid-ascii` with tight spacing (`-x 2 -y 1`). This is the
-// closest `mermaid-text` equivalent for flowchart and state diagrams. In
+// Tight spacing (`-x 2 -y 1`) keeps flowchart and state diagrams compact. This
+// is the closest `mermaid-text` equivalent. In
 // `mermaid-text`, overriding gaps bypasses its width-compaction fallback, so
 // keep the override only while it fits the active terminal width.
 pub(super) const COMPACT_FLOWCHART_GAPS: (usize, usize) = (2, 1);
