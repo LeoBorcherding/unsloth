@@ -3,7 +3,7 @@ use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPr
 
 use std::time::Duration;
 
-use crate::state::ToolStatus;
+use crate::state::{PlanPreviewSection, ToolStatus};
 
 use super::*;
 
@@ -89,6 +89,49 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         ToolStatus::Done
     );
     assert!(matches!(transcript.turns[0].parts[2], TurnPart::Text(_)));
+}
+
+#[test]
+fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
+    let mut transcript = TranscriptState::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::Plan);
+    transcript.start_tool(started(
+        "plan-1",
+        cersei_tools::tool_names::SUBMIT,
+        &serde_json::json!({}),
+        presentation.clone(),
+    ));
+    transcript.finish_tool(&finished(
+        "plan-1",
+        cersei_tools::tool_names::SUBMIT,
+        "submitted",
+        false,
+        presentation,
+    ));
+    assert!(transcript.commit_assistant());
+
+    transcript.show_plan_ready(
+        "plan-1",
+        PlanReadyPreview {
+            name: "apodex-research-backend".to_string(),
+            section: PlanPreviewSection {
+                title: "Delivery Plan".to_string(),
+                body: "Ship it".to_string(),
+            },
+        },
+    );
+
+    assert_eq!(
+        tool_part(&transcript.turns[0].parts[0])
+            .input
+            .plan_name
+            .as_deref(),
+        Some("apodex-research-backend")
+    );
+    assert!(matches!(
+        transcript.turns[1].parts.as_slice(),
+        [TurnPart::PlanReady(preview)] if preview.section.title == "Delivery Plan"
+    ));
 }
 
 #[test]

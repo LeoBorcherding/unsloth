@@ -11,7 +11,7 @@ use crate::session::{
 use crate::ui::theme;
 
 use crate::state::{
-    Overlay, SessionsOverlay, SettingsOverlay, SubagentSetting, TreeForkSelection,
+    Overlay, SessionsOverlay, SettingsOverlay, SubagentSetting, TreeActionTarget,
     TreeNavigationSelection, TreeOverlay,
 };
 
@@ -822,7 +822,7 @@ impl App {
 
     pub(super) async fn fork_tree_session(
         &mut self,
-        selection: TreeForkSelection,
+        selection: TreeActionTarget,
     ) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();

@@ -12,8 +12,7 @@ use super::{
     HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface, PlanState,
     PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolFinishedUpdate, ToolStartedUpdate,
     TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser, TreeActionTarget,
-    TreeForkSelection, TreeNavigationSelection, ViewState, input_mode::InputModeState,
-    status::StatusState,
+    TreeNavigationSelection, ViewState, input_mode::InputModeState, status::StatusState,
 };
 
 #[derive(Debug)]
@@ -416,10 +415,10 @@ impl AppState {
         Some(chooser.navigation_selection(custom_prompt))
     }
 
-    pub fn finish_tree_action_fork(&mut self) -> Option<TreeForkSelection> {
+    pub fn finish_tree_action_fork(&mut self) -> Option<TreeActionTarget> {
         let chooser = self.tree_action.take()?;
         self.clear_tree_action_prompt_after_accept();
-        Some(chooser.fork_selection())
+        Some(chooser.into_target())
     }
 
     pub fn selected_tree_action(&self) -> Option<TreeActionChoice> {

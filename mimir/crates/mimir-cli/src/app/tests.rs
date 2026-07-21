@@ -1604,6 +1604,7 @@ fn blocked_submission_does_not_overwrite_newer_draft() {
         request_id: 42,
         session_id,
         cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
     });
 
     app.submit_prompt(submitted);
@@ -1626,6 +1627,7 @@ fn blocked_submission_restores_image_attachment() {
         request_id: 42,
         session_id,
         cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
     });
 
     app.submit_prompt(submitted);
@@ -1633,6 +1635,20 @@ fn blocked_submission_restores_image_attachment() {
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
     assert_eq!(app.state.view.status, "Waiting for context compression...");
+}
+
+#[tokio::test]
+async fn compression_blocks_submit_without_clearing_the_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.set_compressing_context_for_test();
+    app.state.insert_str("send after compression");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "send after compression");
+    assert_eq!(app.state.view.status, "Compressing… · message not sent");
 }
 
 #[tokio::test]
@@ -2524,6 +2540,12 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     complete_agent_turn(&mut app);
     assert!(!app.state.view.is_streaming);
     assert!(app.state.plan.review_is_pending());
+    assert!(matches!(
+        app.state.transcript.turns.last().map(|turn| turn.parts.as_slice()),
+        Some([.., crate::state::TurnPart::PlanReady(preview)])
+            if preview.section.title == "Delivery Plan"
+                && preview.section.body.contains("Tool metadata")
+    ));
     assert_eq!(
         app.state.input_surface(),
         crate::state::InputSurface::PlanReview {
@@ -3574,11 +3596,20 @@ async fn full_plan_review_typing_focuses_and_edits_prompt() {
     app.handle_key_events(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
         .await
         .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
 
     assert!(app.state.is_plan_mode());
     assert!(app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.prompt.text(), "b");
+    assert_eq!(app.state.prompt.text(), "bxc");
     assert_eq!(
         app.state.plan.control_focus(),
         crate::state::PlanControlFocus::Prompt
@@ -5601,6 +5632,32 @@ async fn up_and_down_move_multiline_prompt_cursor() {
 }
 
 #[tokio::test]
+async fn up_and_down_move_within_recalled_multiline_history() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("abc");
+    app.state.insert_prompt_newline();
+    app.state.insert_str("de");
+    app.state.submit_input();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "abc\nde");
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 0));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "abc\nde");
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(1, 0));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 0));
+}
+
+#[tokio::test]
 async fn modified_arrows_move_prompt_cursor_by_word() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_str("alpha beta gamma");
@@ -6261,7 +6318,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
 }
 
 #[tokio::test]
-async fn fork_tree_session_starts_new_plan_session() {
+async fn fork_tree_session_retains_selected_assistant() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
@@ -6270,8 +6327,12 @@ async fn fork_tree_session_starts_new_plan_session() {
         .checkpoint(
             &session_config.id,
             &[
-                Message::user("root prompt"),
+                Message::user("earlier prompt"),
+                Message::assistant("earlier answer"),
+                Message::user("root prompt\nwith details"),
                 Message::assistant("root answer"),
+                Message::user("later prompt"),
+                Message::assistant("later answer"),
             ],
             &[],
         )
@@ -6281,16 +6342,12 @@ async fn fork_tree_session_starts_new_plan_session() {
         .load_transcript(&session_config.id)
         .await
         .expect("source transcript should load");
-    let target = cersei_memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
+    let selected_entry_id = transcript.entries[3].id().to_string();
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.fork_tree_session(crate::state::TreeForkSelection {
-        selected_entry_id: target
-            .resolved_entry_id(&transcript)
-            .expect("fork target should resolve"),
-    })
-    .await
-    .expect("fork should create a new session");
+    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
+        .await
+        .expect("fork should create a new session");
 
     assert_ne!(app.session_config.id, "source-session");
     assert_eq!(
@@ -6304,8 +6361,103 @@ async fn fork_tree_session_starts_new_plan_session() {
         .iter()
         .map(crate::state::Turn::text_content)
         .collect::<Vec<_>>();
-    assert_eq!(contents, ["root prompt", "root answer"]);
+    assert_eq!(
+        contents,
+        [
+            "earlier prompt",
+            "earlier answer",
+            "root prompt\nwith details",
+            "root answer"
+        ]
+    );
+    assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.view.status, "Forked session · connect a model");
+}
+
+#[tokio::test]
+async fn fork_tree_session_rewinds_selected_user_and_preserves_exact_text() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    memory
+        .checkpoint(
+            &session_config.id,
+            &[
+                Message::user("earlier prompt"),
+                Message::assistant("earlier answer"),
+                Message::user("root prompt\n\nwith details"),
+                Message::assistant("root answer"),
+            ],
+            &[],
+        )
+        .await
+        .expect("source session should checkpoint");
+    let transcript = memory
+        .load_transcript(&session_config.id)
+        .await
+        .expect("source transcript should load");
+    let selected_entry_id = transcript.entries[2].id().to_string();
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
+        .await
+        .expect("fork should create a new session");
+
+    let contents = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<Vec<_>>();
+    assert_eq!(contents, ["earlier prompt", "earlier answer"]);
+    assert_eq!(app.state.prompt.text(), "root prompt\n\nwith details");
+}
+
+#[tokio::test]
+async fn fork_tree_session_retains_selected_tool_result() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    memory
+        .checkpoint(
+            &session_config.id,
+            &[
+                Message::user("run the checks"),
+                Message::assistant("running them now"),
+                Message::tool_result("call-1", "shell", "all tests passed", false),
+                Message::user("later prompt"),
+                Message::assistant("later answer"),
+            ],
+            &[],
+        )
+        .await
+        .expect("source session should checkpoint");
+    let transcript = memory
+        .load_transcript(&session_config.id)
+        .await
+        .expect("source transcript should load");
+    let selected_entry_id = transcript.entries[2].id().to_string();
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
+        .await
+        .expect("fork should create a new session");
+
+    let messages = memory
+        .load(&app.session_config.id)
+        .await
+        .expect("forked session should load");
+    assert_eq!(
+        messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>(),
+        ["run the checks", "running them now", "all tests passed"]
+    );
+    assert!(app.state.prompt.is_empty());
 }
 
 #[tokio::test]
@@ -6354,7 +6506,7 @@ async fn fork_tree_session_reowns_the_active_plan_artifact() {
         .clone();
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.fork_tree_session(crate::state::TreeForkSelection { selected_entry_id })
+    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
         .await
         .expect("fork should preserve the active plan");
 
@@ -6440,6 +6592,7 @@ async fn manual_compression_runs_immediately_while_idle() {
 
     app.submit_prompt(prompt_submission("/compress"));
     assert!(app.pending_compression.is_some());
+    assert_eq!(app.state.view.status, "Compressing…");
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("compression completion event should arrive")
@@ -6500,6 +6653,7 @@ async fn completed_manual_compression_releases_pending_subagent_follow_up() {
         request_id: 42,
         session_id: session_id.clone(),
         cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
     });
     app.handle_compression_finished(
         42,
@@ -6519,8 +6673,9 @@ fn stale_manual_compression_completion_preserves_pending_request_and_reports_rev
         request_id: 42,
         session_id: session_id.clone(),
         cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
     });
-    app.state.set_status("Compressing context...");
+    app.state.set_status("Compressing…");
 
     app.handle_compression_finished(
         41,
@@ -6528,7 +6683,7 @@ fn stale_manual_compression_completion_preserves_pending_request_and_reports_rev
         Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_some());
-    assert_eq!(app.state.view.status, "Compressing context...");
+    assert_eq!(app.state.view.status, "Compressing…");
 
     app.handle_compression_finished(
         42,
@@ -6551,6 +6706,7 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
         request_id: 42,
         session_id: old_session_id.clone(),
         cancellation: cancellation.clone(),
+        started_at: Instant::now(),
     });
 
     app.start_new_session().expect("new session should start");

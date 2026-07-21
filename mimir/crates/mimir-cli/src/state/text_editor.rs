@@ -213,6 +213,13 @@ impl TextEditor {
         self.textarea.input(input_from_text_edit(edit))
     }
 
+    pub(crate) fn edit_moves_cursor(&self, edit: TextEdit) -> bool {
+        let before = self.textarea.cursor();
+        let mut textarea = self.textarea.clone();
+        textarea.input(input_from_text_edit(edit));
+        textarea.cursor() != before
+    }
+
     pub(crate) fn reset_undo_history(&mut self) {
         let text = self.text();
         let cursor = self.cursor_byte_offset();

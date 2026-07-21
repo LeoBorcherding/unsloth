@@ -253,7 +253,7 @@ fn plan_review_action(
     prompt_empty: bool,
     focus: PlanControlFocus,
 ) -> UiAction {
-    if plan_view_open && let Some(action) = plan_view_review_action(key_event) {
+    if plan_view_open && let Some(action) = plan_view_review_action(key_event, prompt_empty) {
         return UiAction::PlanView(action);
     }
 
@@ -296,10 +296,12 @@ fn plan_review_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiActio
     prompt_action(key_event)
 }
 
-fn plan_view_review_action(key_event: KeyEvent) -> Option<PlanViewInputAction> {
+fn plan_view_review_action(key_event: KeyEvent, prompt_empty: bool) -> Option<PlanViewInputAction> {
     let action = match key_event.code {
-        KeyCode::Tab | KeyCode::Right => PlanViewInputAction::MoveRight,
-        KeyCode::BackTab | KeyCode::Left => PlanViewInputAction::MoveLeft,
+        KeyCode::Tab => PlanViewInputAction::MoveRight,
+        KeyCode::Right if prompt_empty => PlanViewInputAction::MoveRight,
+        KeyCode::BackTab => PlanViewInputAction::MoveLeft,
+        KeyCode::Left if prompt_empty => PlanViewInputAction::MoveLeft,
         KeyCode::PageUp => PlanViewInputAction::PageUp,
         KeyCode::PageDown => PlanViewInputAction::PageDown,
         KeyCode::Home => PlanViewInputAction::Home,
@@ -332,7 +334,7 @@ fn plan_view_actions_action(key_event: KeyEvent) -> UiAction {
         KeyCode::Escape | KeyCode::Down => PlanViewInputAction::FocusPrompt,
         KeyCode::Enter => return UiAction::Global(GlobalAction::TogglePlanView),
         KeyCode::Up => PlanViewInputAction::Previous,
-        _ => match plan_view_review_action(key_event) {
+        _ => match plan_view_review_action(key_event, true) {
             Some(action) => action,
             None => return prompt_action(key_event),
         },
@@ -345,7 +347,7 @@ fn plan_view_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiAction 
         KeyCode::Escape => Some(PlanViewInputAction::FocusPrompt),
         KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanViewInputAction::FocusActions),
         KeyCode::Down if prompt_empty => Some(PlanViewInputAction::Next),
-        _ => plan_view_review_action(key_event),
+        _ => plan_view_review_action(key_event, prompt_empty),
     };
     if let Some(action) = action {
         return UiAction::PlanView(action);
@@ -726,6 +728,38 @@ mod tests {
             UiAction::from_key(surface, key(KeyCode::Down)),
             UiAction::PlanReview(PlanReviewInputAction::NextOrFocusPrompt)
         );
+    }
+
+    #[test]
+    fn plan_prompts_keep_left_and_right_for_cursor_navigation() {
+        let left = UiAction::Prompt(PromptInputAction::EditText(TextEdit::new(
+            TextEditKey::Left,
+            TextEditModifiers::new(false, false, false),
+        )));
+        let right = UiAction::Prompt(PromptInputAction::EditText(TextEdit::new(
+            TextEditKey::Right,
+            TextEditModifiers::new(false, false, false),
+        )));
+
+        for surface in [
+            InputSurface::PlanReview {
+                plan_view_open: true,
+                prompt_empty: false,
+                focus: PlanControlFocus::Prompt,
+            },
+            InputSurface::PlanView {
+                prompt_empty: false,
+                focus: PlanControlFocus::Prompt,
+                controls_visible: true,
+            },
+        ] {
+            assert_eq!(UiAction::from_key(surface, key(KeyCode::Left)), left);
+            assert_eq!(UiAction::from_key(surface, key(KeyCode::Right)), right);
+            assert_eq!(
+                UiAction::from_key(surface, key(KeyCode::Tab)),
+                UiAction::PlanView(PlanViewInputAction::MoveRight)
+            );
+        }
     }
 
     #[test]

@@ -1,9 +1,6 @@
 use cersei_agent::TreeSummaryMode;
 
-use super::{
-    TreeActionTarget, TreeForkSelection, TreeNavigationSelection, next_choice_index,
-    previous_choice_index,
-};
+use super::{TreeActionTarget, TreeNavigationSelection, next_choice_index, previous_choice_index};
 
 const TREE_ACTIONS: &[TreeActionChoice] = &[
     TreeActionChoice::ContinueHere,
@@ -81,10 +78,8 @@ impl TreeActionChooser {
         }
     }
 
-    pub fn fork_selection(&self) -> TreeForkSelection {
-        TreeForkSelection {
-            selected_entry_id: self.target.selected_entry_id.clone(),
-        }
+    pub fn into_target(self) -> TreeActionTarget {
+        self.target
     }
 }
 
@@ -120,5 +115,15 @@ mod tests {
 
         assert_eq!(selection.selected_entry_id, "user-1");
         assert_eq!(selection.summary, TreeSummaryMode::None);
+    }
+
+    #[test]
+    fn fork_choice_returns_original_target() {
+        let target = TreeActionTarget {
+            selected_entry_id: "tool-result-1".to_string(),
+        };
+        let chooser = TreeActionChooser::new(target.clone());
+
+        assert_eq!(chooser.into_target(), target);
     }
 }

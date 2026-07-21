@@ -482,8 +482,42 @@ impl TranscriptState {
         false
     }
 
-    pub(crate) fn show_plan_ready(&mut self, _event_id: &str, preview: PlanReadyPreview) {
-        self.push_turn(TurnRole::Assistant, vec![TurnPart::PlanReady(preview)]);
+    pub(crate) fn show_plan_ready(&mut self, event_id: &str, preview: PlanReadyPreview) {
+        let updated_progressing = find_tool_by_id_mut(&mut self.progressing.parts, event_id)
+            .filter(|tool| tool.presentation.display_kind == ToolDisplayKind::Plan)
+            .is_some_and(|tool| {
+                if tool.input.plan_name.as_deref() == Some(preview.name.as_str()) {
+                    return false;
+                }
+                tool.input.plan_name = Some(preview.name.clone());
+                true
+            });
+        if updated_progressing {
+            self.mark_progressing_changed();
+        } else {
+            for index in (0..self.turns.len()).rev() {
+                let changed = find_tool_by_id_mut(&mut self.turns[index].parts, event_id)
+                    .filter(|tool| tool.presentation.display_kind == ToolDisplayKind::Plan)
+                    .is_some_and(|tool| {
+                        if tool.input.plan_name.as_deref() == Some(preview.name.as_str()) {
+                            return false;
+                        }
+                        tool.input.plan_name = Some(preview.name.clone());
+                        true
+                    });
+                if changed {
+                    self.mark_turn_render_changed(index);
+                    self.mark_transcript_changed();
+                    break;
+                }
+            }
+        }
+        if self.progressing.is_empty() {
+            self.push_turn(TurnRole::Assistant, vec![TurnPart::PlanReady(preview)]);
+        } else {
+            self.progressing.parts.push(TurnPart::PlanReady(preview));
+            self.mark_progressing_changed();
+        }
     }
 
     pub(crate) fn apply_tool_result_compaction(

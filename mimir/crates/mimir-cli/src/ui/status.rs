@@ -69,9 +69,14 @@ fn footer_line(app: &App, width: u16) -> Line<'static> {
 }
 
 fn working_line(app: &App) -> Line<'static> {
-    let elapsed = app.state.stream_elapsed().unwrap_or_default();
+    let elapsed = app
+        .compression_elapsed()
+        .or_else(|| app.state.stream_elapsed())
+        .unwrap_or_default();
     let seconds = elapsed.as_secs().max(1);
-    let message = if let Some(checkpoint) = app.state.checkpoint.active() {
+    let message = if app.is_compressing_context() {
+        "Compressing… · send disabled".to_string()
+    } else if let Some(checkpoint) = app.state.checkpoint.active() {
         match checkpoint.phase {
             cersei_agent::HistoryCheckpointPhase::Running => {
                 "Compressing context before task...".to_string()
@@ -561,6 +566,19 @@ mod tests {
         assert!(text.contains("Working ("));
         assert!(text.contains("esc to interrupt"));
         assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
+    }
+
+    #[tokio::test]
+    async fn working_status_line_reports_manual_compression() {
+        let mut app = App::new();
+        app.set_compressing_context_for_test();
+
+        let text = line_text(&working_line(&app));
+
+        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
+        assert!(text.contains("Compressing…"));
+        assert!(text.contains("send disabled"));
+        assert!(!text.contains("Working ("));
     }
 
     #[tokio::test]

@@ -3477,6 +3477,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_selection_targets_its_parent_and_preserves_exact_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+        let root = write_test_message_entry(&memory, "session-a", Message::user("earlier"), None)
+            .await
+            .unwrap();
+        let parent = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("earlier response"),
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        let request = "Investigate this bug\n\nPreserve formatting.";
+        let user =
+            write_test_message_entry(&memory, "session-a", Message::user(request), Some(&parent))
+                .await
+                .unwrap();
+
+        let selection = memory
+            .resolve_session_selection("session-a", &user)
+            .await
+            .unwrap();
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(parent));
+        assert_eq!(selection.editor_text.as_deref(), Some(request));
+    }
+
+    #[tokio::test]
+    async fn assistant_selection_targets_the_selected_response_without_editor_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+        let user = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::user("Investigate this bug"),
+            None,
+        )
+        .await
+        .unwrap();
+        let assistant = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("Here is the result"),
+            Some(&user),
+        )
+        .await
+        .unwrap();
+
+        let selection = memory
+            .resolve_session_selection("session-a", &assistant)
+            .await
+            .unwrap();
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(assistant));
+        assert_eq!(selection.editor_text, None);
+    }
+
+    #[tokio::test]
+    async fn tool_result_selection_targets_the_result_without_editor_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+        let user =
+            write_test_message_entry(&memory, "session-a", Message::user("Run the checks"), None)
+                .await
+                .unwrap();
+        let assistant = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("Running them now"),
+            Some(&user),
+        )
+        .await
+        .unwrap();
+        let tool_result = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::tool_result("call-1", "shell", "all tests passed", false),
+            Some(&assistant),
+        )
+        .await
+        .unwrap();
+
+        let selection = memory
+            .resolve_session_selection("session-a", &tool_result)
+            .await
+            .unwrap();
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(tool_result));
+        assert_eq!(selection.editor_text, None);
+    }
+
+    #[tokio::test]
+    async fn queued_prompt_command_selection_restores_the_command_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let user =
+            write_test_message_entry(&memory, "session-a", Message::user("Initial request"), None)
+                .await
+                .unwrap();
+        let assistant = write_test_message_entry(
+            &memory,
+            "session-a",
+            Message::assistant("Still working"),
+            Some(&user),
+        )
+        .await
+        .unwrap();
+        let command = crate::SessionPromptCommand {
+            command_id: "prompt-live".to_string(),
+            status: crate::PromptCommandStatus::Queued,
+            text: "Steer the active task".to_string(),
+            references: Vec::new(),
+            skills: Vec::new(),
+            subagents: Vec::new(),
+            subagent_completions: Vec::new(),
+            images: Vec::new(),
+            prompt_intent: cersei_types::PromptIntent::RealtimeFollowUp,
+            task_intent: cersei_types::TaskIntent::AutoRoute,
+        };
+        let command_entry = first_test_entry_id(
+            memory
+                .append_entries(
+                    "session-a",
+                    SessionAppendParent::Target(SessionLeafTarget::entry(&assistant)),
+                    &[SessionAppendItem::PromptCommand(command.clone())],
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        let selection = memory
+            .resolve_session_selection("session-a", &command_entry)
+            .await
+            .unwrap();
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(assistant));
+        assert_eq!(
+            selection.editor_text.as_deref(),
+            Some(command.text.as_str())
+        );
+    }
+
+    #[tokio::test]
     async fn fork_writes_selected_path_and_exact_origin() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");

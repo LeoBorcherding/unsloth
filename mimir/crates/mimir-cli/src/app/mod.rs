@@ -243,6 +243,7 @@ struct PendingCompression {
     request_id: u64,
     session_id: String,
     cancellation: CancellationToken,
+    started_at: Instant,
 }
 
 #[derive(Debug)]
@@ -367,6 +368,16 @@ impl App {
         mode: crate::config::AgentWidgetMode,
     ) {
         self.session_config.subagents.widget_mode = mode;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_compressing_context_for_test(&mut self) {
+        self.pending_compression = Some(PendingCompression {
+            request_id: 1,
+            session_id: self.session_config.id.clone(),
+            cancellation: CancellationToken::new(),
+            started_at: Instant::now(),
+        });
     }
 
     pub(crate) fn new_with_config_store(
@@ -1082,6 +1093,16 @@ impl App {
         }
     }
 
+    pub(crate) fn is_compressing_context(&self) -> bool {
+        self.pending_compression.is_some()
+    }
+
+    pub(crate) fn compression_elapsed(&self) -> Option<Duration> {
+        self.pending_compression
+            .as_ref()
+            .map(|pending| pending.started_at.elapsed())
+    }
+
     pub(super) fn next_background_request_id(&mut self) -> u64 {
         self.next_background_request_id = self.next_background_request_id.saturating_add(1);
         self.next_background_request_id
@@ -1140,7 +1161,7 @@ impl App {
     }
 
     fn tick_streaming_status(&mut self) {
-        if self.state.view.is_streaming {
+        if self.state.view.is_streaming || self.is_compressing_context() {
             self.state.request_redraw();
         }
     }

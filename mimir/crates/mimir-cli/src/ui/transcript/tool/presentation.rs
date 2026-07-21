@@ -137,13 +137,7 @@ pub(super) fn tool_transcript_view(
         ToolDisplayKind::FilePathSearch => search_heading(tool, SearchPresentationKind::Path),
         ToolDisplayKind::Status => ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
             .with_colon_summary(status_inline_summary(tool).or_else(|| non_empty_summary(tool))),
-        ToolDisplayKind::Plan => ToolHeading::plain(lifecycle_title(tool, "Submitted plan"))
-            .with_colon_summary(
-                tool.input
-                    .plan_name
-                    .clone()
-                    .or_else(|| non_empty_summary(tool)),
-            ),
+        ToolDisplayKind::Plan => plan_heading(tool),
         ToolDisplayKind::UserRequest => ToolHeading::plain(lifecycle_title(tool, "Asked user"))
             .with_colon_summary(
                 tool.input
@@ -160,6 +154,22 @@ pub(super) fn tool_transcript_view(
         detail_policy,
         grouping,
     }
+}
+
+fn plan_heading(tool: &ToolCall) -> ToolHeading {
+    let title = if tool.input.plan_update && tool.status == ToolStatus::Done {
+        "Submitted updated plan".to_string()
+    } else {
+        lifecycle_title(tool, "Submitted plan")
+    };
+    let summary = tool.input.plan_name.clone().or_else(|| {
+        if tool.input.plan_update {
+            None
+        } else {
+            non_empty_summary(tool)
+        }
+    });
+    ToolHeading::plain(title).with_colon_summary(summary)
 }
 
 fn mcp_heading(tool: &ToolCall) -> ToolHeading {

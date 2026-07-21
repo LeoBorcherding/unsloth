@@ -546,8 +546,9 @@ impl App {
             request_id,
             session_id: session_id.clone(),
             cancellation: cancellation.clone(),
+            started_at: std::time::Instant::now(),
         });
-        self.state.set_status("Compressing context...");
+        self.state.set_status("Compressing…");
         let sender = self.events.sender();
 
         tokio::spawn(async move {

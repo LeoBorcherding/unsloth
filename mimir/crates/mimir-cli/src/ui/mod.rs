@@ -287,10 +287,11 @@ fn prepare_app_layout(
     } else {
         full_status_height
     };
+    let working_status_visible = app.state.view.is_streaming || app.is_compressing_context();
     let prompt_gap_height = idle_prompt_gap_height(
         work_status_height,
         prompt_full_width,
-        app.state.view.is_streaming,
+        working_status_visible,
     );
     let areas = app_areas(
         area,
@@ -302,7 +303,7 @@ fn prepare_app_layout(
             prompt_gap_height,
             prompt_height: prompt_area_height_cached(app, prompt_width, prompt_cache),
             prompt_full_width,
-            working_status_visible: app.state.view.is_streaming,
+            working_status_visible,
             inline_prompt_visible: prompt_full_width,
         },
     );

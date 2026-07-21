@@ -651,6 +651,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_selection_moves_to_the_selected_response_without_editor_text() {
+        let memory = JsonlSessionStore::temporary();
+        let (_root_user_id, root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
+        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
+
+        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
+            selected_entry_id: root_assistant_id.clone(),
+            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
+            summary: TreeSummaryMode::None,
+        }))
+        .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                TreeNavigationOutcome::Succeeded {
+                    editor_text: None,
+                    ..
+                }
+            ))
+        )));
+        assert_eq!(
+            memory.active_leaf_target("tree-session").await.unwrap(),
+            SessionLeafTarget::Entry(root_assistant_id)
+        );
+        assert_eq!(
+            agent
+                .messages()
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["root prompt", "root answer"]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_result_selection_moves_to_the_result_without_editor_text() {
+        let memory = JsonlSessionStore::temporary();
+        memory
+            .checkpoint(
+                "tree-session",
+                &[
+                    Message::user("run the checks"),
+                    Message::assistant("running them now"),
+                    Message::tool_result("call-1", "shell", "all tests passed", false),
+                    Message::user("later prompt"),
+                    Message::assistant("later answer"),
+                ],
+                &[],
+            )
+            .await
+            .unwrap();
+        let transcript = memory.load_transcript("tree-session").await.unwrap();
+        let tool_result_id = transcript.entries[2].id().to_string();
+        let source_leaf_id = transcript.default_leaf_id().unwrap();
+        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
+
+        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
+            selected_entry_id: tool_result_id.clone(),
+            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
+            summary: TreeSummaryMode::None,
+        }))
+        .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                TreeNavigationOutcome::Succeeded {
+                    editor_text: None,
+                    ..
+                }
+            ))
+        )));
+        assert_eq!(
+            memory.active_leaf_target("tree-session").await.unwrap(),
+            SessionLeafTarget::Entry(tool_result_id)
+        );
+        assert_eq!(
+            agent
+                .messages()
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["run the checks", "running them now", "all tests passed"]
+        );
+    }
+
+    #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
         let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =

@@ -29,11 +29,6 @@ pub struct TreeNavigationSelection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TreeForkSelection {
-    pub selected_entry_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct TreeVisibleRow {
     row_index: usize,
     foldable_child_count: usize,

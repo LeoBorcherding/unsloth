@@ -320,6 +320,10 @@ impl PromptComposer {
         true
     }
 
+    pub(crate) fn edit_moves_cursor(&self, edit: TextEdit) -> bool {
+        self.editor.edit_moves_cursor(edit)
+    }
+
     pub fn insert_reference(
         &mut self,
         token: &ReferenceToken,

@@ -210,6 +210,7 @@ pub struct ToolInput {
     pub patch_paths: Vec<String>,
     pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
+    pub plan_update: bool,
     pub subagent: Option<SubagentToolInput>,
     pub mcp_invocation: Option<McpInvocation>,
     pub offset: Option<usize>,
@@ -1078,6 +1079,13 @@ fn apply_tool_result_message(
         ToolStatus::Done
     };
     let presentation = ToolPresentation::from_details(&tool_result.details);
+    if presentation
+        .as_ref()
+        .is_some_and(|presentation| presentation.display_kind == ToolDisplayKind::Plan)
+        && let Some(plan) = cersei_tools::submit::proposal_from_details(&tool_result.details)
+    {
+        tool.input.plan_name = Some(plan.name);
+    }
     let status = match presentation {
         Some(_) => status,
         None => ToolStatus::MetadataUnavailable,

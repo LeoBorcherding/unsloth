@@ -37,6 +37,10 @@ impl App {
             self.state.set_status("Shell is running");
             return;
         }
+        if self.pending_compression.is_some() {
+            self.state.set_status("Compressing… · message not sent");
+            return;
+        }
 
         if let Some(prompt) = self.state.prepare_input_submission() {
             if !self.prompt_submission_supported(&prompt) {
@@ -434,6 +438,8 @@ struct DispatchState {
     text: PromptText,
     history: HistoryAccess,
     mode: InputMode,
+    can_move_up: bool,
+    can_move_down: bool,
 }
 
 impl DispatchState {
@@ -463,6 +469,8 @@ impl DispatchState {
             },
             history,
             mode: state.input_mode(),
+            can_move_up: state.prompt.edit_moves_cursor(TextEdit::plain_up()),
+            can_move_down: state.prompt.edit_moves_cursor(TextEdit::plain_down()),
         }
     }
 
@@ -571,6 +579,8 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
+        PromptInputAction::Previous if state.can_move_up => Effect::ApplyEdit(TextEdit::plain_up()),
+        PromptInputAction::Next if state.can_move_down => Effect::ApplyEdit(TextEdit::plain_down()),
         PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,
         PromptInputAction::Next if state.is_browsing_history() => Effect::HistoryNext,
         PromptInputAction::Previous if state.prompt_has_text() => {
@@ -629,6 +639,8 @@ mod tests {
             text,
             history,
             mode,
+            can_move_up: false,
+            can_move_down: false,
         }
     }
 
@@ -790,6 +802,28 @@ mod tests {
         assert_eq!(
             prompt_effect(idle_with_text(), PromptInputAction::Next),
             Effect::ApplyEdit(TextEdit::plain_down())
+        );
+    }
+
+    #[test]
+    fn multiline_cursor_navigation_precedes_history_navigation() {
+        let mut state = state(
+            Activity::Idle,
+            PromptText::Present,
+            HistoryAccess::Browsing,
+            InputMode::Chat,
+        );
+        state.can_move_up = true;
+
+        assert_eq!(
+            prompt_effect(state, PromptInputAction::Previous),
+            Effect::ApplyEdit(TextEdit::plain_up())
+        );
+
+        state.can_move_up = false;
+        assert_eq!(
+            prompt_effect(state, PromptInputAction::Previous),
+            Effect::HistoryPrevious
         );
     }
 

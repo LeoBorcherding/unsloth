@@ -1465,10 +1465,7 @@ fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
-    assert_eq!(
-        lines[1].spans[1].style.fg,
-        theme::tool_activity_detail_style().fg
-    );
+    assert_eq!(lines[1].spans[1].style.fg, theme::muted_style().fg);
 }
 
 #[test]
@@ -1604,10 +1601,8 @@ fn non_exploring_shell_preserves_command_and_output() {
         Some("Finished dev profile"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Ran cargo build");
     assert!(
@@ -1615,6 +1610,68 @@ fn non_exploring_shell_preserves_command_and_output() {
             .iter()
             .any(|line| line == "│ └ Finished dev profile")
     );
+    assert_eq!(
+        span_fg(&lines[1], "Finished dev profile"),
+        theme::muted_style().fg
+    );
+}
+
+#[test]
+fn non_exploring_shell_mutes_each_output_line() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "cargo test",
+        Some("stdout line\nstderr line"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+
+    assert_eq!(span_fg(&lines[1], "stdout line"), theme::muted_style().fg);
+    assert_eq!(span_fg(&lines[2], "stderr line"), theme::muted_style().fg);
+}
+
+#[test]
+fn empty_plan_resubmission_uses_canonical_name_without_raw_arguments() {
+    let mut tool = tool_with_input_presentation(
+        cersei_tools::tool_names::SUBMIT,
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+            ToolDisplayLabels::new()
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        ),
+        json!({}),
+        None,
+    );
+    tool.input.plan_name = Some("apodex-research-backend".to_string());
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered[0],
+        "● Submitted updated plan: apodex-research-backend"
+    );
+    assert!(!rendered.iter().any(|line| line.contains("{}")));
+}
+
+#[test]
+fn empty_plan_resubmission_without_name_has_human_readable_fallback() {
+    let tool = tool_with_input_kind(
+        cersei_tools::tool_names::SUBMIT,
+        ToolDisplayKind::Plan,
+        json!({}),
+        None,
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Submitted updated plan");
 }
 
 #[test]

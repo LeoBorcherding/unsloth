@@ -17,7 +17,7 @@ pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
 pub use self::settings::{SettingsChange, SettingsOverlay};
-pub use self::tree::{TreeActionTarget, TreeForkSelection, TreeNavigationSelection, TreeOverlay};
+pub use self::tree::{TreeActionTarget, TreeNavigationSelection, TreeOverlay};
 
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
