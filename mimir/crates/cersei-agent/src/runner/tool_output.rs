@@ -64,26 +64,20 @@ use cersei_memory::contained_fs::ContainedDir;
 const ARTIFACT_LIFECYCLE_LOCK: &str = ".lifecycle.lock";
 const ARTIFACT_SESSION_MARKER: &str = ".session-id";
 
+const ARTIFACT_ROOT: &str = "artifacts/tool-output";
+const MAX_MODEL_TEXT_CHARS: usize = 20_000;
 /// Why a model-visible result differs from the exact tool output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputReductionKind {
-    FormattingCleanup,
-    SemanticShell,
-    StructuredProfile,
     /// A hard safety limit produced a transparent head/tail excerpt.
     GenericExcerpt,
 }
 
 impl OutputReductionKind {
     #[must_use]
-    pub const fn is_semantic(self) -> bool {
-        matches!(self, Self::SemanticShell)
-    }
-
-    #[must_use]
     pub const fn is_excerpt(self) -> bool {
-        matches!(self, Self::GenericExcerpt)
+        true
     }
 }
 
@@ -123,10 +117,6 @@ impl OutputReduction {
         self.original_bytes.saturating_sub(self.reduced_bytes)
     }
 }
-
-const ARTIFACT_ROOT: &str = "artifacts/tool-output";
-const MAX_MODEL_TEXT_CHARS: usize = 20_000;
-const STRUCTURED_PROFILE_ANCHORS: usize = 8;
 // Retention is intentionally bounded so deterministic failure facts cannot become a second log.
 const MAX_CRITICAL_FAILURE_LINES: usize = 32;
 const MAX_CRITICAL_FAILURE_CHARS: usize = 8_000;
@@ -423,7 +413,18 @@ impl ToolOutputProjection {
         let Some(runtime_hint) = runtime_artifact_hint_at_root(artifact_root, artifact) else {
             return self.model_text.clone();
         };
-        self.model_text.replace(&persisted_hint, &runtime_hint)
+        let runtime_hint_chars = runtime_hint.chars().count();
+        if runtime_hint_chars.saturating_add(2) >= MAX_MODEL_TEXT_CHARS {
+            return self.model_text.clone();
+        }
+        let Some(hint_start) = self.model_text.find(&persisted_hint) else {
+            return self.model_text.clone();
+        };
+        let mut body = self.model_text.clone();
+        body.replace_range(hint_start..hint_start + persisted_hint.len(), "");
+        let body_budget = MAX_MODEL_TEXT_CHARS - runtime_hint_chars - 2;
+        let body = generic_excerpt(body.trim_end(), body_budget);
+        format!("{body}\n\n{runtime_hint}")
     }
 }
 
@@ -436,65 +437,29 @@ pub(in crate::runner) async fn project_tool_output(
 ) -> ToolOutputProjection {
     let raw = result.content.as_str();
     let retention = retention_facts(tool_name, tool_input, result, duration);
-    if matches!(result.output_profile, ToolOutputProfile::FileRead(_)) {
+    if matches!(result.output_profile, ToolOutputProfile::FileRead(_))
+        || raw.chars().count() <= MAX_MODEL_TEXT_CHARS
+    {
         return unchanged_projection(raw, retention);
     }
 
-    let mut model_text = raw.to_string();
-    let mut reductions = Vec::new();
-    if model_text.len() > MAX_MODEL_TEXT_CHARS
-        && let Some(structured) = structured_profile_reduction(tool_name, result, &model_text)
-    {
-        let reduction = OutputReduction::new(
-            OutputReductionKind::StructuredProfile,
-            "structured-profile",
-            result.output_profile.diagnostic_kind(),
-            model_text.len(),
-            structured.len(),
-            true,
-        );
-        model_text = structured;
-        reductions.push(reduction);
-    }
-
-    let needs_lossy_projection = reductions.iter().any(|reduction| reduction.lossy)
-        || model_text.len() > MAX_MODEL_TEXT_CHARS;
-    if !needs_lossy_projection {
-        return ToolOutputProjection {
-            display: ToolDisplayProjection {
-                text: raw.to_string(),
-                availability: ToolDisplayAvailability::Persisted,
-            },
-            model_text,
-            raw_artifact: None,
-            reductions,
-            retention,
-        };
-    }
-
     let Some(written_artifact) = write_raw_output_artifact(agent, raw).await else {
-        return unavailable_artifact_projection(model_text, reductions, retention);
+        return unavailable_artifact_projection(raw.to_string(), Vec::new(), retention);
     };
 
     let hint = artifact_hint(&written_artifact);
-    let hinted_len = model_text
-        .len()
-        .saturating_add(hint.len())
-        .saturating_add(2);
-    if hinted_len > MAX_MODEL_TEXT_CHARS {
-        let before = model_text.len();
-        let target = MAX_MODEL_TEXT_CHARS.saturating_sub(hint.len().saturating_add(2));
-        model_text = generic_excerpt(&model_text, target);
-        reductions.push(OutputReduction::new(
-            OutputReductionKind::GenericExcerpt,
-            "generic-excerpt",
-            "hard per-result budget",
-            before,
-            model_text.len(),
-            true,
-        ));
-    }
-    model_text = format!("{}\n\n{hint}", model_text.trim_end());
+    let target = MAX_MODEL_TEXT_CHARS.saturating_sub(hint.chars().count().saturating_add(2));
+    let excerpt = generic_excerpt(raw, target);
+    let reduction = OutputReduction::new(
+        OutputReductionKind::GenericExcerpt,
+        "hard-excerpt",
+        "hard per-result safety bound",
+        raw.len(),
+        excerpt.len(),
+        true,
+    );
+    let model_text = format!("{}\n\n{hint}", excerpt.trim_end());
+    debug_assert!(model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
 
     ToolOutputProjection {
         display: ToolDisplayProjection {
@@ -503,7 +468,7 @@ pub(in crate::runner) async fn project_tool_output(
         },
         model_text,
         raw_artifact: Some(written_artifact),
-        reductions,
+        reductions: vec![reduction],
         retention,
     }
 }
@@ -515,12 +480,12 @@ fn unavailable_artifact_projection(
 ) -> ToolOutputProjection {
     const NOTICE: &str = "[Exact raw recovery is unavailable: this result exceeded the hard model-result budget and no raw-output artifact could be stored; the following text is a lossy bounded projection]";
 
-    let body_budget = MAX_MODEL_TEXT_CHARS.saturating_sub(NOTICE.len().saturating_add(2));
-    let bounded = if model_text.len() > body_budget {
+    let body_budget = MAX_MODEL_TEXT_CHARS.saturating_sub(NOTICE.chars().count().saturating_add(2));
+    let bounded = if model_text.chars().count() > body_budget {
         let excerpt = generic_excerpt(&model_text, body_budget);
         reductions.push(OutputReduction::new(
             OutputReductionKind::GenericExcerpt,
-            "generic-excerpt",
+            "hard-excerpt",
             "hard per-result budget without raw artifact",
             model_text.len(),
             excerpt.len(),
@@ -531,7 +496,7 @@ fn unavailable_artifact_projection(
         model_text
     };
     let model_text = format!("{NOTICE}\n\n{}", bounded.trim_end());
-    debug_assert!(model_text.len() <= MAX_MODEL_TEXT_CHARS);
+    debug_assert!(model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
 
     ToolOutputProjection {
         display: ToolDisplayProjection {
@@ -558,16 +523,6 @@ fn unchanged_projection(raw: &str, retention: ToolRetentionFacts) -> ToolOutputP
     }
 }
 
-fn structured_profile_reduction(
-    tool_name: &str,
-    result: &ToolResult,
-    current: &str,
-) -> Option<String> {
-    let compact = result
-        .output_profile
-        .compact_replacement(tool_name, STRUCTURED_PROFILE_ANCHORS)?;
-    (compact.len() < current.len()).then_some(compact)
-}
 pub(crate) struct InFlightArtifact {
     _lifecycle_lock: std::fs::File,
     publications: HashSet<String>,
@@ -1204,21 +1159,40 @@ fn replace_tool_result_text(
 }
 
 fn generic_excerpt(content: &str, target: usize) -> String {
-    if content.len() <= target {
+    let total_chars = content.chars().count();
+    if total_chars <= target {
         return content.to_string();
     }
-    let marker_budget = 96usize.min(target / 4);
-    let content_budget = target.saturating_sub(marker_budget);
+    if target == 0 {
+        return String::new();
+    }
+
+    let maximum_marker = format!("\n\n[... {total_chars} chars omitted ...]\n\n");
+    let marker_budget = maximum_marker.chars().count();
+    if marker_budget >= target {
+        return content.chars().take(target).collect();
+    }
+
+    let content_budget = target - marker_budget;
     let head_chars = content_budget.saturating_mul(7) / 10;
     let tail_chars = content_budget.saturating_sub(head_chars);
-    let head_end = char_boundary_at_or_before(content, head_chars);
-    let tail_start = char_boundary_at_or_after(content, content.len().saturating_sub(tail_chars));
-    let omitted = tail_start.saturating_sub(head_end);
-    format!(
+    let omitted = total_chars.saturating_sub(head_chars.saturating_add(tail_chars));
+    let head_end = byte_index_after_chars(content, head_chars);
+    let tail_start = byte_index_after_chars(content, total_chars.saturating_sub(tail_chars));
+    let excerpt = format!(
         "{}\n\n[... {omitted} chars omitted ...]\n\n{}",
         &content[..head_end],
         &content[tail_start..]
-    )
+    );
+    debug_assert!(excerpt.chars().count() <= target);
+    excerpt
+}
+
+fn byte_index_after_chars(content: &str, chars: usize) -> usize {
+    content
+        .char_indices()
+        .nth(chars)
+        .map_or(content.len(), |(index, _)| index)
 }
 
 fn retention_facts(
@@ -1443,22 +1417,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         let _ = write!(output, "{byte:02x}");
     }
     output
-}
-
-fn char_boundary_at_or_before(content: &str, mut index: usize) -> usize {
-    index = index.min(content.len());
-    while index > 0 && !content.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-fn char_boundary_at_or_after(content: &str, mut index: usize) -> usize {
-    index = index.min(content.len());
-    while index < content.len() && !content.is_char_boundary(index) {
-        index += 1;
-    }
-    index
 }
 
 fn duration_millis(duration: Duration) -> u64 {
@@ -1988,7 +1946,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cargo_failure_is_semantically_reduced_once_and_retains_failure_facts() {
+    async fn ordinary_cargo_failure_is_exact_and_retains_failure_facts() {
         let temp = tempfile::tempdir().unwrap();
         let raw = format!(
             "{}---- tests::fails stdout ----\nthread 'tests::fails' panicked at src/lib.rs:9\ntest result: FAILED. 0 passed; 1 failed\n",
@@ -2005,21 +1963,9 @@ mod tests {
         .await;
 
         assert_eq!(projection.display.text, raw);
-        assert_ne!(projection.model_text, projection.display.text);
-        assert_eq!(
-            projection
-                .reductions
-                .iter()
-                .filter(|reduction| reduction.kind == OutputReductionKind::SemanticShell)
-                .count(),
-            1
-        );
-        assert!(
-            !projection
-                .reductions
-                .iter()
-                .any(|reduction| reduction.kind == OutputReductionKind::StructuredProfile)
-        );
+        assert_eq!(projection.model_text, projection.display.text);
+        assert!(projection.reductions.is_empty());
+        assert!(projection.raw_artifact.is_none());
         let shell = projection.retention.shell.as_ref().unwrap();
         assert_eq!(shell.command, "cargo test -p demo");
         assert_eq!(shell.exit_code, Some(101));
@@ -2037,6 +1983,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn short_ansi_and_exact_limit_are_verbatim_but_overflow_is_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = test_agent(temp.path());
+        for raw in [
+            "\x1b[31mfatal: exact diagnostic\x1b[0m".to_string(),
+            "x".repeat(MAX_MODEL_TEXT_CHARS),
+            "界".repeat(MAX_MODEL_TEXT_CHARS),
+        ] {
+            let projection = project_tool_output(
+                &agent,
+                "generic",
+                &serde_json::json!({}),
+                &ToolResult::success(raw.clone()),
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(projection.model_text, raw);
+            assert!(projection.reductions.is_empty());
+            assert!(projection.raw_artifact.is_none());
+        }
+
+        let raw = "界".repeat(MAX_MODEL_TEXT_CHARS + 1);
+        let projection = project_tool_output(
+            &agent,
+            "generic",
+            &serde_json::json!({}),
+            &ToolResult::success(raw.clone()),
+            Duration::ZERO,
+        )
+        .await;
+        assert_ne!(projection.model_text, raw);
+
+        assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
+        assert!(projection.model_text.contains("chars omitted"));
+        assert!(projection.raw_artifact.is_some());
+        assert_eq!(projection.reductions.len(), 1);
+    }
+
+    #[tokio::test]
     async fn oversized_generic_output_without_artifact_root_is_bounded_and_explicit() {
         let raw = format!("{}tail-界", "row 界🙂 payload ".repeat(4_000));
         let projection = project_tool_output(
@@ -2048,7 +2033,7 @@ mod tests {
         )
         .await;
 
-        assert!(projection.model_text.len() <= MAX_MODEL_TEXT_CHARS);
+        assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
         assert!(
             projection
                 .model_text
@@ -2101,7 +2086,7 @@ mod tests {
             )
             .await;
 
-            assert!(projection.model_text.len() <= MAX_MODEL_TEXT_CHARS);
+            assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
             assert_ne!(projection.model_text, raw);
             assert!(projection.model_text.contains(&diagnostic));
             assert_eq!(
@@ -2136,7 +2121,7 @@ mod tests {
         )
         .await;
 
-        assert!(projection.model_text.len() <= MAX_MODEL_TEXT_CHARS);
+        assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
         assert!(projection.model_text.contains(diagnostic));
         assert!(
             projection
@@ -2200,7 +2185,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_semantic_output_with_artifact_write_failure_is_bounded_and_retained() {
+    async fn oversized_shell_output_with_artifact_write_failure_is_bounded_and_retained() {
         let artifact_root = tempfile::tempdir().unwrap();
         let agent = test_agent(artifact_root.path());
         std::fs::write(artifact_root.path().join("artifacts"), b"not a directory").unwrap();
@@ -2218,7 +2203,7 @@ mod tests {
         )
         .await;
 
-        assert!(projection.model_text.len() <= MAX_MODEL_TEXT_CHARS);
+        assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
         assert!(
             projection
                 .model_text
@@ -2254,12 +2239,12 @@ mod tests {
             projection
                 .reductions
                 .iter()
-                .any(|reduction| reduction.kind == OutputReductionKind::SemanticShell)
+                .any(|reduction| reduction.kind == OutputReductionKind::GenericExcerpt)
         );
     }
 
     #[tokio::test]
-    async fn oversized_reduced_projection_persists_bounded_fallback_and_one_artifact() {
+    async fn oversized_projection_persists_bounded_fallback_and_one_artifact() {
         let temp = tempfile::tempdir().unwrap();
         let raw = (0..800)
             .map(|index| format!("web row {index}: {}", "detail ".repeat(80)))
@@ -2277,18 +2262,18 @@ mod tests {
         .await;
 
         assert_eq!(projection.display.text, raw);
-        assert!(
+        assert_eq!(
             projection
                 .reductions
                 .iter()
                 .filter(|reduction| reduction.kind == OutputReductionKind::GenericExcerpt)
-                .count()
-                >= 2
+                .count(),
+            1
         );
         let artifact = projection.raw_artifact.as_ref().unwrap();
         assert!(projection.model_text.contains(&artifact.path));
         assert_eq!(projection.model_text.matches(&artifact.path).count(), 2);
-        assert!(projection.model_text.len() <= MAX_MODEL_TEXT_CHARS);
+        assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
         let artifact_path = temp.path().join(&artifact.path);
         assert!(artifact_path.exists());
         assert_eq!(
@@ -2307,6 +2292,9 @@ mod tests {
             ToolDisplayAvailability::RawArtifactPreferred
         );
         assert_eq!(persisted.display.text, projection.model_text);
+
+        assert_eq!(persisted.raw_artifact, projection.raw_artifact);
+        assert_eq!(persisted.retention, projection.retention);
         assert!(
             details[ToolOutputProjection::DETAILS_KEY]
                 .get("model_text")
@@ -2385,6 +2373,8 @@ mod tests {
         let runtime_text = messages[0].as_tool_result().unwrap().display_content_text();
         assert!(runtime_text.contains(&new_path.display().to_string()));
         assert!(!runtime_text.contains(&old_root.path().display().to_string()));
+
+        assert!(runtime_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
 
         std::fs::write(&new_path, "x".repeat(raw.len())).unwrap();
         let hash_mismatch = persisted.restored_display_text(Some(new_root.path()));
@@ -2791,7 +2781,7 @@ mod tests {
         .await;
         assert_eq!(
             retrieval_projection.reductions[0].kind,
-            OutputReductionKind::StructuredProfile
+            OutputReductionKind::GenericExcerpt
         );
         assert_eq!(
             retrieval_projection

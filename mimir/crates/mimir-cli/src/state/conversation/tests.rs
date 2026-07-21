@@ -471,9 +471,9 @@ fn persisted_projection(
         model_text: model_text.to_string(),
         raw_artifact: artifact,
         reductions: vec![cersei_agent::OutputReduction::new(
-            cersei_agent::OutputReductionKind::SemanticShell,
-            "cargo-test",
-            "cargo test",
+            cersei_agent::OutputReductionKind::GenericExcerpt,
+            "hard-excerpt",
+            "hard per-result safety bound",
             display_text.len(),
             model_text.len(),
             true,

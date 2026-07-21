@@ -268,7 +268,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
         SessionEvent::Tool(ToolEvent::Finished {
             name: "search_contents_by_grep".to_string(),
             id: "tool-a".to_string(),
-            result: "a".repeat(100),
+            result: "a".repeat(1_000),
 
             model_result: "a".repeat(100),
             is_error: false,
@@ -328,7 +328,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     assert_eq!(summary["provider"], "test/model-a");
     assert_eq!(summary["output_text"], "final");
     assert_eq!(summary["max_token_estimate"], 1_500);
-    assert_eq!(summary["observed_tool_result_bytes"], 111);
+    assert_eq!(summary["observed_tool_result_bytes"], 1_011);
     assert_eq!(summary["original_tool_result_bytes"], 1_011);
     assert_eq!(summary["compacted_tool_result_bytes"], 111);
     assert_eq!(summary["compaction_count"], 1);
@@ -338,7 +338,8 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
         summary["largest_tool_result"]["name"],
         "search_contents_by_grep"
     );
-    assert_eq!(summary["largest_tool_result"]["bytes"], 100);
+
+    assert_eq!(summary["largest_tool_result"]["bytes"], 1_000);
     assert_eq!(summary["final_output_length"], 5);
     assert_eq!(summary["turns"], 2);
     assert_eq!(summary["tool_calls"], 2);

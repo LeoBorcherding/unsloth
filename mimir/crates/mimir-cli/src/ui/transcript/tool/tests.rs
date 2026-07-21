@@ -788,7 +788,7 @@ fn full_output_keeps_artifact_compaction_note_compact() {
 }
 
 #[test]
-fn projection_visibility_distinguishes_reduction_excerpt_artifact_and_fallback() {
+fn projection_visibility_reports_excerpt_artifact_and_fallback() {
     let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("rich display"));
     tool.output_projection = Some(ToolOutputProjection {
         display: ToolDisplayProjection {
@@ -802,24 +802,14 @@ fn projection_visibility_distinguishes_reduction_excerpt_artifact_and_fallback()
             bytes: 10_000,
             publication_id: String::new(),
         }),
-        reductions: vec![
-            OutputReduction::new(
-                OutputReductionKind::SemanticShell,
-                "cargo-test",
-                "cargo test",
-                10_000,
-                3_000,
-                true,
-            ),
-            OutputReduction::new(
-                OutputReductionKind::GenericExcerpt,
-                "generic-excerpt",
-                "budget",
-                3_000,
-                1_000,
-                true,
-            ),
-        ],
+        reductions: vec![OutputReduction::new(
+            OutputReductionKind::GenericExcerpt,
+            "generic-excerpt",
+            "budget",
+            3_000,
+            1_000,
+            true,
+        )],
         retention: ToolRetentionFacts {
             shell: None,
             source_reads: Vec::new(),
@@ -838,11 +828,6 @@ fn projection_visibility_distinguishes_reduction_excerpt_artifact_and_fallback()
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("reduced for model"))
-    );
     assert!(
         rendered
             .iter()

@@ -608,17 +608,18 @@ impl EventRunStats {
     pub(crate) fn record_outcome(&mut self, outcome: EventOutcome<'_>) {
         match outcome {
             EventOutcome::ToolFinished(tool) => {
-                let bytes = tool.result_bytes();
+                let original_bytes = tool.result_bytes();
+                let model_bytes = tool.model_result.len();
                 self.observed_tool_result_bytes = self
                     .observed_tool_result_bytes
-                    .saturating_add(usize_to_u64(bytes));
+                    .saturating_add(usize_to_u64(original_bytes));
                 self.original_tool_result_bytes = self
                     .original_tool_result_bytes
-                    .saturating_add(usize_to_u64(bytes));
+                    .saturating_add(usize_to_u64(original_bytes));
                 self.compacted_tool_result_bytes = self
                     .compacted_tool_result_bytes
-                    .saturating_add(usize_to_u64(bytes));
-                self.record_largest_tool_result(tool.name, bytes);
+                    .saturating_add(usize_to_u64(model_bytes));
+                self.record_largest_tool_result(tool.name, original_bytes);
                 if tool.is_error {
                     self.tool_error_count = self.tool_error_count.saturating_add(1);
                 }
@@ -626,13 +627,8 @@ impl EventRunStats {
                     .evidence_anchor_count
                     .saturating_add(evidence_anchor_count(tool.details));
             }
-            EventOutcome::ToolResultCompacted(compaction) => {
+            EventOutcome::ToolResultCompacted(_) => {
                 self.compaction_count = self.compaction_count.saturating_add(1);
-                let saved = compaction
-                    .original_bytes
-                    .saturating_sub(compaction.compacted_bytes);
-                self.original_tool_result_bytes =
-                    self.original_tool_result_bytes.saturating_add(saved);
             }
             EventOutcome::ModelRequestStarted(request) => {
                 self.max_token_estimate = self.max_token_estimate.max(request.token_estimate);

@@ -396,14 +396,7 @@ impl ToolResultCompaction {
         Self {
             stage,
 
-            kind: match stage {
-                ToolResultCompactionStage::DeterministicCompression => {
-                    crate::OutputReductionKind::SemanticShell
-                }
-                ToolResultCompactionStage::OutputCap => {
-                    crate::OutputReductionKind::GenericExcerpt
-                }
-            },
+            kind: crate::OutputReductionKind::GenericExcerpt,
             tool_call_id: None,
             tool_name: tool_name.to_string(),
             original_bytes: usize_to_u64(original_bytes),
@@ -426,11 +419,7 @@ impl ToolResultCompaction {
         artifact: Option<&crate::RawOutputArtifact>,
     ) -> Self {
         Self {
-            stage: if reduction.kind.is_excerpt() {
-                ToolResultCompactionStage::OutputCap
-            } else {
-                ToolResultCompactionStage::DeterministicCompression
-            },
+            stage: ToolResultCompactionStage::OutputCap,
             kind: reduction.kind,
             tool_call_id: Some(tool_call_id.to_string()),
             tool_name: tool_name.to_string(),
@@ -466,7 +455,6 @@ impl ToolResultCompaction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolResultCompactionStage {
-    DeterministicCompression,
     OutputCap,
 }
 
@@ -474,7 +462,6 @@ impl ToolResultCompactionStage {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::DeterministicCompression => "deterministic_compression",
             Self::OutputCap => "output_cap",
         }
     }

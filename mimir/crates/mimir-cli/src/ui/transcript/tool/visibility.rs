@@ -144,10 +144,6 @@ fn context_span_range(
 
 fn reduction_note(reduction: &OutputReduction) -> String {
     let action = match reduction.kind {
-        OutputReductionKind::FormattingCleanup => "formatting cleaned for model",
-        OutputReductionKind::SemanticShell | OutputReductionKind::StructuredProfile => {
-            "reduced for model"
-        }
         OutputReductionKind::GenericExcerpt => "excerpted for model",
     };
     format!(

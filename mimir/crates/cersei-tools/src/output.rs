@@ -3,7 +3,7 @@ use serde_json::Value;
 
 // ─── Tool result ─────────────────────────────────────────────────────────────
 
-/// Recoverable anchors preserved when tool output is compacted.
+/// Recoverable anchors preserved in structured retrieval metadata.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetrievalAnchor {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14,33 +14,6 @@ pub struct RetrievalAnchor {
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u64>,
-}
-
-impl RetrievalAnchor {
-    /// Returns a compact model-facing anchor line.
-    #[must_use]
-    pub fn compact_line(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        if let Some(label) = self.label.as_deref().filter(|label| !label.is_empty()) {
-            parts.push(label.to_string());
-        }
-        if let Some(read_path) = self.read_hint() {
-            parts.push(format!("read_file: {read_path}"));
-        }
-
-        (!parts.is_empty()).then(|| parts.join("; "))
-    }
-
-    /// Returns the file-read hint for this anchor.
-    #[must_use]
-    pub fn read_hint(&self) -> Option<String> {
-        let path = self.read_path.as_deref().filter(|path| !path.is_empty())?;
-        Some(match (self.start_line, self.end_line) {
-            (Some(start), Some(end)) if start != end => format!("{path}:{start}-{end}"),
-            (Some(line), _) | (_, Some(line)) => format!("{path}:{line}"),
-            (None, None) => path.to_string(),
-        })
-    }
 }
 
 /// Structured summary of a retrieval result.
@@ -335,17 +308,6 @@ impl ToolOutputProfile {
         }
     }
 
-    /// Returns a compact replacement preserving recovery instructions.
-    #[must_use]
-    pub fn compact_replacement(&self, tool_name: &str, max_anchors: usize) -> Option<String> {
-        match self {
-            Self::Generic => None,
-            Self::FileRead(profile) => Some(compact_file_read(profile)),
-            Self::FileChange(profile) => Some(compact_file_change(profile)),
-            Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
-        }
-    }
-
     /// Stable label for diagnostics.
     #[must_use]
     pub const fn diagnostic_kind(&self) -> &'static str {
@@ -356,101 +318,4 @@ impl ToolOutputProfile {
             Self::Retrieval(_) => "retrieval",
         }
     }
-}
-
-fn compact_file_read(profile: &FileReadProfile) -> String {
-    let anchors = profile.files.iter().any(|file| file.include_anchors);
-    let hints = profile
-        .files
-        .iter()
-        .map(|file| {
-            RetrievalAnchor {
-                label: None,
-                read_path: Some(file.path.clone()),
-                start_line: file.start_line,
-                end_line: file.end_line,
-            }
-            .read_hint()
-            .unwrap_or_else(|| file.path.clone())
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let anchor = if hints.is_empty() {
-        "unknown read_file result".to_string()
-    } else {
-        hints
-    };
-    if anchors {
-        format!(
-            "Anchored file content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed, and keep include_anchors=true when you need current full-line anchors for edit_file."
-        )
-    } else {
-        format!(
-            "File content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed; use search first if you need line numbers. Do not claim these contents were inspected until that specific range is visible."
-        )
-    }
-}
-
-fn compact_file_change(profile: &FileChangeProfile) -> String {
-    let changed = profile.files.len();
-    let paths = profile
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .take(5)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let suffix = if changed > 5 { ", ..." } else { "" };
-    let target = if paths.is_empty() {
-        "no file paths".to_string()
-    } else {
-        format!("{paths}{suffix}")
-    };
-    format!(
-        "File changes compacted: {changed} file(s), {target}.\nRecovery: inspect the changed file paths if the contents are needed again."
-    )
-}
-
-fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: usize) -> String {
-    let label = if tool_name.trim().is_empty() {
-        "RetrievalSearch"
-    } else {
-        tool_name.trim()
-    };
-    let subject = profile.subject.trim();
-    let counts = match (profile.total, profile.shown) {
-        (Some(total), Some(shown)) => format!(" total={total}; shown={shown}"),
-        (Some(total), None) => format!(" total={total}"),
-        (None, Some(shown)) => format!(" shown={shown}"),
-        (None, None) => String::new(),
-    };
-    let mut summary_parts = Vec::new();
-    if !subject.is_empty() {
-        summary_parts.push(subject.to_string());
-    }
-    if !counts.trim().is_empty() {
-        summary_parts.push(counts.trim().to_string());
-    }
-    let mut lines = if summary_parts.is_empty() {
-        vec![format!("{label} compacted.")]
-    } else {
-        vec![format!("{label} compacted: {}.", summary_parts.join("; "))]
-    };
-
-    for anchor in profile
-        .anchors
-        .iter()
-        .filter_map(RetrievalAnchor::compact_line)
-        .take(max_anchors)
-    {
-        if !lines.iter().any(|line| line == &anchor) {
-            lines.push(anchor);
-        }
-    }
-
-    let retry = format!("rerun {tool_name} with a narrower query");
-    lines.push(format!(
-        "Recovery: narrow the request with the shown path/scope, read_file the referenced path/range, or {retry}."
-    ));
-    lines.join("\n")
 }

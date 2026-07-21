@@ -35,16 +35,15 @@ pub use execution::{
 };
 pub use output::{AgentOutput, ToolCallRecord};
 
-pub use runner::tool_output::{OutputReduction, OutputReductionKind};
-
 pub use run_input::{
     LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
     RunSubagentMention,
 };
 pub use runner::tool_output::{
-    ArtifactCleanupOutcome, RawOutputArtifact, RestoredToolDisplay, RestoredToolDisplaySource,
-    RetainedFileChange, RetainedShellFacts, RetainedSourceRead, ToolDisplayAvailability,
-    ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection, ToolRetentionFacts,
+    ArtifactCleanupOutcome, OutputReduction, OutputReductionKind, RawOutputArtifact,
+    RestoredToolDisplay, RestoredToolDisplaySource, RetainedFileChange, RetainedShellFacts,
+    RetainedSourceRead, ToolDisplayAvailability, ToolDisplayProjection, ToolFailureFacts,
+    ToolOutputProjection, ToolRetentionFacts,
 };
 
 use cersei_hooks::Hook;
