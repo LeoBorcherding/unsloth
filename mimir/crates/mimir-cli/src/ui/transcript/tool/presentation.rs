@@ -138,6 +138,7 @@ pub(super) fn tool_transcript_view(
         ToolDisplayKind::Status => ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
             .with_colon_summary(status_inline_summary(tool).or_else(|| non_empty_summary(tool))),
         ToolDisplayKind::Plan => plan_heading(tool),
+        ToolDisplayKind::Answer => ToolHeading::plain(lifecycle_title(tool, "Answering")),
         ToolDisplayKind::UserRequest => ToolHeading::plain(lifecycle_title(tool, "Asked user"))
             .with_colon_summary(
                 tool.input
@@ -237,8 +238,10 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
                 } else {
                     presentation_label(run)
                 };
-                return ToolHeading::plain(title)
-                    .with_colon_summary(agent_run_summary(run, !*background));
+                return ToolHeading::plain(title).with_colon_summary(agent_run_summary(
+                    run,
+                    !*background && !run.status.is_terminal(),
+                ));
             }
             let title = if *background && tool.status == ToolStatus::Done {
                 agent.as_deref().map_or_else(
@@ -276,7 +279,7 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
                 _ => "Agent result".to_string(),
             };
             ToolHeading::plain(title).with_colon_summary(
-                run.and_then(|run| agent_run_summary(run, run.status.is_terminal()))
+                run.and_then(|run| agent_run_summary(run, !run.status.is_terminal()))
                     .or_else(|| non_empty_presentation_summary(tool)),
             )
         }
@@ -345,6 +348,26 @@ fn detail_policy(
         {
             ToolDetailPolicy::Hidden
         }
+
+        ToolDisplayKind::Agent
+            if tool.status.is_finished()
+                && match tool.input.subagent.as_ref() {
+                    Some(SubagentToolInput::Launch {
+                        background: false, ..
+                    }) => true,
+                    Some(SubagentToolInput::Result { wait }) => {
+                        *wait
+                            || tool
+                                .presentation
+                                .subagent
+                                .as_ref()
+                                .is_some_and(|run| run.status.is_terminal())
+                    }
+                    _ => false,
+                } =>
+        {
+            ToolDetailPolicy::DefaultOutput
+        }
         ToolDisplayKind::FileRead if output_mode == ToolOutputMode::Preview => {
             ToolDetailPolicy::Hidden
         }
@@ -384,7 +407,8 @@ fn detail_policy(
         {
             ToolDetailPolicy::Hidden
         }
-        ToolDisplayKind::Generic
+        ToolDisplayKind::Answer
+        | ToolDisplayKind::Generic
         | ToolDisplayKind::Mcp
         | ToolDisplayKind::Agent
         | ToolDisplayKind::Shell
@@ -441,6 +465,7 @@ pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> Standal
         | ToolDisplayKind::FilePathSearch
         | ToolDisplayKind::Status
         | ToolDisplayKind::Plan
+        | ToolDisplayKind::Answer
         | ToolDisplayKind::Web => StandaloneLead::None,
     }
 }

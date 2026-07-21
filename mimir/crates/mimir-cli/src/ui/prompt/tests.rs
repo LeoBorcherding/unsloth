@@ -388,17 +388,38 @@ async fn prompt_marker_has_left_padding() {
 }
 
 #[tokio::test]
-async fn shell_prompt_marker_uses_warning() {
+async fn prompt_bottom_border_shows_right_aligned_input_mode() {
+    let area = Rect::new(0, 0, 40, 3);
+    for (mode, label) in [
+        (InputMode::Chat, " Chat "),
+        (InputMode::Plan, " Plan "),
+        (InputMode::Shell, " Shell "),
+    ] {
+        let mut app = App::new();
+        app.state.set_input_mode(mode);
+        let mut buffer = Buffer::empty(area);
+        let mut cache = PromptRenderCache::default();
+
+        render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+
+        let bottom = row_text(&buffer, area, area.bottom() - 1);
+        assert!(bottom.ends_with(&format!("{label}┘")), "{bottom:?}");
+    }
+}
+
+#[tokio::test]
+async fn shell_prompt_uses_only_the_standard_marker() {
     let mut app = App::new();
     app.state.set_input_mode(InputMode::Shell);
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
-
     let mut cache = PromptRenderCache::default();
 
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
-    assert_eq!(buffer[(2, 1)].symbol(), "S");
+    let prompt = row_text(&buffer, area, 1);
+    assert!(prompt.contains("> "));
+    assert!(!prompt.contains("Shell !"));
     assert_eq!(buffer[(2, 1)].fg, super::super::theme::warning_color());
 }
 
@@ -431,7 +452,7 @@ async fn prompt_border_uses_mode_color() {
 }
 
 #[tokio::test]
-async fn plan_prompt_marker_stays_on_first_text_row() {
+async fn plan_prompt_uses_only_the_standard_marker() {
     let mut app = App::new();
     app.state.set_input_mode(InputMode::Plan);
     app.state
@@ -446,12 +467,13 @@ async fn plan_prompt_marker_stays_on_first_text_row() {
 
     let first_row = row_text(&buffer, area, 1);
     let next_row = row_text(&buffer, area, 2);
-    assert!(first_row.contains("Plan > make a plan"));
-    assert_eq!(char_index(&next_row, "changes"), Some(2));
+    assert!(first_row.contains("> make a plan"));
+    assert!(!first_row.contains("Plan >"));
+    assert_eq!(char_index(&next_row, "changes"), Some(4));
 }
 
 #[tokio::test]
-async fn shell_prompt_wrapped_rows_do_not_keep_marker_gutter() {
+async fn shell_prompt_wrapped_rows_keep_the_standard_marker_gutter() {
     let mut app = App::new();
     app.state.set_input_mode(InputMode::Shell);
     app.state.prompt.replace_text("one two three four five six");
@@ -464,8 +486,9 @@ async fn shell_prompt_wrapped_rows_do_not_keep_marker_gutter() {
 
     let first_row = row_text(&buffer, area, 1);
     let next_row = row_text(&buffer, area, 2);
-    assert!(first_row.contains("Shell ! one"));
-    assert_eq!(char_index(&next_row, "two"), Some(2));
+    assert!(first_row.contains("> one"));
+    assert!(!first_row.contains("Shell !"));
+    assert_eq!(char_index(&next_row, "three"), Some(4));
 }
 
 #[tokio::test]
@@ -554,7 +577,8 @@ async fn plan_review_actions_render_above_prompt_editor() {
     assert!(view_row.starts_with("  3. View entire plan Ctrl+P"));
     assert!(view_row.contains("Show every plan section."));
     assert!(row_is_blank(&buffer, area, 6));
-    assert!(row_text(&buffer, area, 8).contains("Plan >"));
+    assert!(row_text(&buffer, area, 8).contains("> "));
+    assert!(!row_text(&buffer, area, 8).contains("Plan >"));
     assert!(row_text(&buffer, area, 8).contains("What are we planning?"));
     assert!(
         buffer

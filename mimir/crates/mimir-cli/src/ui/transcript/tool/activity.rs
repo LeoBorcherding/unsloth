@@ -95,9 +95,10 @@ pub(super) fn activity_from_tool(tool: &ToolCall, kind: ToolDisplayKind) -> Tool
             search_activity(tool).unwrap_or(ToolActivity::Run)
         }
         ToolDisplayKind::FileChange => ToolActivity::Edit,
-        ToolDisplayKind::Status | ToolDisplayKind::Plan | ToolDisplayKind::UserRequest => {
-            ToolActivity::Status
-        }
+        ToolDisplayKind::Status
+        | ToolDisplayKind::Plan
+        | ToolDisplayKind::Answer
+        | ToolDisplayKind::UserRequest => ToolActivity::Status,
         ToolDisplayKind::Web => tool
             .input
             .query

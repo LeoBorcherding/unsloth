@@ -1,7 +1,7 @@
 use ratatui::text::Line;
 
 use crate::state::{ToolCall, ToolStatus};
-use crate::ui::subagents::{presentation_label, presentation_metric_candidates};
+use crate::ui::subagents::{presentation_label, presentation_metric_candidates, spinner_frame};
 
 mod activity;
 mod metadata;
@@ -21,8 +21,8 @@ use presentation::{
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
     shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
-    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
-    tool_output_lines, tool_truncation_line,
+    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
+    tool_header_lines_with_prefix, tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
@@ -58,6 +58,15 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
+    } else if kind == cersei_tools::ToolDisplayKind::Agent
+        && matches!(header_status, ToolStatus::Preparing | ToolStatus::Running)
+        && let Some(run) = tool.presentation.subagent.as_ref()
+    {
+        let prefix = format!(
+            "{} ",
+            spinner_frame(std::time::Duration::from_millis(run.elapsed_ms))
+        );
+        tool_header_lines_with_prefix(header_status, &view.heading, width, &prefix)
     } else {
         tool_header_lines_for_status(header_status, &view.heading, width)
     };
@@ -195,7 +204,7 @@ pub(super) fn grouped_subagent_wait_lines(
                 };
                 format!(
                     "{connector} {} {}{description} · {metrics}",
-                    subagent_status_icon(run.status),
+                    subagent_status_icon(run),
                     presentation_label(run),
                 )
             },
@@ -211,10 +220,12 @@ pub(super) fn grouped_subagent_wait_lines(
     lines
 }
 
-const fn subagent_status_icon(status: cersei_types::SubagentRunStatus) -> char {
-    match status {
+fn subagent_status_icon(run: &cersei_types::SubagentRunPresentation) -> char {
+    match run.status {
         cersei_types::SubagentRunStatus::Queued => '◌',
-        cersei_types::SubagentRunStatus::Running => '⠹',
+        cersei_types::SubagentRunStatus::Running => {
+            spinner_frame(std::time::Duration::from_millis(run.elapsed_ms))
+        }
         cersei_types::SubagentRunStatus::Completed => '✓',
         cersei_types::SubagentRunStatus::Failed => '✗',
         cersei_types::SubagentRunStatus::Deadline => '◷',

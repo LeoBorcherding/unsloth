@@ -70,9 +70,11 @@ impl StatsState {
         self.last_cache_write_tokens = usage.cache_write_tokens();
         self.last_cache_prompt_tokens = usage.cache_prompt_tokens();
         let observed_input = usage.observed_input_tokens();
-        self.context_token_estimate = observed_input;
-        self.context_input_token_estimate = observed_input;
-        self.context_output_token_estimate = 0;
+        if observed_input > 0 {
+            self.context_token_estimate = observed_input;
+            self.context_input_token_estimate = observed_input;
+            self.context_output_token_estimate = 0;
+        }
     }
 
     pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {

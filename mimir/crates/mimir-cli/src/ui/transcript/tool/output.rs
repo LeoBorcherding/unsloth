@@ -43,6 +43,13 @@ fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
     if kind == ToolDisplayKind::FileRead {
         return (READ_PREVIEW_MAX_CHARS, READ_PREVIEW_MAX_LINES);
     }
+    if kind == ToolDisplayKind::Answer {
+        return (FULL_MAX_CHARS, FULL_MAX_LINES);
+    }
+
+    if kind == ToolDisplayKind::Agent {
+        return (PREVIEW_MAX_CHARS, 3);
+    }
     (PREVIEW_MAX_CHARS, PREVIEW_MAX_LINES)
 }
 

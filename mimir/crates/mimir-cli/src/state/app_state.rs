@@ -345,7 +345,9 @@ impl AppState {
         self.stats
             .update_cumulative_usage_from_usage(&projection.cumulative_usage);
 
-        self.stats.reset_context_estimate();
+        if history_replaced || !self.view.is_streaming {
+            self.stats.reset_context_estimate();
+        }
         self.stats.replace_transcript_counts(
             projection.transcript_counts.assistant_turns,
             projection.transcript_counts.tool_results,

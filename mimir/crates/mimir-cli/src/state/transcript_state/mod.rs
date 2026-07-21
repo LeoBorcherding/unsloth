@@ -873,6 +873,7 @@ fn preparing_tool_has_display(tool: &ToolCall) -> bool {
             .as_ref()
             .is_some_and(|items| !items.is_empty()),
         ToolDisplayKind::Plan => has_text(tool.input.plan_name.as_deref()),
+        ToolDisplayKind::Answer => true,
         ToolDisplayKind::Web => {
             has_text(tool.input.query.as_deref()) || has_text(tool.input.url.as_deref())
         }

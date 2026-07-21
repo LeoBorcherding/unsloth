@@ -616,7 +616,7 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
 }
 
 #[test]
-fn live_projection_resets_stale_context_meter_estimate() {
+fn streaming_live_projection_preserves_context_until_next_snapshot() {
     let mut state = AppState::new();
     state.stats.context_token_estimate = 190_000;
     state.stats.context_input_token_estimate = 185_000;
@@ -641,14 +641,47 @@ fn live_projection_resets_stale_context_meter_estimate() {
     )
     .expect("projection should build");
 
+    state.begin_stream();
     state.apply_live_history_projection(&projection);
 
-    assert_eq!(state.stats.context_token_estimate, 0);
-    assert_eq!(state.stats.context_input_token_estimate, 0);
-    assert_eq!(state.stats.context_output_token_estimate, 0);
-    assert_eq!(state.stats.context_message_count, 0);
+    assert_eq!(state.stats.context_token_estimate, 190_000);
+    assert_eq!(state.stats.context_input_token_estimate, 185_000);
+    assert_eq!(state.stats.context_output_token_estimate, 5_000);
+    assert_eq!(state.stats.context_message_count, 99);
     assert_eq!(state.stats.context_window, 200_000);
-    assert_eq!(state.stats.tool_result_chars, 0);
+    assert_eq!(state.stats.tool_result_chars, 500_000);
+
+    state
+        .stats
+        .update_context_snapshot(&cersei_agent::events::ContextSnapshot {
+            token_estimate: 40_000,
+            input_token_estimate: 38_000,
+            output_token_estimate: 2_000,
+            context_window: 200_000,
+            message_count: 12,
+            tool_result_chars: 100,
+            ..Default::default()
+        });
+    assert_eq!(state.stats.context_input_token_estimate, 38_000);
+}
+
+#[test]
+fn idle_live_projection_clears_stale_context_meter_estimate() {
+    let mut state = AppState::new();
+    state.stats.context_input_token_estimate = 185_000;
+    state.stats.context_window = 200_000;
+    let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+        "session-a".to_string(),
+        0,
+        &SessionTranscript::default(),
+        &cersei_memory::SessionLeafTarget::Default,
+    )
+    .expect("projection should build");
+
+    state.apply_live_history_projection(&projection);
+
+    assert_eq!(state.stats.context_input_token_estimate, 0);
+    assert_eq!(state.stats.context_window, 200_000);
 }
 
 #[test]

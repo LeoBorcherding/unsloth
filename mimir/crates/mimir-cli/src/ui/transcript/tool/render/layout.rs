@@ -47,7 +47,16 @@ pub(in crate::ui::transcript::tool) fn tool_header_lines_for_status(
     heading: &ToolHeading,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let mut spans = vec![Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status))];
+    tool_header_lines_with_prefix(status, heading, width, TOOL_HEADER_PREFIX)
+}
+
+pub(in crate::ui::transcript::tool) fn tool_header_lines_with_prefix(
+    status: ToolStatus,
+    heading: &ToolHeading,
+    width: u16,
+    prefix: &str,
+) -> Vec<Line<'static>> {
+    let mut spans = vec![Span::styled(prefix.to_string(), tool_status_style(status))];
     spans.push(Span::styled(
         heading.title.clone(),
         tool_title_style(status, heading.title_style),

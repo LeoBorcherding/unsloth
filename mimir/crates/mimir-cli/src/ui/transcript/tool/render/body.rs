@@ -65,9 +65,11 @@ fn tool_body_render<'a>(
         ToolDisplayKind::Status => ToolBodyRender::Plain {
             style: tool_lead_style(),
         },
-        ToolDisplayKind::Mcp | ToolDisplayKind::Shell => ToolBodyRender::Plain {
-            style: theme::muted_style(),
-        },
+        ToolDisplayKind::Agent | ToolDisplayKind::Mcp | ToolDisplayKind::Shell => {
+            ToolBodyRender::Plain {
+                style: theme::muted_style(),
+            }
+        }
         _ => ToolBodyRender::Plain {
             style: theme::body_style(),
         },

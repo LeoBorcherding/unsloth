@@ -2235,7 +2235,7 @@ fn slash_plan_toggles_plan_mode() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "Plan Mode");
+    assert_eq!(app.state.view.status, "Ready");
 }
 
 #[tokio::test]

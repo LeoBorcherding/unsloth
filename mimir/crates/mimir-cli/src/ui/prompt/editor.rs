@@ -55,6 +55,33 @@ pub(super) fn render_full_prompt_border(area: Rect, input_mode: InputMode, buf: 
         .border_style(prompt_border_style_for(input_mode).bg(app_bg()))
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
+
+    let label = input_mode_label(input_mode);
+    let badge = format!(" {label} ");
+    let badge_width = badge.cell_width();
+    if area.height > 1 && badge_width.saturating_add(2) <= area.width {
+        Paragraph::new(Span::styled(
+            badge,
+            prompt_border_style_for(input_mode).bg(app_bg()),
+        ))
+        .render(
+            Rect::new(
+                area.right().saturating_sub(1).saturating_sub(badge_width),
+                area.bottom().saturating_sub(1),
+                badge_width,
+                1,
+            ),
+            buf,
+        );
+    }
+}
+
+const fn input_mode_label(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Chat => "Chat",
+        InputMode::Plan => "Plan",
+        InputMode::Shell => "Shell",
+    }
 }
 
 pub(super) fn normalize_prompt_editor_background(area: Rect, buf: &mut Buffer) {
@@ -606,10 +633,6 @@ fn byte_index_for_char(text: &str, col: usize) -> usize {
         .map_or(text.len(), |(index, _)| index)
 }
 
-pub(super) fn prompt_uses_inline_marker(input_mode: InputMode) -> bool {
-    matches!(input_mode, InputMode::Plan | InputMode::Shell)
-}
-
 pub(super) fn render_empty_prompt(
     area: Rect,
     cursor_visible: bool,
@@ -631,12 +654,8 @@ pub(super) fn render_empty_prompt(
     );
 }
 
-pub(super) const fn prompt_marker(mode: InputMode) -> &'static str {
-    match mode {
-        InputMode::Chat => "> ",
-        InputMode::Plan => "Plan > ",
-        InputMode::Shell => "Shell ! ",
-    }
+pub(super) const fn prompt_marker(_mode: InputMode) -> &'static str {
+    "> "
 }
 
 pub(super) fn prompt_placeholder(

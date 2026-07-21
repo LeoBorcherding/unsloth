@@ -2213,6 +2213,30 @@ fn running_agent_renders_semantic_inline_progress() {
     assert!(rendered.iter().any(|line| line.contains("↻3≤30")));
     assert!(rendered.iter().any(|line| line.contains("searching…")));
 }
+#[test]
+fn completed_intermediate_answer_renders_full_semantic_output_without_json() {
+    let answer =
+        "Yes—the plan chooses the policy explicitly.\n\n### Why\nIt keeps the public API stable.";
+    let tool = tool_with_input_presentation(
+        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+        RuntimeToolPresentation::new(ToolDisplayKind::Answer)
+            .with_labels(ToolDisplayLabels::new().success("Answered")),
+        json!({"full_answer": answer}),
+        Some(answer),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered.starts_with("● Answered\n│ └ Yes—the plan"));
+    assert!(rendered.contains("### Why"));
+    assert!(rendered.contains("public API stable"));
+    assert!(!rendered.contains("full_answer"));
+    assert!(!rendered.contains("{\""));
+}
 
 #[test]
 fn running_agent_renders_compact_activity_when_widget_has_details() {
@@ -2316,6 +2340,75 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
     assert_eq!(expanded, rendered);
     assert!(!rendered.join("\n").contains("chatgpt/gpt-5.5"));
     assert!(!rendered.join("\n").contains("agent-2026-opaque"));
+}
+
+#[test]
+fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
+    let mut running = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Running,
+    );
+    running.nickname = "Atlas".to_string();
+    running.elapsed_ms = 200;
+    let input = json!({
+        "agent": "explore",
+        "task": "Map the runtime contract surface",
+        "description": "Map runtime contracts",
+        "run_in_background": false
+    });
+    let running_tool = ToolCall::running(
+        "agent-call",
+        "agent",
+        &input,
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(running),
+    );
+    let running_lines = tool_lines(&running_tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let spinner = crate::ui::subagents::spinner_frame(std::time::Duration::from_millis(200));
+    assert!(running_lines[0].starts_with(&format!("{spinner} Atlas")));
+
+    let mut completed = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Completed,
+    );
+    completed.nickname = "Atlas".to_string();
+    completed.tool_uses = 61;
+    completed.tokens = 1_400_000;
+    let completed_tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(completed),
+        input,
+        Some("first finding\nsecond finding\nthird finding\nfourth finding"),
+    );
+    let completed_lines = tool_lines(&completed_tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        completed_lines[0],
+        "● Atlas completed: Map runtime contracts"
+    );
+    assert_eq!(
+        completed_lines[1..],
+        [
+            "│ └ first finding",
+            "│   second finding",
+            "│   third finding",
+            "│ └ ctrl+t to see the full output",
+        ]
+    );
+    assert!(!completed_lines[0].contains("token"));
 }
 
 #[test]

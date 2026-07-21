@@ -1141,7 +1141,10 @@ mod tests {
             .find(|row| row_text(&buffer, area, *row).contains("Plan is ready"))
             .expect("plan action title should render");
         let prompt_row = (area.y..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Plan >"))
+            .find(|row| {
+                let text = row_text(&buffer, area, *row);
+                text.contains("> ") && text.contains("What are we planning?")
+            })
             .expect("plan prompt should render");
 
         assert!(prompt_row > action_title_row);

@@ -58,7 +58,7 @@ impl ToolInput {
                 .find_map(|key| string_argument(arguments, key))
                 .map(|value| take_chars(&value, TOOL_INPUT_PREVIEW_CHARS))
             })
-            .unwrap_or_else(|| take_chars(&arguments.to_string(), TOOL_INPUT_PREVIEW_CHARS));
+            .unwrap_or_default();
         let patch_paths = patch.as_deref().map(patch_paths).unwrap_or_default();
 
         Self {

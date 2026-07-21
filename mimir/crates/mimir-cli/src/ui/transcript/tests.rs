@@ -287,15 +287,15 @@ fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() 
         preview,
         [
             "● Atlas completed: Map runtime",
-            "  ⎿ first result line",
-            "  │ second result line",
-            "  │ third result line",
+            "  └ first result line",
+            "    second result line",
+            "    third result line",
         ]
     );
     assert_eq!(
         span_fg(
             &turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)[1],
-            "  ⎿ "
+            "  └ "
         ),
         Some(theme::accent_color())
     );
@@ -336,7 +336,7 @@ fn failed_subagent_notice_also_shows_its_result_preview() {
 
     assert_eq!(
         preview,
-        ["● Agent failed: Map runtime", "  ⎿ Provider request failed"]
+        ["● Agent failed: Map runtime", "  └ Provider request failed"]
     );
 }
 

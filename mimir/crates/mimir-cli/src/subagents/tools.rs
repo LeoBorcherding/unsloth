@@ -261,7 +261,7 @@ impl Tool for AgentTool {
             }
         };
         cancellation_guard.disarm();
-        outcome_result(outcome, &run_id, presentation)
+        outcome_result(outcome, presentation)
     }
 }
 
@@ -322,7 +322,7 @@ impl Tool for GetSubagentResultTool {
             return match self.runs.outcome(&input.agent_id) {
                 Ok(Some(outcome)) => {
                     self.runs.claim_completion(&input.agent_id);
-                    outcome_result(Ok(outcome), &input.agent_id, Self::result_presentation())
+                    outcome_result(Ok(outcome), Self::result_presentation())
                 }
                 Ok(None) => {
                     let snapshot = self.runs.snapshot(&input.agent_id);
@@ -349,7 +349,7 @@ impl Tool for GetSubagentResultTool {
                 if result.is_ok() {
                     self.runs.claim_completion(&input.agent_id);
                 }
-                outcome_result(result, &input.agent_id, self.presentation_for_id(&input.agent_id))
+                outcome_result(result, self.presentation_for_id(&input.agent_id))
             }
             () = invocation_deadline(ctx.invocation_deadline) => {
                 ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
@@ -439,7 +439,6 @@ impl Tool for SendSubagentMessageTool {
 
 fn outcome_result(
     outcome: Result<super::runs::SubagentOutcome, String>,
-    run_id: &str,
     presentation: ToolPresentation,
 ) -> ToolResult {
     match outcome {
@@ -448,19 +447,16 @@ fn outcome_result(
                 .with_summary(&outcome.snapshot.description)
                 .with_subagent(outcome.snapshot.presentation());
             let result = outcome.result.unwrap_or_default();
-            ToolResult::success(format!("Subagent {run_id} completed.\n\nResult:\n{result}"))
-                .with_presentation(presentation)
+            ToolResult::success(result).with_presentation(presentation)
         }
         Ok(outcome) => {
             let presentation = presentation
                 .with_summary(&outcome.snapshot.description)
                 .with_subagent(outcome.snapshot.presentation());
-            let status = outcome.snapshot.status.label();
             let error = outcome
                 .error
                 .unwrap_or_else(|| "No additional error detail was returned.".to_string());
-            ToolResult::error(format!("Subagent {run_id} {status}.\n\nError:\n{error}"))
-                .with_presentation(presentation)
+            ToolResult::error(error).with_presentation(presentation)
         }
         Err(error) => contract_error(error).with_presentation(presentation),
     }
@@ -643,7 +639,6 @@ mod tests {
                 Some("Complete child report\nwith evidence"),
                 None,
             )),
-            "agent-opaque",
             GetSubagentResultTool::result_presentation(),
         );
         let failed = outcome_result(
@@ -652,19 +647,12 @@ mod tests {
                 None,
                 Some("Provider protocol failed"),
             )),
-            "agent-opaque",
             GetSubagentResultTool::result_presentation(),
         );
 
-        assert_eq!(
-            completed.content,
-            "Subagent agent-opaque completed.\n\nResult:\nComplete child report\nwith evidence"
-        );
+        assert_eq!(completed.content, "Complete child report\nwith evidence");
         assert!(!completed.is_error);
-        assert_eq!(
-            failed.content,
-            "Subagent agent-opaque failed.\n\nError:\nProvider protocol failed"
-        );
+        assert_eq!(failed.content, "Provider protocol failed");
         assert!(failed.is_error);
     }
 

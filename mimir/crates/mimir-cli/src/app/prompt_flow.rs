@@ -846,25 +846,16 @@ impl App {
         self.state.request_redraw();
         self.sync_agent_mode();
         match mode {
-            InputMode::Plan => {
-                self.state.plan.begin_planning();
-                self.state.set_status("Plan Mode");
-            }
-            InputMode::Chat | InputMode::Shell => {
-                self.state.plan.finish_planning();
-                self.state.set_status("Chat Mode");
-            }
+            InputMode::Plan => self.state.plan.begin_planning(),
+            InputMode::Chat | InputMode::Shell => self.state.plan.finish_planning(),
         }
+        self.refresh_plan_status();
     }
 
     pub(super) fn set_input_mode(&mut self, mode: InputMode) {
         self.state.set_input_mode(mode);
         self.sync_agent_mode();
-        match mode {
-            InputMode::Chat => self.state.set_status("Chat Mode"),
-            InputMode::Plan => self.state.set_status("Plan Mode"),
-            InputMode::Shell => self.state.set_status("Shell Mode"),
-        }
+        self.refresh_plan_status();
     }
 
     pub(super) fn sync_agent_mode(&self) {

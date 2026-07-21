@@ -9,7 +9,7 @@ pub(crate) fn completion_text(completion: &PromptCommandSubagentCompletion) -> S
     if preview.is_empty() {
         format!("● {heading}")
     } else {
-        format!("● {heading}\n  ⎿ {preview}")
+        format!("● {heading}\n  └ {preview}")
     }
 }
 
@@ -60,7 +60,7 @@ mod tests {
 
         let notice = completion_text(&completion);
 
-        assert!(notice.starts_with("● Atlas completed: Trace auth callers\n  ⎿ "));
+        assert!(notice.starts_with("● Atlas completed: Trace auth callers\n  └ "));
         assert!(notice.ends_with('…'));
         assert!(!notice.contains("agent-private-id"));
         assert!(!notice.contains("<subagent_completion>"));

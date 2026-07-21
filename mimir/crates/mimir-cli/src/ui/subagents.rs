@@ -570,12 +570,16 @@ fn duration(value: std::time::Duration) -> String {
     }
 }
 
-fn spinner(elapsed: std::time::Duration) -> char {
+pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> char {
     const FRAMES: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
     let frame_count = u128::try_from(FRAMES.len()).expect("spinner frame count should fit u128");
     let frame = usize::try_from((elapsed.as_millis() / 100) % frame_count)
         .expect("spinner frame index should fit usize");
     FRAMES[frame]
+}
+
+fn spinner(elapsed: std::time::Duration) -> char {
+    spinner_frame(elapsed)
 }
 
 #[cfg(test)]

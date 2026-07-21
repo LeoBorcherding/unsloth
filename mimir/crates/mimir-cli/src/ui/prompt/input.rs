@@ -8,11 +8,11 @@ use crate::{
 use super::{
     editor::{
         PromptProjection, PromptRenderCache, normalize_prompt_editor_background, prompt_marker,
-        prompt_marker_style_for, prompt_placeholder, prompt_projection, prompt_uses_inline_marker,
-        render_empty_prompt, render_full_prompt_border, render_prompt_border, render_prompt_marker,
+        prompt_marker_style_for, prompt_placeholder, prompt_projection, render_empty_prompt,
+        render_full_prompt_border, render_prompt_border, render_prompt_marker,
         render_prompt_projection, render_text_editor,
     },
-    layout::{prompt_content_gutter_width, prompt_gutter_width},
+    layout::prompt_gutter_width,
     prompt_layout_with_gutter,
 };
 
@@ -41,7 +41,6 @@ pub(super) fn render_prompt_input_cached(
 }
 
 struct PreparedPromptInput {
-    inline_prompt: bool,
     gutter_width: u16,
     line_count: usize,
     projection: Option<PromptProjection>,
@@ -63,15 +62,7 @@ fn prepare_prompt_input(
     cache: &mut PromptRenderCache,
 ) -> PreparedPromptInput {
     let input_mode = app.state.input_mode();
-    let inline_prompt = prompt_uses_inline_marker(input_mode)
-        && !app.state.prompt.is_empty()
-        && !app.state.view.is_streaming
-        && !matches!(app.state.view.overlay, Overlay::CommandMenu(_));
-    let gutter_width = if inline_prompt {
-        prompt_content_gutter_width()
-    } else {
-        prompt_gutter_width(input_mode)
-    };
+    let gutter_width = prompt_gutter_width(input_mode);
     let editor_width = prompt_width
         .saturating_sub(gutter_width)
         .saturating_sub(frame.right_border_width());
@@ -84,12 +75,8 @@ fn prepare_prompt_input(
             &app.state.prompt,
             app.session_id(),
             editor_width,
-            if inline_prompt {
-                input_mode
-            } else {
-                InputMode::Chat
-            },
-            inline_prompt,
+            InputMode::Chat,
+            false,
             cursor_visible,
         )
     });
@@ -98,7 +85,6 @@ fn prepare_prompt_input(
         _ => projection.as_ref().map_or(1, PromptProjection::line_count),
     };
     PreparedPromptInput {
-        inline_prompt,
         gutter_width,
         line_count,
         projection,
@@ -140,15 +126,13 @@ fn render_prompt_input(
     let (marker_y, mut editor_area) =
         prompt_layout_with_gutter(area, prepared.line_count, prepared.gutter_width);
     editor_area.width = editor_area.width.saturating_sub(frame.right_border_width());
-    if !prepared.inline_prompt {
-        render_prompt_marker(
-            area,
-            marker_y,
-            marker,
-            prompt_marker_style_for(input_mode),
-            buf,
-        );
-    }
+    render_prompt_marker(
+        area,
+        marker_y,
+        marker,
+        prompt_marker_style_for(input_mode),
+        buf,
+    );
 
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
     if let Overlay::CommandMenu(commands) = &app.state.view.overlay {

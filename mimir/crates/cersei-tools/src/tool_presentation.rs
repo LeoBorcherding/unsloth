@@ -131,6 +131,7 @@ pub enum ToolDisplayKind {
     FilePathSearch,
     Status,
     Plan,
+    Answer,
     UserRequest,
     Web,
     Agent,
@@ -150,6 +151,7 @@ impl ToolDisplayKind {
             Self::Web => "browsing",
             Self::Status => "updating status",
             Self::Plan => "planning",
+            Self::Answer => "answering",
             Self::UserRequest => "waiting for input",
             Self::Agent => "delegating",
             Self::Mcp => "calling MCP tool",
@@ -170,6 +172,7 @@ impl ToolDisplayKind {
             | Self::FilePathSearch
             | Self::Status
             | Self::Plan
+            | Self::Answer
             | Self::UserRequest
             | Self::Web
             | Self::Agent

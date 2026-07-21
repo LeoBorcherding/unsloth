@@ -26,7 +26,7 @@ impl Tool for IntermediateAnswerTool {
     }
 
     fn display_kind(&self) -> crate::ToolDisplayKind {
-        crate::ToolDisplayKind::Plan
+        crate::ToolDisplayKind::Answer
     }
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
@@ -103,6 +103,8 @@ mod tests {
         assert_eq!(tool.use_scope(), ToolUseScope::PlanOnly);
         assert_eq!(tool.permission_level(), PermissionLevel::None);
         assert_eq!(tool.contract().name, crate::tool_names::INTERMEDIATE_ANSWER);
+
+        assert_eq!(tool.display_kind(), crate::ToolDisplayKind::Answer);
     }
 
     #[tokio::test]

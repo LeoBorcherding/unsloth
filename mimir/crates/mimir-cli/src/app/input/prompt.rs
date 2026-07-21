@@ -107,7 +107,7 @@ impl App {
             Effect::EnterShellMode => {
                 self.disarm_quit();
                 self.state.enter_shell_mode();
-                self.state.set_status("Shell Mode");
+                self.refresh_plan_status();
             }
             Effect::ExitInputMode => {
                 self.disarm_quit();

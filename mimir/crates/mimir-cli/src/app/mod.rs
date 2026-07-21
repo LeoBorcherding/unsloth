@@ -529,8 +529,6 @@ impl App {
             self.state.set_status("Plan review");
         } else if self.state.plan.is_view_open() {
             self.state.set_status("Plan view");
-        } else if self.state.is_plan_mode() {
-            self.state.set_status("Plan Mode");
         } else {
             self.state.set_status("Ready");
         }

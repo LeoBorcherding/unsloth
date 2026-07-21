@@ -495,7 +495,7 @@ fn subagent_completion_lines(
         .take(preview_limit)
         .collect::<Vec<_>>();
     lines.extend(preview_lines.into_iter().enumerate().map(|(index, line)| {
-        let prefix = if index == 0 { "  ⎿ " } else { "  │ " };
+        let prefix = if index == 0 { "  └ " } else { "    " };
         prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
     }));
     lines

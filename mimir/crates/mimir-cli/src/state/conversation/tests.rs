@@ -787,6 +787,15 @@ fn tool_input_keeps_raw_command_separate_from_summary() {
 }
 
 #[test]
+fn unknown_tool_arguments_do_not_become_raw_json_summary() {
+    let input = ToolInput::from_arguments(&serde_json::json!({
+        "full_answer": "A complete answer that belongs in tool output"
+    }));
+
+    assert!(input.summary.is_empty());
+}
+
+#[test]
 fn user_messages_replay_verbatim() {
     let turns = turns_from_messages(&[Message::user(
         "tell me about this\n\n[system hint: old polluted analysis guidance]",
@@ -983,7 +992,7 @@ fn typed_subagent_completion_renders_as_a_human_notice() {
     assert_eq!(turns[0].role, TurnRole::System);
     assert_eq!(
         turns[0].text_content(),
-        "● Agent completed: Trace auth callers\n  ⎿ Found the call graph"
+        "● Agent completed: Trace auth callers\n  └ Found the call graph"
     );
     assert!(!turns[0].text_content().contains("agent-private-id"));
     assert!(!turns[0].text_content().contains("<subagent_completion>"));
