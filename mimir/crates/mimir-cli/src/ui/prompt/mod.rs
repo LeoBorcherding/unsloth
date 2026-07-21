@@ -3,6 +3,8 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use crate::app::App;
 
 mod editor;
+
+mod help;
 mod input;
 mod layout;
 mod plan_controls;
@@ -11,6 +13,8 @@ mod tree_actions;
 mod user_request;
 
 pub(crate) use editor::PromptRenderCache;
+pub(super) use help::render_composer_help;
+
 use input::{prompt_input_line_count_cached, render_prompt_input_cached};
 use layout::prompt_height_for_text_rows;
 use plan_controls::{
@@ -31,8 +35,7 @@ pub(super) use super::layout::{
 };
 use super::theme::{app_bg, prompt_style, text_color};
 
-const PROMPT_PLACEHOLDER: &str =
-    "Type a prompt and press Enter · paste text normally · Ctrl+Alt+V attach images";
+const PROMPT_PLACEHOLDER: &str = "Ask anything…";
 const USER_REQUEST_PLACEHOLDER: &str = "Reply and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const SHELL_PLACEHOLDER: &str = "Type your command...";
@@ -69,7 +72,8 @@ pub(super) const fn prompt_area_width(root_width: u16, prompt_full_width: bool) 
 }
 
 pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
-    user_request_action_chooser_is_visible(app)
+    app.state.transcript.transcript_expansion_is_open()
+        || user_request_action_chooser_is_visible(app)
         || tree_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
         || plan_view_control_is_visible(app)

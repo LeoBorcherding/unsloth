@@ -11,7 +11,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Block, Borders, Paragraph, Widget},
 };
 use ratatui_textarea::DataCursor;
 
@@ -27,8 +27,9 @@ use super::{
 use crate::ui::{
     text::wrap::{WrapOptions, WrappedLine, adaptive_wrap_line_with_ranges},
     theme::{
-        accent_color, cursor_style, info_color, input_border_style, prompt_bg, prompt_marker_style,
-        prompt_style, shell_prompt_marker_style, subtle_color, text_color, theme_revision,
+        accent_color, app_bg, cursor_style, info_color, input_border_style, prompt_bg,
+        prompt_marker_style, prompt_style, shell_prompt_marker_style, subtle_color, text_color,
+        theme_revision,
     },
 };
 
@@ -41,6 +42,35 @@ pub(super) fn render_prompt_border(area: Rect, input_mode: InputMode, buf: &mut 
     for y in area.y..area.bottom() {
         buf[(area.x, y)].set_symbol(PROMPT_BORDER_SYMBOL);
         buf[(area.x, y)].set_style(style);
+    }
+}
+
+pub(super) fn render_full_prompt_border(area: Rect, input_mode: InputMode, buf: &mut Buffer) {
+    if area.is_empty() {
+        return;
+    }
+
+    Block::default()
+        .borders(Borders::ALL)
+        .border_style(prompt_border_style_for(input_mode).bg(app_bg()))
+        .style(Style::default().fg(text_color()).bg(app_bg()))
+        .render(area, buf);
+}
+
+pub(super) fn normalize_prompt_editor_background(area: Rect, buf: &mut Buffer) {
+    let interior = Rect::new(
+        area.x.saturating_add(1),
+        area.y.saturating_add(1),
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    )
+    .intersection(buf.area);
+    for y in interior.top()..interior.bottom() {
+        for x in interior.left()..interior.right() {
+            if buf[(x, y)].bg != accent_color() {
+                buf[(x, y)].set_bg(app_bg());
+            }
+        }
     }
 }
 

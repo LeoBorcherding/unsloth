@@ -239,9 +239,9 @@ impl App {
                 return;
             }
         };
-        let placeholder = self.state.insert_image(source);
+        self.state.insert_image(source);
         self.state.mentions.close();
-        self.state.set_status(format!("Attached {placeholder}"));
+        self.state.set_status("Copied");
     }
 
     fn handle_mention_action(&mut self, action: PromptInputAction) -> bool {
@@ -354,9 +354,14 @@ impl App {
             return true;
         }
         let source = ImageSource::local_path(path.to_string_lossy(), Some(ImageDetail::High));
-        if let Some(placeholder) = self.state.prompt.insert_image_at_token(token, source) {
+        if self
+            .state
+            .prompt
+            .insert_image_at_token(token, source)
+            .is_some()
+        {
             self.state.view.dirty = true;
-            self.state.set_status(format!("Attached {placeholder}"));
+            self.state.set_status("Copied");
         }
         true
     }

@@ -69,19 +69,21 @@ fn row_has_cursor_background(buffer: &Buffer, area: Rect, row: u16) -> bool {
 }
 
 #[tokio::test]
-async fn prompt_area_uses_prompt_background() {
+async fn ordinary_prompt_uses_input_well_background_and_keeps_complete_border() {
     let app = App::new();
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
-
     let mut cache = PromptRenderCache::default();
 
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
     assert!(buffer.content.iter().all(|cell| {
-        cell.bg == super::super::theme::prompt_bg()
-            || cell.bg == super::super::theme::accent_color()
+        cell.bg == super::super::theme::app_bg() || cell.bg == super::super::theme::accent_color()
     }));
+    assert_eq!(buffer[(0, 0)].symbol(), "┌");
+    assert_eq!(buffer[(39, 0)].symbol(), "┐");
+    assert_eq!(buffer[(0, 2)].symbol(), "└");
+    assert_eq!(buffer[(39, 2)].symbol(), "┘");
 }
 
 #[tokio::test]
@@ -95,7 +97,9 @@ async fn prompt_textarea_cursor_uses_accent_background() {
 
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
-    assert!(prompt_or_cursor_background_fills(&buffer));
+    assert!(buffer.content.iter().all(|cell| {
+        cell.bg == super::super::theme::app_bg() || cell.bg == super::super::theme::accent_color()
+    }));
     assert!(
         buffer
             .content
@@ -165,9 +169,14 @@ async fn prompt_cursor_tracks_wrapped_inter_word_space() {
 
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
-    assert!(row_text(&buffer, area, 2).contains("hello"));
-    assert!(row_has_cursor_background(&buffer, area, 2));
-    assert!(!row_has_cursor_background(&buffer, area, 3));
+    let hello_row = (area.top()..area.bottom())
+        .find(|row| row_text(&buffer, area, *row).contains("hello"))
+        .expect("wrapped first word");
+    let cursor_row = (area.top()..area.bottom())
+        .find(|row| row_has_cursor_background(&buffer, area, *row))
+        .expect("cursor row");
+    assert_eq!(cursor_row, hello_row.saturating_add(1));
+    assert!(!row_has_cursor_background(&buffer, area, hello_row));
 }
 
 #[tokio::test]
@@ -370,9 +379,9 @@ async fn prompt_marker_has_left_padding() {
 
     render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
-    assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(buffer[(0, 1)].symbol(), "│");
     assert_eq!(buffer[(0, 1)].fg, super::super::theme::border_color());
-    assert_eq!(buffer[(0, 1)].bg, super::super::theme::prompt_bg());
+    assert_eq!(buffer[(0, 1)].bg, super::super::theme::app_bg());
     assert_eq!(buffer[(1, 1)].symbol(), " ");
     assert_eq!(buffer[(2, 1)].symbol(), ">");
     assert_eq!(buffer[(4, 1)].bg, super::super::theme::accent_color());
@@ -403,9 +412,9 @@ async fn prompt_border_uses_mode_color() {
     let mut cache = PromptRenderCache::default();
     render_prompt_area_cached(&plan_app, area, &mut cache, &mut plan_buffer);
 
-    assert_eq!(plan_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(plan_buffer[(0, 1)].symbol(), "│");
     assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::accent_color());
-    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::prompt_bg());
+    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::app_bg());
 
     let mut shell_app = App::new();
     shell_app.state.set_input_mode(InputMode::Shell);
@@ -413,12 +422,12 @@ async fn prompt_border_uses_mode_color() {
     let mut cache = PromptRenderCache::default();
     render_prompt_area_cached(&shell_app, area, &mut cache, &mut shell_buffer);
 
-    assert_eq!(shell_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(shell_buffer[(0, 1)].symbol(), "│");
     assert_eq!(
         shell_buffer[(0, 1)].fg,
         super::super::theme::warning_color()
     );
-    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::prompt_bg());
+    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::app_bg());
 }
 
 #[tokio::test]
@@ -609,7 +618,7 @@ async fn plan_view_control_renders_above_prompt_editor() {
     assert!(back_row.contains("Return to chat."));
     assert!(row_is_blank(&buffer, area, 4));
     assert!(row_text(&buffer, area, 6).contains('>'));
-    assert!(row_text(&buffer, area, 6).contains("Type a prompt and press Enter"));
+    assert!(row_text(&buffer, area, 6).contains("Ask anything…"));
 }
 
 #[tokio::test]
@@ -655,7 +664,7 @@ async fn tree_custom_summary_renders_prompt_editor_below_choices() {
 
     assert!(row_text(&buffer, area, 5).starts_with("→ 3. Custom summary"));
     assert!(row_text(&buffer, area, 8).contains('>'));
-    assert!(row_text(&buffer, area, 8).contains("Type a prompt and press Enter"));
+    assert!(row_text(&buffer, area, 8).contains("Ask anything…"));
 }
 
 #[tokio::test]

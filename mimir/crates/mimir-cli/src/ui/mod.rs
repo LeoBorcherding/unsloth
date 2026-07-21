@@ -3,10 +3,10 @@ pub(crate) mod clipboard;
 mod file_reference;
 mod highlight;
 mod hyperlink;
-mod inline_menu;
 mod layout;
 mod markdown;
 mod overlays;
+mod path;
 mod plan_view;
 mod prompt;
 mod splash;
@@ -36,18 +36,15 @@ use self::plan_view::{
 };
 use self::prompt::{
     PromptRenderCache, prompt_area_height_cached, prompt_area_uses_full_width, prompt_area_width,
-    render_prompt_area_cached,
+    render_composer_help, render_prompt_area_cached,
 };
-use self::status::{render_status_area, render_working_status_area};
+use self::status::{render_composer_status, render_header};
 use self::status_band::{MAX_STATUS_HEIGHT, render_compact_status, render_status_band};
 use self::theme::{app_bg, text_color, text_selection_style};
 use self::transcript::{
     PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
     transcript_total_height,
 };
-
-const WORKING_TOP_GAP_HEIGHT: u16 = 1;
-const WORKING_PROMPT_GAP_HEIGHT: u16 = 1;
 
 pub(crate) fn plan_tab_at(
     plan: &crate::state::PlanState,
@@ -80,12 +77,14 @@ pub(crate) fn app_view<'a>(
 #[derive(Debug, Clone, Copy)]
 struct AppAreas {
     root: Rect,
+    header: Rect,
     messages: Rect,
     work_status: Option<Rect>,
-    working_status: Option<Rect>,
     agents: Option<Rect>,
+    composer_panel: Option<Rect>,
+    composer_status: Option<Rect>,
+    composer_help: Option<Rect>,
     input: Rect,
-    status: Rect,
 }
 
 pub(crate) struct PreparedAppFrame {
@@ -178,12 +177,17 @@ pub(crate) fn update_selection_snapshot(
         .highlight(buffer, text_selection_style());
 }
 
-pub(crate) fn mark_input_and_streaming_transcript_for_repaint(
+pub(crate) fn mark_dynamic_areas_for_repaint(
     app: &App,
     prepared: &PreparedAppFrame,
     buffer: &mut Buffer,
 ) {
-    mark_area_for_repaint(prepared.areas.input, buffer);
+    mark_area_for_repaint(prepared.areas.header, buffer);
+    if let Some(area) = prepared.areas.composer_panel {
+        mark_area_for_repaint(area, buffer);
+    } else {
+        mark_area_for_repaint(prepared.areas.input, buffer);
+    }
     if app.state.view.is_streaming {
         mark_area_for_repaint(prepared.areas.messages, buffer);
     }
@@ -213,13 +217,13 @@ fn render_app(
         Style::default().fg(text_color()).bg(app_bg()),
     );
 
+    render_header(app, prepared.areas.header, buf);
+
     match &prepared.content {
         PreparedContent::Plan(plan) => {
             render_plan_view(app, plan, buf);
             render_prepared_agents(prepared, buf);
-            render_optional_working_status(app, prepared.areas.working_status, buf);
-            render_prompt_area_cached(app, prepared.areas.input, prompt_cache, buf);
-            render_status_area(app, prepared.areas.status, buf);
+            render_composer(app, prepared.areas, prompt_cache, buf);
             render_mention_picker(
                 &app.state.mentions,
                 prepared.areas.root,
@@ -287,12 +291,7 @@ fn prepare_app_layout(
     } else {
         full_status_height
     };
-    let working_status_visible = app.state.view.is_streaming || app.is_compressing_context();
-    let prompt_gap_height = idle_prompt_gap_height(
-        work_status_height,
-        prompt_full_width,
-        working_status_visible,
-    );
+    let prompt_gap_height = idle_prompt_gap_height(work_status_height, prompt_full_width);
     let areas = app_areas(
         area,
         AppAreaSpec {
@@ -302,8 +301,6 @@ fn prepare_app_layout(
                 .map_or(0, subagents::PreparedAgentsWidget::height),
             prompt_gap_height,
             prompt_height: prompt_area_height_cached(app, prompt_width, prompt_cache),
-            prompt_full_width,
-            working_status_visible,
             inline_prompt_visible: prompt_full_width,
         },
     );
@@ -325,9 +322,7 @@ fn render_app_parts(
 
     render_optional_work_status(app, areas.work_status, prepared.agents.is_some(), buf);
     render_prepared_agents(prepared, buf);
-    render_optional_working_status(app, areas.working_status, buf);
-    render_prompt_area_cached(app, areas.input, prompt_cache, buf);
-    render_status_area(app, areas.status, buf);
+    render_composer(app, areas, prompt_cache, buf);
     render_mention_picker(&app.state.mentions, areas.root, areas.input, buf);
     render_overlay(&app.state.view.overlay, areas.root, areas.input, true, buf);
 }
@@ -348,9 +343,26 @@ fn render_optional_work_status(app: &App, area: Option<Rect>, compact: bool, buf
     }
 }
 
-fn render_optional_working_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {
-    if let Some(area) = area {
-        render_working_status_area(app, area, buf);
+fn render_composer(
+    app: &App,
+    areas: AppAreas,
+    prompt_cache: &mut PromptRenderCache,
+    buf: &mut Buffer,
+) {
+    if let Some(panel) = areas.composer_panel {
+        buf.set_style(panel, Style::default().fg(text_color()).bg(app_bg()));
+    }
+    let inline_menu_open = app.state.mentions.is_active()
+        || matches!(
+            app.state.view.overlay,
+            crate::state::Overlay::CommandMenu(_)
+        );
+    if !inline_menu_open && let Some(area) = areas.composer_status {
+        render_composer_status(app, area, buf);
+    }
+    render_prompt_area_cached(app, areas.input, prompt_cache, buf);
+    if let Some(help) = areas.composer_help {
+        render_composer_help(app, help, buf);
     }
 }
 
@@ -362,15 +374,11 @@ fn work_status_height(app: &App) -> u16 {
     }
 }
 
-const fn idle_prompt_gap_height(
-    work_status_height: u16,
-    prompt_full_width: bool,
-    working_status_visible: bool,
-) -> u16 {
-    if work_status_height == 0 && !prompt_full_width && !working_status_visible {
-        1
-    } else {
+const fn idle_prompt_gap_height(work_status_height: u16, prompt_full_width: bool) -> u16 {
+    if prompt_full_width && work_status_height == 0 {
         0
+    } else {
+        1
     }
 }
 
@@ -380,8 +388,6 @@ struct AppAreaSpec {
     agents_height: u16,
     prompt_gap_height: u16,
     prompt_height: u16,
-    prompt_full_width: bool,
-    working_status_visible: bool,
     inline_prompt_visible: bool,
 }
 
@@ -391,38 +397,29 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
         agents_height,
         prompt_gap_height,
         prompt_height,
-        prompt_full_width,
-        working_status_visible,
         inline_prompt_visible,
     } = spec;
-    let mut constraints = vec![Constraint::Min(1)];
+    let mut constraints = vec![Constraint::Length(STATUS_HEIGHT), Constraint::Min(1)];
     if work_status_height > 0 {
         constraints.push(Constraint::Length(work_status_height));
     }
     if agents_height > 0 {
         constraints.push(Constraint::Length(agents_height));
     }
-    if working_status_visible {
-        constraints.extend([
-            Constraint::Length(WORKING_TOP_GAP_HEIGHT),
-            Constraint::Length(STATUS_HEIGHT),
-            Constraint::Length(WORKING_PROMPT_GAP_HEIGHT),
-        ]);
+    if prompt_gap_height > 0 {
+        constraints.push(Constraint::Length(prompt_gap_height));
+    }
+    let composer_height = if inline_prompt_visible {
+        prompt_height
     } else {
-        if work_status_height > 0 {
-            constraints.push(Constraint::Length(1));
-        }
-        if prompt_gap_height > 0 {
-            constraints.push(Constraint::Length(prompt_gap_height));
-        }
-    }
-    constraints.push(Constraint::Length(prompt_height));
-    if !inline_prompt_visible {
-        constraints.push(Constraint::Length(STATUS_HEIGHT));
-    }
+        prompt_height.saturating_add(2)
+    };
+    constraints.push(Constraint::Length(composer_height));
+
     let chunks = Layout::vertical(constraints).split(area);
-    let messages = chunks[0];
-    let mut index = 1;
+    let header = chunks[0];
+    let messages = chunks[1];
+    let mut index = 2;
     let work_status = if work_status_height > 0 {
         let area = chunks[index];
         index += 1;
@@ -437,40 +434,38 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
     } else {
         None
     };
-    let working_status = if working_status_visible {
+    if prompt_gap_height > 0 {
         index += 1;
-        let area = chunks[index];
-        index += 2;
-        Some(inset_x(area, 1))
+    }
+
+    let composer_area = chunks[index];
+    let (composer_panel, composer_status, composer_help, input) = if inline_prompt_visible {
+        (None, None, None, composer_area)
     } else {
-        if work_status_height > 0 {
-            index += 1;
-        }
-        if prompt_gap_height > 0 {
-            index += 1;
-        }
-        None
-    };
-    let input_area = chunks[index];
-    let input = if prompt_full_width {
-        input_area
-    } else {
-        inset_x(input_area, 1)
-    };
-    let status = if inline_prompt_visible {
-        Rect::new(area.x, input_area.bottom(), area.width, 0)
-    } else {
-        chunks[index + 1]
+        let rows = Layout::vertical([
+            Constraint::Length(STATUS_HEIGHT),
+            Constraint::Length(prompt_height),
+            Constraint::Length(1),
+        ])
+        .split(composer_area);
+        (
+            Some(composer_area),
+            Some(inset_x(rows[0], 1)),
+            Some(inset_x(rows[2], 1)),
+            inset_x(rows[1], 1),
+        )
     };
 
     AppAreas {
         root: area,
+        header: inset_x(header, 1),
         messages: inset_x(messages, 1),
         work_status,
-        working_status,
         agents,
+        composer_panel,
+        composer_status,
+        composer_help,
         input,
-        status: inset_x(status, 1),
     }
 }
 
@@ -616,7 +611,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streaming_marks_transcript_and_input_cells_for_repaint() {
+    async fn streaming_marks_dynamic_areas_for_repaint() {
         let mut app = App::new();
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();
@@ -629,7 +624,7 @@ mod tests {
         let forced_width = std::num::NonZeroU16::new(3).expect("forced width is non-zero");
         let forced_cell = (prepared.areas.messages.x, prepared.areas.messages.y);
         buffer[forced_cell].set_diff_option(CellDiffOption::ForcedWidth(forced_width));
-        mark_input_and_streaming_transcript_for_repaint(&app, &prepared, &mut buffer);
+        mark_dynamic_areas_for_repaint(&app, &prepared, &mut buffer);
 
         assert_eq!(
             buffer[forced_cell].diff_option,
@@ -643,19 +638,23 @@ mod tests {
                 }
             }
         }
-        for y in prepared.areas.input.top()..prepared.areas.input.bottom() {
-            for x in prepared.areas.input.left()..prepared.areas.input.right() {
+        let composer_panel = prepared.areas.composer_panel.expect("composer panel");
+        for y in composer_panel.top()..composer_panel.bottom() {
+            for x in composer_panel.left()..composer_panel.right() {
                 assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
             }
         }
-        assert_eq!(
-            buffer[(prepared.areas.status.x, prepared.areas.status.y)].diff_option,
-            CellDiffOption::None
-        );
+        for area in [prepared.areas.header] {
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
+                }
+            }
+        }
     }
 
     #[tokio::test]
-    async fn completed_shell_frame_still_marks_input_cells_for_repaint() {
+    async fn completed_shell_frame_still_marks_dynamic_areas_for_repaint() {
         let mut app = App::new();
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();
@@ -668,7 +667,7 @@ mod tests {
         app.state.view.finish_stream("Shell completed");
         let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
         render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
-        mark_input_and_streaming_transcript_for_repaint(&app, &prepared, &mut buffer);
+        mark_dynamic_areas_for_repaint(&app, &prepared, &mut buffer);
 
         assert!(!app.state.view.is_streaming);
         for y in prepared.areas.input.top()..prepared.areas.input.bottom() {
@@ -701,15 +700,13 @@ mod tests {
         assert!(text.contains("@ search for a file or a folder"));
         assert!(text.contains("! shell command"));
         assert!(text.contains("? show help"));
-        assert!(text.contains("Type a prompt and press Enter"));
+        assert!(text.contains("Ask anything…"));
         assert!(!text.contains("abhinand"));
         assert!(!text.contains("other-setup"));
-        for row in 0_u16..1 {
-            assert_eq!(buffer[(2, row)].symbol(), " ");
-        }
-        assert_eq!(buffer[(1, 1)].symbol(), " ");
-        assert_eq!(buffer[(5, 1)].symbol(), "/");
-        assert_eq!(buffer[(5, 1)].fg, theme::accent_color());
+        assert!(row_text(&buffer, area, 0).contains("↑0 ↓0"));
+        assert_eq!(buffer[(1, 2)].symbol(), " ");
+        assert_eq!(buffer[(5, 2)].symbol(), "/");
+        assert_eq!(buffer[(5, 2)].fg, theme::accent_color());
         assert!(has_cell_with_fg(
             &buffer,
             "/",
@@ -729,14 +726,14 @@ mod tests {
 
         let mut default_buffer = Buffer::empty(area);
         render_app_for_test(&mut app, area, &mut default_buffer, &mut cache);
-        let default_slash_fg = default_buffer[(5, 1)].fg;
+        let default_slash_fg = default_buffer[(5, 2)].fg;
 
         theme::set_active_theme("github-light").expect("builtin theme should load");
         let mut themed_buffer = Buffer::empty(area);
         render_app_for_test(&mut app, area, &mut themed_buffer, &mut cache);
 
-        assert_eq!(themed_buffer[(5, 1)].fg, theme::accent_color());
-        assert_ne!(themed_buffer[(5, 1)].fg, default_slash_fg);
+        assert_eq!(themed_buffer[(5, 2)].fg, theme::accent_color());
+        assert_ne!(themed_buffer[(5, 2)].fg, default_slash_fg);
 
         theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
     }
@@ -853,7 +850,8 @@ mod tests {
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()
-            || cell.bg == theme::prompt_bg()
+            || cell.bg == theme::chrome_bg()
+            || cell.bg == theme::highlight_bg()
             || cell.bg == theme::accent_color()));
     }
 
@@ -878,7 +876,7 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("Tasks  0/1"));
         assert!(text.contains("● Map repository"));
-        assert!(text.contains("Type a prompt and press Enter"));
+        assert!(text.contains("Ask anything…"));
         assert!(!text.contains("mimir coding agent"));
     }
 
@@ -966,58 +964,45 @@ mod tests {
         let tasks = prepared.areas.work_status.expect("compact tasks area");
         assert_eq!(prepared.areas.messages.bottom(), tasks.top());
         assert_eq!(tasks.bottom(), agents.top());
-        assert!(agents.bottom() <= prepared.areas.input.top());
-        assert!(prepared.areas.input.bottom() <= prepared.areas.status.top());
-        assert!(prepared.areas.status.bottom() <= area.bottom());
+        let composer_status = prepared
+            .areas
+            .composer_status
+            .expect("composer status area");
+        assert!(agents.bottom() <= composer_status.top());
+        assert_eq!(composer_status.bottom(), prepared.areas.input.top());
+        assert!(prepared.areas.input.bottom() <= area.bottom());
         let agents_row = (area.top()..area.bottom())
             .find(|row| row_text(&buffer, area, *row).contains("Agents"))
             .expect("agent widget title");
         let prompt_row = (area.top()..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Type a prompt"))
+            .find(|row| row_text(&buffer, area, *row).contains("Ask anything…"))
             .expect("prompt placeholder");
         assert!(agents_row < prompt_row);
         assert!(buffer_text(&buffer).contains("Tasks  0/1 · ● A status"));
     }
 
     #[tokio::test]
-    async fn render_app_places_working_status_above_prompt() {
+    async fn render_app_places_working_lifecycle_in_pre_editor_status() {
         let mut app = App::new();
         app.state.begin_stream();
         let mut cache = TranscriptRenderCache::default();
-        let area = Rect::new(0, 0, 80, 12);
+        let area = Rect::new(0, 0, 100, 12);
         let mut buffer = Buffer::empty(area);
 
         let mut prompt_cache = PromptRenderCache::default();
         let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
         render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
-        let working_status = prepared
+        let composer_status = prepared
             .areas
-            .working_status
-            .expect("streaming should reserve a working status row");
-        let status_top_gap = working_status.y.saturating_sub(1);
-        let prompt_gap = working_status.y + STATUS_HEIGHT;
-        assert_eq!(
-            working_status.y,
-            prepared.areas.messages.y + prepared.areas.messages.height + 1
-        );
-        assert_eq!(prepared.areas.input.y, prompt_gap + 1);
-        assert_eq!(
-            prepared.areas.status.y,
-            prepared.areas.input.y + PROMPT_HEIGHT
-        );
-        assert!(row_is_blank(&buffer, area, status_top_gap));
-        assert!(row_is_blank(&buffer, area, prompt_gap));
-        assert!(row_text(&buffer, area, working_status.y).contains("Working"));
-        assert!(!row_text(&buffer, area, prepared.areas.status.y).contains("Working"));
-        assert!(row_text(&buffer, area, prepared.areas.status.y).contains("no model"));
-        assert!(
-            !(prepared.areas.input.y..prepared.areas.input.bottom())
-                .any(|row| row_text(&buffer, area, row).contains("Ctrl-C to cancel"))
-        );
+            .composer_status
+            .expect("normal composer should reserve status row");
+        assert_eq!(composer_status.bottom(), prepared.areas.input.top());
+        assert!(row_text(&buffer, area, composer_status.y).contains("Working"));
+        assert!(row_text(&buffer, area, composer_status.y).contains("no model"));
         assert!(
             (prepared.areas.input.y..prepared.areas.input.bottom())
-                .any(|row| row_text(&buffer, area, row).contains("Type a prompt"))
+                .any(|row| row_text(&buffer, area, row).contains("Ask anything…"))
         );
     }
 
@@ -1033,16 +1018,18 @@ mod tests {
         let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
         render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
-        let gap_row = prepared.areas.input.y.saturating_sub(1);
+        let composer_status = prepared.areas.composer_status.expect("composer status");
+        let gap_row = composer_status.y.saturating_sub(1);
+        assert_eq!(prepared.areas.input.y, composer_status.bottom());
         assert_eq!(
-            prepared.areas.input.y,
+            composer_status.y,
             prepared.areas.messages.y + prepared.areas.messages.height + 1
         );
         assert!(row_is_blank(&buffer, area, gap_row));
     }
 
     #[tokio::test]
-    async fn render_app_keeps_footer_separate_from_prompt_surface() {
+    async fn render_app_keeps_composer_status_above_prompt_and_header_at_top() {
         let mut app = App::new();
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 12);
@@ -1052,59 +1039,62 @@ mod tests {
         let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
         render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
 
-        let status = prepared.areas.status;
-        assert_eq!(status.y, prepared.areas.input.bottom());
-        assert_eq!(status.bottom(), area.bottom());
+        let status = prepared.areas.composer_status.expect("composer status");
+        assert_eq!(prepared.areas.header.y, area.y);
+        assert_eq!(prepared.areas.header.height, 1);
+        assert_eq!(status.bottom(), prepared.areas.input.top());
         assert_eq!(buffer[(status.x, status.y)].bg, app_bg());
-        assert!((status.x..status.right()).all(|column| buffer[(column, status.y)].bg == app_bg()));
-        assert_ne!(buffer[(status.x, status.y)].symbol(), "▌");
-        assert!(row_text(&buffer, area, status.y).contains("↑0 ↓0"));
+        assert!(row_text(&buffer, area, prepared.areas.header.y).contains("↑0 ↓0"));
+        assert!(!row_text(&buffer, area, prepared.areas.header.y).contains("no model"));
         assert!(row_text(&buffer, area, status.y).contains("no model"));
+        assert!(!row_text(&buffer, area, status.y).contains("↑0 ↓0"));
     }
 
     #[test]
-    fn app_areas_place_status_below_prompt_without_gap() {
+    fn app_areas_place_header_and_status_before_normal_composer() {
         let areas = app_areas(
             Rect::new(0, 0, 80, 12),
             AppAreaSpec {
                 work_status_height: 0,
                 agents_height: 0,
-                prompt_gap_height: 0,
+                prompt_gap_height: 1,
                 prompt_height: PROMPT_HEIGHT,
-                prompt_full_width: false,
-                working_status_visible: false,
                 inline_prompt_visible: false,
             },
         );
 
-        assert!(areas.working_status.is_none());
-        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
+        let panel = areas.composer_panel.expect("composer panel");
+        let status = areas.composer_status.expect("composer status");
+        let help = areas.composer_help.expect("composer help");
+        assert_eq!(areas.header, Rect::new(1, 0, 78, 1));
+        assert_eq!(status.bottom(), areas.input.top());
+        assert_eq!(areas.input.bottom(), help.top());
+        assert_eq!(panel, Rect::new(0, status.y, 80, PROMPT_HEIGHT + 2));
         assert_eq!(areas.input.x, 1);
         assert_eq!(areas.input.width, 78);
     }
 
     #[test]
-    fn app_areas_leave_blank_row_between_work_status_and_prompt() {
+    fn app_areas_leave_blank_row_between_work_status_and_composer_status() {
         let areas = app_areas(
             Rect::new(0, 0, 80, 12),
             AppAreaSpec {
                 work_status_height: 3,
                 agents_height: 0,
-                prompt_gap_height: 0,
+                prompt_gap_height: 1,
                 prompt_height: PROMPT_HEIGHT,
-                prompt_full_width: false,
-                working_status_visible: false,
                 inline_prompt_visible: false,
             },
         );
-        let status = areas.work_status.expect("status should be visible");
+        let work_status = areas.work_status.expect("task status should be visible");
+        let composer_status = areas.composer_status.expect("composer status");
 
-        assert_eq!(areas.input.y, status.y + status.height + 1);
-        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
+        assert_eq!(composer_status.y, work_status.bottom() + 1);
+        assert_eq!(areas.input.y, composer_status.bottom());
     }
 
     #[test]
-    fn app_areas_use_dynamic_full_width_prompt_for_choosers() {
+    fn app_areas_keep_dynamic_full_width_prompt_for_choosers() {
         let chooser_height = 7;
         let areas = app_areas(
             Rect::new(0, 0, 80, 14),
@@ -1113,8 +1103,6 @@ mod tests {
                 agents_height: 0,
                 prompt_gap_height: 0,
                 prompt_height: chooser_height,
-                prompt_full_width: true,
-                working_status_visible: false,
                 inline_prompt_visible: true,
             },
         );
@@ -1122,9 +1110,11 @@ mod tests {
         assert_eq!(areas.input.x, 0);
         assert_eq!(areas.input.width, 80);
         assert_eq!(areas.input.height, chooser_height);
-        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height);
-        assert_eq!(areas.status.y, areas.input.y + chooser_height);
-        assert_eq!(areas.status.height, 0);
+        assert_eq!(areas.input.y, areas.messages.bottom());
+        assert!(areas.composer_status.is_none());
+
+        assert!(areas.composer_panel.is_none());
+        assert!(areas.composer_help.is_none());
     }
 
     #[tokio::test]
@@ -1159,6 +1149,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transcript_controls_stay_full_width_without_generic_composer_help() {
+        let mut app = App::new();
+        app.state.insert_str("draft");
+        app.state.open_latest_assistant_transcript();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        assert!(prepared.areas.composer_panel.is_none());
+        assert!(prepared.areas.composer_help.is_none());
+        assert_eq!(prepared.areas.input.x, area.x);
+        assert_eq!(prepared.areas.input.width, area.width);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("Esc to exit"));
+        assert!(text.contains("Ctrl+N to show more"));
+        assert!(!text.contains("Enter send"));
+        assert!(!text.contains("Shift+Enter newline"));
+    }
+
+    #[tokio::test]
+    async fn mention_picker_replaces_status_and_touches_input() {
+        let mut app = App::new();
+        app.state.prompt.insert_str("@");
+        let token = app
+            .state
+            .prompt
+            .active_reference_token()
+            .expect("active mention token");
+        app.state.mentions.open_or_update(token);
+        let area = Rect::new(0, 0, 60, 14);
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        let panel = prepared.areas.composer_panel.expect("composer panel");
+        let status = prepared.areas.composer_status.expect("composer status");
+        assert_ne!(buffer[(prepared.areas.input.x, panel.y - 1)].symbol(), "▌");
+        assert!(!row_text(&buffer, area, status.y).contains("no model"));
+        assert_eq!(buffer[(status.x, status.y)].bg, app_bg());
+    }
+
+    #[tokio::test]
+    async fn slash_menu_replaces_status_and_touches_input() {
+        let mut app = App::new();
+        app.state.view.overlay =
+            crate::state::Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        let area = Rect::new(0, 0, 60, 14);
+        let mut transcript_cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+
+        let status = prepared.areas.composer_status.expect("composer status");
+        let menu_row = row_text(&buffer, area, status.y);
+        assert!(!menu_row.contains("no model"), "{menu_row:?}");
+        assert!(!menu_row.trim().is_empty(), "{menu_row:?}");
+        assert_eq!(status.bottom(), prepared.areas.input.top());
+    }
+
+    #[tokio::test]
+    async fn tiny_terminals_render_composer_without_panicking() {
+        for area in [
+            Rect::new(0, 0, 1, 1),
+            Rect::new(0, 0, 2, 3),
+            Rect::new(0, 0, 8, 4),
+        ] {
+            let mut app = App::new();
+            let mut cache = TranscriptRenderCache::default();
+            let mut buffer = Buffer::empty(area);
+            render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+            assert_eq!(buffer.area, area);
+        }
+    }
+
+    #[tokio::test]
     async fn render_app_hides_work_status_in_plan_view() {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
@@ -1176,7 +1250,7 @@ mod tests {
         ));
         app.state.plan.open_view();
         let mut cache = TranscriptRenderCache::default();
-        let area = Rect::new(0, 0, 80, 10);
+        let area = Rect::new(0, 0, 80, 12);
         let mut buffer = Buffer::empty(area);
 
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);

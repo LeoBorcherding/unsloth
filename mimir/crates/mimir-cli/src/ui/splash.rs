@@ -1,4 +1,4 @@
-use std::{env, path::Path};
+use std::path::Path;
 
 use ratatui::{
     style::{Modifier, Style},
@@ -8,6 +8,7 @@ use ratatui::{
 use crate::app::StartupSplashInfo;
 
 use super::{
+    path::format_cwd,
     text::wrap::{self, WrapOptions},
     theme,
 };
@@ -174,7 +175,7 @@ fn metadata_line(cwd: &Path, model: Option<&str>) -> Line<'static> {
         Span::styled(version_value(), body_style()),
         Span::styled(SEPARATOR, muted_style()),
         Span::styled(DIR_PREFIX, metadata_label_style()),
-        Span::styled(shorten_cwd(cwd), body_style()),
+        Span::styled(format_cwd(cwd), body_style()),
     ];
     if let Some(model) = model {
         spans.push(Span::styled(SEPARATOR, muted_style()));
@@ -255,19 +256,6 @@ fn command_hint_line(hint: CommandHint) -> Line<'static> {
 
 fn version_value() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
-}
-
-fn shorten_cwd(path: &Path) -> String {
-    let Some(home) = env::var_os("HOME").map(std::path::PathBuf::from) else {
-        return path.display().to_string();
-    };
-    if path == home {
-        return "~".to_string();
-    }
-    path.strip_prefix(&home).map_or_else(
-        |_| path.display().to_string(),
-        |relative| format!("~/{}", relative.display()),
-    )
 }
 
 fn banner_style() -> Style {

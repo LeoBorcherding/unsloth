@@ -544,17 +544,6 @@ impl App {
         &self.session_config.id
     }
 
-    pub(crate) fn footer_model_label(&self) -> Option<String> {
-        self.connected_provider.as_ref().map(|connection| {
-            let model = connection
-                .model()
-                .rsplit('/')
-                .next()
-                .unwrap_or_else(|| connection.model());
-            format!("{}/{model}", connection.provider_id())
-        })
-    }
-
     pub(crate) fn footer_model_name(&self) -> Option<&str> {
         self.connected_provider.as_ref().map(Connection::model)
     }

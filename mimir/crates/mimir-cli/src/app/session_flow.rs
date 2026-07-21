@@ -641,13 +641,12 @@ impl App {
 
         if let Err(error) = save_result {
             self.state
-                .set_status(format!("Connected · save error: {error}"));
+                .set_status(format!("Model saved with error: {error}"));
         } else if self.trusted_project_overrides_default_model(provider_id, connection.model()) {
             self.state
-                .set_status("Connected · project settings override saved default");
+                .set_status("Project settings override saved default model");
         } else {
-            self.state
-                .set_status(format!("Connected · {}", connection.display_label()));
+            self.state.set_status("Ready");
         }
     }
 

@@ -9,7 +9,6 @@ use ratatui::{
 use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSearchMode};
 
 use super::{
-    inline_menu::inline_menu_block,
     layout::pad_to_width,
     theme::{accent_color, link_color, subtle_color, text_color},
 };
@@ -45,9 +44,8 @@ pub(super) fn render_mention_picker(
         prompt_area.width,
         row_count,
     );
-    let menu_block = inline_menu_block();
-    let list_area = menu_block.inner(menu_area);
-    menu_block.render(menu_area, buf);
+    buf.set_style(menu_area, Style::default().fg(text_color()));
+    let list_area = menu_area;
     let content_width = list_area.width.saturating_sub(MENTION_SCROLL_GUTTER_WIDTH);
 
     let lines = mention_lines(

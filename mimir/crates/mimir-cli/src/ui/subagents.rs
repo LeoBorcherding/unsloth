@@ -23,8 +23,8 @@ use super::{
 
 const MAX_WIDGET_HEIGHT: u16 = 8;
 const MIN_TERMINAL_HEIGHT: u16 = 12;
-// Preserve room for the transcript, composer, and status line on short terminals.
-const RESERVED_NON_WIDGET_HEIGHT: u16 = 8;
+// Preserve room for transcript, composer panel, help, and optional task status.
+const RESERVED_NON_WIDGET_HEIGHT: u16 = 9;
 const MIN_AGENT_LABEL_WIDTH: usize = 6;
 const COMFORTABLE_AGENT_LABEL_WIDTH: usize = 32;
 const MIN_TRUNCATED_METRICS_WIDTH: usize = 12;
@@ -1035,14 +1035,14 @@ mod tests {
         }
 
         assert_eq!(prepared_height(&app, MIN_TERMINAL_HEIGHT - 1), 0);
-        assert_eq!(prepared_height(&app, MIN_TERMINAL_HEIGHT), 4);
-        let rendered = rendered_rows_at_terminal(&app, 80, 4, MIN_TERMINAL_HEIGHT)
+        assert_eq!(prepared_height(&app, MIN_TERMINAL_HEIGHT), 3);
+        let rendered = rendered_rows_at_terminal(&app, 80, 3, MIN_TERMINAL_HEIGHT)
             .into_iter()
             .map(|row| row.trim_end().to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(rendered.matches("Run ").count(), 1);
-        assert!(rendered.ends_with("└─ 4 more running"));
+        assert_eq!(rendered.matches("Run ").count(), 0);
+        assert!(rendered.contains("└─ 5 more running"));
     }
 
     #[test]

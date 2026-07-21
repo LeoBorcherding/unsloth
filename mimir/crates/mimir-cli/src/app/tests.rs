@@ -5822,7 +5822,7 @@ async fn paste_file_url_image_attaches_prompt_image() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Attached [Image #1]");
+    assert_eq!(app.state.view.status, "Copied");
 }
 
 #[tokio::test]
@@ -5841,7 +5841,7 @@ async fn paste_quoted_image_path_attaches_prompt_image() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Attached [Image #1]");
+    assert_eq!(app.state.view.status, "Copied");
 }
 
 #[tokio::test]
@@ -5894,7 +5894,7 @@ async fn pasted_image_path_invalidates_stale_clipboard_completion() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Attached [Image #1]");
+    assert_eq!(app.state.view.status, "Copied");
 }
 
 #[test]

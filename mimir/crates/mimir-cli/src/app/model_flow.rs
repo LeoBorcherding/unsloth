@@ -148,10 +148,9 @@ impl App {
             }
         };
 
-        match self.attach_connection(connection.clone()) {
+        match self.attach_connection(connection) {
             Ok(()) => {
-                self.state
-                    .set_status(format!("Connected · {}", connection.display_label()));
+                self.state.set_status("Ready");
                 self.start_next_follow_up_if_idle();
             }
             Err(error) => self
@@ -310,12 +309,12 @@ impl App {
             }
         };
 
-        if let Err(error) = self.attach_connection(connection.clone()) {
+        if let Err(error) = self.attach_connection(connection) {
             self.show_model_connection_error(error.to_string());
             return Ok(());
         }
         self.state.view.overlay = Overlay::None;
-        self.save_default_choice(&choice, &connection);
+        self.save_default_choice(&choice);
         self.start_next_follow_up_if_idle();
         Ok(())
     }
@@ -366,7 +365,7 @@ impl App {
         self.state.set_status("Model unavailable");
     }
 
-    fn save_default_choice(&mut self, choice: &ModelChoice, connection: &Connection) {
+    fn save_default_choice(&mut self, choice: &ModelChoice) {
         self.session_config.default_provider = Some(choice.provider_id.clone());
         self.session_config.default_model = Some(choice.model.clone());
         let save_result = self
@@ -374,13 +373,12 @@ impl App {
             .save_global_default_model(&choice.provider_id, &choice.model);
         if let Err(error) = save_result {
             self.state
-                .set_status(format!("Connected · save error: {error}"));
+                .set_status(format!("Model saved with error: {error}"));
         } else if self.trusted_project_overrides_default_model(&choice.provider_id, &choice.model) {
             self.state
-                .set_status("Connected · project settings override saved default");
+                .set_status("Project settings override saved default model");
         } else {
-            self.state
-                .set_status(format!("Connected · {}", connection.display_label()));
+            self.state.set_status("Ready");
         }
     }
 

@@ -9,7 +9,6 @@ use ratatui::{
 use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
-    inline_menu::inline_menu_block,
     layout::pad_to_width,
     theme::{accent_color, modal_bg, subtle_color, text_color},
 };
@@ -87,10 +86,8 @@ pub(super) fn render_command_menu(
         prompt_area.width,
         visible_rows,
     );
-    let menu_block = inline_menu_block();
-    let list_area = menu_block.inner(menu_area);
-
-    menu_block.render(menu_area, buf);
+    buf.set_style(menu_area, Style::default().fg(text_color()));
+    let list_area = menu_area;
     let command_lines = command_lines(
         &filtered_commands,
         command_content_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
@@ -222,7 +219,6 @@ mod tests {
 
     use super::super::shell::test_support::buffer_row;
     use super::*;
-    use crate::ui::theme::input_border_style;
 
     #[test]
     fn command_header_renders_inside_modal() {
@@ -336,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_menu_uses_muted_left_marker_without_background() {
+    fn inline_menu_renders_without_a_border_or_background() {
         let commands = CommandPalette::inline();
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
@@ -350,8 +346,7 @@ mod tests {
         );
         let menu_y = prompt_area.y.saturating_sub(visible_rows);
         let top_left = &buffer[(prompt_area.x, menu_y)];
-        assert_eq!(top_left.symbol(), "▌");
-        assert_eq!(top_left.fg, input_border_style().fg.unwrap_or(Color::Reset));
+        assert_ne!(top_left.symbol(), "▌");
         assert_eq!(top_left.bg, Color::Reset);
     }
 

@@ -17,8 +17,8 @@ use ratatui::{
 use crate::{
     app::App,
     ui::{
-        app_view, mark_input_and_streaming_transcript_for_repaint, prepare_app_view,
-        prompt::PromptRenderCache, transcript::TranscriptRenderCache, update_selection_snapshot,
+        app_view, mark_dynamic_areas_for_repaint, prepare_app_view, prompt::PromptRenderCache,
+        transcript::TranscriptRenderCache, update_selection_snapshot,
     },
 };
 
@@ -150,7 +150,7 @@ fn render_frame(
     let render_start = Instant::now();
     frame.render_widget(app_view(app, &prepared, prompt_cache), area);
 
-    mark_input_and_streaming_transcript_for_repaint(app, &prepared, frame.buffer_mut());
+    mark_dynamic_areas_for_repaint(app, &prepared, frame.buffer_mut());
     timing.render = render_start.elapsed();
 
     let selection_start = Instant::now();

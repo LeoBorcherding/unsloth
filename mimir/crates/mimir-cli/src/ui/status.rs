@@ -1,79 +1,221 @@
 use std::time::Duration;
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{LineGauge, Paragraph, Widget},
 };
-use tui_shimmer::shimmer_spans_with_style_at_phase;
 
 use crate::app::App;
 
-use super::theme::{
-    accent_color, app_bg, error_color, info_color, info_highlight_color, muted_color,
-    success_color, text_color, warning_color,
+use super::{
+    path::format_cwd,
+    text::width::truncate_to_width_with_ellipsis,
+    theme::{
+        accent_color, app_bg, error_color, info_color, info_highlight_color, muted_color,
+        subtle_color, success_color, text_color, warning_color,
+    },
 };
 
-#[derive(Debug, Clone, Copy)]
-struct Set {
-    full: &'static str,
-    empty: &'static str,
-    symbols: &'static [&'static str],
-}
+const SNAKE_TRACK_WIDTH: usize = 8;
+const SNAKE_LENGTH: usize = 5;
+const SNAKE_SYMBOL: &str = "■";
 
-const CANADIAN: Set = Set {
-    full: "ᦟ",
-    empty: "　",
-    symbols: &["ᔐ", "ᯇ", "ᔑ", "ᯇ"],
-};
-
-// Canadian glyphs are chunky; a slower cadence reads as motion instead of flicker.
-const SPINNER_FPS: u128 = 8;
-const SPINNER_FRAME_NANOS: u128 = 1_000_000_000 / SPINNER_FPS;
-const SHIMMER_FPS: u128 = 30;
-const SHIMMER_FRAME_NANOS: u128 = 1_000_000_000 / SHIMMER_FPS;
-const SHIMMER_SWEEP_SECONDS: f32 = 2.0;
-// Nerd Font Octicon renders tighter than the Powerline branch glyph near text.
+const SNAKE_FPS: u128 = 8;
+const SNAKE_FRAME_NANOS: u128 = 1_000_000_000 / SNAKE_FPS;
 const GIT_BRANCH_ICON: &str = "";
+const CONTEXT_GAUGE_WIDTH: usize = 12;
+const CONTEXT_PREFIX: &str = "ctx ";
+const SEGMENT_SEPARATOR: &str = " • ";
 
-pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
-    Paragraph::new(footer_line(app, area.width))
+pub(super) fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
+    Paragraph::new(header_line(app, area.width))
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
 }
 
-pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer) {
-    Paragraph::new(working_line(app))
-        .style(Style::default().fg(text_color()).bg(app_bg()))
-        .render(area, buf);
+pub(super) fn render_composer_status(app: &App, area: Rect, buf: &mut Buffer) {
+    if area.is_empty() {
+        return;
+    }
+    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
+
+    let context = active_context_meter(app);
+    let lifecycle = lifecycle_spans(app);
+    let lifecycle_width = spans_width(&lifecycle);
+    let context_width =
+        2 + text_width(CONTEXT_PREFIX) + CONTEXT_GAUGE_WIDTH + 1 + text_width(&context.label);
+    let desired_left = lifecycle_width.saturating_add(context_width);
+    let right_spans = responsive_right_spans(app, usize::from(area.width), desired_left);
+    let right_width = spans_width(&right_spans);
+    let gap = usize::from(right_width > 0);
+    let left_width = usize::from(area.width).saturating_sub(right_width.saturating_add(gap));
+
+    render_composer_left(app, lifecycle, &context, area, left_width, buf);
+    if right_width > 0 {
+        let x = area
+            .right()
+            .saturating_sub(u16::try_from(right_width).unwrap_or(area.width));
+        Paragraph::new(Line::from(right_spans))
+            .render(Rect::new(x, area.y, area.right() - x, 1), buf);
+    }
 }
 
-fn footer_line(app: &App, width: u16) -> Line<'static> {
+fn header_line(app: &App, width: u16) -> Line<'static> {
     let width = usize::from(width);
     if width == 0 {
-        return Line::from(Vec::<Span<'static>>::new());
+        return Line::default();
     }
 
-    let right_spans = footer_right_spans(app);
-    let right_width = spans_width(&right_spans);
-    let available_left = width.saturating_sub(right_width).saturating_sub(1);
-    let mut spans = truncate_spans_to_width(footer_left_spans(app), available_left);
-    let left_width = spans_width(&spans);
-    let gap = width.saturating_sub(left_width.saturating_add(right_width));
+    let tokens = token_counter_spans(
+        app.state.stats.cumulative_input_tokens,
+        app.state.stats.cumulative_output_tokens,
+    );
+    let cache = cache_spans(app);
+    let mut right = tokens.clone();
+    if !cache.is_empty() {
+        let mut full = cache;
+        full.push(Span::styled(" │ ", Style::default().fg(muted_color())));
+        full.extend(tokens);
+        if spans_width(&full).saturating_add(4) <= width {
+            right = full;
+        }
+    }
+    let right_width = spans_width(&right);
+    if right_width >= width {
+        return Line::from(truncate_spans_to_width(right, width));
+    }
 
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(right_spans);
-    Line::from(truncate_spans_to_width(spans, width))
+    let path_width = width.saturating_sub(right_width + 1);
+    let cwd = format_cwd(app.startup_splash_info().cwd());
+    let cwd = truncate_to_width_with_ellipsis(&cwd, path_width);
+    let cwd_width = text_width(&cwd);
+    let mut spans = vec![Span::styled(cwd, Style::default().fg(muted_color()))];
+    spans.push(Span::raw(
+        " ".repeat(width.saturating_sub(cwd_width + right_width)),
+    ));
+    spans.extend(right);
+    Line::from(spans)
 }
 
-fn working_line(app: &App) -> Line<'static> {
+fn render_composer_left(
+    app: &App,
+    lifecycle: Vec<Span<'static>>,
+    context: &ContextMeter,
+    area: Rect,
+    width: usize,
+    buf: &mut Buffer,
+) {
+    if width == 0 {
+        return;
+    }
+    let lifecycle_width = spans_width(&lifecycle);
+    let context_label_width = text_width(&context.label);
+    let context_prefix_width = text_width(CONTEXT_PREFIX);
+    let full_context_width =
+        2 + context_prefix_width + CONTEXT_GAUGE_WIDTH + 1 + context_label_width;
+    let label_context_width = 2 + context_prefix_width + context_label_width;
+    let active = app.state.view.is_streaming || app.is_compressing_context();
+
+    let (show_lifecycle, show_gauge, show_context) =
+        if lifecycle_width.saturating_add(full_context_width) <= width {
+            (true, true, true)
+        } else if lifecycle_width.saturating_add(label_context_width) <= width {
+            (true, false, true)
+        } else if active {
+            (true, false, false)
+        } else if label_context_width <= width {
+            (false, false, true)
+        } else {
+            (true, false, false)
+        };
+
+    let mut cursor = area.x;
+    let right = area
+        .x
+        .saturating_add(u16::try_from(width).unwrap_or(area.width));
+    if show_lifecycle {
+        let available = usize::from(right.saturating_sub(cursor));
+        let lifecycle = truncate_spans_to_width(lifecycle, available);
+        let rendered = spans_width(&lifecycle);
+        Paragraph::new(Line::from(lifecycle))
+            .render(Rect::new(cursor, area.y, right - cursor, 1), buf);
+        cursor = cursor.saturating_add(u16::try_from(rendered).unwrap_or(0));
+    }
+    if show_context {
+        if cursor > area.x {
+            Paragraph::new(Line::from(Span::styled(
+                "  ",
+                Style::default().fg(muted_color()).bg(app_bg()),
+            )))
+            .render(Rect::new(cursor, area.y, right - cursor, 1), buf);
+            cursor = cursor.saturating_add(2);
+        }
+        if show_gauge {
+            let line_gauge_width = u16::try_from(context_prefix_width + CONTEXT_GAUGE_WIDTH)
+                .unwrap_or(u16::MAX)
+                .min(right - cursor);
+            LineGauge::default()
+                .ratio(context.ratio)
+                .label(Line::from(Span::styled(
+                    CONTEXT_PREFIX.trim_end(),
+                    Style::default().fg(muted_color()).bg(app_bg()),
+                )))
+                .filled_symbol("•")
+                .unfilled_symbol("•")
+                .filled_style(Style::default().fg(accent_color()).bg(app_bg()))
+                .unfilled_style(Style::default().fg(subtle_color()).bg(app_bg()))
+                .style(Style::default().bg(app_bg()))
+                .render(Rect::new(cursor, area.y, line_gauge_width, 1), buf);
+            cursor = cursor.saturating_add(line_gauge_width);
+            if cursor < right {
+                cursor = cursor.saturating_add(1);
+            }
+        } else if cursor < right {
+            let prefix_width = u16::try_from(context_prefix_width)
+                .unwrap_or(u16::MAX)
+                .min(right - cursor);
+            Paragraph::new(Line::from(Span::styled(
+                CONTEXT_PREFIX,
+                Style::default().fg(muted_color()).bg(app_bg()),
+            )))
+            .render(Rect::new(cursor, area.y, prefix_width, 1), buf);
+            cursor = cursor.saturating_add(prefix_width);
+        }
+        let available = usize::from(right.saturating_sub(cursor));
+        let label = truncate_to_width_with_ellipsis(&context.label, available);
+        Paragraph::new(Line::from(Span::styled(
+            label,
+            Style::default().fg(context.color),
+        )))
+        .render(Rect::new(cursor, area.y, right - cursor, 1), buf);
+    }
+}
+
+fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
+    if app.state.view.is_streaming || app.is_compressing_context() {
+        return working_spans(app);
+    }
+    if app.state.view.status == "Ready" {
+        return vec![
+            Span::styled("· ", Style::default().fg(success_color()).bg(app_bg())),
+            Span::styled("ready", Style::default().fg(success_color()).bg(app_bg())),
+        ];
+    }
+    vec![Span::styled(
+        app.state.view.status.clone(),
+        Style::default().fg(muted_color()).bg(app_bg()),
+    )]
+}
+
+fn working_spans(app: &App) -> Vec<Span<'static>> {
     let elapsed = app
         .compression_elapsed()
         .or_else(|| app.state.stream_elapsed())
         .unwrap_or_default();
-    let seconds = elapsed.as_secs().max(1);
+    let seconds = elapsed.as_secs_f64();
     let message = if app.is_compressing_context() {
         "Compressing… · send disabled".to_string()
     } else if let Some(checkpoint) = app.state.checkpoint.active() {
@@ -84,131 +226,164 @@ fn working_line(app: &App) -> Line<'static> {
             cersei_agent::HistoryCheckpointPhase::Applied
             | cersei_agent::HistoryCheckpointPhase::Skipped
             | cersei_agent::HistoryCheckpointPhase::Failed => {
-                format!("Working ({seconds}s - esc to interrupt)")
+                format!("Working {seconds:.1}s")
             }
         }
     } else if let Some(retry) = &app.state.view.model_retry {
         let remaining = retry.remaining_delay(std::time::Instant::now());
         format!(
-            "Retrying model request in {:.1}s ({}/{}) - esc to interrupt",
+            "Retrying model request in {:.1}s ({}/{})",
             remaining.as_secs_f64(),
             retry.attempt,
             retry.max_attempts
         )
+    } else if app.state.view.is_cancelling_stream() {
+        "Cancelling…".to_string()
     } else {
-        format!("Working ({seconds}s - esc to interrupt)")
+        format!("Working {seconds:.1}s")
     };
 
-    let mut spans = vec![
-        Span::styled(spinner_frame(elapsed), Style::default().fg(accent_color())),
-        Span::raw("  "),
-    ];
-    spans.extend(shimmer_spans_with_style_at_phase(
-        &message,
-        Style::default().fg(text_color()),
-        shimmer_phase(elapsed),
+    let mut spans = snake_spans(elapsed);
+    spans.push(Span::styled("  ", Style::default().bg(app_bg())));
+    spans.push(Span::styled(
+        message,
+        Style::default().fg(accent_color()).bg(app_bg()),
     ));
-    Line::from(spans)
-}
-
-fn spinner_frame(elapsed: Duration) -> &'static str {
-    spinner_frame_from_set(&CANADIAN, elapsed)
-}
-
-fn spinner_frame_from_set(set: &Set, elapsed: Duration) -> &'static str {
-    if set.symbols.is_empty() {
-        return if elapsed.is_zero() {
-            set.empty
-        } else {
-            set.full
-        };
-    }
-
-    let frame_count = u128::try_from(set.symbols.len()).unwrap_or(1);
-    let index =
-        usize::try_from((elapsed.as_nanos() / SPINNER_FRAME_NANOS) % frame_count).unwrap_or(0);
-    set.symbols[index]
-}
-
-fn shimmer_phase(elapsed: Duration) -> f32 {
-    if SHIMMER_SWEEP_SECONDS <= 0.0 {
-        return 0.0;
-    }
-    let frame = elapsed.as_nanos() / SHIMMER_FRAME_NANOS;
-    let quantized = Duration::from_nanos(
-        frame
-            .saturating_mul(SHIMMER_FRAME_NANOS)
-            .try_into()
-            .unwrap_or(u64::MAX),
-    );
-    (quantized.as_secs_f32() / SHIMMER_SWEEP_SECONDS).rem_euclid(1.0)
-}
-
-fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
-    let stats = &app.state.stats;
-    let mut spans = Vec::new();
-
-    spans.extend(token_counter_spans(
-        stats.cumulative_input_tokens,
-        stats.cumulative_output_tokens,
-    ));
-
-    if let Some(meter) = active_context_meter(app) {
-        push_pipe_segment(
-            &mut spans,
-            vec![
-                Span::styled(meter.used, meter.style),
-                Span::styled(
-                    format!("/{}", meter.limit),
-                    Style::default().fg(muted_color()),
-                ),
-            ],
-        );
-    }
-    if stats.cache_read_tokens > 0 || stats.cache_write_tokens > 0 {
-        let mut cache_segment = Vec::new();
-        if stats.cache_read_tokens > 0 {
-            cache_segment.push(Span::styled("R", Style::default().fg(muted_color())));
-            cache_segment.push(value_span(compact_tokens(stats.cache_read_tokens)));
-        }
-        if stats.cache_write_tokens > 0 {
-            push_cache_gap_if_needed(&mut cache_segment);
-            cache_segment.push(Span::styled("W", Style::default().fg(muted_color())));
-            cache_segment.push(value_span(compact_tokens(stats.cache_write_tokens)));
-        }
-        if let Some(hit_rate) = stats.last_cache_hit_rate_tenths() {
-            push_cache_gap_if_needed(&mut cache_segment);
-            cache_segment.push(Span::styled(
-                format!("CH{}", format_tenths_percent(hit_rate)),
-                Style::default().fg(muted_color()),
-            ));
-        }
-        push_pipe_segment(&mut spans, cache_segment);
-    }
-
     spans
 }
 
-fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    push_dot_segment(
-        &mut spans,
-        app.footer_model_label()
-            .unwrap_or_else(|| "no model".to_string()),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnakeDirection {
+    Left,
+    Right,
+}
+
+fn snake_spans(elapsed: Duration) -> Vec<Span<'static>> {
+    let frame = usize::try_from(elapsed.as_nanos() / SNAKE_FRAME_NANOS).unwrap_or(usize::MAX);
+    let (start, direction) = snake_segment_start(frame);
+    let head = match direction {
+        SnakeDirection::Right => start + SNAKE_LENGTH - 1,
+        SnakeDirection::Left => start,
+    };
+    let foreground = accent_color();
+    let background = app_bg();
+
+    (0..SNAKE_TRACK_WIDTH)
+        .map(|position| {
+            if !(start..start + SNAKE_LENGTH).contains(&position) {
+                return Span::styled(" ", Style::default().bg(background));
+            }
+            let distance = head.abs_diff(position);
+            let strength = [100, 82, 64, 46, 30][distance.min(SNAKE_LENGTH - 1)];
+            Span::styled(
+                SNAKE_SYMBOL,
+                Style::default()
+                    .fg(blend_color(foreground, background, strength))
+                    .bg(background),
+            )
+        })
+        .collect()
+}
+
+fn snake_segment_start(frame: usize) -> (usize, SnakeDirection) {
+    let travel = SNAKE_TRACK_WIDTH.saturating_sub(SNAKE_LENGTH);
+    if travel == 0 {
+        return (0, SnakeDirection::Right);
+    }
+    let period = travel * 2 + 2;
+    let phase = frame % period;
+    if phase <= travel {
+        (phase, SnakeDirection::Right)
+    } else {
+        (period - phase - 1, SnakeDirection::Left)
+    }
+}
+
+fn blend_color(foreground: Color, background: Color, strength: u16) -> Color {
+    let (Color::Rgb(fr, fg, fb), Color::Rgb(br, bg, bb)) = (foreground, background) else {
+        return foreground;
+    };
+    let blend = |front: u8, back: u8| {
+        let value = u16::from(front) * strength + u16::from(back) * (100 - strength);
+        u8::try_from(value / 100).unwrap_or(front)
+    };
+    Color::Rgb(blend(fr, br), blend(fg, bg), blend(fb, bb))
+}
+
+fn responsive_right_spans(app: &App, width: usize, desired_left: usize) -> Vec<Span<'static>> {
+    let model = vec![Span::styled(
+        app.footer_model_name()
+            .and_then(|model| model.rsplit('/').next())
+            .unwrap_or("no model")
+            .to_string(),
         Style::default().fg(accent_color()),
-    );
+    )];
     let effort = app.footer_thinking_effort_label();
-    push_dot_segment(
-        &mut spans,
+    let effort = vec![Span::styled(
         format!("● {effort}"),
         Style::default().fg(thinking_effort_color(effort)),
-    );
-    if let Some(branch) = app.footer_git_branch().filter(|branch| !branch.is_empty()) {
-        push_dot_segment(
-            &mut spans,
-            format!("{GIT_BRANCH_ICON} {branch}"),
-            Style::default().fg(success_color()),
-        );
+    )];
+    let branch = app
+        .footer_git_branch()
+        .filter(|branch| !branch.is_empty())
+        .map(|branch| {
+            vec![Span::styled(
+                format!("{GIT_BRANCH_ICON} {branch}"),
+                Style::default().fg(success_color()),
+            )]
+        });
+
+    let max_right = width.saturating_sub(desired_left.saturating_add(1).min(width));
+    let mut segments = vec![model, effort];
+    if let Some(branch) = branch {
+        segments.push(branch);
+    }
+    while !segments.is_empty() && segmented_width(&segments) > max_right {
+        segments.pop();
+    }
+    join_segments(segments)
+}
+
+fn segmented_width(segments: &[Vec<Span<'static>>]) -> usize {
+    segments
+        .iter()
+        .map(|segment| spans_width(segment))
+        .sum::<usize>()
+        + text_width(SEGMENT_SEPARATOR).saturating_mul(segments.len().saturating_sub(1))
+}
+
+fn join_segments(segments: Vec<Vec<Span<'static>>>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for segment in segments {
+        if !spans.is_empty() {
+            spans.push(Span::styled(
+                SEGMENT_SEPARATOR,
+                Style::default().fg(muted_color()),
+            ));
+        }
+        spans.extend(segment);
+    }
+    spans
+}
+
+fn cache_spans(app: &App) -> Vec<Span<'static>> {
+    let stats = &app.state.stats;
+    let mut spans = Vec::new();
+    if stats.cache_read_tokens > 0 {
+        spans.push(Span::styled("R", Style::default().fg(muted_color())));
+        spans.push(value_span(compact_tokens(stats.cache_read_tokens)));
+    }
+    if stats.cache_write_tokens > 0 {
+        push_cache_gap_if_needed(&mut spans);
+        spans.push(Span::styled("W", Style::default().fg(muted_color())));
+        spans.push(value_span(compact_tokens(stats.cache_write_tokens)));
+    }
+    if let Some(hit_rate) = stats.last_cache_hit_rate_tenths() {
+        push_cache_gap_if_needed(&mut spans);
+        spans.push(Span::styled(
+            format!("CH{}", format_tenths_percent(hit_rate)),
+            Style::default().fg(muted_color()),
+        ));
     }
     spans
 }
@@ -223,30 +398,16 @@ fn token_counter_spans(input_tokens: u64, output_tokens: u64) -> Vec<Span<'stati
     ]
 }
 
-fn push_pipe_segment(spans: &mut Vec<Span<'static>>, parts: Vec<Span<'static>>) {
-    if !spans.is_empty() {
-        spans.push(Span::styled(" │ ", Style::default().fg(muted_color())));
-    }
-    spans.extend(parts);
-}
-
 fn push_cache_gap_if_needed(spans: &mut Vec<Span<'static>>) {
     if !spans.is_empty() {
         spans.push(Span::raw("  "));
     }
 }
 
-fn push_dot_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
-    if !spans.is_empty() {
-        spans.push(Span::styled(" • ", Style::default().fg(muted_color())));
-    }
-    spans.push(Span::styled(text, style));
-}
-
 struct ContextMeter {
-    used: String,
-    limit: String,
-    style: Style,
+    ratio: f64,
+    label: String,
+    color: ratatui::style::Color,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,21 +417,31 @@ enum ContextSeverity {
     Critical,
 }
 
-fn active_context_meter(app: &App) -> Option<ContextMeter> {
+fn active_context_meter(app: &App) -> ContextMeter {
     let window = app.state.stats.context_window;
     if window == 0 {
-        return None;
+        return ContextMeter {
+            ratio: 0.0,
+            label: "0%".to_string(),
+            color: context_severity_color(ContextSeverity::Normal),
+        };
     }
     let used = app.state.stats.context_input_token_estimate;
     let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
     let severity = context_severity(tenths);
-    let whole = tenths / 10;
-    let decimal = tenths % 10;
-    Some(ContextMeter {
-        used: format!("{whole}.{decimal}%"),
-        limit: compact_tokens(window),
-        style: Style::default().fg(context_severity_color(severity)),
-    })
+
+    let ratio = f64::from(u16::try_from(tenths).unwrap_or(1_000)) / 1_000.0;
+    ContextMeter {
+        ratio,
+        label: format!(
+            "{}.{:01}% {}/{}",
+            tenths / 10,
+            tenths % 10,
+            compact_tokens(used),
+            compact_tokens(window)
+        ),
+        color: context_severity_color(severity),
+    }
 }
 
 fn context_severity(tenths: u128) -> ContextSeverity {
@@ -298,7 +469,7 @@ fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
         "high" => info_highlight_color(),
         "xhigh" => error_color(),
         "max" => warning_color(),
-        _ => muted_color(),
+        _ => subtle_color(),
     }
 }
 
@@ -332,10 +503,6 @@ fn value_span(text: String) -> Span<'static> {
 }
 
 fn truncate_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
-    if spans_width(&spans) <= max_width {
-        return spans;
-    }
-
     let mut remaining = max_width;
     let mut truncated = Vec::new();
     for span in spans {
@@ -348,7 +515,7 @@ fn truncate_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<S
             remaining -= width;
             truncated.push(span);
         } else {
-            let content = text.chars().take(remaining).collect::<String>();
+            let content = super::text::width::truncate_to_width(text, remaining);
             truncated.push(Span::styled(content, span.style));
             break;
         }
@@ -357,7 +524,7 @@ fn truncate_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<S
 }
 
 fn text_width(text: &str) -> usize {
-    text.chars().count()
+    usize::from(text.cell_width())
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -373,19 +540,11 @@ mod tests {
     use crate::llm::connection::Connection;
     use cersei_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
 
-    fn line_text(line: &Line<'_>) -> String {
-        line.spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>()
-    }
-
     fn model_connection(model: &str) -> Connection {
-        let provider = ProviderRegistry::builtin()
+        let mut provider = ProviderRegistry::builtin()
             .provider("openrouter")
             .expect("openrouter provider should exist")
             .clone();
-        let mut provider = provider;
         provider.default_model = model.to_string();
         provider.models = vec![ModelSpec::new(model)];
         let mut auth = AuthStore::no_credentials();
@@ -395,273 +554,179 @@ mod tests {
             .expect("test connection should resolve")
     }
 
-    fn span_containing<'a, 'b>(line: &'a Line<'b>, needle: &str) -> &'a Span<'b> {
-        line.spans
-            .iter()
-            .find(|span| span.content.as_ref().contains(needle))
-            .expect("span should render")
-    }
-
-    fn span_exact<'a, 'b>(line: &'a Line<'b>, text: &str) -> &'a Span<'b> {
-        line.spans
-            .iter()
-            .find(|span| span.content.as_ref() == text)
-            .expect("span should render")
+    fn row_text(buffer: &Buffer, area: Rect) -> String {
+        (area.left()..area.right())
+            .map(|x| buffer[(x, area.y)].symbol())
+            .collect()
     }
 
     #[tokio::test]
-    async fn footer_line_renders_style_order_and_metadata() {
+    async fn header_keeps_cwd_left_and_cumulative_tokens_right() {
         let mut app = App::new();
         app.state.stats.cumulative_input_tokens = 3_200;
         app.state.stats.cumulative_output_tokens = 137;
-        app.state.stats.cumulative_reasoning_tokens = 97;
-        app.state.stats.context_token_estimate = 2_880;
-        app.state.stats.context_input_token_estimate = 2_800;
-        app.state.stats.context_output_token_estimate = 80;
-        app.state.stats.context_window = 32_000;
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
-        app.set_footer_git_branch_for_test(Some("main".to_string()));
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buffer = Buffer::empty(area);
 
-        let line = footer_line(&app, 180);
-        let text = line_text(&line);
+        render_header(&app, area, &mut buffer);
 
-        let expected_order = [
-            "↑3.2k ↓137",
-            "8.7%/32k",
-            "openrouter/claude-sonnet-4.5",
-            "•",
-            "● high",
-            " main",
-        ];
-        let mut position = 0;
-        for needle in expected_order {
-            let found = text[position..]
-                .find(needle)
-                .unwrap_or_else(|| panic!("{needle} should appear after byte {position}"));
-            position += found + needle.len();
-        }
-
-        assert_eq!(span_exact(&line, "↑").style.fg, Some(accent_color()));
-        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(text_color()));
-        assert_eq!(span_exact(&line, "↓").style.fg, Some(accent_color()));
-        assert_eq!(span_exact(&line, "137").style.fg, Some(text_color()));
-        assert!(!text.contains("↑3.2k │ ↓137"));
-        assert!(!text.contains("R97"));
-        assert!(!text.contains('$'));
-        assert_eq!(span_exact(&line, "8.7%").style.fg, Some(success_color()));
-        assert_eq!(span_exact(&line, "/32k").style.fg, Some(muted_color()));
-        assert_eq!(
-            span_exact(&line, "openrouter/claude-sonnet-4.5").style.fg,
-            Some(accent_color())
+        let row = row_text(&buffer, area);
+        assert!(
+            row.trim_start().starts_with('/') || row.trim_start().starts_with('~'),
+            "{row:?}"
         );
-        assert!(!text.contains("anthropic/"));
-        assert!(!text.contains("t/s"));
-        assert_eq!(
-            span_containing(&line, "● high").style.fg,
-            Some(info_highlight_color())
-        );
-        assert_eq!(
-            span_containing(&line, " main").style.fg,
-            Some(success_color())
-        );
+        assert!(row.ends_with("↑3.2k ↓137"), "{row:?}");
+        assert!(!row.contains("no model"));
     }
 
     #[tokio::test]
-    async fn footer_omits_reasoning_speed_and_branch_until_available() {
+    async fn wide_header_retains_cache_metrics_but_narrow_header_omits_them() {
         let mut app = App::new();
-        app.state.stats.cumulative_input_tokens = 999;
-        app.state.stats.cumulative_output_tokens = 1_200;
-
-        let line = footer_line(&app, 120);
-        let text = line_text(&line);
-
-        assert!(text.contains("↑999 ↓1.2k"));
-        assert!(!text.contains("↑999 │ ↓1.2k"));
-        assert!(!text.contains('$'));
-        assert!(text.contains("no model • ● off"));
-        assert!(!text.contains('R'));
-        assert!(!text.contains("t/s"));
-        assert!(!text.contains(GIT_BRANCH_ICON));
-    }
-
-    #[tokio::test]
-    async fn footer_shows_cache_segment_only_for_nonzero_cache_activity() {
-        let mut app = App::new();
-
-        let empty = line_text(&footer_line(&app, 120));
-        assert!(!empty.contains("cache"));
-        assert!(!empty.contains("C 0"));
-
         app.state.stats.cache_read_tokens = 40;
         app.state.stats.cache_write_tokens = 42;
-        app.state.stats.cache_prompt_tokens = 100;
         app.state.stats.last_cache_read_tokens = 36;
         app.state.stats.last_cache_prompt_tokens = 40;
 
-        let line = footer_line(&app, 120);
-        let text = line_text(&line);
+        let wide = Rect::new(0, 0, 100, 1);
+        let mut wide_buffer = Buffer::empty(wide);
+        render_header(&app, wide, &mut wide_buffer);
+        let wide_text = row_text(&wide_buffer, wide);
+        assert!(wide_text.contains("R40  W42  CH90.0%"), "{wide_text:?}");
 
-        assert!(text.contains("R40  W42"));
-        assert!(text.contains("CH90.0%"));
-        assert!(!text.contains("cache"));
-        assert!(!text.contains("↔"));
-        assert_eq!(span_exact(&line, "R").style.fg, Some(muted_color()));
-        assert_eq!(span_exact(&line, "40").style.fg, Some(text_color()));
-        assert_eq!(span_exact(&line, "W").style.fg, Some(muted_color()));
-        assert_eq!(span_exact(&line, "42").style.fg, Some(text_color()));
-        assert_eq!(span_exact(&line, "CH90.0%").style.fg, Some(muted_color()));
+        let narrow = Rect::new(0, 0, 16, 1);
+        let mut narrow_buffer = Buffer::empty(narrow);
+        render_header(&app, narrow, &mut narrow_buffer);
+        let narrow_text = row_text(&narrow_buffer, narrow);
+        assert!(!narrow_text.contains("CH"), "{narrow_text:?}");
+        assert!(narrow_text.ends_with("↑0 ↓0"), "{narrow_text:?}");
     }
 
     #[tokio::test]
-    async fn footer_context_meter_uses_provider_input_and_context_thresholds() {
-        let cases = [
-            (699_u64, "69.9%", success_color()),
-            (700, "70.0%", warning_color()),
-            (899, "89.9%", warning_color()),
-            (900, "90.0%", error_color()),
-        ];
-        for (input, label, color) in cases {
+    async fn composer_status_renders_context_gauge_and_right_metadata() {
+        let mut app = App::new();
+        app.state.stats.context_input_token_estimate = 2_800;
+        app.state.stats.context_window = 32_000;
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_git_branch_for_test(Some("main".to_string()));
+        let area = Rect::new(0, 0, 140, 1);
+        let mut buffer = Buffer::empty(area);
+
+        render_composer_status(&app, area, &mut buffer);
+
+        let row = row_text(&buffer, area);
+        assert!(row.contains("· ready"), "{row:?}");
+        assert!(row.contains("ctx "), "{row:?}");
+        assert!(row.contains("8.7% 2.8k/32k"), "{row:?}");
+        assert!(row.contains("ctx •"), "{row:?}");
+        let filled_x = (area.left()..area.right())
+            .find(|x| buffer[(*x, area.y)].symbol() == "•")
+            .expect("dotted line gauge");
+        assert_eq!(buffer[(filled_x, area.y)].fg, accent_color());
+        assert_eq!(buffer[(filled_x + 1, area.y)].fg, subtle_color());
+        assert!(row.contains("claude-sonnet-4.5"), "{row:?}");
+        assert!(!row.contains("openrouter/"), "{row:?}");
+        assert!(row.contains("● high"), "{row:?}");
+        assert!(row.contains(" main"), "{row:?}");
+    }
+
+    #[tokio::test]
+    async fn composer_status_shows_zero_context_before_first_request() {
+        let app = App::new();
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buffer = Buffer::empty(area);
+
+        render_composer_status(&app, area, &mut buffer);
+
+        let row = row_text(&buffer, area);
+        assert!(row.contains("ctx "), "{row:?}");
+        assert!(row.contains("0%"), "{row:?}");
+
+        assert!(row.contains("ctx •"), "{row:?}");
+        let track_x = (area.left()..area.right())
+            .find(|x| buffer[(*x, area.y)].symbol() == "•")
+            .expect("dotted line gauge");
+        assert_eq!(buffer[(track_x, area.y)].fg, subtle_color());
+    }
+
+    #[tokio::test]
+    async fn composer_status_omits_whole_right_segments_using_cell_width() {
+        let mut app = App::new();
+        app.set_footer_git_branch_for_test(Some("特性".to_string()));
+
+        let wide = Rect::new(0, 0, 60, 1);
+        let mut wide_buffer = Buffer::empty(wide);
+        render_composer_status(&app, wide, &mut wide_buffer);
+        let wide_text = row_text(&wide_buffer, wide);
+        assert!(wide_text.contains("no model • ● off • "), "{wide_text:?}");
+        assert!(
+            wide_text.contains('特') && wide_text.contains('性'),
+            "{wide_text:?}"
+        );
+
+        let narrow = Rect::new(0, 0, 20, 1);
+        let mut narrow_buffer = Buffer::empty(narrow);
+        render_composer_status(&app, narrow, &mut narrow_buffer);
+        let narrow_text = row_text(&narrow_buffer, narrow);
+        assert!(narrow_text.contains("ctx 0%"), "{narrow_text:?}");
+        assert!(!narrow_text.contains("no model"), "{narrow_text:?}");
+        assert!(!narrow_text.contains("● off"), "{narrow_text:?}");
+        assert!(
+            !narrow_text.contains('特') && !narrow_text.contains('性'),
+            "{narrow_text:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_gauge_preserves_severity_thresholds() {
+        for (input, color) in [
+            (699_u64, success_color()),
+            (700, warning_color()),
+            (899, warning_color()),
+            (900, error_color()),
+        ] {
             let mut app = App::new();
-            app.state.stats.context_token_estimate = 999;
             app.state.stats.context_input_token_estimate = input;
             app.state.stats.context_window = 1_000;
-            let line = footer_line(&app, 120);
-            assert_eq!(span_exact(&line, label).style.fg, Some(color));
-            assert_eq!(span_exact(&line, "/1k").style.fg, Some(muted_color()));
+            let area = Rect::new(0, 0, 60, 1);
+            let mut buffer = Buffer::empty(area);
+            render_composer_status(&app, area, &mut buffer);
+            let label_x = (area.left()..area.right())
+                .find(|x| {
+                    buffer[(*x, area.y)]
+                        .symbol()
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit())
+                })
+                .expect("percentage should render");
+            assert_eq!(buffer[(label_x, area.y)].fg, color);
         }
-
-        let mut unknown = App::new();
-        unknown.state.stats.context_input_token_estimate = 900;
-        assert!(!line_text(&footer_line(&unknown, 120)).contains('%'));
-
-        let mut zero = App::new();
-        zero.state.stats.context_window = 1_000;
-        let zero_line = footer_line(&zero, 120);
-        assert_eq!(
-            span_exact(&zero_line, "0.0%").style.fg,
-            Some(success_color())
-        );
     }
 
     #[tokio::test]
-    async fn footer_truncates_to_rendered_width_without_panicking() {
-        let mut app = App::new();
-        app.state.stats.context_input_token_estimate = 1_234_567;
-        app.state.stats.context_output_token_estimate = 9_876_543;
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
-        app.set_footer_git_branch_for_test(Some("feature/usage-footer".to_string()));
-
-        let line = footer_line(&app, 24);
-        assert_eq!(spans_width(&line.spans), 24);
-    }
-
-    #[tokio::test]
-    async fn working_status_line_uses_runes_and_interrupt_copy() {
+    async fn working_lifecycle_is_animated_in_composer_status() {
         let mut app = App::new();
         app.state.begin_stream();
+        let area = Rect::new(0, 0, 100, 1);
+        let mut buffer = Buffer::empty(area);
 
-        let text = line_text(&working_line(&app));
+        render_composer_status(&app, area, &mut buffer);
 
-        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Working ("));
-        assert!(text.contains("esc to interrupt"));
-        assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
-    }
-
-    #[tokio::test]
-    async fn working_status_line_reports_manual_compression() {
-        let mut app = App::new();
-        app.set_compressing_context_for_test();
-
-        let text = line_text(&working_line(&app));
-
-        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Compressing…"));
-        assert!(text.contains("send disabled"));
-        assert!(!text.contains("Working ("));
-    }
-
-    #[tokio::test]
-    async fn working_status_line_shows_model_retry() {
-        let mut app = App::new();
-        app.state.begin_stream();
-        app.state
-            .view
-            .set_model_retry(1, 5, Duration::from_secs(10));
-
-        let text = line_text(&working_line(&app));
-
-        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Retrying model request in "));
-        assert!(text.contains("(1/5)"));
-        assert!(text.contains("esc to interrupt"));
-    }
-
-    #[tokio::test]
-    async fn checkpoint_status_line_reports_running_compression() {
-        let mut app = App::new();
-        app.state.begin_stream();
-        app.state
-            .apply_history_checkpoint(&cersei_agent::HistoryCheckpointEvent {
-                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
-                phase: cersei_agent::HistoryCheckpointPhase::Running,
-                reason: None,
-
-                duration_ms: None,
-                execution: None,
-            });
-
-        let text = line_text(&working_line(&app));
-
-        assert!(CANADIAN.symbols.iter().any(|frame| text.starts_with(frame)));
-        assert!(text.contains("Compressing context before task..."));
-    }
-    #[test]
-    fn spinner_advances_at_readable_cadence_with_canadian_symbols() {
-        assert_eq!(spinner_frame(Duration::ZERO), "ᔐ");
-        assert_eq!(
-            spinner_frame(Duration::from_nanos(
-                (SPINNER_FRAME_NANOS - 1).try_into().unwrap()
-            )),
-            "ᔐ"
-        );
-        assert_eq!(
-            spinner_frame(Duration::from_nanos(
-                SPINNER_FRAME_NANOS.try_into().unwrap()
-            )),
-            "ᯇ"
-        );
-        assert_eq!(
-            spinner_frame(Duration::from_nanos(
-                SPINNER_FRAME_NANOS.saturating_mul(2).try_into().unwrap()
-            )),
-            "ᔑ"
-        );
+        let row = row_text(&buffer, area);
+        assert!(row.chars().take(8).any(|symbol| symbol == '■'), "{row:?}");
+        assert!(row.contains("Working "), "{row:?}");
+        assert!(row.contains('s'), "{row:?}");
+        assert!(!row.contains("interrupt"), "{row:?}");
     }
 
     #[test]
-    fn shimmer_phase_is_quantized_to_thirty_fps() {
-        assert!(shimmer_phase(Duration::ZERO).abs() < f32::EPSILON);
-        assert!(
-            shimmer_phase(Duration::from_nanos(
-                (SHIMMER_FRAME_NANOS - 1).try_into().unwrap()
-            ))
-            .abs()
-                < f32::EPSILON
-        );
-        assert!(
-            shimmer_phase(Duration::from_nanos(
-                SHIMMER_FRAME_NANOS.try_into().unwrap()
-            )) > 0.0
-        );
-    }
-
-    #[test]
-    fn compact_tokens_matches_style_suffixes() {
+    fn snake_animation_bounces_and_compact_token_formatting_remains_stable() {
+        assert_eq!(snake_segment_start(0), (0, SnakeDirection::Right));
+        assert_eq!(snake_segment_start(3), (3, SnakeDirection::Right));
+        assert_eq!(snake_segment_start(4), (3, SnakeDirection::Left));
+        assert_eq!(snake_segment_start(7), (0, SnakeDirection::Left));
         assert_eq!(compact_tokens(999), "999");
         assert_eq!(compact_tokens(1_234), "1.2k");
-        assert_eq!(compact_tokens(100_000), "100k");
-        assert_eq!(compact_tokens(1_000_000), "1M");
         assert_eq!(compact_tokens(1_250_000), "1.3M");
     }
 }

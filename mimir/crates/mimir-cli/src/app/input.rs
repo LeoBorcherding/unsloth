@@ -226,17 +226,12 @@ impl App {
     }
 
     fn copy_selection_text(&mut self, text: &str) {
-        match clipboard::copy_text(text) {
-            Ok(clipboard::CopyMethod::NativeCommand) => self.state.set_status("Copied selection"),
-            Ok(clipboard::CopyMethod::TerminalAndNative) => {
-                self.state.set_status("Copied selection");
-            }
-            Ok(clipboard::CopyMethod::TerminalSequence) => {
-                self.state
-                    .set_status("Sent selection to terminal clipboard");
-            }
-            Err(_) => self.state.set_status("Copy failed"),
-        }
+        let status = if clipboard::copy_text(text).is_ok() {
+            "Copied"
+        } else {
+            "Copy failed"
+        };
+        self.state.set_status(status);
     }
 
     fn update_selection_autoscroll(&mut self, point: SelectionPoint) {
