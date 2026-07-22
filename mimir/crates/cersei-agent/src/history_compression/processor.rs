@@ -775,29 +775,13 @@ impl HistoryProcessor {
                     .tool_runtime
                     .clear_runtime_observations_through(sequence);
             }
-            emit_checkpoint_with_diagnostics(
+            Ok(finish_applied_checkpoint(
                 agent,
                 event_tx,
                 trigger,
-                HistoryCheckpointPhase::Applied,
-                None,
                 diagnostics,
-                true,
-            );
-            let input_token_estimate = projected_input_tokens(&projection);
-            emit(
-                agent,
-                event_tx,
-                &SessionEvent::Context(ContextEvent::Projection {
-                    projection: Arc::clone(&projection),
-                    input_token_estimate,
-                }),
-            );
-
-            Ok(crate::HistoryCompressionOutcome::Applied {
                 projection,
-                input_token_estimate,
-            })
+            ))
         }
         .await;
         if let Err(error) = &result {
@@ -812,6 +796,38 @@ impl HistoryProcessor {
             );
         }
         result
+    }
+}
+
+fn finish_applied_checkpoint(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    trigger: SessionCompactionTrigger,
+    diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
+    projection: Arc<SessionProjectionSnapshot>,
+) -> crate::HistoryCompressionOutcome {
+    emit_checkpoint_with_diagnostics(
+        agent,
+        event_tx,
+        trigger,
+        HistoryCheckpointPhase::Applied,
+        None,
+        diagnostics,
+        true,
+    );
+    let input_token_estimate = projected_input_tokens(&projection);
+    emit(
+        agent,
+        event_tx,
+        &SessionEvent::Context(ContextEvent::Projection {
+            projection: Arc::clone(&projection),
+            input_token_estimate,
+        }),
+    );
+
+    crate::HistoryCompressionOutcome::Applied {
+        projection,
+        input_token_estimate,
     }
 }
 

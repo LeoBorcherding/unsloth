@@ -2120,6 +2120,38 @@ async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
     );
 }
 
+fn assert_completed_automatic_checkpoint_events(events: &[SessionEvent]) {
+    assert!(matches!(
+        events.last(),
+        Some(SessionEvent::Run(RunEvent::Complete(_)))
+    ));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Running
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Projection {
+                input_token_estimate,
+                ..
+            }) if *input_token_estimate > 0
+        )
+    }));
+}
+
 #[tokio::test]
 async fn completed_run_preparation_changes_the_next_provider_request() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
@@ -2155,37 +2187,7 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
 
     // Preparation starts after completed-run persistence and is synchronized by the next run.
     let second_events = collect_stream_events(Arc::clone(&agent), "automatic next task").await;
-    assert!(matches!(
-        second_events.last(),
-        Some(SessionEvent::Run(RunEvent::Complete(_)))
-    ));
-
-    assert!(second_events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Running
-        )
-    }));
-
-    assert!(second_events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
-                if checkpoint.trigger == cersei_memory::SessionCompactionTrigger::Automatic
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
-        )
-    }));
-    assert!(second_events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Context(ContextEvent::Projection {
-                input_token_estimate,
-                ..
-            }) if *input_token_estimate > 0
-        )
-    }));
+    assert_completed_automatic_checkpoint_events(&second_events);
 
     let requests = provider.requests();
     let request = requests.last().expect("next request should be captured");
