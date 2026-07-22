@@ -180,13 +180,17 @@ pub(in crate::headless) fn event_record(
             "after_request_tokens": measurement.after_request_tokens,
             "execution": measurement.execution,
         }),
-        EventOutcome::ContextProjection(projection) => json!({
+        EventOutcome::ContextProjection {
+            projection,
+            input_token_estimate,
+        } => json!({
             "event": "context_projection",
             "session_id": &projection.session_id,
             "generation": projection.generation,
             "active_leaf": format!("{:?}", projection.active_leaf),
             "projected_entry_count": projection.projected_entries.len(),
             "model_message_count": projection.model_messages.len(),
+            "input_token_estimate": input_token_estimate,
         }),
         EventOutcome::TreeNavigationFinished(outcome) => match outcome {
             cersei_agent::events::TreeNavigationOutcome::Succeeded {

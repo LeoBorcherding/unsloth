@@ -245,8 +245,14 @@ pub enum ContextEvent {
     Checkpoint(HistoryCheckpointEvent),
 
     CheckpointMeasurement(HistoryCheckpointMeasurement),
-    Projection(Arc<SessionProjectionSnapshot>),
-    TokenWarning { pct_used: f64, state: WarningState },
+    Projection {
+        projection: Arc<SessionProjectionSnapshot>,
+        input_token_estimate: u64,
+    },
+    TokenWarning {
+        pct_used: f64,
+        state: WarningState,
+    },
 }
 
 impl ContextEvent {
@@ -257,7 +263,7 @@ impl ContextEvent {
             Self::Checkpoint(_) => "history_checkpoint",
 
             Self::CheckpointMeasurement(_) => "history_checkpoint_measurement",
-            Self::Projection(_) => "context_projection",
+            Self::Projection { .. } => "context_projection",
             Self::TokenWarning { .. } => "token_warning",
         }
     }

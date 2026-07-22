@@ -82,7 +82,7 @@ fn help_line(items: &[HelpItem]) -> Line<'static> {
         }
         spans.push(Span::styled(
             item.key,
-            Style::default().fg(muted_color()).bg(app_bg()),
+            Style::default().fg(subtle_color()).bg(app_bg()),
         ));
         if !item.description.is_empty() {
             spans.push(Span::styled(
@@ -118,6 +118,9 @@ mod tests {
         assert!(text.contains("/help"));
         assert!(!text.contains("Esc interrupt"));
         assert!(!text.contains("Send"));
+
+        assert_eq!(buffer[(0, area.y)].fg, subtle_color());
+        assert_eq!(buffer[(6, area.y)].fg, subtle_color());
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
     }
 

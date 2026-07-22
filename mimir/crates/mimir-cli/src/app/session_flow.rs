@@ -439,8 +439,7 @@ impl App {
         self.session.attach_agent(rebuilt.agent);
         self.sync_agent_mode();
         self.sync_runtime_plan_artifact();
-        self.connected_provider = Some(rebuilt.connection);
-        self.connected_model_supports_thinking = rebuilt.supports_thinking;
+        self.set_connected_provider(rebuilt.connection, rebuilt.supports_thinking);
     }
 
     fn attach_agent_for_projection(
@@ -622,9 +621,18 @@ impl App {
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
         self.sync_runtime_plan_artifact();
+        self.set_connected_provider(connection, supports_thinking);
+        Ok(())
+    }
+
+    pub(super) fn set_connected_provider(
+        &mut self,
+        connection: Connection,
+        supports_thinking: bool,
+    ) {
+        self.state.stats.context_window = connection.context_window();
         self.connected_provider = Some(connection);
         self.connected_model_supports_thinking = supports_thinking;
-        Ok(())
     }
 
     pub(super) fn set_default_connection(
@@ -941,11 +949,16 @@ impl App {
         self.apply_projection_runtime_state(projection, true);
     }
 
-    pub(super) fn apply_live_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
+    pub(super) fn apply_live_session_projection(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        input_token_estimate: u64,
+    ) {
         if projection.session_id != self.session_config.id {
             return;
         }
         self.state.apply_live_history_projection(projection);
+        self.state.stats.context_input_token_estimate = input_token_estimate;
         self.apply_projection_runtime_state(projection, false);
         self.refresh_status_from_session();
     }

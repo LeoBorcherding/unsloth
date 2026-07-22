@@ -78,6 +78,10 @@ impl Connection {
         &self.resolved
     }
 
+    pub fn context_window(&self) -> u64 {
+        self.resolved.context_window().unwrap_or_default()
+    }
+
     pub fn max_output_tokens(&self) -> Option<u32> {
         self.resolved.max_output_tokens()
     }

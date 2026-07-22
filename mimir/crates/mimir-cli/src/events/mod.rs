@@ -68,7 +68,10 @@ pub(crate) enum EventOutcome<'a> {
     HistoryCheckpoint(&'a HistoryCheckpointEvent),
 
     HistoryCheckpointMeasurement(&'a HistoryCheckpointMeasurement),
-    ContextProjection(&'a cersei_memory::SessionProjectionSnapshot),
+    ContextProjection {
+        projection: &'a cersei_memory::SessionProjectionSnapshot,
+        input_token_estimate: u64,
+    },
     TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
@@ -252,7 +255,13 @@ impl<'a> EventOutcome<'a> {
             ContextEvent::CheckpointMeasurement(measurement) => {
                 Self::HistoryCheckpointMeasurement(measurement)
             }
-            ContextEvent::Projection(projection) => Self::ContextProjection(projection),
+            ContextEvent::Projection {
+                projection,
+                input_token_estimate,
+            } => Self::ContextProjection {
+                projection,
+                input_token_estimate: *input_token_estimate,
+            },
             ContextEvent::TokenWarning { .. } => Self::TokenWarning,
         }
     }
@@ -322,7 +331,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ModeSelected { .. }
             | Self::HistoryCheckpoint(_)
             | Self::HistoryCheckpointMeasurement(_)
-            | Self::ContextProjection(_)
+            | Self::ContextProjection { .. }
             | Self::TreeNavigationFinished(_)
             | Self::TokenWarning
             | Self::CumulativeUsage(_)
@@ -493,7 +502,7 @@ impl EventRunState {
             | EventOutcome::ContextSnapshot(_)
             | EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::ContextProjection(_)
+            | EventOutcome::ContextProjection { .. }
             | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
             | EventOutcome::RunStatus(_)
@@ -640,7 +649,7 @@ impl EventRunStats {
             }
             EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::ContextProjection(_)
+            | EventOutcome::ContextProjection { .. }
             | EventOutcome::TreeNavigationFinished(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();

@@ -1392,7 +1392,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     };
     if !matches!(
         outcome,
-        crate::HistoryCompressionOutcome::Applied(_)
+        crate::HistoryCompressionOutcome::Applied { .. }
             | crate::HistoryCompressionOutcome::TimeUnavailable
     ) {
         let error = context_overflow_without_checkpoint(error);
@@ -1400,7 +1400,7 @@ async fn checkpoint_and_rebuild_after_overflow(
         record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
-    let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied(_));
+    let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
 
     let (mut request_bundle, analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
@@ -1517,7 +1517,7 @@ async fn stream_model_turn(
                 request_kind,
             ));
         };
-        if matches!(outcome, crate::HistoryCompressionOutcome::Applied(_)) {
+        if matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. }) {
             (request_bundle, analysis, context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 &request_guidance,

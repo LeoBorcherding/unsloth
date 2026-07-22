@@ -2177,6 +2177,15 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
                     && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
         )
     }));
+    assert!(second_events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Projection {
+                input_token_estimate,
+                ..
+            }) if *input_token_estimate > 0
+        )
+    }));
 
     let requests = provider.requests();
     let request = requests.last().expect("next request should be captured");
@@ -3776,7 +3785,7 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
     .await
     .expect("active checkpoint should succeed")
     .expect("active checkpoint should return an outcome");
-    let crate::HistoryCompressionOutcome::Applied(projection) = outcome else {
+    let crate::HistoryCompressionOutcome::Applied { projection, .. } = outcome else {
         panic!("active checkpoint should apply");
     };
 
@@ -3918,7 +3927,7 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         .expect("later active checkpoint should process");
     assert!(matches!(
         outcome,
-        crate::HistoryCompressionOutcome::Applied(_)
+        crate::HistoryCompressionOutcome::Applied { .. }
     ));
 
     assert!(

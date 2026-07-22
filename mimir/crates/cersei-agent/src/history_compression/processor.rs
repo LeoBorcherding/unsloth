@@ -784,13 +784,20 @@ impl HistoryProcessor {
                 diagnostics,
                 true,
             );
+            let input_token_estimate = projected_input_tokens(&projection);
             emit(
                 agent,
                 event_tx,
-                &SessionEvent::Context(ContextEvent::Projection(Arc::clone(&projection))),
+                &SessionEvent::Context(ContextEvent::Projection {
+                    projection: Arc::clone(&projection),
+                    input_token_estimate,
+                }),
             );
 
-            Ok(crate::HistoryCompressionOutcome::Applied(projection))
+            Ok(crate::HistoryCompressionOutcome::Applied {
+                projection,
+                input_token_estimate,
+            })
         }
         .await;
         if let Err(error) = &result {

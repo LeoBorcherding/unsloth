@@ -25,7 +25,10 @@ mod tests {
 #[derive(Debug, Clone)]
 pub enum HistoryCompressionOutcome {
     /// A hard checkpoint replaced the model projection.
-    Applied(std::sync::Arc<cersei_memory::SessionProjectionSnapshot>),
+    Applied {
+        projection: std::sync::Arc<cersei_memory::SessionProjectionSnapshot>,
+        input_token_estimate: u64,
+    },
     /// No completed run exists beyond the latest applicable checkpoint.
     NoCompletedHistory,
     /// The session revision or active leaf changed while facts were prepared.

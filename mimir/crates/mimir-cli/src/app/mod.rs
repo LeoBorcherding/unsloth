@@ -644,8 +644,7 @@ impl App {
         connection: Connection,
         supports_thinking: bool,
     ) {
-        self.connected_provider = Some(connection);
-        self.connected_model_supports_thinking = supports_thinking;
+        self.set_connected_provider(connection, supports_thinking);
     }
 
     #[cfg(test)]

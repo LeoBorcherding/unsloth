@@ -358,7 +358,10 @@ fn text_only_connection() -> crate::llm::connection::Connection {
         cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: "text-only-model".to_string(),
-        models: vec![cersei_provider::registry::ModelSpec::new("text-only-model")],
+        models: vec![cersei_provider::registry::ModelSpec {
+            context_window: Some(128_000),
+            ..cersei_provider::registry::ModelSpec::new("text-only-model")
+        }],
     };
     crate::llm::connection::ConnectionDraft::new(
         provider,
@@ -366,6 +369,16 @@ fn text_only_connection() -> crate::llm::connection::Connection {
     )
     .with_model("text-only-model")
     .expect("text-only test connection should resolve")
+}
+
+#[test]
+fn connected_provider_initializes_context_window_before_first_turn() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.set_connected_provider(text_only_connection(), false);
+
+    assert_eq!(app.state.stats.context_input_token_estimate, 0);
+    assert_eq!(app.state.stats.context_window, 128_000);
 }
 
 fn reasoning_connection(
@@ -540,10 +553,12 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         .await
         .expect("session should project");
 
-    app.apply_live_session_projection(&projection);
+    app.apply_live_session_projection(&projection, 44_000);
 
     assert_eq!(agent.status_items()[0].step, "Preserve live status");
     assert_eq!(app.state.status.items()[0].step, "Preserve live status");
+
+    assert_eq!(app.state.stats.context_input_token_estimate, 44_000);
 }
 
 fn completed_subagent_snapshot(
@@ -6600,6 +6615,8 @@ async fn manual_compression_runs_immediately_while_idle() {
     app.handle_event(event)
         .await
         .expect("completion should apply");
+
+    assert!(app.state.stats.context_input_token_estimate > 0);
 
     assert!(app.pending_compression.is_none());
     assert_eq!(app.state.view.status, "The context has been compressed!");

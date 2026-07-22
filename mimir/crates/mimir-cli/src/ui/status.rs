@@ -165,7 +165,7 @@ fn render_composer_left(
                 )))
                 .filled_symbol("•")
                 .unfilled_symbol("•")
-                .filled_style(Style::default().fg(accent_color()).bg(app_bg()))
+                .filled_style(Style::default().fg(context.gauge_color).bg(app_bg()))
                 .unfilled_style(Style::default().fg(subtle_color()).bg(app_bg()))
                 .style(Style::default().bg(app_bg()))
                 .render(Rect::new(cursor, area.y, line_gauge_width, 1), buf);
@@ -408,6 +408,7 @@ struct ContextMeter {
     ratio: f64,
     label: String,
     color: ratatui::style::Color,
+    gauge_color: ratatui::style::Color,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,8 +423,9 @@ fn active_context_meter(app: &App) -> ContextMeter {
     if window == 0 {
         return ContextMeter {
             ratio: 0.0,
-            label: "0%".to_string(),
+            label: "0/0".to_string(),
             color: context_severity_color(ContextSeverity::Normal),
+            gauge_color: context_gauge_color(ContextSeverity::Normal),
         };
     }
     let used = app.state.stats.context_input_token_estimate;
@@ -433,14 +435,9 @@ fn active_context_meter(app: &App) -> ContextMeter {
     let ratio = f64::from(u16::try_from(tenths).unwrap_or(1_000)) / 1_000.0;
     ContextMeter {
         ratio,
-        label: format!(
-            "{}.{:01}% {}/{}",
-            tenths / 10,
-            tenths % 10,
-            compact_tokens(used),
-            compact_tokens(window)
-        ),
+        label: format!("{}/{}", compact_tokens(used), compact_tokens(window)),
         color: context_severity_color(severity),
+        gauge_color: context_gauge_color(severity),
     }
 }
 
@@ -457,6 +454,14 @@ fn context_severity(tenths: u128) -> ContextSeverity {
 fn context_severity_color(severity: ContextSeverity) -> ratatui::style::Color {
     match severity {
         ContextSeverity::Normal => success_color(),
+        ContextSeverity::Warning => warning_color(),
+        ContextSeverity::Critical => error_color(),
+    }
+}
+
+fn context_gauge_color(severity: ContextSeverity) -> ratatui::style::Color {
+    match severity {
+        ContextSeverity::Normal => accent_color(),
         ContextSeverity::Warning => warning_color(),
         ContextSeverity::Critical => error_color(),
     }
@@ -546,7 +551,9 @@ mod tests {
             .expect("openrouter provider should exist")
             .clone();
         provider.default_model = model.to_string();
-        provider.models = vec![ModelSpec::new(model)];
+        let mut model_spec = ModelSpec::new(model);
+        model_spec.context_window = Some(272_000);
+        provider.models = vec![model_spec];
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         crate::llm::connection::ConnectionDraft::new(provider, auth)
@@ -604,9 +611,9 @@ mod tests {
     #[tokio::test]
     async fn composer_status_renders_context_gauge_and_right_metadata() {
         let mut app = App::new();
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.state.stats.context_input_token_estimate = 2_800;
         app.state.stats.context_window = 32_000;
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.set_footer_git_branch_for_test(Some("main".to_string()));
         let area = Rect::new(0, 0, 140, 1);
         let mut buffer = Buffer::empty(area);
@@ -616,7 +623,8 @@ mod tests {
         let row = row_text(&buffer, area);
         assert!(row.contains("· ready"), "{row:?}");
         assert!(row.contains("ctx "), "{row:?}");
-        assert!(row.contains("8.7% 2.8k/32k"), "{row:?}");
+        assert!(row.contains("2.8k/32k"), "{row:?}");
+        assert!(!row.contains('%'), "{row:?}");
         assert!(row.contains("ctx •"), "{row:?}");
         let filled_x = (area.left()..area.right())
             .find(|x| buffer[(*x, area.y)].symbol() == "•")
@@ -630,8 +638,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn composer_status_shows_zero_context_before_first_request() {
-        let app = App::new();
+    async fn composer_status_shows_model_window_before_first_request() {
+        let mut app = App::new();
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         let area = Rect::new(0, 0, 80, 1);
         let mut buffer = Buffer::empty(area);
 
@@ -639,7 +648,8 @@ mod tests {
 
         let row = row_text(&buffer, area);
         assert!(row.contains("ctx "), "{row:?}");
-        assert!(row.contains("0%"), "{row:?}");
+        assert!(row.contains("0/272k"), "{row:?}");
+        assert!(!row.contains('%'), "{row:?}");
 
         assert!(row.contains("ctx •"), "{row:?}");
         let track_x = (area.left()..area.right())
@@ -667,7 +677,8 @@ mod tests {
         let mut narrow_buffer = Buffer::empty(narrow);
         render_composer_status(&app, narrow, &mut narrow_buffer);
         let narrow_text = row_text(&narrow_buffer, narrow);
-        assert!(narrow_text.contains("ctx 0%"), "{narrow_text:?}");
+        assert!(narrow_text.contains("ctx 0/0"), "{narrow_text:?}");
+        assert!(!narrow_text.contains('%'), "{narrow_text:?}");
         assert!(!narrow_text.contains("no model"), "{narrow_text:?}");
         assert!(!narrow_text.contains("● off"), "{narrow_text:?}");
         assert!(
@@ -678,11 +689,11 @@ mod tests {
 
     #[tokio::test]
     async fn context_gauge_preserves_severity_thresholds() {
-        for (input, color) in [
-            (699_u64, success_color()),
-            (700, warning_color()),
-            (899, warning_color()),
-            (900, error_color()),
+        for (input, label_color, gauge_color) in [
+            (699_u64, success_color(), accent_color()),
+            (700, warning_color(), warning_color()),
+            (899, warning_color(), warning_color()),
+            (900, error_color(), error_color()),
         ] {
             let mut app = App::new();
             app.state.stats.context_input_token_estimate = input;
@@ -698,8 +709,13 @@ mod tests {
                         .next()
                         .is_some_and(|c| c.is_ascii_digit())
                 })
-                .expect("percentage should render");
-            assert_eq!(buffer[(label_x, area.y)].fg, color);
+                .expect("context values should render");
+            assert_eq!(buffer[(label_x, area.y)].fg, label_color);
+
+            let filled_x = (area.left()..area.right())
+                .find(|x| buffer[(*x, area.y)].symbol() == "•")
+                .expect("filled context gauge should render");
+            assert_eq!(buffer[(filled_x, area.y)].fg, gauge_color);
         }
     }
 

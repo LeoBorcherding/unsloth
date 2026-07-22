@@ -276,7 +276,10 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
             }),
         ),
 
-        ContextEvent::Projection(projection) => (
+        ContextEvent::Projection {
+            projection,
+            input_token_estimate,
+        } => (
             "context_projection",
             json!({
                 "session_id": projection.session_id,
@@ -286,6 +289,7 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "model_message_count": projection.model_messages.len(),
                 "assistant_turns": projection.transcript_counts.assistant_turns,
                 "tool_results": projection.transcript_counts.tool_results,
+                "input_token_estimate": input_token_estimate,
             }),
         ),
         ContextEvent::TokenWarning { pct_used, state } => (

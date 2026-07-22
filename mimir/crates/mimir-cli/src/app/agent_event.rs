@@ -130,8 +130,11 @@ impl App {
             EventOutcome::HistoryCheckpoint(checkpoint) => {
                 self.state.apply_history_checkpoint(checkpoint);
             }
-            EventOutcome::ContextProjection(projection) => {
-                self.apply_live_session_projection(projection);
+            EventOutcome::ContextProjection {
+                projection,
+                input_token_estimate,
+            } => {
+                self.apply_live_session_projection(projection, input_token_estimate);
             }
             EventOutcome::TreeNavigationFinished(outcome) => {
                 self.handle_tree_navigation_finished(outcome);
