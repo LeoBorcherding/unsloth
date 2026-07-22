@@ -561,7 +561,7 @@ fn replace_history_restores_status_snapshot() {
             name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
             arguments: serde_json::json!({
                 "items": [
-                    {"step": "Old", "status": "pending"}
+                    {"step": "Old", "active_form": "Working on old status", "status": "pending", "blocked_by": []}
                 ]
             }),
             provider_data: serde_json::Value::Null,
@@ -576,8 +576,8 @@ fn replace_history_restores_status_snapshot() {
             serde_json::json!({
                 "tool": cersei_tools::tool_names::UPDATE_STATUS,
                 "items": [
-                    {"step": "Map repository", "status": "completed"},
-                    {"step": "Inspect package", "status": "in_progress"}
+                    {"step": "Map repository", "active_form": "Mapping the repository", "status": "completed", "blocked_by": []},
+                    {"step": "Inspect package", "active_form": "Inspecting the package", "status": "in_progress", "blocked_by": [1]}
                 ],
                 "completed": 1,
                 "total": 2
@@ -586,7 +586,10 @@ fn replace_history_restores_status_snapshot() {
     ]);
 
     assert_eq!(state.status.total_count(), 2);
-    assert_eq!(state.status.completed_count(), 1);
+    assert_eq!(
+        state.status.items()[0].status,
+        cersei_tools::status_update::StatusItemStatus::Completed
+    );
     assert_eq!(state.status.items()[1].step, "Inspect package");
 }
 

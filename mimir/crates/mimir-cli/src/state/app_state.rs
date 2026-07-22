@@ -9,10 +9,11 @@ use cersei_types::{ImageSource, Message};
 use crate::file_reference::MentionPicker;
 
 use super::{
-    HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface, PlanState,
-    PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolFinishedUpdate, ToolStartedUpdate,
-    TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser, TreeActionTarget,
-    TreeNavigationSelection, ViewState, input_mode::InputModeState, status::StatusState,
+    ActiveTaskMetrics, HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface,
+    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolFinishedUpdate,
+    ToolStartedUpdate, TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser,
+    TreeActionTarget, TreeNavigationSelection, ViewState, input_mode::InputModeState,
+    status::StatusState,
 };
 
 #[derive(Debug)]
@@ -56,8 +57,32 @@ impl AppState {
     }
 
     pub fn set_status_items(&mut self, status: Vec<cersei_tools::status_update::StatusItem>) {
-        self.status.set_items(status);
+        self.status.set_items(
+            status,
+            self.stats.cumulative_input_tokens,
+            self.stats.cumulative_output_tokens,
+        );
         self.view.dirty = true;
+    }
+
+    pub fn begin_parent_agent_execution(&mut self) {
+        self.status.begin_parent_execution(
+            self.stats.cumulative_input_tokens,
+            self.stats.cumulative_output_tokens,
+        );
+        self.view.dirty = true;
+    }
+
+    pub fn end_parent_agent_execution(&mut self) {
+        self.status.end_parent_execution();
+        self.view.dirty = true;
+    }
+
+    pub(crate) fn active_task_metrics(&self) -> Option<ActiveTaskMetrics> {
+        self.status.active_task_metrics(
+            self.stats.cumulative_input_tokens,
+            self.stats.cumulative_output_tokens,
+        )
     }
 
     pub fn push_user(&mut self, content: impl Into<String>) {
@@ -341,9 +366,20 @@ impl AppState {
         projection: &SessionProjectionSnapshot,
         history_replaced: bool,
     ) {
-        self.status = StatusState::from_messages(&projection.model_messages);
+        let status_items =
+            cersei_tools::status_update::latest_status_from_messages(&projection.model_messages)
+                .map(|snapshot| snapshot.items);
         self.stats
             .update_cumulative_usage_from_usage(&projection.cumulative_usage);
+        if history_replaced {
+            self.status = StatusState::from_items(status_items.unwrap_or_default());
+        } else if let Some(status_items) = status_items {
+            self.status.set_items(
+                status_items,
+                self.stats.cumulative_input_tokens,
+                self.stats.cumulative_output_tokens,
+            );
+        }
 
         if history_replaced || !self.view.is_streaming {
             self.stats.reset_context_estimate();

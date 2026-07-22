@@ -438,11 +438,15 @@ fn update_status_output_uses_active_item_summary() {
             "items": [
                 {
                     "step": "Map repository",
-                    "status": "completed"
+                    "active_form": "Mapping the repository",
+                    "status": "completed",
+                    "blocked_by": []
                 },
                 {
                     "step": "Inspect Python package",
-                    "status": "in_progress"
+                    "active_form": "Inspecting the Python package",
+                    "status": "in_progress",
+                    "blocked_by": [1]
                 }
             ]
         }),
@@ -470,7 +474,9 @@ fn update_status_completed_output_is_compact() {
             "items": [
                 {
                     "step": "Summarize findings",
-                    "status": "completed"
+                    "active_form": "Summarizing findings",
+                    "status": "completed",
+                    "blocked_by": []
                 }
             ]
         }),
@@ -1597,12 +1603,12 @@ fn non_exploring_shell_preserves_command_and_output() {
     );
     assert_eq!(
         span_fg(&lines[1], "Finished dev profile"),
-        theme::muted_style().fg
+        theme::shell_output_style().fg
     );
 }
 
 #[test]
-fn non_exploring_shell_mutes_each_output_line() {
+fn non_exploring_shell_uses_themed_output_style_for_each_line() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
@@ -1612,8 +1618,14 @@ fn non_exploring_shell_mutes_each_output_line() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
-    assert_eq!(span_fg(&lines[1], "stdout line"), theme::muted_style().fg);
-    assert_eq!(span_fg(&lines[2], "stderr line"), theme::muted_style().fg);
+    assert_eq!(
+        span_fg(&lines[1], "stdout line"),
+        theme::shell_output_style().fg
+    );
+    assert_eq!(
+        span_fg(&lines[2], "stderr line"),
+        theme::shell_output_style().fg
+    );
 }
 
 #[test]

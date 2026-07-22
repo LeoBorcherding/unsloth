@@ -291,7 +291,6 @@ fn prepare_app_layout(
     } else {
         full_status_height
     };
-    let prompt_gap_height = idle_prompt_gap_height(work_status_height, prompt_full_width);
     let areas = app_areas(
         area,
         AppAreaSpec {
@@ -299,7 +298,6 @@ fn prepare_app_layout(
             agents_height: agents
                 .as_ref()
                 .map_or(0, subagents::PreparedAgentsWidget::height),
-            prompt_gap_height,
             prompt_height: prompt_area_height_cached(app, prompt_width, prompt_cache),
             inline_prompt_visible: prompt_full_width,
         },
@@ -335,10 +333,11 @@ fn render_prepared_agents(prepared: &PreparedAppFrame, buf: &mut Buffer) {
 
 fn render_optional_work_status(app: &App, area: Option<Rect>, compact: bool, buf: &mut Buffer) {
     if let Some(area) = area {
+        let metrics = app.state.active_task_metrics();
         if compact {
-            render_compact_status(&app.state.status, area, buf);
+            render_compact_status(&app.state.status, metrics.as_ref(), area, buf);
         } else {
-            render_status_band(&app.state.status, area, buf);
+            render_status_band(&app.state.status, metrics.as_ref(), area, buf);
         }
     }
 }
@@ -374,19 +373,12 @@ fn work_status_height(app: &App) -> u16 {
     }
 }
 
-const fn idle_prompt_gap_height(work_status_height: u16, prompt_full_width: bool) -> u16 {
-    if prompt_full_width && work_status_height == 0 {
-        0
-    } else {
-        1
-    }
-}
+const TRANSCRIPT_BOTTOM_GAP_HEIGHT: u16 = 1;
 
 #[derive(Debug, Clone, Copy)]
 struct AppAreaSpec {
     work_status_height: u16,
     agents_height: u16,
-    prompt_gap_height: u16,
     prompt_height: u16,
     inline_prompt_visible: bool,
 }
@@ -395,19 +387,19 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
     let AppAreaSpec {
         work_status_height,
         agents_height,
-        prompt_gap_height,
         prompt_height,
         inline_prompt_visible,
     } = spec;
-    let mut constraints = vec![Constraint::Length(STATUS_HEIGHT), Constraint::Min(1)];
+    let mut constraints = vec![
+        Constraint::Length(STATUS_HEIGHT),
+        Constraint::Min(1),
+        Constraint::Length(TRANSCRIPT_BOTTOM_GAP_HEIGHT),
+    ];
     if work_status_height > 0 {
         constraints.push(Constraint::Length(work_status_height));
     }
     if agents_height > 0 {
         constraints.push(Constraint::Length(agents_height));
-    }
-    if prompt_gap_height > 0 {
-        constraints.push(Constraint::Length(prompt_gap_height));
     }
     let composer_height = if inline_prompt_visible {
         prompt_height
@@ -419,7 +411,7 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
     let chunks = Layout::vertical(constraints).split(area);
     let header = chunks[0];
     let messages = chunks[1];
-    let mut index = 2;
+    let mut index = 3;
     let work_status = if work_status_height > 0 {
         let area = chunks[index];
         index += 1;
@@ -434,9 +426,6 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
     } else {
         None
     };
-    if prompt_gap_height > 0 {
-        index += 1;
-    }
 
     let composer_area = chunks[index];
     let (composer_panel, composer_status, composer_help, input) = if inline_prompt_visible {
@@ -861,7 +850,9 @@ mod tests {
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
+                active_form: "Map repository".to_string(),
                 status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
             }]);
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 10);
@@ -874,8 +865,8 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("Tasks  0/1"));
-        assert!(text.contains("● Map repository"));
+        assert!(text.contains("● 1 task (0 done, 1 in progress, 0 open)"));
+        assert!(text.contains("▪ #1 Map repository"));
         assert!(text.contains("Ask anything…"));
         assert!(!text.contains("mimir coding agent"));
     }
@@ -886,8 +877,14 @@ mod tests {
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
+                active_form: "Map repository".to_string(),
                 status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
             }]);
+
+        app.state.begin_parent_agent_execution();
+        app.state.stats.cumulative_input_tokens = 4_100;
+        app.state.stats.cumulative_output_tokens = 1_200;
         insert_running_subagent(&app, "Find auth files");
         let area = Rect::new(0, 0, 80, 16);
         let mut transcript_cache = TranscriptRenderCache::default();
@@ -902,11 +899,14 @@ mod tests {
         let tasks = prepared.areas.work_status.expect("compact tasks area");
         assert_eq!(tasks.height, 1);
         let text = buffer_text(&buffer);
-        assert!(text.contains("Tasks  0/1 · ● Map repository"));
+        assert!(text.contains("● 1 task (0 done, 1 in progress, 0 open)"));
+        assert!(text.contains("#1 Map repository"));
+        assert!(text.contains("∗ #1 Map repository"), "{text}");
+        assert!(!text.contains("↑ 4.1k ↓ 1.2k"));
         assert!(text.contains("● Agents"));
         assert!(text.contains("Find auth"), "{text}");
         let tasks_row = (area.top()..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Tasks"))
+            .find(|row| row_text(&buffer, area, *row).contains("● 1 task"))
             .expect("tasks summary");
         let agents_row = (area.top()..area.bottom())
             .find(|row| row_text(&buffer, area, *row).contains("Agents"))
@@ -920,7 +920,9 @@ mod tests {
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
+                active_form: "Map repository".to_string(),
                 status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
             }]);
         insert_running_subagent(&app, "Hidden while commands are open");
         app.state.view.overlay =
@@ -946,7 +948,9 @@ mod tests {
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "A status row that the widget replaces".to_string(),
+                active_form: "A status row that the widget replaces".to_string(),
                 status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
             }]);
         insert_running_subagent(
             &app,
@@ -962,13 +966,18 @@ mod tests {
 
         let agents = prepared.areas.agents.expect("agent widget area");
         let tasks = prepared.areas.work_status.expect("compact tasks area");
-        assert_eq!(prepared.areas.messages.bottom(), tasks.top());
+        assert_eq!(prepared.areas.messages.bottom() + 1, tasks.top());
+        assert!(row_is_blank(
+            &buffer,
+            area,
+            prepared.areas.messages.bottom()
+        ));
         assert_eq!(tasks.bottom(), agents.top());
         let composer_status = prepared
             .areas
             .composer_status
             .expect("composer status area");
-        assert!(agents.bottom() <= composer_status.top());
+        assert_eq!(agents.bottom(), composer_status.top());
         assert_eq!(composer_status.bottom(), prepared.areas.input.top());
         assert!(prepared.areas.input.bottom() <= area.bottom());
         let agents_row = (area.top()..area.bottom())
@@ -978,7 +987,11 @@ mod tests {
             .find(|row| row_text(&buffer, area, *row).contains("Ask anything…"))
             .expect("prompt placeholder");
         assert!(agents_row < prompt_row);
-        assert!(buffer_text(&buffer).contains("Tasks  0/1 · ● A status"));
+        let tasks_text = row_text(&buffer, area, tasks.y);
+        assert!(
+            tasks_text.trim_start().starts_with("● 1 task"),
+            "{tasks_text}"
+        );
     }
 
     #[tokio::test]
@@ -1057,7 +1070,6 @@ mod tests {
             AppAreaSpec {
                 work_status_height: 0,
                 agents_height: 0,
-                prompt_gap_height: 1,
                 prompt_height: PROMPT_HEIGHT,
                 inline_prompt_visible: false,
             },
@@ -1075,13 +1087,12 @@ mod tests {
     }
 
     #[test]
-    fn app_areas_leave_blank_row_between_work_status_and_composer_status() {
+    fn app_areas_leave_blank_row_between_transcript_and_work_status() {
         let areas = app_areas(
             Rect::new(0, 0, 80, 12),
             AppAreaSpec {
                 work_status_height: 3,
                 agents_height: 0,
-                prompt_gap_height: 1,
                 prompt_height: PROMPT_HEIGHT,
                 inline_prompt_visible: false,
             },
@@ -1089,7 +1100,8 @@ mod tests {
         let work_status = areas.work_status.expect("task status should be visible");
         let composer_status = areas.composer_status.expect("composer status");
 
-        assert_eq!(composer_status.y, work_status.bottom() + 1);
+        assert_eq!(work_status.y, areas.messages.bottom() + 1);
+        assert_eq!(composer_status.y, work_status.bottom());
         assert_eq!(areas.input.y, composer_status.bottom());
     }
 
@@ -1101,7 +1113,6 @@ mod tests {
             AppAreaSpec {
                 work_status_height: 0,
                 agents_height: 0,
-                prompt_gap_height: 0,
                 prompt_height: chooser_height,
                 inline_prompt_visible: true,
             },
@@ -1110,7 +1121,7 @@ mod tests {
         assert_eq!(areas.input.x, 0);
         assert_eq!(areas.input.width, 80);
         assert_eq!(areas.input.height, chooser_height);
-        assert_eq!(areas.input.y, areas.messages.bottom());
+        assert_eq!(areas.input.y, areas.messages.bottom() + 1);
         assert!(areas.composer_status.is_none());
 
         assert!(areas.composer_panel.is_none());
@@ -1242,7 +1253,9 @@ mod tests {
         app.state
             .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
+                active_form: "Map repository".to_string(),
                 status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
             }]);
         app.state.plan.set_document(crate::plan::PlanDocument::new(
             "session-a".to_string(),
@@ -1264,7 +1277,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Plan · ship-feature"));
-        assert!(!text.contains("Tasks  0/1"));
-        assert!(!text.contains("● Map repository"));
+        assert!(!text.contains("● 1 task (0 done, 1 in progress, 0 open)"));
+        assert!(!text.contains("▪ #1 Map repository"));
     }
 }

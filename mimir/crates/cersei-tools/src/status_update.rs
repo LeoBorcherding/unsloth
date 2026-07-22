@@ -16,7 +16,9 @@ const STATUS_BOUNDARY_DETAILS_KEY: &str = "status_boundary";
 #[serde(deny_unknown_fields)]
 pub struct StatusItem {
     pub step: String,
+    pub active_form: String,
     pub status: StatusItemStatus,
+    pub blocked_by: Vec<usize>,
 }
 
 /// Status item state.
@@ -146,14 +148,29 @@ impl Tool for StatusUpdateTool {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "step": { "type": "string", "description": "Concrete task step." },
+                            "step": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Concrete task step in stable source order."
+                            },
+                            "active_form": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Concise present-progress text shown while this task is active."
+                            },
                             "status": {
                                 "type": "string",
                                 "enum": ["pending", "in_progress", "completed", "failed", "cancelled"],
-                                "description": "Current state for this step. Use failed for blocked or unsuccessful terminal work; use cancelled for intentionally abandoned work."
+                                "description": "Current state for this step. Use failed for unsuccessful terminal work and cancelled for intentionally abandoned work; use blocked_by for task dependencies."
+                            },
+                            "blocked_by": {
+                                "type": "array",
+                                "description": "Unique 1-based source-order indexes of tasks that block this task; never include this task's own index.",
+                                "items": { "type": "integer", "minimum": 1 },
+                                "uniqueItems": true
                             }
                         },
-                        "required": ["step", "status"]
+                        "required": ["step", "active_form", "status", "blocked_by"]
                     }
                 },
                 "next_step": {
@@ -169,11 +186,11 @@ impl Tool for StatusUpdateTool {
         crate::explicit_contract(
             self,
             "Update the current structured work status.",
-            "Send the complete current work-status snapshot for non-trivial multi-step work: optional concise analysis, items with step/status, and optional next_step. Analysis should contain only critical findings, decisions, blockers, and verified outcomes, not a transcript or Plan Mode proposal. Keep at most one item in_progress; use failed for unsuccessful terminal work and cancelled for intentionally abandoned work.",
+            "Send the complete current work-status snapshot for non-trivial multi-step work: optional concise analysis, items with step/active_form/status/blocked_by, and optional next_step. Keep items in stable source order. Use concise present-progress active_form text and 1-based blocked_by indexes from that order. Analysis should contain only critical findings, decisions, blockers, and verified outcomes, not a transcript or Plan Mode proposal. Keep at most one item in_progress; use failed for unsuccessful terminal work and cancelled for intentionally abandoned work.",
             &[
-                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#,
+                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","active_form":"Patching the contract","status":"in_progress","blocked_by":[]},{"step":"Run focused tests","active_form":"Running focused tests","status":"pending","blocked_by":[1]}],"next_step":"Edit the contract module."}"#,
             ],
-            "If validation fails, resend the full items array with non-empty step values and at most one in_progress item.",
+            "If validation fails, resend the full items array with non-empty step and active_form values, valid unique blocker indexes, and at most one in_progress item.",
         )
     }
 
@@ -216,13 +233,38 @@ fn normalize_status(snapshot: &mut StatusSnapshot) {
         .map(ToOwned::to_owned);
     for item in &mut snapshot.items {
         item.step = item.step.trim().to_string();
+        item.active_form = item.active_form.trim().to_string();
     }
 }
 
 fn validate_status(snapshot: &StatusSnapshot) -> std::result::Result<(), String> {
-    for item in &snapshot.items {
+    for (index, item) in snapshot.items.iter().enumerate() {
+        let item_number = index + 1;
         if item.step.is_empty() {
             return Err("update_status items require non-empty step".to_string());
+        }
+        if item.active_form.is_empty() {
+            return Err("update_status items require non-empty active_form".to_string());
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for &blocker in &item.blocked_by {
+            if !(1..=snapshot.items.len()).contains(&blocker) {
+                return Err(format!(
+                    "update_status item {item_number} blocked_by index {blocker} is outside 1..={}",
+                    snapshot.items.len()
+                ));
+            }
+            if blocker == item_number {
+                return Err(format!(
+                    "update_status item {item_number} cannot be blocked by itself"
+                ));
+            }
+            if !seen.insert(blocker) {
+                return Err(format!(
+                    "update_status item {item_number} has duplicate blocked_by index {blocker}"
+                ));
+            }
         }
     }
 
@@ -251,7 +293,24 @@ fn status_summary(snapshot: &StatusSnapshot) -> String {
                 StatusItemStatus::Cancelled => "[-]",
                 StatusItemStatus::Failed => "[!]",
             };
-            format!("{}. {marker} {}", index + 1, item.step)
+            let label = if item.status == StatusItemStatus::InProgress {
+                &item.active_form
+            } else {
+                &item.step
+            };
+            let blockers = if item.blocked_by.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (blocked by {})",
+                    item.blocked_by
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            format!("{}. {marker} {label}{blockers}", index + 1)
         })
         .collect::<Vec<_>>();
     let mut text = format!(
@@ -325,19 +384,53 @@ mod tests {
         crate::test_support::tool_context_with_session(std::env::temp_dir(), "status-test")
     }
 
-    #[test]
-    fn update_status_needs_no_user_permission() {
-        let tool = StatusUpdateTool;
-
-        assert_eq!(tool.permission_level(), PermissionLevel::None);
+    fn item(step: &str, active_form: &str, status: &str, blocked_by: &[usize]) -> Value {
+        serde_json::json!({
+            "step": step,
+            "active_form": active_form,
+            "status": status,
+            "blocked_by": blocked_by,
+        })
     }
 
     #[test]
-    fn update_status_contract_discourages_transcript_updates() {
+    fn update_status_needs_no_user_permission() {
+        assert_eq!(StatusUpdateTool.permission_level(), PermissionLevel::None);
+    }
+
+    #[test]
+    fn update_status_schema_and_contract_require_enriched_items() {
         let tool = StatusUpdateTool;
         let schema = tool.input_schema();
         let contract = tool.contract();
+        let item_schema = &schema["properties"]["items"]["items"];
 
+        assert_eq!(
+            item_schema["required"],
+            serde_json::json!(["step", "active_form", "status", "blocked_by"])
+        );
+        assert_eq!(item_schema["properties"]["active_form"]["minLength"], 1);
+        assert_eq!(
+            item_schema["properties"]["blocked_by"]["items"]["minimum"],
+            1
+        );
+        assert_eq!(item_schema["properties"]["blocked_by"]["uniqueItems"], true);
+
+        let status_description = item_schema["properties"]["status"]["description"]
+            .as_str()
+            .expect("status description should be a string");
+        assert!(status_description.contains("failed for unsuccessful terminal work"));
+        assert!(status_description.contains("use blocked_by for task dependencies"));
+        assert!(!status_description.contains("failed for blocked"));
+        assert!(
+            contract
+                .usage
+                .contains("step/active_form/status/blocked_by")
+        );
+        assert!(contract.usage.contains("stable source order"));
+        assert!(contract.usage.contains("1-based blocked_by indexes"));
+        assert!(contract.examples[0].contains("\"active_form\""));
+        assert!(contract.examples[0].contains("\"blocked_by\":[1]"));
         assert!(
             contract
                 .usage
@@ -350,61 +443,153 @@ mod tests {
                 .contains("Do not write a transcript")
         );
         assert!(contract.usage.contains("Plan Mode proposal"));
-        assert_eq!(
-            schema["properties"]["items"]["items"]["properties"]["status"]["enum"][3],
-            "failed"
-        );
     }
 
     #[tokio::test]
-    async fn update_status_stores_structured_snapshot() {
+    async fn update_status_stores_and_round_trips_enriched_snapshot() {
         let ctx = test_ctx();
         clear_status(&ctx.tool_runtime);
-        let tool = StatusUpdateTool;
-        let result = tool
+        let result = StatusUpdateTool
             .execute(
                 serde_json::json!({
                     "analysis": "Mapped relevant files.",
                     "items": [
-                        {"step": "Build feature", "status": "in_progress"},
-                        {"step": "Write tests", "status": "pending"}
+                        item("Build feature", "Building the feature", "in_progress", &[]),
+                        item("Write tests", "Writing focused tests", "pending", &[1])
                     ],
                     "next_step": "Patch the implementation."
                 }),
                 &ctx,
             )
             .await;
-        assert!(!result.is_error);
-        assert!(result.content.contains("2 items"));
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("1. [>] Building the feature"));
+        assert!(result.content.contains("2. [ ] Write tests (blocked by 1)"));
         let metadata = result
             .metadata
             .expect("status result should include metadata");
         assert_eq!(metadata["tool"], crate::tool_names::UPDATE_STATUS);
         assert_eq!(metadata["completed"], 0);
         assert_eq!(metadata["total"], 2);
-        assert_eq!(metadata["analysis"], "Mapped relevant files.");
+        assert_eq!(metadata["items"][0]["active_form"], "Building the feature");
+        assert_eq!(metadata["items"][1]["blocked_by"], serde_json::json!([1]));
 
-        let status = get_status(&ctx.tool_runtime).expect("status should be stored");
-        assert_eq!(status.items.len(), 2);
-        assert_eq!(status.items[0].status, StatusItemStatus::InProgress);
-        assert_eq!(status.items[1].status, StatusItemStatus::Pending);
+        let stored = get_status(&ctx.tool_runtime).expect("status should be stored");
+        assert_eq!(status_from_details(&metadata), Some(stored.clone()));
+        let encoded = serde_json::to_value(&stored).expect("snapshot should serialize");
+        let decoded: StatusSnapshot =
+            serde_json::from_value(encoded).expect("snapshot should deserialize");
+        assert_eq!(decoded, stored);
+    }
+
+    #[tokio::test]
+    async fn update_status_normalizes_step_and_active_form() {
+        let ctx = test_ctx();
+        clear_status(&ctx.tool_runtime);
+        let result = StatusUpdateTool
+            .execute(
+                serde_json::json!({
+                    "analysis": "  concise finding  ",
+                    "items": [item(
+                        "  Patch contract  ",
+                        "  Patching the contract  ",
+                        "in_progress",
+                        &[]
+                    )],
+                    "next_step": "  Run tests  "
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let stored = get_status(&ctx.tool_runtime).expect("status should be stored");
+        assert_eq!(stored.analysis.as_deref(), Some("concise finding"));
+        assert_eq!(stored.items[0].step, "Patch contract");
+        assert_eq!(stored.items[0].active_form, "Patching the contract");
+        assert_eq!(stored.next_step.as_deref(), Some("Run tests"));
+    }
+
+    #[tokio::test]
+    async fn update_status_rejects_empty_active_form() {
+        let ctx = test_ctx();
+        clear_status(&ctx.tool_runtime);
+        let result = StatusUpdateTool
+            .execute(
+                serde_json::json!({
+                    "items": [item("Patch contract", "   ", "in_progress", &[])]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("non-empty active_form"));
+        assert!(get_status(&ctx.tool_runtime).is_none());
+    }
+
+    #[tokio::test]
+    async fn update_status_rejects_invalid_blocker_indexes() {
+        for (blocked_by, expected) in [
+            (vec![2], "blocked_by index 2 is outside 1..=1"),
+            (vec![1], "item 1 cannot be blocked by itself"),
+        ] {
+            let ctx = test_ctx();
+            clear_status(&ctx.tool_runtime);
+            let result = StatusUpdateTool
+                .execute(
+                    serde_json::json!({
+                        "items": [item(
+                            "Patch contract",
+                            "Patching the contract",
+                            "pending",
+                            &blocked_by
+                        )]
+                    }),
+                    &ctx,
+                )
+                .await;
+
+            assert!(result.is_error);
+            assert!(result.content.contains(expected), "{}", result.content);
+            assert!(get_status(&ctx.tool_runtime).is_none());
+        }
+
+        let ctx = test_ctx();
+        clear_status(&ctx.tool_runtime);
+        let result = StatusUpdateTool
+            .execute(
+                serde_json::json!({
+                    "items": [
+                        item("Inspect code", "Inspecting code", "completed", &[]),
+                        item("Patch contract", "Patching the contract", "pending", &[1, 1])
+                    ]
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("item 2 has duplicate blocked_by index 1"),
+            "{}",
+            result.content
+        );
+        assert!(get_status(&ctx.tool_runtime).is_none());
     }
 
     #[tokio::test]
     async fn rejects_multiple_active_items() {
-        let tool = StatusUpdateTool;
-        let ctx = ToolContext {
-            session_id: "status-test-many-active".into(),
-            ..test_ctx()
-        };
+        let ctx = test_ctx();
         clear_status(&ctx.tool_runtime);
-
-        let result = tool
+        let result = StatusUpdateTool
             .execute(
                 serde_json::json!({
                     "items": [
-                        {"step": "Inspect code", "status": "in_progress"},
-                        {"step": "Run tests", "status": "in_progress"}
+                        item("Inspect code", "Inspecting code", "in_progress", &[]),
+                        item("Run tests", "Running tests", "in_progress", &[])
                     ]
                 }),
                 &ctx,
@@ -417,26 +602,21 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_terminal_or_empty_status() {
-        let tool = StatusUpdateTool;
-        let ctx = ToolContext {
-            session_id: "status-test-complete".into(),
-            ..test_ctx()
-        };
+        let ctx = test_ctx();
         clear_status(&ctx.tool_runtime);
-
-        let completed = tool
+        let completed = StatusUpdateTool
             .execute(
                 serde_json::json!({
                     "items": [
-                        {"step": "Inspect code", "status": "completed"},
-                        {"step": "Run tests", "status": "failed"},
-                        {"step": "Skip optional docs", "status": "cancelled"}
+                        item("Inspect code", "Inspecting code", "completed", &[]),
+                        item("Run tests", "Running tests", "failed", &[1]),
+                        item("Skip optional docs", "Skipping optional docs", "cancelled", &[])
                     ]
                 }),
                 &ctx,
             )
             .await;
-        assert!(!completed.is_error);
+        assert!(!completed.is_error, "{}", completed.content);
         assert_eq!(
             get_status(&ctx.tool_runtime)
                 .expect("status should exist")
@@ -445,7 +625,9 @@ mod tests {
             3
         );
 
-        let empty = tool.execute(serde_json::json!({ "items": [] }), &ctx).await;
+        let empty = StatusUpdateTool
+            .execute(serde_json::json!({ "items": [] }), &ctx)
+            .await;
         assert!(!empty.is_error);
         assert!(
             get_status(&ctx.tool_runtime)
@@ -456,18 +638,15 @@ mod tests {
     }
 
     #[test]
-    fn latest_status_from_messages_uses_tool_result_details() {
+    fn latest_status_from_messages_restores_enriched_tool_result_details() {
         let messages = vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),
                 arguments: serde_json::json!({
-                    "items": [
-                        {"step": "Old", "status": "pending"}
-                    ]
+                    "items": [item("Old", "Working on old task", "pending", &[])]
                 }),
                 provider_metadata: cersei_types::ProviderMetadata::default(),
-
                 provider_data: Value::Null,
             }]),
             Message::tool_result_with_details(
@@ -478,9 +657,7 @@ mod tests {
                 serde_json::json!({
                     "tool": crate::tool_names::UPDATE_STATUS,
                     "analysis": "Done",
-                    "items": [
-                        {"step": "New", "status": "completed"}
-                    ],
+                    "items": [item("New", "Finishing new task", "completed", &[])],
                     "completed": 1,
                     "total": 1
                 }),
@@ -488,11 +665,12 @@ mod tests {
         ];
 
         let status = latest_status_from_messages(&messages).expect("status should be rebuilt");
-
         assert_eq!(status.analysis.as_deref(), Some("Done"));
         assert_eq!(status.items.len(), 1);
         assert_eq!(status.items[0].step, "New");
+        assert_eq!(status.items[0].active_form, "Finishing new task");
         assert_eq!(status.items[0].status, StatusItemStatus::Completed);
+        assert!(status.items[0].blocked_by.is_empty());
     }
 
     #[test]
@@ -505,9 +683,12 @@ mod tests {
                 false,
                 serde_json::json!({
                     "tool": crate::tool_names::UPDATE_STATUS,
-                    "items": [
-                        {"step": "Draft plan", "status": "in_progress"}
-                    ],
+                    "items": [item(
+                        "Draft plan",
+                        "Drafting the plan",
+                        "in_progress",
+                        &[]
+                    )],
                     "total": 1
                 }),
             ),
@@ -520,18 +701,14 @@ mod tests {
                     "tool": crate::tool_names::SUBMIT,
                     "plan": {
                         "name": "structured-plan",
-                        "tabs": [
-                            {
-                                "title": "Requirements",
-                                "body": "Review the structured submitted plan."
-                            }
-                        ],
-                        "delivery_steps": [
-                            {
-                                "title": "Submit",
-                                "body": "End the active work status list."
-                            }
-                        ]
+                        "tabs": [{
+                            "title": "Requirements",
+                            "body": "Review the structured submitted plan."
+                        }],
+                        "delivery_steps": [{
+                            "title": "Submit",
+                            "body": "End the active work status list."
+                        }]
                     },
                     "proposal_tabs": 1,
                     "delivery_stages": 1
@@ -554,7 +731,7 @@ mod tests {
                 false,
                 serde_json::json!({
                     "tool": crate::tool_names::UPDATE_STATUS,
-                    "items": [{"step": "Old task", "status": "completed"}],
+                    "items": [item("Old task", "Finishing old task", "completed", &[])],
                     "completed": 1,
                     "total": 1
                 }),
@@ -572,12 +749,14 @@ mod tests {
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),
                 arguments: serde_json::json!({
-                    "items": [
-                        {"step": "Map repository", "status": "completed"}
-                    ]
+                    "items": [item(
+                        "Map repository",
+                        "Mapping the repository",
+                        "completed",
+                        &[]
+                    )]
                 }),
                 provider_metadata: cersei_types::ProviderMetadata::default(),
-
                 provider_data: Value::Null,
             }]),
             Message::tool_result(

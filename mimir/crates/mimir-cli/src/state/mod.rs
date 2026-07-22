@@ -55,6 +55,7 @@ pub(crate) use selection::{
     TranscriptSelectionSegment,
 };
 pub use stats_state::{CumulativeUsage, StatsState};
+pub(crate) use status::ActiveTaskMetrics;
 pub use status::StatusState;
 pub use text_editor::TextEditor;
 pub(crate) use text_editor::{TextEdit, TextEditKey, TextEditModifiers, normalize_paste_newlines};

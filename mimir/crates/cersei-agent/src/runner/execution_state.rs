@@ -80,7 +80,20 @@ fn append_status_fact(text: &mut String, agent: &Agent) {
         .iter()
         .find(|item| item.status == StatusItemStatus::InProgress)
     {
-        let _ = write!(text, "; current: {}", bounded_runtime_text(&active.step));
+        let _ = write!(
+            text,
+            "; current: {}",
+            bounded_runtime_text(&active.active_form)
+        );
+        if !active.blocked_by.is_empty() {
+            let blockers = active
+                .blocked_by
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(text, "; blocked by tasks {blockers}");
+        }
     }
     text.push('\n');
 }
@@ -459,15 +472,21 @@ mod tests {
                 items: vec![
                     StatusItem {
                         step: "Inspect runner".to_string(),
+                        active_form: "Inspecting the runner".to_string(),
                         status: StatusItemStatus::Completed,
+                        blocked_by: vec![],
                     },
                     StatusItem {
                         step: "Implement cadence".to_string(),
+                        active_form: "Implementing cadence".to_string(),
                         status: StatusItemStatus::InProgress,
+                        blocked_by: vec![1],
                     },
                     StatusItem {
                         step: "Run tests".to_string(),
+                        active_form: "Running tests".to_string(),
                         status: StatusItemStatus::Pending,
+                        blocked_by: vec![2],
                     },
                 ],
                 next_step: Some("Patch the run loop".to_string()),
@@ -478,7 +497,9 @@ mod tests {
         assert!(rendered.contains(
             "Work status: active; 1 completed, 1 in progress, 1 pending, 0 failed, 0 cancelled"
         ));
-        assert!(rendered.contains("current: Implement cadence"));
+        assert!(rendered.contains("current: Implementing cadence; blocked by tasks 1"));
+        assert!(!rendered.contains("current: Implement cadence"));
+        assert!(!rendered.contains("blocked by tasks 2"));
         assert!(!rendered.contains("Patch the run loop"));
         assert!(!rendered.contains("internal detail omitted"));
     }

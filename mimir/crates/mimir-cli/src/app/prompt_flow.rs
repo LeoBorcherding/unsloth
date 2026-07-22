@@ -124,6 +124,7 @@ impl App {
         if self.state.is_plan_mode() {
             self.state.plan.mark_submit_pending();
         }
+        self.state.begin_parent_agent_execution();
         self.state.begin_stream();
     }
 
@@ -160,6 +161,8 @@ impl App {
         } else {
             AgentTurnInterruption::None
         };
+        self.state.end_parent_agent_execution();
+
         self.session.cancel();
         self.state.cancel_stream();
         self.state.set_status("Follow-up queued");

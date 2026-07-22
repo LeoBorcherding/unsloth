@@ -3,7 +3,7 @@ use crate::plan::PlanDocument;
 use crate::session::{ActiveStreamKind, QueuedFollowUp};
 
 use crate::state::{PlanActionChooser, TurnPart};
-use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent};
+use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
@@ -337,7 +337,9 @@ fn submitted_plan(name: &str) -> PlanProposal {
 fn in_progress_status(step: &str) -> cersei_tools::status_update::StatusItem {
     cersei_tools::status_update::StatusItem {
         step: step.to_string(),
+        active_form: step.to_string(),
         status: cersei_tools::status_update::StatusItemStatus::InProgress,
+        blocked_by: vec![],
     }
 }
 
@@ -506,7 +508,7 @@ fn execution_started_refreshes_status_from_the_session_agent() {
         false,
         json!({
             "tool": cersei_tools::tool_names::UPDATE_STATUS,
-            "items": [{"step": "Fresh session status", "status": "in_progress"}],
+            "items": [{"step": "Fresh session status", "active_form": "Refreshing session status", "status": "in_progress", "blocked_by": []}],
             "completed": 0,
             "total": 1
         }),
@@ -519,6 +521,56 @@ fn execution_started_refreshes_status_from_the_session_agent() {
     ))));
 
     assert_eq!(app.state.status.items()[0].step, "Fresh session status");
+}
+
+#[tokio::test]
+async fn only_parent_agent_runs_activate_task_metrics() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
+    app.state
+        .set_status_items(vec![in_progress_status("Continue implementation")]);
+
+    app.start_agent_input(cersei_agent::RunInput::new("keep working"));
+    let metrics = app
+        .state
+        .active_task_metrics()
+        .expect("parent agent run should activate task metrics");
+    assert_eq!(metrics.task_index, 1);
+    assert_eq!(metrics.step, "Continue implementation");
+
+    app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
+        turn_cost: 0.1,
+        cumulative_cost: 0.1,
+        input_tokens: 110,
+        output_tokens: 25,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_prompt_tokens: 0,
+    })));
+    let metrics = app
+        .state
+        .active_task_metrics()
+        .expect("usage updates should keep task metrics active");
+    assert_eq!(metrics.input_tokens, 110);
+    assert_eq!(metrics.output_tokens, 25);
+
+    let finished = cersei_agent::ExecutionController::new(None)
+        .finish(cersei_agent::ExecutionTerminalCause::Completed);
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionFinished(
+        finished,
+    ))));
+    assert!(app.state.active_task_metrics().is_none());
+    assert_eq!(
+        app.state.status.items()[0].status,
+        cersei_tools::status_update::StatusItemStatus::InProgress
+    );
+    app.session.hard_cancel();
+
+    app.state.begin_stream();
+    assert!(app.state.active_task_metrics().is_none());
+    app.state.begin_tree_navigation();
+    assert!(app.state.active_task_metrics().is_none());
 }
 
 #[tokio::test]
@@ -538,7 +590,7 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         false,
         json!({
             "tool": cersei_tools::tool_names::UPDATE_STATUS,
-            "items": [{"step": "Preserve live status", "status": "in_progress"}],
+            "items": [{"step": "Preserve live status", "active_form": "Preserving live status", "status": "in_progress", "blocked_by": []}],
             "completed": 0,
             "total": 1
         }),

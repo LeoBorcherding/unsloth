@@ -478,7 +478,7 @@ fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
     }
 }
 
-fn compact_tokens(tokens: u64) -> String {
+pub(super) fn compact_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         return compact_decimal(tokens, 1_000_000, "M");
     }

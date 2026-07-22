@@ -255,7 +255,9 @@ fn non_empty_build_run_clears_only_an_all_terminal_snapshot() {
         analysis: None,
         items: vec![StatusItem {
             step: "Done".to_string(),
+            active_form: "Finishing work".to_string(),
             status: StatusItemStatus::Completed,
+            blocked_by: vec![],
         }],
         next_step: None,
     };
@@ -306,7 +308,7 @@ async fn non_empty_build_run_clears_terminal_status_restored_from_cold_history()
                     false,
                     serde_json::json!({
                         "tool": cersei_tools::tool_names::UPDATE_STATUS,
-                        "items": [{"step": "Old work", "status": "completed"}],
+                        "items": [{"step": "Old work", "active_form": "Finishing old work", "status": "completed", "blocked_by": []}],
                         "completed": 1,
                         "total": 1
                     }),
@@ -3730,7 +3732,9 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         analysis: Some("Cadence implementation is active".to_string()),
         items: vec![StatusItem {
             step: "Implement cadence".to_string(),
+            active_form: "Implementing cadence".to_string(),
             status: StatusItemStatus::InProgress,
+            blocked_by: vec![],
         }],
         next_step: Some("Run focused tests".to_string()),
     };

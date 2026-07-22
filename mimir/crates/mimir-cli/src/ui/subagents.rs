@@ -1089,7 +1089,7 @@ mod tests {
             crate::ui::prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
         let agents = prepared.areas.agents.expect("agent widget area");
 
-        assert_eq!(agents.top(), prepared.areas.messages.bottom());
+        assert_eq!(agents.top(), prepared.areas.messages.bottom() + 1);
         assert!(agents.bottom() <= prepared.areas.input.top());
         assert_eq!(agents.height, 3);
     }

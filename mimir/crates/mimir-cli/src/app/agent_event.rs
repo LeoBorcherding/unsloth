@@ -146,6 +146,13 @@ impl App {
                     .view
                     .set_model_retry(retry.attempt, retry.max_attempts, retry.delay);
             }
+
+            EventOutcome::ExecutionFinished(_) => {
+                if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
+                {
+                    self.state.end_parent_agent_execution();
+                }
+            }
             EventOutcome::ExecutionStarted(snapshot) => {
                 self.refresh_status_from_session();
                 self.state
@@ -157,6 +164,10 @@ impl App {
             }
 
             EventOutcome::RunError(message) => {
+                if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
+                {
+                    self.state.end_parent_agent_execution();
+                }
                 if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
                 {
                     self.active_agent_turn_interruption = AgentTurnInterruption::None;
@@ -179,7 +190,6 @@ impl App {
             EventOutcome::ModelRequestStarted(_)
             | EventOutcome::TokenWarning
             | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::ExecutionFinished(_)
             | EventOutcome::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
@@ -321,6 +331,7 @@ impl App {
     }
 
     fn finish_agent_turn(&mut self) {
+        self.state.end_parent_agent_execution();
         let work_duration = self.state.stream_elapsed();
         let append_work_duration =
             self.active_agent_turn_interruption == AgentTurnInterruption::None;

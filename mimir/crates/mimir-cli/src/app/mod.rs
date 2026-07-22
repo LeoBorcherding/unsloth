@@ -705,6 +705,8 @@ impl App {
         let target = self.capture_stream_rewind_target().await;
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;
+        self.state.end_parent_agent_execution();
+
         self.session.cancel();
         self.state.cancel_stream();
     }
@@ -714,6 +716,8 @@ impl App {
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.stream_control = StreamControl::RewindPending(target);
         if self.session.is_streaming() {
+            self.state.end_parent_agent_execution();
+
             self.session.hard_cancel_active_stream();
             self.state.cancel_stream();
             self.state.set_status("Rewinding stream");
@@ -1054,6 +1058,8 @@ impl App {
             self.cancel_pending_follow_ups().await;
             self.session.hard_cancel();
             self.active_agent_turn_interruption = AgentTurnInterruption::None;
+
+            self.state.end_parent_agent_execution();
             self.state.abort_stream();
         } else {
             self.session.cancel();
@@ -1070,6 +1076,8 @@ impl App {
         self.cancel_pending_follow_ups().await;
         self.session.hard_cancel();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
+
+        self.state.end_parent_agent_execution();
         self.state.abort_stream();
     }
 

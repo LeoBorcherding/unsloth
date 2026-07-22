@@ -728,7 +728,7 @@ fn tool_input_keeps_structured_status_preview() {
         name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
         arguments: serde_json::json!({
             "items": [
-                {"step": "Inspect Python package", "status": "in_progress"}
+                {"step": "Inspect Python package", "active_form": "Inspecting the Python package", "status": "in_progress", "blocked_by": []}
             ]
         }),
         provider_data: serde_json::Value::Null,

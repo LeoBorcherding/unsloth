@@ -17,6 +17,8 @@ const SHELL_PROMPT_MARKER_TOKEN: &str = "mimir.prompt.shell_marker";
 const USER_MARKER_TOKEN: &str = "mimir.transcript.user_marker";
 const ASSISTANT_MARKER_TOKEN: &str = "mimir.transcript.assistant_marker";
 const HEADING_TOKEN: &str = "mimir.markdown.heading";
+const SHELL_OUTPUT_ROLE: &str = "mimir.transcript.shell_output";
+
 const INLINE_CODE_TOKEN: &str = "mimir.markdown.inline_code";
 const QUOTE_TOKEN: &str = "mimir.markdown.quote";
 const DIFF_ADDITION_BG_TOKEN: &str = "mimir.diff.addition.bg";
@@ -251,6 +253,10 @@ pub(super) fn muted_style() -> Style {
     style(styles::MUTED)
 }
 
+pub(super) fn shell_output_style() -> Style {
+    style(SHELL_OUTPUT_ROLE)
+}
+
 pub(super) fn body_style() -> Style {
     Style::default().fg(text_color())
 }
@@ -425,6 +431,14 @@ fn register_mimir_roles(theme: &mut Theme) {
     let success = theme.color(tokens::SUCCESS);
     let error = theme.color(tokens::ERROR);
 
+    let shell_output = if theme.meta.name.eq_ignore_ascii_case("nord") {
+        theme.color("nord3")
+    } else {
+        theme.color(tokens::TEXT_MUTED)
+    };
+
+    theme.register_default_token(SHELL_OUTPUT_ROLE, shell_output);
+
     theme.register_default_token(PROMPT_BG_TOKEN, mix(base, panel, 0.65));
     theme.register_default_token(PROMPT_MARKER_TOKEN, accent);
     theme.register_default_token(SHELL_PROMPT_MARKER_TOKEN, theme.color(tokens::WARNING));
@@ -435,6 +449,11 @@ fn register_mimir_roles(theme: &mut Theme) {
     theme.register_default_token(QUOTE_TOKEN, theme.color(tokens::TEXT_MUTED));
     theme.register_default_token(DIFF_ADDITION_BG_TOKEN, mix(base, success, diff_mix(theme)));
     theme.register_default_token(DIFF_DELETION_BG_TOKEN, mix(base, error, diff_mix(theme)));
+
+    theme.register_default_style(
+        SHELL_OUTPUT_ROLE,
+        OpalineStyle::fg(theme.color(SHELL_OUTPUT_ROLE)),
+    );
 
     theme.register_default_style(
         styles::INLINE_CODE,
@@ -498,6 +517,14 @@ mod tests {
                 .iter()
                 .all(|name| { app_theme(name).is_some_and(|theme| !theme.is_light()) })
         );
+    }
+
+    #[test]
+    fn nord_uses_nord3_for_shell_output_only() {
+        set_active_theme("nord").expect("builtin theme should load");
+
+        assert_eq!(shell_output_style().fg, Some(Color::Rgb(0x4c, 0x56, 0x6a)));
+        assert_eq!(muted_style().fg, Some(Color::Rgb(0xd8, 0xde, 0xe9)));
     }
 
     #[test]
