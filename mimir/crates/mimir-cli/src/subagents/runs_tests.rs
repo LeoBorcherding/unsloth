@@ -279,6 +279,11 @@ fn model_lifecycle_events_replace_stale_subagent_activity() {
             tool_results_tokens: 10,
             attachments_tokens: 0,
             request_local_guidance: Vec::new(),
+
+            acceptance_pack_ids: Vec::new(),
+            workspace_revision: 0,
+            current_validation_count: 0,
+            stale_validation_count: 0,
         }),
     );
     assert_eq!(
@@ -1345,7 +1350,7 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
 }
 
 #[tokio::test]
-async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
+async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let runs = SubagentRuns::new("read-only-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
     let observed_provider = provider.clone();
@@ -1363,7 +1368,7 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
         }
     });
     let mut child = launch("inspect read-only flow", false, 3);
-    child.mode_selection = ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat));
+    child.mode_selection = ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate));
 
     let run_id = runs.launch(child).expect("read-only run should launch");
     assert_eq!(
@@ -1377,7 +1382,7 @@ async fn read_only_launch_uses_advanced_chat_and_a_separate_role_block() {
         .system
         .as_deref()
         .expect("child request should have a system prompt");
-    assert!(system.contains("You are operating in [ADVANCED_CHAT] mode."));
+    assert!(system.contains("You are operating in [INVESTIGATE] mode."));
     assert!(!system.contains("[CODE] - Code Mode"));
     let role = system
         .find("### YOUR ROLE\nexplore role marker")

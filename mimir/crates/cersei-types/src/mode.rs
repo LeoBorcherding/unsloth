@@ -29,13 +29,10 @@ impl SessionMode {
 #[serde(rename_all = "snake_case")]
 pub enum BuildSubmode {
     Chat,
-    AdvancedChat,
+    Investigate,
     Brainstorm,
-    FastCode,
-    Code,
     RunVerify,
-    Setup,
-    Niche,
+    Code,
 }
 
 impl BuildSubmode {
@@ -44,13 +41,10 @@ impl BuildSubmode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Chat => "chat",
-            Self::AdvancedChat => "advanced_chat",
+            Self::Investigate => "investigate",
             Self::Brainstorm => "brainstorm",
-            Self::FastCode => "fast_code",
-            Self::Code => "code",
             Self::RunVerify => "run_verify",
-            Self::Setup => "setup",
-            Self::Niche => "niche",
+            Self::Code => "code",
         }
     }
 
@@ -59,13 +53,10 @@ impl BuildSubmode {
     pub const fn mode_id(self) -> &'static str {
         match self {
             Self::Chat => "CHAT",
-            Self::AdvancedChat => "ADVANCED_CHAT",
+            Self::Investigate => "INVESTIGATE",
             Self::Brainstorm => "BRAINSTORM",
-            Self::FastCode => "FAST_CODE",
-            Self::Code => "CODE",
             Self::RunVerify => "RUN_VERIFY",
-            Self::Setup => "SETUP",
-            Self::Niche => "NICHE",
+            Self::Code => "CODE",
         }
     }
 
@@ -74,13 +65,10 @@ impl BuildSubmode {
     pub fn parse(value: &str) -> Option<Self> {
         match normalize_mode_token(value).as_str() {
             "CHAT" => Some(Self::Chat),
-            "ADVANCED_CHAT" => Some(Self::AdvancedChat),
+            "INVESTIGATE" => Some(Self::Investigate),
             "BRAINSTORM" => Some(Self::Brainstorm),
-            "FAST_CODE" => Some(Self::FastCode),
-            "CODE" => Some(Self::Code),
             "RUN_VERIFY" => Some(Self::RunVerify),
-            "SETUP" => Some(Self::Setup),
-            "NICHE" => Some(Self::Niche),
+            "CODE" => Some(Self::Code),
             _ => None,
         }
     }

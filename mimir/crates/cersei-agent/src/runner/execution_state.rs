@@ -11,6 +11,8 @@ use crate::{Agent, ExecutionController, ExecutionPhase};
 
 const RECENT_OBSERVATION_LIMIT: usize = 8;
 const BACKGROUND_PROCESS_LIMIT: usize = 4;
+const WORKSPACE_FACT_LIMIT: usize = 6;
+const WORKSPACE_PATH_LIMIT: usize = 4;
 const RUNTIME_TEXT_CHAR_LIMIT: usize = 320;
 const RUNTIME_PATH_CHAR_LIMIT: usize = 240;
 const RUNTIME_TRUNCATION_MARKER: &str = " ... [truncated] ... ";
@@ -49,6 +51,7 @@ pub(super) fn assemble(
 
     append_context_fact(&mut text, agent, request_messages);
     append_shell_facts(&mut text, agent);
+    append_workspace_facts(&mut text, agent);
     append_observations(&mut text, agent, request_messages);
     text.trim_end().to_string()
 }
@@ -183,6 +186,49 @@ pub(super) fn observation_from_tool_result(
     }
     observation.with_paths(paths)
 }
+pub(super) fn is_validation_command(command: &str) -> bool {
+    if command.contains([';', '\n', '|']) {
+        return false;
+    }
+    command
+        .rsplit("&&")
+        .next()
+        .map(str::trim)
+        .is_some_and(is_validation_invocation)
+}
+
+fn is_validation_invocation(command: &str) -> bool {
+    let words = command.split_whitespace().collect::<Vec<_>>();
+    let executable = words
+        .iter()
+        .position(|word| !word.contains('='))
+        .map_or(&[][..], |start| &words[start..]);
+    matches!(
+        executable,
+        ["cargo", "test" | "check" | "clippy" | "build", ..]
+    ) || matches!(executable, ["cargo", "fmt", rest @ ..] if rest.contains(&"--check"))
+        || matches!(
+            executable,
+            ["pytest", ..]
+                | ["python" | "python3", "-m", "pytest" | "unittest", ..]
+                | ["go", "test", ..]
+                | ["dotnet", "test" | "build", ..]
+                | [
+                    "npm" | "pnpm" | "yarn" | "bun",
+                    "test" | "lint" | "check" | "build",
+                    ..
+                ]
+                | [
+                    "npm" | "pnpm" | "yarn" | "bun",
+                    "run",
+                    "test" | "lint" | "check" | "build" | "typecheck",
+                    ..
+                ]
+                | ["mvn" | "mvnw", "test" | "verify" | "package", ..]
+                | ["gradle" | "gradlew", "test" | "check" | "build", ..]
+                | ["make", "test" | "check" | "lint", ..]
+        )
+}
 
 pub(super) fn display_path(path: &Path, working_dir: &Path) -> String {
     let display = path
@@ -303,6 +349,78 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
         text.push('\n');
     }
 }
+fn append_workspace_facts(text: &mut String, agent: &Agent) {
+    let state = agent.runtime.tool_runtime.workspace_runtime_state();
+    if state.revision == 0 && state.mutations.is_empty() && state.validations.is_empty() {
+        return;
+    }
+
+    let _ = writeln!(text, "- Workspace revision: {}", state.revision);
+    if !state.mutations.is_empty() {
+        text.push_str("- Recent mutations:");
+        for mutation in state
+            .mutations
+            .iter()
+            .rev()
+            .take(WORKSPACE_FACT_LIMIT)
+            .rev()
+        {
+            let shown = mutation
+                .paths
+                .iter()
+                .take(WORKSPACE_PATH_LIMIT)
+                .map(|path| bounded_runtime_path(Path::new(path), &agent.runtime.working_dir))
+                .collect::<Vec<_>>();
+            let hidden = mutation.paths.len().saturating_sub(shown.len());
+            let _ = write!(
+                text,
+                "\n  - r{} {}: {}",
+                mutation.revision,
+                bounded_runtime_text(&mutation.tool_name),
+                shown.join(", ")
+            );
+            if hidden > 0 {
+                let _ = write!(text, " (+{hidden} more)");
+            }
+        }
+        text.push('\n');
+    }
+
+    if !state.validations.is_empty() {
+        let current = state
+            .validations
+            .iter()
+            .filter(|validation| validation.revision == state.revision)
+            .count();
+        let stale = state.validations.len().saturating_sub(current);
+        let _ = write!(text, "- Validation: {current} current, {stale} stale");
+        for validation in state
+            .validations
+            .iter()
+            .rev()
+            .take(WORKSPACE_FACT_LIMIT)
+            .rev()
+        {
+            let freshness = if validation.revision == state.revision {
+                "current"
+            } else {
+                "stale"
+            };
+            let outcome = if validation.succeeded {
+                "passed"
+            } else {
+                "failed"
+            };
+            let _ = write!(
+                text,
+                "\n  - {freshness} r{} {outcome}: {}",
+                validation.revision,
+                bounded_runtime_text(&validation.command)
+            );
+        }
+        text.push('\n');
+    }
+}
 
 fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) {
     let observations = agent
@@ -322,8 +440,9 @@ fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) 
             .unwrap_or_default();
         let _ = write!(
             text,
-            "\n  - #{} {}:{}{}{} — {}",
+            "\n  - #{} r{} {}:{}{}{} — {}",
             observation.sequence,
+            observation.workspace_revision,
             observation.kind.label(),
             observation.tool_name,
             duration,
@@ -509,5 +628,64 @@ mod tests {
         let rendered = assemble(&agent(), &ExecutionController::new(None), &[]);
 
         assert!(!rendered.contains("Work status:"));
+    }
+
+    #[test]
+    fn validation_command_detection_is_narrow_and_outcome_agnostic() {
+        for command in [
+            "cargo test -p cersei-agent",
+            "RUSTFLAGS=-Dwarnings cargo clippy --workspace",
+            "cargo fmt --all -- --check && cargo test",
+            "python3 -m pytest tests/unit",
+            "npm test",
+        ] {
+            assert!(is_validation_command(command), "{command}");
+        }
+        for command in [
+            "cargo run",
+            "printf cargo test",
+            "npm install",
+            "git status",
+            "cargo test -p broken; echo done",
+            "cargo test || true",
+            "cargo test | tee output.log",
+            "cargo test\necho done",
+        ] {
+            assert!(!is_validation_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn execution_state_bounds_mutations_and_marks_validation_freshness() {
+        let agent = agent();
+        for index in 0..8 {
+            agent.runtime.tool_runtime.record_workspace_mutation(
+                "edit_file",
+                (0..6).map(|path| format!("src/{index}-{path}.rs")),
+            );
+        }
+        agent
+            .runtime
+            .tool_runtime
+            .record_validation("cargo test before-edit", true);
+        agent
+            .runtime
+            .tool_runtime
+            .record_workspace_mutation("edit_file", ["src/latest.rs".to_string()]);
+        agent
+            .runtime
+            .tool_runtime
+            .record_validation("cargo test after-edit", false);
+
+        let rendered = assemble(&agent, &ExecutionController::new(None), &[]);
+
+        assert!(rendered.contains("Workspace revision: 9"));
+        assert!(rendered.contains("Validation: 1 current, 1 stale"));
+        assert!(rendered.contains("stale r8 passed: cargo test before-edit"));
+        assert!(rendered.contains("current r9 failed: cargo test after-edit"));
+        assert!(rendered.contains("src/latest.rs"));
+        assert!(rendered.contains("(+2 more)"));
+        assert!(!rendered.contains("src/0-0.rs"));
+        assert_eq!(rendered.matches("\n  - r").count(), WORKSPACE_FACT_LIMIT);
     }
 }

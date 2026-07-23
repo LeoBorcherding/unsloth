@@ -657,7 +657,7 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
 fn child_role_outcomes_match_read_only_and_write_capable_modes() {
     let read_only = super::subagent_role_prompt(
         "Investigate authentication.",
-        &ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat)),
+        &ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate)),
     );
     assert!(read_only.contains("findings with concrete evidence"));
     assert!(read_only.contains("remaining concerns"));

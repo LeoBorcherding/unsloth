@@ -15,7 +15,7 @@ use crate::{
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
         ModeCandidates, ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode,
-        spec::{candidate_fallback, default_build_selection, prompt_fallback_selection},
+        spec::{candidate_fallback, default_build_selection},
         tool_policy::ModelRequestKind,
     },
 };
@@ -93,7 +93,6 @@ pub async fn run_agent_streaming(
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
     let execution = ExecutionController::new(input.execution_window());
-    let status_boundary = clear_terminal_status_for_run(agent, &input);
 
     emit_agent_event(
         agent,
@@ -129,14 +128,13 @@ pub async fn run_agent_streaming(
     );
     let _active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
-    let input = match load_context_for_run(
+    let (input, status_boundary) = match load_context_for_run(
         agent,
         &event_tx,
         input,
         &run_cancel,
         &graceful_cancel,
         &execution,
-        status_boundary,
     )
     .await
     {
@@ -171,6 +169,10 @@ pub async fn run_agent_streaming(
             }
             result = select_mode_for_run(agent, &event_tx, &input, requested_mode, &execution) => result?,
         };
+
+        if status_boundary {
+            agent.runtime.tool_runtime.clear_status_update();
+        }
         let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
         let mut observed_phase = execution.snapshot().phase;
@@ -584,6 +586,10 @@ impl StreamingRunState {
         let mut guidance = GuidanceQueue::new();
         guidance.push_plan_intent(input, &agent.runtime.working_dir);
 
+        if selection.session_mode() == SessionMode::Build {
+            guidance.push_acceptance_packs(input, &router_history_messages(agent, input));
+        }
+
         Self {
             guidance,
             status_reminder: StatusReminderCadence::default(),
@@ -659,15 +665,10 @@ fn status_snapshot_kind(agent: &Agent) -> StatusSnapshotKind {
     }
 }
 
-fn clear_terminal_status_for_run(agent: &Agent, input: &RunInput) -> bool {
-    if input.visible_text().trim().is_empty() || !input_targets_build(agent, input) {
-        return false;
-    }
-    if status_snapshot_kind(agent) == StatusSnapshotKind::Terminal {
-        agent.runtime.tool_runtime.clear_status_update();
-        return true;
-    }
-    false
+fn terminal_status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
+    !input.visible_text().trim().is_empty()
+        && input_targets_build(agent, input)
+        && status_snapshot_kind(agent) == StatusSnapshotKind::Terminal
 }
 
 fn input_targets_build(agent: &Agent, input: &RunInput) -> bool {
@@ -735,7 +736,7 @@ async fn select_mode_for_run(
 
     execution: &ExecutionController,
 ) -> Result<SelectedMode> {
-    if let Some((selection, origin)) = request_local_mode_selection(agent, input, requested_mode) {
+    if let Some((selection, origin)) = request_local_mode_selection(input, requested_mode) {
         let selected =
             resolve_mode_candidates(agent, event_tx, input, selection, origin, execution).await;
         activate_selected_mode(agent, event_tx, selected).await?;
@@ -743,8 +744,7 @@ async fn select_mode_for_run(
     }
 
     if requested_mode == SessionMode::Build
-        && let Some(selection) =
-            route_fresh_build_request(agent, event_tx, input, execution).await?
+        && let Some(selection) = route_build_request(agent, event_tx, input, execution).await?
     {
         return Ok(selection);
     }
@@ -761,7 +761,7 @@ async fn select_mode_for_run(
     Ok(selected)
 }
 
-async fn route_fresh_build_request(
+async fn route_build_request(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
@@ -774,11 +774,15 @@ async fn route_fresh_build_request(
     let active_selection = agent
         .selected_mode()
         .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
+    let context = crate::turn_mode::router::RoutingContext::assemble(
+        &agent.runtime.tool_runtime,
+        active_selection.as_ref(),
+    );
     let selected = match classify_mode(
         router,
         input,
         &messages,
-        active_selection.as_ref(),
+        &context,
         agent.build_brainstorm_enabled(),
         execution,
     )
@@ -805,14 +809,14 @@ async fn classify_mode(
     router: &crate::turn_mode::router::ModeRouter,
     input: &RunInput,
     messages: &[cersei_types::Message],
-    active_selection: Option<&SelectedMode>,
+    context: &crate::turn_mode::router::RoutingContext,
     brainstorm_enabled: bool,
     execution: &ExecutionController,
 ) -> Result<crate::turn_mode::TurnMode> {
     request::admit_provider_call(
         execution,
         execution.provider_grant(false),
-        router.classify(input, messages, active_selection, brainstorm_enabled),
+        router.classify(input, messages, context, brainstorm_enabled),
     )
     .await
     .map_err(|boundary| {
@@ -834,7 +838,6 @@ fn router_history_messages(agent: &Agent, input: &RunInput) -> Vec<cersei_types:
 }
 
 fn request_local_mode_selection(
-    agent: &Agent,
     input: &RunInput,
     requested_mode: SessionMode,
 ) -> Option<(ModeCandidates, ModeSelectionOrigin)> {
@@ -843,10 +846,7 @@ fn request_local_mode_selection(
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        TaskIntent::PlanImplement { .. } => {
-            Some((default_build_selection(), ModeSelectionOrigin::Requested))
-        }
-        TaskIntent::CodeTask => Some((
+        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask => Some((
             crate::turn_mode::code_task_selection(),
             ModeSelectionOrigin::Requested,
         )),
@@ -858,14 +858,7 @@ fn request_local_mode_selection(
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        TaskIntent::AutoRoute => match input.prompt_intent() {
-            PromptIntent::Fresh | PromptIntent::RealtimeFollowUp => None,
-            PromptIntent::Ask => Some((
-                prompt_fallback_selection(PromptIntent::Ask),
-                ModeSelectionOrigin::Requested,
-            )),
-            PromptIntent::Continue => Some(continued_mode_selection(agent, requested_mode)),
-        },
+        TaskIntent::AutoRoute => None,
     }
 }
 
@@ -883,10 +876,7 @@ async fn resolve_mode_candidates(
             .expect("single mode candidate resolves");
     }
 
-    if matches!(
-        input.prompt_intent(),
-        PromptIntent::Fresh | PromptIntent::RealtimeFollowUp
-    ) && candidates.session_mode() == SessionMode::Build
+    if candidates.session_mode() == SessionMode::Build
         && let Some(router) = &agent.router
     {
         let messages = router_history_messages(agent, input);
@@ -897,7 +887,10 @@ async fn resolve_mode_candidates(
             router,
             input,
             &messages,
-            active_selection.as_ref(),
+            &crate::turn_mode::router::RoutingContext::assemble(
+                &agent.runtime.tool_runtime,
+                active_selection.as_ref(),
+            ),
             agent.build_brainstorm_enabled(),
             execution,
         )
@@ -926,31 +919,10 @@ async fn resolve_mode_candidates(
     }
 
     SelectedMode::new(
-        candidate_fallback(&candidates, input.prompt_intent()),
+        candidate_fallback(&candidates),
         ModeSelectionOrigin::Default,
     )
 }
-
-fn continued_mode_selection(
-    agent: &Agent,
-    requested_mode: SessionMode,
-) -> (ModeCandidates, ModeSelectionOrigin) {
-    if let Some(selection) = agent
-        .selected_mode()
-        .filter(|selection| selection.compatible_with_session_mode(requested_mode))
-    {
-        (
-            ModeCandidates::single(selection.mode()),
-            ModeSelectionOrigin::Persisted,
-        )
-    } else {
-        (
-            default_selection_for_session_mode(requested_mode),
-            ModeSelectionOrigin::Default,
-        )
-    }
-}
-
 const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";
 
 fn effective_input_for_run(agent: &Agent, input: RunInput) -> RunInput {
@@ -987,9 +959,10 @@ async fn activate_selected_mode(
     event_tx: &mpsc::Sender<SessionEvent>,
     selected: SelectedMode,
 ) -> Result<()> {
+    let previous_mode = agent.selected_mode().map(|selection| selection.mode());
     agent.remember_selected_mode(selected);
     persist_selected_mode(agent, selected).await?;
-    emit_mode_selected_event(agent, event_tx, selected).await;
+    emit_mode_selected_event(agent, event_tx, selected, previous_mode).await;
     Ok(())
 }
 
@@ -997,11 +970,15 @@ async fn emit_mode_selected_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     selected: SelectedMode,
+    previous_mode: Option<crate::turn_mode::TurnMode>,
 ) {
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::Turn(crate::events::TurnEvent::ModeSelected { selected }),
+        SessionEvent::Turn(crate::events::TurnEvent::ModeSelected {
+            selected,
+            previous_mode,
+        }),
     )
     .await;
 }
@@ -1030,10 +1007,9 @@ async fn load_context_for_run(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
-    status_boundary: bool,
-) -> Result<RunInput> {
+) -> Result<(RunInput, bool)> {
     history::load_session_history(agent, event_tx).await?;
-    let status_boundary = clear_terminal_status_for_run(agent, &input) || status_boundary;
+    let status_boundary = terminal_status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
     let input = effective_input_for_run(agent, input);
     let mut user_message = reference_context::user_message_for_input(agent, &input)?;
@@ -1053,7 +1029,7 @@ async fn load_context_for_run(
         )
         .await?;
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
-    Ok(input)
+    Ok((input, status_boundary))
 }
 
 async fn prepare_next_turn(
@@ -1287,6 +1263,7 @@ async fn activate_request_frame(
         request_bundle.message_count,
         &analysis,
         guidance_names.clone(),
+        acceptance_pack_ids(&guidance_names),
     )
     .await;
     tool_hooks::run_before_model_request_hooks(
@@ -1476,6 +1453,8 @@ async fn stream_model_turn(
 ) -> Result<(CompletionResponse, ModelRequestKind)> {
     let mut request_guidance = request::merge_request_guidance(agent, guidance.drain());
     if request_kind == ModelRequestKind::Finalization {
+        request_guidance
+            .retain(|guidance| !matches!(guidance, RequestGuidance::AcceptancePacks { .. }));
         request_guidance.push(RequestGuidance::Finalization);
     }
     let mut guidance_names = guidance_trace_names(&request_guidance);
@@ -2129,9 +2108,27 @@ async fn record_final_failed_attempt(
 }
 
 fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<String> {
-    request_guidance
+    let mut names = request_guidance
         .iter()
         .map(RequestGuidance::trace_name)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    for guidance in request_guidance {
+        if let RequestGuidance::AcceptancePacks { identifiers, .. } = guidance {
+            names.extend(
+                identifiers
+                    .iter()
+                    .map(|identifier| format!("acceptance_pack:{identifier}")),
+            );
+        }
+    }
+    names
+}
+
+fn acceptance_pack_ids(guidance_names: &[String]) -> Vec<String> {
+    guidance_names
+        .iter()
+        .filter_map(|name| name.strip_prefix("acceptance_pack:"))
         .map(ToString::to_string)
         .collect()
 }

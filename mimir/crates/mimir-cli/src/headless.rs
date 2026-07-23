@@ -31,7 +31,7 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
-  mimir contract dump --mode build|plan [--submode chat|advanced-chat|brainstorm|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
+  mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +144,10 @@ struct HeadlessPreparation {
     completion_rx: mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "headless orchestration keeps event draining and subagent follow-ups in one loop"
+)]
 async fn run_prepared_headless(
     args: &RunArgs,
     session_config: &SessionConfig,
@@ -680,15 +684,12 @@ fn parse_mode(value: &str) -> Result<SessionMode> {
 fn parse_build_submode(value: &str) -> Result<BuildSubmode> {
     match value {
         "chat" => Ok(BuildSubmode::Chat),
-        "advanced-chat" | "advanced_chat" => Ok(BuildSubmode::AdvancedChat),
+        "investigate" => Ok(BuildSubmode::Investigate),
         "brainstorm" => Ok(BuildSubmode::Brainstorm),
-        "fast-code" | "fast_code" => Ok(BuildSubmode::FastCode),
+        "run-verify" => Ok(BuildSubmode::RunVerify),
         "code" => Ok(BuildSubmode::Code),
-        "run-verify" | "run_verify" => Ok(BuildSubmode::RunVerify),
-        "setup" => Ok(BuildSubmode::Setup),
-        "niche" => Ok(BuildSubmode::Niche),
         _ => Err(eyre!(
-            "--submode must be chat, advanced-chat, brainstorm, fast-code, code, run-verify, setup, or niche\n\n{USAGE}"
+            "--submode must be chat, investigate, brainstorm, run-verify, or code\n\n{USAGE}"
         )),
     }
 }
@@ -719,7 +720,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
-    let tools = contract_dump_tools(&session_config, args.interactive)?;
+    let tools = contract_dump_tools(&session_config, args.interactive);
     let selection = contract_dump_selection(args, &session_config)?;
     let skills = crate::skills::skill_summaries_for_session(&session_config);
 
@@ -808,21 +809,20 @@ fn print_contract_json(contract: &cersei_agent::contract::AgentContract) -> Resu
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-) -> Result<Vec<Box<dyn cersei_tools::Tool>>> {
-    let subagents = crate::subagents::runs::SubagentRuns::new(
-        session.id.clone(),
-        session.subagents.max_concurrent,
-        |_| {},
-    );
-    Ok(crate::agent::tools::mimir_toolset(
+) -> Vec<Box<dyn cersei_tools::Tool>> {
+    crate::agent::tools::mimir_toolset(
         session,
         interactive,
         false,
-        Some(subagents),
+        Some(crate::subagents::runs::SubagentRuns::new(
+            session.id.clone(),
+            session.subagents.max_concurrent,
+            |_| {},
+        )),
         None,
         Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
     )
-    .tools)
+    .tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -1375,8 +1375,8 @@ mod tests {
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
         let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
-        let interactive = contract_dump_tools(&session, true).unwrap();
-        let headless = contract_dump_tools(&session, false).unwrap();
+        let interactive = contract_dump_tools(&session, true);
+        let headless = contract_dump_tools(&session, false);
 
         assert!(
             interactive
@@ -1403,7 +1403,6 @@ mod tests {
         let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
         let selection = contract_dump_selection(&args, &session).unwrap();
         let visible_names = contract_dump_tools(&session, false)
-            .unwrap()
             .iter()
             .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
             .map(|tool| tool.name().to_string())
@@ -1444,14 +1443,14 @@ mod tests {
     #[test]
     fn contract_dump_renders_each_build_submode() {
         let tempdir = tempfile::tempdir().unwrap();
+
+        let mut expected_tools = None;
         for submode in [
             BuildSubmode::Chat,
-            BuildSubmode::AdvancedChat,
-            BuildSubmode::FastCode,
-            BuildSubmode::Code,
+            BuildSubmode::Investigate,
+            BuildSubmode::Brainstorm,
             BuildSubmode::RunVerify,
-            BuildSubmode::Setup,
-            BuildSubmode::Niche,
+            BuildSubmode::Code,
         ] {
             let args = ContractDumpArgs {
                 mode: SessionMode::Build,
@@ -1460,14 +1459,33 @@ mod tests {
                 interactive: false,
                 format: ContractDumpFormat::Markdown,
             };
-            let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
-            let tools = contract_dump_tools(&session, false).unwrap();
+
+            let args = ContractDumpArgs {
+                interactive: true,
+                ..args
+            };
+            let mut session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+            session.brainstorm_mode_enabled = true;
+            let tools = contract_dump_tools(&session, true);
             let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
                 .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
+
+            let visible_names = tool_contracts
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect::<Vec<_>>();
+            if let Some(expected) = &expected_tools {
+                assert_eq!(
+                    &visible_names, expected,
+                    "tool surface changed for {submode:?}"
+                );
+            } else {
+                expected_tools = Some(visible_names);
+            }
             let contract = cersei_agent::contract::render_agent_contract(
                 &cersei_agent::contract::AgentContractOptions {
                     mode_selection: selection,
@@ -1495,7 +1513,7 @@ mod tests {
             interactive: true,
             format: ContractDumpFormat::Markdown,
         };
-        let tools = contract_dump_tools(&session, false).unwrap();
+        let tools = contract_dump_tools(&session, false);
         let selection = contract_dump_selection(&args, &session).unwrap();
         let tool_contracts = tools
             .iter()

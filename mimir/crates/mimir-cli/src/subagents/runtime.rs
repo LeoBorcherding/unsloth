@@ -336,7 +336,7 @@ fn trusted_timeout_ceiling(
 
 fn child_mode_selection(read_only: bool) -> ModeCandidates {
     if read_only {
-        ModeCandidates::single(TurnMode::Build(BuildSubmode::AdvancedChat))
+        ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate))
     } else {
         cersei_agent::turn_mode::code_task_selection()
     }
@@ -420,10 +420,10 @@ mod tests {
     }
 
     #[test]
-    fn read_only_children_use_advanced_chat_and_writers_use_code_task() {
+    fn read_only_children_use_investigate_and_writers_use_code_task() {
         assert_eq!(
             child_mode_selection(true).single_mode(),
-            Some(TurnMode::Build(BuildSubmode::AdvancedChat))
+            Some(TurnMode::Build(BuildSubmode::Investigate))
         );
         assert_eq!(
             child_mode_selection(false),

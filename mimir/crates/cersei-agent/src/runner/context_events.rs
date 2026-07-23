@@ -36,7 +36,19 @@ pub(super) async fn emit_model_request_start(
     message_count: usize,
     analysis: &ContextAnalysis,
     request_local_guidance: Vec<String>,
+    acceptance_pack_ids: Vec<String>,
 ) {
+    let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+    let current_validation_count = workspace
+        .validations
+        .iter()
+        .filter(|validation| validation.revision == workspace.revision)
+        .count();
+    let stale_validation_count = workspace
+        .validations
+        .len()
+        .saturating_sub(current_validation_count);
+
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
         turn,
         message_count,
@@ -47,6 +59,10 @@ pub(super) async fn emit_model_request_start(
         tool_results_tokens: analysis.tool_results_tokens,
         attachments_tokens: analysis.attachments_tokens,
         request_local_guidance,
+        acceptance_pack_ids,
+        workspace_revision: workspace.revision,
+        current_validation_count,
+        stale_validation_count,
     });
     emit_agent_event(agent, event_tx, event).await;
 }

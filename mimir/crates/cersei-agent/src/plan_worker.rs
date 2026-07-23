@@ -105,12 +105,31 @@ fn is_active_plan_artifact_edit(
     let Some(artifact) = ctx.tool_runtime.plan_file() else {
         return false;
     };
-    crate::runner::tool_policy::invocation_writes_only(
-        tool_name,
-        tool_input,
-        &ctx.working_dir,
-        artifact.path(),
-    )
+    edit_writes_only(tool_input, &ctx.working_dir, artifact.path())
+}
+
+fn edit_writes_only(
+    input: &serde_json::Value,
+    working_dir: &std::path::Path,
+    expected_path: impl AsRef<std::path::Path>,
+) -> bool {
+    let Some(paths) = input
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .filter(|files| !files.is_empty())
+        .and_then(|files| {
+            files
+                .iter()
+                .map(|file| file.get("path").and_then(serde_json::Value::as_str))
+                .collect::<Option<Vec<_>>>()
+        })
+    else {
+        return false;
+    };
+    let expected = cersei_tools::tool_primitives::fs::resolve_path(expected_path, working_dir);
+    paths
+        .into_iter()
+        .all(|path| cersei_tools::tool_primitives::fs::resolve_path(path, working_dir) == expected)
 }
 
 struct PlanPromptBuilder<'a> {

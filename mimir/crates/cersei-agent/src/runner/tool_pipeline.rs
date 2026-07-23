@@ -140,6 +140,16 @@ pub(super) async fn execute_tool_once(
         super::tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
             .await;
     let mut details = result.details();
+
+    if let Some(workspace_state) = super::tool_results::record_runtime_observation(
+        agent,
+        &tool_name,
+        &tool_input,
+        &result,
+        duration,
+    ) {
+        workspace_state.write_to_details(&mut details);
+    }
     projection.write_to_details(&mut details);
     let presentation = result
         .presentation

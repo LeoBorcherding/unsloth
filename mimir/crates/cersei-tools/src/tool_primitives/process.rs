@@ -345,7 +345,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.exit_code, 0);
-        assert!(out.stdout.trim() == "hello");
+        assert_eq!(out.stdout.trim(), "hello");
         assert!(!out.timed_out);
     }
 

@@ -1236,6 +1236,52 @@ mod tests {
     }
 
     #[test]
+    fn acceptance_guidance_is_request_local_and_preserves_cache_family() {
+        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let execution = ExecutionController::new(None);
+        let build = |guidance| {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("fix the responsive React page")],
+                guidance,
+                selection,
+                &execution,
+                ModelRequestKind::Ordinary,
+            )
+            .request
+        };
+
+        let plain = build(Vec::new());
+        let guided = build(vec![RequestGuidance::AcceptancePacks {
+            identifiers: vec!["test_pack".to_string()],
+            text: "selected acceptance pack".to_string(),
+        }]);
+
+        assert_ne!(plain.system, guided.system);
+        assert!(guided.system.as_deref().is_some_and(|system| {
+            system.contains("<request_local_guidance>")
+                && system.contains("selected acceptance pack")
+        }));
+        assert_eq!(
+            plain.options.cache_hints.cache_family,
+            guided.options.cache_hints.cache_family
+        );
+        assert_eq!(
+            plain.options.cache_hints.system_cache_prefix,
+            guided.options.cache_hints.system_cache_prefix
+        );
+        assert!(
+            guided
+                .options
+                .cache_hints
+                .system_cache_prefix
+                .as_deref()
+                .is_none_or(|prefix| !prefix.contains("selected acceptance pack"))
+        );
+    }
+
+    #[test]
     fn openai_responses_cache_policy_sets_provider_session_id() {
         let agent = Agent::builder()
             .provider(CacheProvider("openai"))
@@ -1343,71 +1389,48 @@ mod tests {
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         let system = request.system.as_deref().unwrap_or_default();
         assert!(system.contains("`update_status` tool"));
-        assert!(system.contains("remain fixed for the entire request"));
+        assert!(system.contains("selected Build workflow is advisory"));
     }
 
     #[test]
-    fn chat_submode_request_exposes_no_model_tools() {
+    fn every_build_workflow_exposes_the_same_build_tools() {
         let agent = coding_planning_agent();
-        let mut guidance = GuidanceQueue::new();
-
-        let request = build_completion_request(
-            &agent,
-            0,
-            Vec::new(),
-            &mut guidance,
-            selection_for(TurnMode::Build(BuildSubmode::Chat)),
-        )
-        .request;
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(request.tools.is_empty());
-        assert!(system.contains("Immediately answer in the final assistant response"));
-        assert!(system.contains("[CHAT]"));
-    }
-
-    #[test]
-    fn run_verify_submode_exposes_reads_and_shell_without_source_writes() {
-        let agent = coding_planning_agent();
-        let mut guidance = GuidanceQueue::new();
-
-        let request = build_completion_request(
-            &agent,
-            0,
-            Vec::new(),
-            &mut guidance,
-            selection_for(TurnMode::Build(BuildSubmode::RunVerify)),
-        )
-        .request;
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(has_tool(&request, cersei_tools::tool_names::READ_FILE));
-        assert!(has_tool(&request, cersei_tools::tool_names::SHELL));
-        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("[RUN_VERIFY]"));
-        assert!(system.contains("no project modifications"));
-    }
-
-    #[test]
-    fn fast_code_submode_exposes_edits_without_status_updates() {
-        let agent = coding_planning_agent();
-        let mut guidance = GuidanceQueue::new();
-
-        let request = build_completion_request(
-            &agent,
-            0,
-            Vec::new(),
-            &mut guidance,
-            selection_for(TurnMode::Build(BuildSubmode::FastCode)),
-        )
-        .request;
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("[FAST_CODE]"));
-        assert!(system.contains("no status updates"));
+        for submode in [
+            BuildSubmode::Chat,
+            BuildSubmode::Investigate,
+            BuildSubmode::Brainstorm,
+            BuildSubmode::RunVerify,
+            BuildSubmode::Code,
+        ] {
+            let mut guidance = GuidanceQueue::new();
+            let request = build_completion_request(
+                &agent,
+                0,
+                Vec::new(),
+                &mut guidance,
+                selection_for(TurnMode::Build(submode)),
+            )
+            .request;
+            for name in [
+                cersei_tools::tool_names::READ_FILE,
+                cersei_tools::tool_names::EDIT_FILE,
+                cersei_tools::tool_names::SHELL,
+                cersei_tools::tool_names::UPDATE_STATUS,
+            ] {
+                assert!(
+                    has_tool(&request, name),
+                    "{name} missing in {}",
+                    submode.as_str()
+                );
+            }
+            assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT));
+            assert!(
+                request
+                    .system
+                    .as_deref()
+                    .is_some_and(|system| system.contains("Tool availability is independent"))
+            );
+        }
     }
 
     #[test]

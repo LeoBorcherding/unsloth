@@ -2054,6 +2054,7 @@ mod tests {
             latest_completed_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
+            workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
             cumulative_usage: cersei_types::Usage::default(),
         };
@@ -2131,6 +2132,7 @@ mod tests {
             latest_completed_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
+            workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
             cumulative_usage: cersei_types::Usage::default(),
         };
@@ -3142,6 +3144,7 @@ mod tests {
             latest_completed_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
+            workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: SessionTranscriptCounts::default(),
             cumulative_usage: cersei_types::Usage::default(),
         });

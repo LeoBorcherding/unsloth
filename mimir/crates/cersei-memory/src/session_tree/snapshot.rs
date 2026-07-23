@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use cersei_types::{Message, PromptCommandSubagentCompletion, Result, SelectedMode, Usage};
+use cersei_types::{
+    Message, PromptCommandSubagentCompletion, Result, SelectedMode, Usage, WorkspaceRuntimeState,
+};
 
 use super::{
     ProjectedSessionEntry, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
@@ -47,6 +49,7 @@ pub struct SessionProjectionSnapshot {
     pub latest_completed_run: Option<CompletedRun>,
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
+    pub workspace_runtime_state: WorkspaceRuntimeState,
     pub transcript_counts: SessionTranscriptCounts,
     pub cumulative_usage: Usage,
 }
@@ -209,6 +212,7 @@ impl SessionProjectionSnapshot {
         let latest_completed_run = completed_run(active_path);
         let run_lifecycle = current_run_lifecycle_from_path(active_path);
         let file_context_records = active_file_context_records_from_path(active_path);
+        let workspace_runtime_state = workspace_runtime_state_from_path(active_path);
         Self {
             session_id: session_id.into(),
             generation,
@@ -226,10 +230,49 @@ impl SessionProjectionSnapshot {
             latest_completed_run,
             run_lifecycle,
             file_context_records,
+            workspace_runtime_state,
             transcript_counts,
             cumulative_usage,
         }
     }
+}
+
+fn workspace_runtime_state_from_path(active_path: &[&SessionEntry]) -> WorkspaceRuntimeState {
+    let mut state = WorkspaceRuntimeState::default();
+    for entry in active_path {
+        if let Some(message) = entry.message()
+            && let Some(persisted) = workspace_state_from_message(message)
+        {
+            state = persisted;
+        }
+        if let Some(context) = entry.file_context()
+            && context.source == super::SessionFileContextSource::UserEdited
+        {
+            state.revision = state.revision.saturating_add(1);
+            state.mutations.push(cersei_types::WorkspaceMutation {
+                revision: state.revision,
+                tool_name: "external_change".to_string(),
+                paths: vec![context.path.clone()],
+            });
+            let overflow = state
+                .mutations
+                .len()
+                .saturating_sub(cersei_types::MAX_WORKSPACE_FACTS);
+            if overflow > 0 {
+                state.mutations.drain(..overflow);
+            }
+        }
+    }
+    state
+}
+
+fn workspace_state_from_message(message: &Message) -> Option<WorkspaceRuntimeState> {
+    let details = match message {
+        Message::User(user) => &user.details,
+        Message::ToolResult(result) => &result.details,
+        Message::Assistant(_) | Message::System(_) => return None,
+    };
+    WorkspaceRuntimeState::from_details(details)
 }
 
 fn completed_run(active_path: &[&SessionEntry]) -> Option<CompletedRun> {

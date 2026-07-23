@@ -50,6 +50,8 @@ pub(crate) enum EventOutcome<'a> {
     PlanUpdated(PlanUpdate<'a>),
     ModeSelected {
         selected: &'a SelectedMode,
+
+        previous_mode: Option<cersei_agent::turn_mode::TurnMode>,
     },
     TurnStarted {
         turn: u32,
@@ -209,7 +211,13 @@ impl<'a> EventOutcome<'a> {
 
     fn from_turn(event: &'a TurnEvent) -> Self {
         match event {
-            TurnEvent::ModeSelected { selected } => Self::ModeSelected { selected },
+            TurnEvent::ModeSelected {
+                selected,
+                previous_mode,
+            } => Self::ModeSelected {
+                selected,
+                previous_mode: *previous_mode,
+            },
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -230,6 +238,10 @@ impl<'a> EventOutcome<'a> {
                 tool_results_tokens,
                 attachments_tokens,
                 request_local_guidance,
+                acceptance_pack_ids,
+                workspace_revision,
+                current_validation_count,
+                stale_validation_count,
             } => Self::ModelRequestStarted(ModelRequestStarted {
                 turn: *turn,
                 message_count: *message_count,
@@ -240,6 +252,10 @@ impl<'a> EventOutcome<'a> {
                 tool_results_tokens: *tool_results_tokens,
                 attachments_tokens: *attachments_tokens,
                 request_local_guidance,
+                acceptance_pack_ids,
+                workspace_revision: *workspace_revision,
+                current_validation_count: *current_validation_count,
+                stale_validation_count: *stale_validation_count,
             }),
             TurnEvent::ModelResponseStarted { turn, model } => {
                 Self::ModelResponseStarted { turn: *turn, model }
@@ -398,6 +414,10 @@ pub(crate) struct ModelRequestStarted<'a> {
     pub(crate) tool_results_tokens: u64,
     pub(crate) attachments_tokens: u64,
     pub(crate) request_local_guidance: &'a [String],
+    pub(crate) acceptance_pack_ids: &'a [String],
+    pub(crate) workspace_revision: u64,
+    pub(crate) current_validation_count: usize,
+    pub(crate) stale_validation_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -467,7 +487,7 @@ impl EventRunState {
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
             }),
-            EventOutcome::ModeSelected { selected } => {
+            EventOutcome::ModeSelected { selected, .. } => {
                 self.mode = Some(selected.session_mode());
             }
             EventOutcome::TurnCompleted { usage, .. } => {

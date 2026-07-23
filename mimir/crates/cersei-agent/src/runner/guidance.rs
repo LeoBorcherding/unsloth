@@ -1,10 +1,13 @@
-use crate::{RunInput, contract::RequestGuidance};
+use cersei_types::Message;
+
+use crate::{RunInput, contract::RequestGuidance, turn_mode::acceptance::AcceptanceGuidance};
 
 const MAX_TOOL_OUTCOME_GUIDANCE_ITEMS: usize = 3;
 const MAX_TOOL_OUTCOME_CHARS: usize = 600;
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
     pending: Vec<RequestGuidance>,
+    acceptance: Option<RequestGuidance>,
 }
 
 impl GuidanceQueue {
@@ -43,6 +46,15 @@ impl GuidanceQueue {
         self.push(RequestGuidance::ToolOutcome(guidance));
     }
 
+    pub(super) fn push_acceptance_packs(&mut self, input: &RunInput, messages: &[Message]) {
+        self.acceptance = AcceptanceGuidance::select(input, messages).map(|guidance| {
+            RequestGuidance::AcceptancePacks {
+                identifiers: guidance.identifiers(),
+                text: guidance.render(),
+            }
+        });
+    }
+
     pub(super) fn push_plan_intent(&mut self, input: &RunInput, cwd: &std::path::Path) {
         if let Some(guidance) = input.plan_guidance(cwd) {
             self.push(RequestGuidance::PlanIntent(guidance));
@@ -50,7 +62,9 @@ impl GuidanceQueue {
     }
 
     pub(super) fn drain(&mut self) -> Vec<RequestGuidance> {
-        std::mem::take(&mut self.pending)
+        let mut guidance = self.acceptance.iter().cloned().collect::<Vec<_>>();
+        guidance.append(&mut self.pending);
+        guidance
     }
 
     fn push(&mut self, guidance: RequestGuidance) {
@@ -105,6 +119,20 @@ mod tests {
                 .count(),
             3
         );
+    }
+    #[test]
+    fn acceptance_guidance_persists_across_tool_turns() {
+        let mut queue = GuidanceQueue::new();
+        queue.push_acceptance_packs(&RunInput::new("Fix the React layout"), &[]);
+
+        for _ in 0..2 {
+            assert!(
+                queue
+                    .drain()
+                    .iter()
+                    .any(|guidance| matches!(guidance, RequestGuidance::AcceptancePacks { .. }))
+            );
+        }
     }
 
     #[test]

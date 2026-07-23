@@ -10,6 +10,7 @@ mod execution;
 mod message;
 pub mod mode;
 mod plan;
+mod runtime_context;
 mod session;
 mod stream;
 pub mod text;
@@ -44,6 +45,10 @@ pub use plan::{
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
     SubagentRunPresentation, SubagentRunStatus, TaskIntent,
+};
+#[doc(inline)]
+pub use runtime_context::{
+    MAX_WORKSPACE_FACTS, ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState,
 };
 #[doc(inline)]
 pub use session::SessionInfo;

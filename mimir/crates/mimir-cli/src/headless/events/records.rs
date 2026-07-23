@@ -109,11 +109,17 @@ pub(in crate::headless) fn event_record(
             "name": &plan.plan.name,
             "plan_path": state.plan_path().map(path_string),
         }),
-        EventOutcome::ModeSelected { selected } => json!({
+        EventOutcome::ModeSelected {
+            selected,
+            previous_mode,
+        } => json!({
             "event": "mode_selected",
             "session_mode": mode_name(selected.session_mode()),
             "mode": selected.label(),
             "origin": selected.origin().as_str(),
+
+            "previous_mode": previous_mode.map(cersei_agent::turn_mode::TurnMode::as_str),
+            "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
         }),
         EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",
@@ -140,6 +146,11 @@ pub(in crate::headless) fn event_record(
             "tool_results_tokens": request.tool_results_tokens,
             "attachments_tokens": request.attachments_tokens,
             "request_local_guidance": request.request_local_guidance,
+
+            "acceptance_pack_ids": request.acceptance_pack_ids,
+            "workspace_revision": request.workspace_revision,
+            "current_validation_count": request.current_validation_count,
+            "stale_validation_count": request.stale_validation_count,
         }),
         EventOutcome::ModelResponseStarted { turn, model } => json!({
             "event": "model_response_start",

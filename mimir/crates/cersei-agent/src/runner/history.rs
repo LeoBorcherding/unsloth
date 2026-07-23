@@ -266,8 +266,17 @@ pub(crate) async fn restore_session_projection(
         .iter()
         .cloned()
         .map(runtime_file_context_record);
+    agent
+        .runtime
+        .tool_runtime
+        .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
     agent.runtime.tool_runtime.restore_file_contexts(records);
-    agent.runtime.tool_runtime.refresh_file_context_staleness();
+    for path in agent.runtime.tool_runtime.refresh_file_context_staleness() {
+        agent.runtime.tool_runtime.record_workspace_mutation(
+            "external_change",
+            [path.to_string_lossy().replace('\\', "/")],
+        );
+    }
     append_pending_file_contexts(agent).await?;
     Ok(())
 }
@@ -440,6 +449,131 @@ mod tests {
                 ("old.rs", SessionFileContextSource::ReadTool),
                 ("later.rs", SessionFileContextSource::UserEdited),
             ]
+        );
+
+        assert_eq!(projection.workspace_runtime_state.revision, 1);
+        assert_eq!(projection.workspace_runtime_state.mutations.len(), 1);
+        assert_eq!(
+            projection.workspace_runtime_state.mutations[0].tool_name,
+            "external_change"
+        );
+        assert_eq!(
+            projection.workspace_runtime_state.mutations[0].paths,
+            ["later.rs"]
+        );
+    }
+
+    #[test]
+    fn compaction_projection_rehydrates_workspace_runtime_state() {
+        let runtime = cersei_tools::ToolRuntimeState::new();
+        runtime.record_workspace_mutation("edit_file", ["src/lib.rs".to_string()]);
+        runtime.record_validation("cargo test -p demo", true);
+        let expected = runtime.workspace_runtime_state();
+        let mut details = serde_json::Value::Null;
+        expected.write_to_details(&mut details);
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                SessionEntry::new_message(
+                    "root".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("change it"),
+                ),
+                SessionEntry::new_message(
+                    "result".to_string(),
+                    Some("root".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    Message::tool_result_with_details(
+                        "edit-1",
+                        "edit_file",
+                        cersei_types::ToolResultContent::Text("changed".to_string()),
+                        false,
+                        details,
+                    ),
+                ),
+                SessionEntry::new_compaction(
+                    "compact".to_string(),
+                    Some("result".to_string()),
+                    "2026-06-24T12:00:02.000Z".to_string(),
+                    SessionCompaction {
+                        trigger: SessionCompactionTrigger::Automatic,
+                        source_revision: cersei_memory::SessionRevision::new(
+                            2,
+                            cersei_memory::SessionRevisionLeaf::entry("result"),
+                        ),
+                        source_boundary: "root".to_string(),
+                        messages: vec![Message::user("summary")],
+                    },
+                ),
+            ],
+            path: None,
+        };
+        let projection = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            0,
+            &transcript,
+            &SessionLeafTarget::Entry("compact".to_string()),
+        )
+        .expect("compacted projection should build");
+
+        assert_eq!(projection.workspace_runtime_state, expected);
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        agent.restore_session_projection(&projection);
+        assert_eq!(
+            agent.runtime.tool_runtime.workspace_runtime_state(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn jsonl_session_reload_restores_workspace_runtime_state() {
+        let runtime = cersei_tools::ToolRuntimeState::new();
+        runtime.record_workspace_mutation("create", ["src/new.rs".to_string()]);
+        runtime.record_validation("cargo test -p demo", false);
+        let expected = runtime.workspace_runtime_state();
+        let mut details = serde_json::Value::Null;
+        expected.write_to_details(&mut details);
+        let messages = vec![
+            Message::user("create it"),
+            Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                id: "create-1".to_string(),
+                name: "create".to_string(),
+                arguments: serde_json::json!({"path": "src/new.rs"}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+            }]),
+            Message::tool_result_with_details(
+                "create-1",
+                "create",
+                cersei_types::ToolResultContent::Text("created".to_string()),
+                false,
+                details,
+            ),
+            Message::assistant("done"),
+        ];
+        let memory = JsonlSessionStore::temporary();
+        memory
+            .checkpoint("session-runtime", &messages, &[])
+            .await
+            .expect("workspace state should persist in session details");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .memory(memory)
+            .session_id("session-runtime")
+            .build()
+            .expect("agent should build");
+
+        load_session_history_silent(&agent)
+            .await
+            .expect("session should reload");
+
+        assert_eq!(
+            agent.runtime.tool_runtime.workspace_runtime_state(),
+            expected
         );
     }
 }

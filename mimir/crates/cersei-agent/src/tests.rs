@@ -67,7 +67,7 @@ fn session_mode_facade_preserves_a_compatible_selected_submode() {
         .build()
         .expect("agent should build");
     let selected = SelectedMode::new(
-        TurnMode::Build(BuildSubmode::AdvancedChat),
+        TurnMode::Build(BuildSubmode::Investigate),
         ModeSelectionOrigin::Router,
     );
     agent.remember_selected_mode(selected);

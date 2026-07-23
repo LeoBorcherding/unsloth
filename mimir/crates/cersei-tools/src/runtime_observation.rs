@@ -49,6 +49,8 @@ pub struct RuntimeObservation {
     pub is_error: bool,
     pub duration_millis: Option<u64>,
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub workspace_revision: u64,
 }
 
 impl RuntimeObservation {
@@ -67,6 +69,7 @@ impl RuntimeObservation {
             is_error: false,
             duration_millis: None,
             paths: Vec::new(),
+            workspace_revision: 0,
         }
     }
 

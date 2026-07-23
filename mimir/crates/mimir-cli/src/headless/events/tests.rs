@@ -240,6 +240,11 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             tool_results_tokens: 0,
             attachments_tokens: 0,
             request_local_guidance: Vec::new(),
+
+            acceptance_pack_ids: Vec::new(),
+            workspace_revision: 0,
+            current_validation_count: 0,
+            stale_validation_count: 0,
         }),
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
@@ -368,6 +373,8 @@ async fn run_summary_uses_recorded_final_mode() {
                     cersei_agent::turn_mode::TurnMode::Plan,
                     cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
                 ),
+
+                previous_mode: None,
             }),
             &session,
             &plan_store,
@@ -401,6 +408,11 @@ fn event_records_include_context_breakdown_fields() {
             tool_results_tokens: 0,
             attachments_tokens: 0,
             request_local_guidance: Vec::new(),
+
+            acceptance_pack_ids: vec!["frontend_visual_verification".to_string()],
+            workspace_revision: 7,
+            current_validation_count: 2,
+            stale_validation_count: 1,
         }),
         &state,
     );
@@ -429,6 +441,14 @@ fn event_records_include_context_breakdown_fields() {
     assert_eq!(request_record["conversation_history_tokens"], 200);
     assert_eq!(request_record["tool_results_tokens"], 0);
     assert_eq!(request_record["attachments_tokens"], 0);
+
+    assert_eq!(
+        request_record["acceptance_pack_ids"][0],
+        "frontend_visual_verification"
+    );
+    assert_eq!(request_record["workspace_revision"], 7);
+    assert_eq!(request_record["current_validation_count"], 2);
+    assert_eq!(request_record["stale_validation_count"], 1);
     assert_eq!(context_record["system_prompt_tokens"], 600);
     assert_eq!(context_record["tool_definitions_tokens"], 500);
     assert_eq!(context_record["conversation_history_tokens"], 300);
@@ -447,6 +467,9 @@ fn event_records_include_mode_selection() {
                 ),
                 cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
             ),
+            previous_mode: Some(cersei_agent::turn_mode::TurnMode::Build(
+                cersei_agent::turn_mode::BuildSubmode::Investigate,
+            )),
         }),
         &state,
     );
@@ -455,6 +478,9 @@ fn event_records_include_mode_selection() {
     assert_eq!(selected["session_mode"], "build");
     assert_eq!(selected["mode"], "run_verify");
     assert_eq!(selected["origin"], "requested");
+
+    assert_eq!(selected["previous_mode"], "investigate");
+    assert_eq!(selected["workflow_changed"], true);
 }
 
 #[test]

@@ -9,6 +9,11 @@ use crate::file_context::{FileContextRecord, FileContextSource};
 
 use crate::runtime_observation::{MAX_RUNTIME_OBSERVATIONS, RuntimeObservation};
 use crate::{ask_user, file_context, line_anchors, status_update};
+const WORKSPACE_TEXT_LIMIT: usize = 512;
+const WORKSPACE_TOOL_NAME_LIMIT: usize = 160;
+
+const WORKSPACE_MUTATION_PATH_LIMIT: usize = 16;
+const WORKSPACE_TRUNCATION_MARKER: &str = " ... [truncated] ... ";
 
 // ─── Runtime state ───────────────────────────────────────────────────────────
 
@@ -31,6 +36,16 @@ pub struct ToolRuntimeState {
     file_context: file_context::FileContextStore,
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
     runtime_observations: Arc<parking_lot::Mutex<RuntimeObservations>>,
+    workspace: Arc<parking_lot::Mutex<cersei_types::WorkspaceRuntimeState>>,
+}
+
+fn trim_workspace_facts<T>(facts: &mut Vec<T>) {
+    let overflow = facts
+        .len()
+        .saturating_sub(cersei_types::MAX_WORKSPACE_FACTS);
+    if overflow > 0 {
+        facts.drain(..overflow);
+    }
 }
 
 /// Background process started by an agent shell tool.
@@ -109,8 +124,82 @@ impl ToolRuntimeState {
         Self::default()
     }
 
+    /// Returns the current monotonic workspace revision.
+    #[must_use]
+    pub fn workspace_revision(&self) -> u64 {
+        self.workspace.lock().revision
+    }
+
+    /// Returns the persistable deterministic workspace facts.
+    #[must_use]
+    pub fn workspace_runtime_state(&self) -> cersei_types::WorkspaceRuntimeState {
+        self.workspace.lock().clone()
+    }
+
+    /// Replaces deterministic workspace facts from a persisted session projection.
+    pub fn restore_workspace_runtime_state(&self, state: cersei_types::WorkspaceRuntimeState) {
+        *self.workspace.lock() = state;
+    }
+
+    /// Records one declared workspace mutation and returns its resulting revision.
+    pub fn record_workspace_mutation(
+        &self,
+        tool_name: impl Into<String>,
+        paths: impl IntoIterator<Item = String>,
+    ) -> u64 {
+        let paths = paths
+            .into_iter()
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                cersei_types::text::truncate_middle_with_marker(
+                    &path,
+                    WORKSPACE_TEXT_LIMIT,
+                    WORKSPACE_TRUNCATION_MARKER,
+                )
+            })
+            .take(WORKSPACE_MUTATION_PATH_LIMIT)
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return self.workspace_revision();
+        }
+        let mut workspace = self.workspace.lock();
+        workspace.revision = workspace.revision.saturating_add(1);
+        let revision = workspace.revision;
+        let tool_name = cersei_types::text::truncate_middle_with_marker(
+            &tool_name.into(),
+            WORKSPACE_TOOL_NAME_LIMIT,
+            WORKSPACE_TRUNCATION_MARKER,
+        );
+        workspace.mutations.push(cersei_types::WorkspaceMutation {
+            revision,
+            tool_name,
+            paths,
+        });
+        trim_workspace_facts(&mut workspace.mutations);
+        revision
+    }
+
+    /// Records a validation outcome at the current workspace revision.
+    pub fn record_validation(&self, command: impl Into<String>, succeeded: bool) {
+        let command = cersei_types::text::truncate_middle_with_marker(
+            &command.into(),
+            WORKSPACE_TEXT_LIMIT,
+            WORKSPACE_TRUNCATION_MARKER,
+        );
+        let mut workspace = self.workspace.lock();
+        let revision = workspace.revision;
+        workspace.validations.push(cersei_types::ValidationOutcome {
+            revision,
+            command,
+            succeeded,
+        });
+        trim_workspace_facts(&mut workspace.validations);
+    }
+
     /// Records a bounded runtime observation for later prompt awareness.
+    /// The observation is tagged with the current workspace revision.
     pub fn record_runtime_observation(&self, mut observation: RuntimeObservation) {
+        observation.workspace_revision = self.workspace_revision();
         observation.normalize();
         let mut observations = self.runtime_observations.lock();
         observations.sequence = observations.sequence.saturating_add(1);
@@ -320,8 +409,8 @@ impl ToolRuntimeState {
     }
 
     /// Detects tracked files whose on-disk content changed since last observation.
-    pub fn refresh_file_context_staleness(&self) {
-        self.file_context.refresh_stale_files();
+    pub fn refresh_file_context_staleness(&self) -> Vec<PathBuf> {
+        self.file_context.refresh_stale_files()
     }
 
     /// Returns latest tracked file context records for snapshotting.
@@ -515,5 +604,68 @@ mod tests {
             "new",
         ));
         assert_eq!(state.runtime_observations(8)[0].sequence, 4);
+    }
+
+    #[test]
+    fn mutations_advance_revision_and_invalidate_earlier_validations() {
+        let state = ToolRuntimeState::new();
+        assert_eq!(state.workspace_revision(), 0);
+
+        assert_eq!(
+            state.record_workspace_mutation("create", ["src/new.rs".to_string()]),
+            1
+        );
+        state.record_validation("cargo test -p demo", true);
+        state.record_validation("cargo test -p demo", false);
+        let same_revision = state.workspace_runtime_state();
+        assert_eq!(same_revision.revision, 1);
+        assert!(
+            same_revision
+                .validations
+                .iter()
+                .all(|validation| validation.revision == same_revision.revision)
+        );
+
+        assert_eq!(
+            state.record_workspace_mutation("edit", ["src/lib.rs".to_string()]),
+            2
+        );
+        let changed = state.workspace_runtime_state();
+        assert_eq!(changed.revision, 2);
+        assert!(
+            changed
+                .validations
+                .iter()
+                .all(|validation| validation.revision < changed.revision)
+        );
+        assert_eq!(changed.mutations[0].paths, ["src/new.rs"]);
+        assert_eq!(changed.mutations[1].paths, ["src/lib.rs"]);
+    }
+
+    #[test]
+    fn workspace_facts_are_bounded_and_restore_deterministically() {
+        let state = ToolRuntimeState::new();
+        for index in 0..(cersei_types::MAX_WORKSPACE_FACTS + 3) {
+            state.record_workspace_mutation("edit_file", [format!("src/{index}.rs")]);
+            state.record_validation(format!("cargo test test_{index}"), index % 2 == 0);
+        }
+        let snapshot = state.workspace_runtime_state();
+        assert_eq!(snapshot.mutations.len(), cersei_types::MAX_WORKSPACE_FACTS);
+        assert_eq!(
+            snapshot.validations.len(),
+            cersei_types::MAX_WORKSPACE_FACTS
+        );
+        assert_eq!(snapshot.revision, 19);
+        assert_eq!(snapshot.mutations[0].paths, ["src/3.rs"]);
+
+        let restored = ToolRuntimeState::new();
+        restored.restore_workspace_runtime_state(snapshot.clone());
+        assert_eq!(restored.workspace_runtime_state(), snapshot);
+        restored.record_runtime_observation(RuntimeObservation::new(
+            RuntimeObservationKind::Tool,
+            "tool",
+            "after restore",
+        ));
+        assert_eq!(restored.runtime_observations(1)[0].workspace_revision, 19);
     }
 }

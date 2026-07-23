@@ -154,7 +154,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     ) {
         return finish_tool_execution(request, executed_input, result, start);
     }
-    let mut result = invoke_tool(agent, &request, tool, pre_hook_outcome.tool_input).await;
+    let mut result = invoke_tool(&request, tool, pre_hook_outcome.tool_input).await;
     let mut hook_context = pre_hook_outcome.context;
     hook_context.extend(run_post_tool_hooks(agent, &request, &executed_input, &result).await);
     result = with_hook_context(result, hook_context);
@@ -197,13 +197,11 @@ pub(super) fn tool_presentation(
 }
 
 async fn invoke_tool(
-    agent: &Agent,
     request: &ToolRunRequest,
     tool: &dyn cersei_tools::Tool,
     final_input: serde_json::Value,
 ) -> ToolResult {
     if let Some(reason) = tool_policy::model_execution_denial(
-        agent,
         request.mode_selection,
         tool,
         request.origin,

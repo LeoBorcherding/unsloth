@@ -12,7 +12,6 @@ use crate::{
     turn_mode::{
         BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode,
         prompts::{self as turn_mode_prompts, BuildPromptContext},
-        spec::{BUILD_MODE_SPECS, WriteBoundary},
     },
 };
 
@@ -55,6 +54,11 @@ pub enum RequestGuidance {
     Finalization,
     StatusReminder,
     ToolOutcome(String),
+
+    AcceptancePacks {
+        identifiers: Vec<String>,
+        text: String,
+    },
     PlanIntent(String),
     FileContextChanged(Vec<String>),
     Custom(String),
@@ -71,6 +75,8 @@ impl RequestGuidance {
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::StatusReminder => "status_reminder",
             Self::ToolOutcome(_) => "tool_outcome",
+
+            Self::AcceptancePacks { .. } => "acceptance_packs",
 
             Self::PlanIntent(_) => "plan_intent",
             Self::FileContextChanged(_) => "file_context_changed",
@@ -91,6 +97,8 @@ impl RequestGuidance {
             Self::Finalization => "Finalize now in one concise response. Preserve the best result, state what was verified and what time pressure prevented, and do not start or continue ordinary work. In Plan mode, use only `submit` or `intermediate_answer` when a terminal tool is required.".to_string(),
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
+
+            Self::AcceptancePacks { text, .. } => text.clone(),
 
             Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
@@ -406,10 +414,10 @@ fn build_dynamic_prompt_blocks(opts: &AgentContractOptions) -> Vec<String> {
 }
 
 fn build_prompt_context(tools: &[ToolContract]) -> BuildPromptContext {
+    let has_tool = |name: &str| tools.iter().any(|tool| tool.name == name);
     BuildPromptContext {
-        update_status_available: tools
-            .iter()
-            .any(|tool| tool.name == cersei_tools::tool_names::UPDATE_STATUS),
+        update_status_available: has_tool(cersei_tools::tool_names::UPDATE_STATUS),
+        subagents_available: has_tool("agent") && has_tool("get_subagent_result"),
     }
 }
 
@@ -492,18 +500,12 @@ fn build_environment_block(opts: &AgentContractOptions, selection: SelectedMode)
 }
 
 fn primary_objective_block() -> String {
-    let workspace_modes = BUILD_MODE_SPECS
-        .iter()
-        .filter(|spec| spec.capabilities.writes == WriteBoundary::Workspace)
-        .map(|spec| format!("[{}]", spec.mode.mode_id()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
-         - Follow the runtime-selected active mode and strictly enforce its rules.\n\
-         - Modify project files only in workspace-write modes ({workspace_modes}); [BRAINSTORM] may create or update only its Spec file. Do not modify project files in other modes.\n\
-         - Keep the User appropriately informed per mode rules."
-    )
+    "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
+     - Treat the selected Build workflow as advisory guidance, not a capability or permission boundary.\n\
+     - In Build mode, modify project files when the effective request requires it; Brainstorm's spec-only behavior is prompt guidance rather than a runtime write guard.\n\
+     - Preserve the distinct Plan protocol and its planning-only runtime restrictions.\n\
+     - Keep the User appropriately informed per workflow guidance."
+        .to_string()
 }
 
 fn task_interpretation_block() -> &'static str {
@@ -792,6 +794,7 @@ fn stable_hash(input: &str) -> String {
 mod tests {
     use super::*;
 
+    use crate::turn_mode::spec::BUILD_MODE_SPECS;
     fn selected(mode: TurnMode) -> SelectedMode {
         SelectedMode::new(mode, ModeSelectionOrigin::Requested)
     }
@@ -893,19 +896,10 @@ mod tests {
                 "You are operating in [{}] mode.",
                 spec.mode.mode_id()
             )));
-            assert!(prompt.contains("remain fixed for the entire request"));
+            assert!(prompt.contains("selected Build workflow is advisory"));
             assert!(prompt.contains(&format!("[{}] - {}", spec.mode.mode_id(), spec.title)));
             assert!(prompt.contains(spec.router_trigger));
             assert!(prompt.contains(spec.response_rule));
-            assert!(!prompt.contains("switch to `["));
-            assert!(!prompt.contains("<COMMAND>"));
-            assert!(!prompt.contains("<UPDATE>"));
-            if spec.handoff_modes.is_empty() {
-                assert!(!prompt.contains("Subsequent-request hand-off:"));
-            } else {
-                assert!(prompt.contains("Subsequent-request hand-off:"));
-                assert!(prompt.contains("applies only to a later request"));
-            }
         }
     }
 
@@ -1018,6 +1012,20 @@ mod tests {
         );
         assert!(!contract.system_prompt.contains("## STATUS UPDATES"));
         assert!(contract.tools.is_empty());
+    }
+
+    #[test]
+    fn subagent_guidance_requires_the_visible_launch_and_result_tools() {
+        let opts = AgentContractOptions {
+            mode_selection: selected(TurnMode::Build(BuildSubmode::Investigate)),
+            ..Default::default()
+        };
+        let launch_only = render_agent_contract(&opts, vec![tool("agent")]);
+        assert!(!launch_only.system_prompt.contains("Subagents:"));
+
+        let complete_surface =
+            render_agent_contract(&opts, vec![tool("agent"), tool("get_subagent_result")]);
+        assert!(complete_surface.system_prompt.contains("Subagents:"));
     }
 
     #[test]

@@ -31,6 +31,8 @@ mod tests {
 
     struct TestReadTool;
 
+    struct TestWorkspaceFactTool;
+
     struct ToolCallIdTool;
 
     struct PendingDeadlineTool;
@@ -147,6 +149,48 @@ mod tests {
 
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             ToolResult::success("write executed")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for TestWorkspaceFactTool {
+        fn name(&self) -> &'static str {
+            cersei_tools::tool_names::SHELL
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::Write
+        }
+
+        async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            let command = input
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            ToolResult::success("validated")
+                .with_shell_metadata(json!({
+                    "command": command,
+                    "exitCode": 0,
+                    "background": false
+                }))
+                .with_output_profile(cersei_tools::ToolOutputProfile::FileChange(
+                    cersei_tools::FileChangeProfile::single(cersei_tools::FileChangeFile {
+                        path: "src/lib.rs".to_string(),
+                        status: cersei_tools::FileChangeStatus::Updated,
+                        additions: 1,
+                        deletions: 0,
+                        replacements: Some(1),
+                        hunks: Vec::new(),
+                    }),
+                ))
         }
     }
 
@@ -376,21 +420,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_crafted_hidden_tool_call_is_denied_before_execution() {
+    async fn model_crafted_build_tool_call_is_allowed_in_investigate() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestWriteTool)
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
-        let calls = vec![(
-            "hidden-call".to_string(),
-            "TestWrite".to_string(),
-            json!({}),
-        )];
+        let calls = vec![("write-call".to_string(), "TestWrite".to_string(), json!({}))];
         let metadata = ToolBatchMetadata {
             mode_selection: crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Investigate),
                 crate::turn_mode::ModeSelectionOrigin::Requested,
             ),
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
@@ -398,13 +438,11 @@ mod tests {
 
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
 
-        assert!(results[0].3.is_error);
-        assert_eq!(results[0].3.retry_policy, ToolRetryPolicy::PolicyDenied);
-        assert!(results[0].3.content.contains("not visible"));
-        assert!(!results[0].3.content.contains("write executed"));
+        assert!(!results[0].3.is_error);
+        assert!(results[0].3.content.contains("write executed"));
     }
     #[tokio::test]
-    async fn brainstorm_writes_are_restricted_to_generated_spec_path() {
+    async fn brainstorm_has_no_runtime_write_guard() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let agent = Agent::builder()
             .provider(NoopProvider)
@@ -421,39 +459,21 @@ mod tests {
             ),
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
-        let expected = temp
-            .path()
-            .join(".mimir/specs/brainstorm-session-spec-request.md");
 
-        let allowed = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &[(
-                "spec-call".to_string(),
-                cersei_tools::tool_names::CREATE.to_string(),
-                json!({ "path": expected, "content": "# Spec\n" }),
-            )],
-            metadata.clone(),
-        )
-        .await;
-        let denied = run_tools_parallel(
+        let result = run_tools_parallel(
             &agent,
             &state.tool_ctx,
             &[(
                 "source-call".to_string(),
                 cersei_tools::tool_names::CREATE.to_string(),
-                json!({ "path": "src/lib.rs", "content": "forbidden" }),
+                json!({ "path": "src/lib.rs", "content": "allowed" }),
             )],
             metadata,
         )
         .await;
 
-        assert!(!allowed[0].3.is_error, "{}", allowed[0].3.content);
-        assert!(expected.exists());
-        assert!(denied[0].3.is_error);
-        assert_eq!(denied[0].3.retry_policy, ToolRetryPolicy::PolicyDenied);
-        assert!(denied[0].3.content.contains("generated spec file"));
-        assert!(!temp.path().join("src/lib.rs").exists());
+        assert!(!result[0].3.is_error, "{}", result[0].3.content);
+        assert!(temp.path().join("src/lib.rs").exists());
     }
 
     #[tokio::test]
@@ -505,6 +525,35 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(temp.path().join(artifact.path)).unwrap(),
             raw
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_tool_records_workspace_mutation_and_validation_facts() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestWorkspaceFactTool)
+            .build()
+            .expect("agent should build");
+
+        let record = agent
+            .execute_tool_once(
+                cersei_tools::tool_names::SHELL,
+                json!({ "command": "cargo test -p demo" }),
+            )
+            .await
+            .expect("explicit tool should execute");
+
+        assert!(!record.is_error);
+        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        assert_eq!(workspace.revision, 1);
+        assert_eq!(workspace.mutations[0].paths, ["src/lib.rs"]);
+        assert_eq!(workspace.validations.len(), 1);
+        assert_eq!(workspace.validations[0].revision, 1);
+        assert!(workspace.validations[0].succeeded);
+        assert_eq!(
+            cersei_types::WorkspaceRuntimeState::from_details(&record.details),
+            Some(workspace)
         );
     }
 

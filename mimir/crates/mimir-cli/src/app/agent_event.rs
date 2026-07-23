@@ -119,7 +119,7 @@ impl App {
                 self.handle_plan_proposal(plan.id, plan.session_id, plan.plan)
                     .await;
             }
-            EventOutcome::ModeSelected { selected } => {
+            EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
             }
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
@@ -362,17 +362,10 @@ fn block_on_ready<F>(future: F) -> F::Output
 where
     F: std::future::Future,
 {
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll};
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut context = Context::from_waker(&waker);
+    let waker = std::task::Waker::noop();
+    let mut context = Context::from_waker(waker);
     let mut future = std::pin::pin!(future);
     match future.as_mut().poll(&mut context) {
         Poll::Ready(output) => output,

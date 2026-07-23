@@ -169,6 +169,7 @@ impl PlanEvent {
 pub enum TurnEvent {
     ModeSelected {
         selected: SelectedMode,
+        previous_mode: Option<crate::turn_mode::TurnMode>,
     },
     Started {
         turn: u32,
@@ -188,6 +189,10 @@ pub enum TurnEvent {
         tool_results_tokens: u64,
         attachments_tokens: u64,
         request_local_guidance: Vec<String>,
+        acceptance_pack_ids: Vec<String>,
+        workspace_revision: u64,
+        current_validation_count: usize,
+        stale_validation_count: usize,
     },
     ModelResponseStarted {
         turn: u32,

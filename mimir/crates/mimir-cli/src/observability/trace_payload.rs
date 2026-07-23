@@ -194,12 +194,18 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
-        TurnEvent::ModeSelected { selected } => (
+        TurnEvent::ModeSelected {
+            selected,
+            previous_mode,
+        } => (
             "mode_selected",
             json!({
                 "session_mode": selected.session_mode().as_str(),
                 "mode": selected.label(),
                 "origin": selected.origin().as_str(),
+
+                "previous_mode": previous_mode.map(cersei_agent::turn_mode::TurnMode::as_str),
+                "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
             }),
         ),
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
@@ -225,6 +231,10 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             tool_results_tokens,
             attachments_tokens,
             request_local_guidance,
+            acceptance_pack_ids,
+            workspace_revision,
+            current_validation_count,
+            stale_validation_count,
         } => (
             "model_request_start",
             json!({
@@ -237,6 +247,11 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
                 "tool_results_tokens": tool_results_tokens,
                 "attachments_tokens": attachments_tokens,
                 "request_local_guidance": request_local_guidance,
+
+                "acceptance_pack_ids": acceptance_pack_ids,
+                "workspace_revision": workspace_revision,
+                "current_validation_count": current_validation_count,
+                "stale_validation_count": stale_validation_count,
                 "otel_operation": "chat",
             }),
         ),

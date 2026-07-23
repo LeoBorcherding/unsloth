@@ -378,7 +378,7 @@ impl MimirAgentBuilder {
 }
 
 fn subagent_role_prompt(instructions: &str, selection: &ModeCandidates) -> String {
-    let outcome = if selection.single_mode() == Some(TurnMode::Build(BuildSubmode::AdvancedChat)) {
+    let outcome = if selection.single_mode() == Some(TurnMode::Build(BuildSubmode::Investigate)) {
         "Return concise findings with concrete evidence and any remaining concerns. Do not modify files."
     } else {
         "Return a concise result that names changed files, verification performed, and any remaining concerns."

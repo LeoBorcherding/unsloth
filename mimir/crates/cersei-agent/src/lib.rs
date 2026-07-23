@@ -419,6 +419,9 @@ impl Agent {
         *self.conversation.messages.lock() = projection.model_messages.clone();
         *self.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
         self.restore_status_state(&projection.model_messages);
+        self.runtime
+            .tool_runtime
+            .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
     }
 
     /// Return the current persisted session tree target.

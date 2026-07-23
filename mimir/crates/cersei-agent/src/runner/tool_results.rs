@@ -59,8 +59,13 @@ pub(super) async fn record_tool_results(
             )
             .await;
         }
+        let workspace_state =
+            record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         let mut details = result.details();
         projection.write_to_details(&mut details);
+        if let Some(workspace_state) = workspace_state {
+            workspace_state.write_to_details(&mut details);
+        }
         write_context_visibility_for_result(&mut details, &projection.model_text);
         write_canonical_tool_metadata(
             &mut details,
@@ -68,7 +73,6 @@ pub(super) async fn record_tool_results(
             &transcript_group_id,
         );
 
-        record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         emit_tool_end(
             agent,
             event_tx,
@@ -168,17 +172,41 @@ fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn record_runtime_observation(
+pub(super) fn record_runtime_observation(
     agent: &Agent,
     tool_name: &str,
     tool_input: &serde_json::Value,
     result: &ToolResult,
     duration: Duration,
-) {
-    let duration_millis = duration_millis(duration);
+) -> Option<cersei_tools::WorkspaceRuntimeState> {
+    let mut workspace_changed = false;
+    if !result.is_error
+        && let cersei_tools::ToolOutputProfile::FileChange(profile) = &result.output_profile
+    {
+        agent.runtime.tool_runtime.record_workspace_mutation(
+            tool_name,
+            profile.files.iter().map(|file| file.path.clone()),
+        );
+        workspace_changed = true;
+    }
+
     let command = tool_input
         .get("command")
         .and_then(serde_json::Value::as_str);
+    if tool_name == cersei_tools::tool_names::SHELL
+        && result
+            .shell_execution
+            .as_ref()
+            .is_none_or(|execution| !execution.background)
+        && command.is_some_and(execution_state::is_validation_command)
+    {
+        agent
+            .runtime
+            .tool_runtime
+            .record_validation(command.unwrap_or_default(), !result.is_error);
+        workspace_changed = true;
+    }
+
     let observation = execution_state::observation_from_tool_result(
         tool_name,
         command,
@@ -186,12 +214,13 @@ fn record_runtime_observation(
         &result.output_profile,
         result.is_error,
         Some(result.retry_policy.as_str()),
-        Some(duration_millis),
+        Some(duration_millis(duration)),
     );
     agent
         .runtime
         .tool_runtime
         .record_runtime_observation(observation);
+    workspace_changed.then(|| agent.runtime.tool_runtime.workspace_runtime_state())
 }
 
 #[expect(
@@ -378,5 +407,97 @@ mod tests {
         assert_eq!(observation.kind, RuntimeObservationKind::Shell);
         assert!(observation.is_error);
         assert!(observation.summary.contains("shell exited 101: cargo test"));
+    }
+
+    #[test]
+    fn direct_changes_and_validation_outcomes_share_workspace_revision() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        let change = ToolResult::success("updated").with_output_profile(
+            ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                path: "src/lib.rs".to_string(),
+                status: FileChangeStatus::Updated,
+                additions: 1,
+                deletions: 0,
+                replacements: Some(1),
+                hunks: Vec::new(),
+            })),
+        );
+        record_runtime_observation(
+            &agent,
+            "edit_file",
+            &serde_json::Value::Null,
+            &change,
+            Duration::from_millis(1),
+        );
+        let passed = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "exitCode": 0,
+            "background": false
+        }));
+        record_runtime_observation(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo"}),
+            &passed,
+            Duration::from_millis(1),
+        );
+        let failed = ToolResult::error("failed").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "exitCode": 101,
+            "background": false
+        }));
+        record_runtime_observation(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo"}),
+            &failed,
+            Duration::from_millis(1),
+        );
+
+        let snapshot = agent.runtime.tool_runtime.workspace_runtime_state();
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.mutations[0].paths, ["src/lib.rs"]);
+        assert_eq!(snapshot.validations.len(), 2);
+        assert!(
+            snapshot
+                .validations
+                .iter()
+                .all(|validation| validation.revision == 1)
+        );
+        assert!(snapshot.validations[0].succeeded);
+        assert!(!snapshot.validations[1].succeeded);
+    }
+
+    #[test]
+    fn shell_commands_without_declared_change_profiles_do_not_guess_mutations() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        let shell = ToolResult::success("generated").with_shell_metadata(serde_json::json!({
+            "command": "printf generated > src/generated.rs",
+            "exitCode": 0,
+            "background": false
+        }));
+        record_runtime_observation(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "printf generated > src/generated.rs"}),
+            &shell,
+            Duration::from_millis(1),
+        );
+
+        assert_eq!(agent.runtime.tool_runtime.workspace_revision(), 0);
+        assert!(
+            agent
+                .runtime
+                .tool_runtime
+                .workspace_runtime_state()
+                .mutations
+                .is_empty()
+        );
     }
 }

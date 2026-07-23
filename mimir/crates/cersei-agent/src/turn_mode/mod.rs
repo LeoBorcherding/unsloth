@@ -1,5 +1,7 @@
 //! Request-local interaction modes for build runs.
 
+pub(crate) mod acceptance;
+
 pub mod prompts;
 
 pub mod router;

@@ -103,22 +103,22 @@ impl FileContextStore {
     }
 
     /// Marks any tracked files whose current content differs from stored state.
-    pub fn refresh_stale_files(&self) {
+    pub fn refresh_stale_files(&self) -> Vec<PathBuf> {
         let keys = self
             .inner
             .contexts
             .iter()
             .map(|entry| entry.key().clone())
             .collect::<Vec<_>>();
-        for key in keys {
-            self.inner.mark_stale_if_changed(&key);
-        }
+        keys.into_iter()
+            .filter_map(|key| self.inner.mark_stale_if_changed(&key))
+            .collect()
     }
 
     /// Returns files that must be reread before further edits.
     #[must_use]
     pub fn stale_paths(&self) -> Vec<PathBuf> {
-        self.refresh_stale_files();
+        let _ = self.refresh_stale_files();
         let mut paths = self
             .inner
             .contexts
@@ -180,15 +180,10 @@ impl FileContextStore {
 }
 
 impl FileContextStoreInner {
-    fn mark_stale_if_changed(&self, key: &str) {
-        let Some(mut tracked) = self.contexts.get_mut(key) else {
-            return;
-        };
-        if tracked.requires_reread {
-            return;
-        }
-        if self.mimir_writes.lock().contains_key(key) {
-            return;
+    fn mark_stale_if_changed(&self, key: &str) -> Option<PathBuf> {
+        let mut tracked = self.contexts.get_mut(key)?;
+        if tracked.requires_reread || self.mimir_writes.lock().contains_key(key) {
+            return None;
         }
 
         let current_fingerprint = match std::fs::read(&tracked.path) {
@@ -196,7 +191,7 @@ impl FileContextStoreInner {
             Err(_) => unreadable_fingerprint(&tracked.path),
         };
         if current_fingerprint == tracked.content_fingerprint {
-            return;
+            return None;
         }
 
         tracked.content_fingerprint = current_fingerprint;
@@ -204,7 +199,9 @@ impl FileContextStoreInner {
         tracked.observed_at = timestamp();
         tracked.requires_reread = true;
         let record = tracked.clone();
+        let path = record.path.clone();
         self.pending.lock().push(record);
+        Some(path)
     }
 }
 

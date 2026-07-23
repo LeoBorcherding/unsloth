@@ -60,7 +60,7 @@ pub enum PromptIntent {
     Fresh,
     /// Answer in chat modes.
     Ask,
-    /// Continue the active task with its persisted runtime-selected mode.
+    /// Continue the active task, rerouting from the latest request and runtime context.
     Continue,
     /// Real-time follow-up submitted while another run was active.
     RealtimeFollowUp,

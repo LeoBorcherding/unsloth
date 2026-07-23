@@ -61,6 +61,8 @@ pub use output::{
 pub use result::{ToolResult, ToolRetryPolicy};
 
 #[doc(inline)]
+pub use cersei_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState};
+#[doc(inline)]
 pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]
 pub use runtime_state::{

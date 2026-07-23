@@ -244,7 +244,7 @@ fn status_reminder_excludes_control_only_tools_from_substantive_work() {
 }
 
 #[test]
-fn non_empty_build_run_clears_only_an_all_terminal_snapshot() {
+fn terminal_status_boundary_preserves_snapshot_until_routing() {
     use cersei_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
 
     let agent = Agent::builder()
@@ -266,26 +266,22 @@ fn non_empty_build_run_clears_only_an_all_terminal_snapshot() {
         .runtime
         .tool_runtime
         .set_status_update(terminal.clone());
-    assert!(!clear_terminal_status_for_run(&agent, &RunInput::new("")));
-    assert_eq!(
-        agent.runtime.tool_runtime.get_status_update(),
-        Some(terminal.clone())
-    );
-
-    assert!(!clear_terminal_status_for_run(
+    assert!(!terminal_status_boundary_for_run(
+        &agent,
+        &RunInput::new("")
+    ));
+    assert!(!terminal_status_boundary_for_run(
         &agent,
         &RunInput::new("Draft a plan").with_task_intent(TaskIntent::PlanDraft),
+    ));
+    assert!(terminal_status_boundary_for_run(
+        &agent,
+        &RunInput::new("Start the next task")
     ));
     assert_eq!(
         agent.runtime.tool_runtime.get_status_update(),
         Some(terminal)
     );
-
-    assert!(clear_terminal_status_for_run(
-        &agent,
-        &RunInput::new("Start the next task")
-    ));
-    assert!(agent.runtime.tool_runtime.get_status_update().is_none());
 }
 
 #[tokio::test]
@@ -2749,7 +2745,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected })
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. })
                 if *selected == selected_mode(
                     crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
                     crate::turn_mode::ModeSelectionOrigin::Router,
@@ -2796,33 +2792,66 @@ async fn mode_router_obeys_work_cutoff_and_counts_admitted_call() {
     }));
 }
 
+#[test]
+fn auto_routed_build_prompt_intents_are_not_request_local_locks() {
+    for input in [
+        RunInput::new("fresh"),
+        RunInput::ask_mode("explain it"),
+        RunInput::continue_task("fix it"),
+        RunInput::new("new constraint").realtime_follow_up(),
+    ] {
+        assert!(request_local_mode_selection(&input, SessionMode::Build).is_none());
+    }
+
+    let brainstorm = RunInput::new("brainstorm explicitly").with_task_intent(TaskIntent::Mode {
+        mode: crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+    });
+    let (selection, origin) = request_local_mode_selection(&brainstorm, SessionMode::Build)
+        .expect("explicit Brainstorm should remain explicit");
+    assert_eq!(
+        selection.single_mode(),
+        Some(crate::turn_mode::TurnMode::Build(
+            crate::turn_mode::BuildSubmode::Brainstorm
+        ))
+    );
+    assert_eq!(origin, crate::turn_mode::ModeSelectionOrigin::Requested);
+
+    let plan = RunInput::new("draft a plan").with_task_intent(TaskIntent::PlanDraft);
+    let (selection, origin) = request_local_mode_selection(&plan, SessionMode::Build)
+        .expect("explicit Plan should remain explicit");
+    assert_eq!(
+        selection.single_mode(),
+        Some(crate::turn_mode::TurnMode::Plan)
+    );
+    assert_eq!(origin, crate::turn_mode::ModeSelectionOrigin::Requested);
+}
+
 #[tokio::test]
-async fn continuation_reuses_persisted_mode_selection_without_router() {
+async fn failed_test_fix_continuation_reroutes_to_code_with_edit_tools() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     memory
         .checkpoint(
-            "continue-chat-session",
-            &[Message::user("explain the architecture")],
+            "failed-test-continuation",
+            &[Message::user("run the tests")],
             &[],
         )
         .await
         .expect("history should checkpoint");
-    let selection = selected_mode(
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Chat),
+    let persisted = selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
         crate::turn_mode::ModeSelectionOrigin::Persisted,
     );
     memory
         .append_entries(
-            "continue-chat-session",
+            "failed-test-continuation",
             cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::SelectedMode(selection)],
+            &[cersei_memory::SessionAppendItem::SelectedMode(persisted)],
         )
         .await
         .expect("selection should persist");
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
-    let router_provider =
-        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let router_provider = StaticTextProvider::new("MODE: [CODE]");
     let captured_router = router_provider.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -2832,109 +2861,126 @@ async fn continuation_reuses_persisted_mode_selection_without_router() {
                 "router-model",
                 cersei_provider::ProviderOptions::default(),
             )
+            .tool(cersei_tools::anchor_edit::EditFileTool)
             .memory(memory)
-            .session_id("continue-chat-session")
+            .session_id("failed-test-continuation")
             .build()
             .expect("agent should build"),
     );
-
-    let events = collect_stream_events_input(Arc::clone(&agent), RunInput::continue_task("")).await;
-
-    assert!(captured_router.requests().is_empty());
-    let requests = captured.requests();
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0]
-            .messages
-            .iter()
-            .any(|message| message.display_text() == "explain the architecture")
-    );
-    let continued = selected_mode(
-        selection.mode(),
-        crate::turn_mode::ModeSelectionOrigin::Persisted,
-    );
-    assert_eq!(agent.selected_mode(), Some(continued));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected }) if *selected == continued
+    agent.runtime.tool_runtime.record_runtime_observation(
+        cersei_tools::RuntimeObservation::new(
+            cersei_tools::RuntimeObservationKind::Shell,
+            "shell",
+            "shell exited 101: cargo test -p cersei-agent",
         )
-    }));
-}
-
-#[tokio::test]
-async fn continuation_without_persisted_mode_defaults_without_router() {
-    let provider = CapturingProvider::new([StopReason::EndTurn]);
-    let captured = provider.clone();
-    let router_provider = StaticTextProvider::new("MODES: [CHAT] [ADVANCED_CHAT]");
-    let captured_router = router_provider.clone();
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .mode_router(
-                router_provider,
-                "router-model",
-                cersei_provider::ProviderOptions::default(),
-            )
-            .build()
-            .expect("agent should build"),
+        .with_error(true),
     );
 
     let events =
-        collect_stream_events_input(Arc::clone(&agent), RunInput::continue_task("continue")).await;
+        collect_stream_events_input(Arc::clone(&agent), RunInput::continue_task("fix it")).await;
 
-    assert!(captured_router.requests().is_empty());
-    assert_eq!(captured.requests().len(), 1);
-    assert_eq!(agent.selected_mode(), Some(active_code_selection()));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected })
-                if *selected == active_code_selection()
-        )
-    }));
-}
-
-#[tokio::test]
-async fn ask_mode_selects_chat_modes_without_router() {
-    let provider = CapturingProvider::new([StopReason::EndTurn]);
-    let captured = provider.clone();
-    let router_provider =
-        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
-    let captured_router = router_provider.clone();
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .mode_router(
-                router_provider,
-                "router-model",
-                cersei_provider::ProviderOptions::default(),
-            )
-            .build()
-            .expect("agent should build"),
-    );
-
-    let events =
-        collect_stream_events_input(Arc::clone(&agent), RunInput::ask_mode("what changed?")).await;
-
-    let selection = selected_mode(
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
-        crate::turn_mode::ModeSelectionOrigin::Requested,
-    );
-    assert!(captured_router.requests().is_empty());
-    assert_eq!(captured.requests().len(), 1);
-    assert_eq!(agent.selected_mode(), Some(selection));
+    let router_requests = captured_router.requests();
+    assert_eq!(router_requests.len(), 1);
+    let routing_context = router_requests[0].messages[0].display_text();
+    assert!(routing_context.contains("Request kind: continue"));
+    assert!(routing_context.contains("Current mode: [RUN_VERIFY]"));
+    assert!(routing_context.contains("Latest command outcome: failed"));
+    assert!(routing_context.contains("cargo test -p cersei-agent"));
     assert!(
         captured.requests()[0]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("Active mode: [ADVANCED_CHAT]"))
+            .tools
+            .iter()
+            .any(|tool| tool.name == cersei_tools::tool_names::EDIT_FILE)
     );
+    let selected = selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+        crate::turn_mode::ModeSelectionOrigin::Router,
+    );
+    assert_eq!(agent.selected_mode(), Some(selected));
     assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected }) if *selected == selection
+        matches!(event, SessionEvent::Turn(TurnEvent::ModeSelected { selected: event_selection, .. }) if *event_selection == selected)
+    }));
+}
+
+#[tokio::test]
+async fn realtime_follow_up_is_routed_from_the_latest_request() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let router_provider = StaticTextProvider::new("MODE: [CODE]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .build()
+            .expect("agent should build"),
+    );
+
+    collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::new("apply this constraint").realtime_follow_up(),
+    )
+    .await;
+
+    assert_eq!(captured_router.requests().len(), 1);
+    assert!(
+        captured_router.requests()[0].messages[0]
+            .display_text()
+            .contains("Request kind: realtime_follow_up")
+    );
+    assert_eq!(
+        agent.selected_mode(),
+        Some(selected_mode(
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+            crate::turn_mode::ModeSelectionOrigin::Router,
+        ))
+    );
+}
+
+#[tokio::test]
+async fn explanation_only_ask_follow_up_can_route_to_investigate() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider = StaticTextProvider::new("MODE: [INVESTIGATE]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router_provider,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .build()
+            .expect("agent should build"),
+    );
+    agent.runtime.tool_runtime.record_runtime_observation(
+        cersei_tools::RuntimeObservation::new(
+            cersei_tools::RuntimeObservationKind::Shell,
+            "shell",
+            "shell exited 101: cargo test",
         )
+        .with_error(true),
+    );
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::ask_mode("explain why the test failed"),
+    )
+    .await;
+
+    let selection = selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Investigate),
+        crate::turn_mode::ModeSelectionOrigin::Router,
+    );
+    assert_eq!(captured_router.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert_eq!(agent.selected_mode(), Some(selection));
+    assert!(events.iter().any(|event| {
+        matches!(event, SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. }) if *selected == selection)
     }));
 }
 
@@ -3042,7 +3088,7 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
 }
 
 #[tokio::test]
-async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
+async fn routed_run_verify_keeps_write_tools_visible_and_invocable() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let provider = CreateThenEndProvider::default();
     let captured = provider.clone();
@@ -3058,9 +3104,8 @@ async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
         .working_dir(temp.path())
         .build()
         .expect("agent should build");
-    let input = RunInput::code_task("run verification only");
 
-    let output = run_agent(&agent, input)
+    let output = run_agent(&agent, RunInput::code_task("run the tests"))
         .await
         .expect("agent should complete");
     let requests = captured.requests();
@@ -3070,8 +3115,8 @@ async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
 
-    assert!(!first_tool_names.contains(&cersei_tools::tool_names::CREATE));
-    assert!(!first_tool_names.contains(&cersei_tools::tool_names::EDIT_FILE));
+    assert!(first_tool_names.contains(&cersei_tools::tool_names::CREATE));
+    assert!(first_tool_names.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert_eq!(
         agent.selected_mode(),
         Some(selected_mode(
@@ -3080,9 +3125,12 @@ async fn routed_run_verify_candidates_hide_and_deny_write_tools() {
         ))
     );
     assert_eq!(output.tool_calls.len(), 1);
-    assert!(output.tool_calls[0].is_error);
-    assert!(output.tool_calls[0].result.contains("not visible"));
-    assert!(!temp.path().join("forbidden.txt").exists());
+    assert!(
+        !output.tool_calls[0].is_error,
+        "{}",
+        output.tool_calls[0].result
+    );
+    assert!(temp.path().join("forbidden.txt").exists());
 }
 
 #[tokio::test]
@@ -3176,7 +3224,7 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected })
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. })
                 if *selected == selected_mode(
                     crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
                     crate::turn_mode::ModeSelectionOrigin::Router,
@@ -3217,7 +3265,7 @@ async fn router_failure_records_default_mode_origin() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected })
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. })
                 if *selected == active_code_selection()
         )
     }));
@@ -3248,6 +3296,46 @@ async fn max_tokens_continuation_is_request_local_system_text() {
         !message
             .display_text()
             .contains("Continue from exactly where you stopped.")
+    }));
+}
+
+#[tokio::test]
+async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .system_prompt("project instructions remain authoritative")
+        .build()
+        .expect("agent should build");
+
+    run_agent(
+        &agent,
+        RunInput::code_task("Fix the responsive React checkout page and inspect it in a browser"),
+    )
+    .await
+    .expect("agent should complete");
+
+    let request = &captured.requests()[0];
+    let system = request.system.as_deref().expect("system prompt");
+    assert!(system.contains("<request_local_guidance>"));
+    assert!(system.contains("[frontend_visual_verification]"));
+    assert!(
+        system.contains("Explicit user requirements and project instructions have higher priority")
+    );
+    assert!(
+        !request
+            .options
+            .cache_hints
+            .system_cache_prefix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("[frontend_visual_verification]")
+    );
+    assert!(agent.messages().iter().all(|message| {
+        !message
+            .display_text()
+            .contains("[frontend_visual_verification]")
     }));
 }
 

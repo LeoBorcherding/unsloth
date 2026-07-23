@@ -234,6 +234,11 @@ mod tests {
                 tool_results_tokens: 15,
                 attachments_tokens: 0,
                 request_local_guidance: Vec::new(),
+
+                acceptance_pack_ids: vec!["frontend_visual_verification".to_string()],
+                workspace_revision: 3,
+                current_validation_count: 1,
+                stale_validation_count: 2,
             },
         ));
         recorder.record(&SessionEvent::Context(
@@ -257,6 +262,20 @@ mod tests {
                     chars: 32,
                 }],
             }),
+        ));
+
+        recorder.record(&SessionEvent::Turn(
+            cersei_agent::events::TurnEvent::ModeSelected {
+                selected: cersei_agent::turn_mode::SelectedMode::new(
+                    cersei_agent::turn_mode::TurnMode::Build(
+                        cersei_agent::turn_mode::BuildSubmode::RunVerify,
+                    ),
+                    cersei_agent::turn_mode::ModeSelectionOrigin::Router,
+                ),
+                previous_mode: Some(cersei_agent::turn_mode::TurnMode::Build(
+                    cersei_agent::turn_mode::BuildSubmode::Code,
+                )),
+            },
         ));
     }
 
@@ -335,7 +354,7 @@ mod tests {
     }
 
     fn assert_trace_records(records: &[Value]) {
-        assert_eq!(records.len(), 9);
+        assert_eq!(records.len(), 10);
         assert_eq!(records[0]["event"], "trace_start");
         assert_eq!(
             records
@@ -413,6 +432,14 @@ mod tests {
         assert_eq!(records[7]["payload"]["conversation_history_tokens"], 25);
         assert_eq!(records[7]["payload"]["tool_results_tokens"], 15);
         assert_eq!(records[7]["payload"]["attachments_tokens"], 0);
+
+        assert_eq!(
+            records[7]["payload"]["acceptance_pack_ids"][0],
+            "frontend_visual_verification"
+        );
+        assert_eq!(records[7]["payload"]["workspace_revision"], 3);
+        assert_eq!(records[7]["payload"]["current_validation_count"], 1);
+        assert_eq!(records[7]["payload"]["stale_validation_count"], 2);
         assert_eq!(records[8]["event"], "context_snapshot");
         assert_eq!(records[8]["payload"]["system_prompt_tokens"], 50);
         assert_eq!(records[8]["payload"]["tool_definitions_tokens"], 30);
@@ -423,5 +450,10 @@ mod tests {
             records[8]["payload"]["tool_results_by_tool"][0]["tool_name"],
             cersei_tools::tool_names::READ_FILE
         );
+
+        assert_eq!(records[9]["event"], "mode_selected");
+        assert_eq!(records[9]["payload"]["previous_mode"], "code");
+        assert_eq!(records[9]["payload"]["mode"], "run_verify");
+        assert_eq!(records[9]["payload"]["workflow_changed"], true);
     }
 }
