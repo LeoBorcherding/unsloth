@@ -43,7 +43,7 @@ fn context_percent_uses_the_complete_request_frame() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn bounded_parent_allocation_clamps_and_preserves_integration_reserve() {
+async fn bounded_parent_allocation_preserves_a_meaningful_integration_turn() {
     let deadline = cersei_tools::InvocationDeadline::new(
         tokio::time::Instant::now() + Duration::from_secs(100),
     );
@@ -53,7 +53,7 @@ async fn bounded_parent_allocation_clamps_and_preserves_integration_reserve() {
     )
     .expect("allocation should fit");
 
-    assert_eq!(allocation.timeout(), Duration::from_secs(95));
+    assert_eq!(allocation.timeout(), Duration::from_secs(90));
     assert_eq!(
         allocation.window().source(),
         cersei_agent::ExecutionBudgetSource::SubagentAllocation

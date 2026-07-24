@@ -52,6 +52,12 @@ impl ExecutionWindow {
         self.started + self.total
     }
 
+    /// Returns ordinary-work time remaining before the protected finalization reserve.
+    #[must_use]
+    pub fn work_remaining(&self) -> Duration {
+        (self.started + percentage(self.total, 90)).saturating_duration_since(Instant::now())
+    }
+
     /// Returns time remaining, saturated at zero.
     #[must_use]
     pub fn remaining(&self) -> Duration {
@@ -363,6 +369,21 @@ mod tests {
             assert_eq!(snapshot.work_cutoff_reached, cutoff);
             assert_eq!(snapshot.hard_deadline_reached, deadline);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn execution_window_reports_time_to_work_cutoff() {
+        let window = ExecutionWindow::new(
+            Duration::from_secs(100),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+
+        assert_eq!(window.work_remaining(), Duration::from_secs(90));
+        tokio::time::advance(Duration::from_secs(65)).await;
+        assert_eq!(window.work_remaining(), Duration::from_secs(25));
+        tokio::time::advance(Duration::from_secs(25)).await;
+        assert_eq!(window.work_remaining(), Duration::ZERO);
+        assert_eq!(window.remaining(), Duration::from_secs(10));
     }
 
     #[test]

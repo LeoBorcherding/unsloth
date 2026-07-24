@@ -28,8 +28,8 @@ pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 /// Default autonomous child allocation: 30 minutes for substantial implementation work.
 pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
 
-/// Time retained after a child deadline for the parent to integrate its result.
-const PARENT_INTEGRATION_RESERVE: Duration = Duration::from_secs(5);
+/// Minimum ordinary-work time retained after a child deadline for parent integration.
+pub(crate) const PARENT_INTEGRATION_RESERVE: Duration = Duration::from_secs(10);
 
 /// Maximum completion preview retained in an automatic parent turn.
 pub(crate) const COMPLETION_PREVIEW_CHARS: usize = 4_000;

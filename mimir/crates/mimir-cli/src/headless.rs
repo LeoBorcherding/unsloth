@@ -398,12 +398,12 @@ async fn next_subagent_follow_up(
     session_id: &str,
     execution_window: Option<&ExecutionWindow>,
 ) -> HeadlessFollowUp {
-    const MIN_PARENT_TURN: std::time::Duration = std::time::Duration::from_secs(10);
+    let integration_reserve = crate::subagents::runs::PARENT_INTEGRATION_RESERVE;
     let first = match completion_rx.try_recv() {
         Ok(completion) => completion,
         Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
             if let Some(window) = execution_window {
-                let wait = window.remaining().saturating_sub(MIN_PARENT_TURN);
+                let wait = window.work_remaining().saturating_sub(integration_reserve);
                 if wait.is_zero() {
                     return HeadlessFollowUp::Finished;
                 }
@@ -448,7 +448,7 @@ async fn next_subagent_follow_up(
             )
         })
         .collect();
-    if execution_window.is_some_and(|window| window.remaining() <= MIN_PARENT_TURN) {
+    if execution_window.is_some_and(|window| window.work_remaining() <= integration_reserve) {
         HeadlessFollowUp::Deferred(completions)
     } else {
         HeadlessFollowUp::FollowUp(completions)
@@ -1103,7 +1103,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn bounded_headless_run_persists_ready_completion_for_restore() {
+    async fn bounded_headless_run_defers_completion_when_work_reserve_has_started() {
         let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
         let runs = crate::subagents::runs::SubagentRuns::new("late-session", 1, |_| {});
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
@@ -1133,9 +1133,10 @@ mod tests {
             })
             .expect("completion receiver remains open");
         let window = ExecutionWindow::new(
-            Duration::from_secs(9),
+            Duration::from_secs(100),
             ExecutionBudgetSource::ConfiguredRoot,
         );
+        tokio::time::advance(Duration::from_secs(81)).await;
 
         let HeadlessFollowUp::Deferred(completions) =
             next_subagent_follow_up(&runs, &mut completion_rx, "late-session", Some(&window)).await
