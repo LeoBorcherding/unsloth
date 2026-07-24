@@ -1,6 +1,9 @@
 //! Monotonic execution-window accounting for agent runs.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, AtomicU32, Ordering},
+};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -10,13 +13,25 @@ use serde::{Deserialize, Serialize};
 pub use cersei_types::{ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause};
 
 /// Shares one absolute monotonic budget across related agent runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ExecutionWindow {
     started: Instant,
     started_at: String,
     total: Duration,
     source: ExecutionBudgetSource,
+    semantic_phase_floor: Arc<AtomicU8>,
 }
+
+impl PartialEq for ExecutionWindow {
+    fn eq(&self, other: &Self) -> bool {
+        self.started == other.started
+            && self.started_at == other.started_at
+            && self.total == other.total
+            && self.source == other.source
+    }
+}
+
+impl Eq for ExecutionWindow {}
 
 impl ExecutionWindow {
     /// Creates a bounded execution window starting now.
@@ -37,6 +52,7 @@ impl ExecutionWindow {
             started_at: utc_now(),
             total,
             source,
+            semantic_phase_floor: Arc::new(AtomicU8::new(EXPLORE_FLOOR)),
         }
     }
 
@@ -136,6 +152,10 @@ const PROVIDER_ATTEMPT_ALLOWANCE: Duration = Duration::from_secs(5);
 // Generic tool cancellation may need a short process-tree cleanup before finalization.
 const TOOL_CLEANUP_ALLOWANCE: Duration = Duration::from_millis(250);
 
+const EXPLORE_FLOOR: u8 = 0;
+const IMPLEMENT_FLOOR: u8 = 1;
+const VALIDATE_FLOOR: u8 = 2;
+
 /// Owns monotonic phase and count accounting for one execution window.
 #[derive(Debug)]
 pub struct ExecutionController {
@@ -143,6 +163,8 @@ pub struct ExecutionController {
     started_at: String,
     total: Option<Duration>,
     source: ExecutionBudgetSource,
+    semantic_phase_floor: Arc<AtomicU8>,
+
     model_calls: AtomicU32,
     tool_calls: AtomicU32,
 }
@@ -157,6 +179,7 @@ impl ExecutionController {
                 started_at: window.started_at.clone(),
                 total: Some(window.total),
                 source: window.source,
+                semantic_phase_floor: Arc::clone(&window.semantic_phase_floor),
                 model_calls: AtomicU32::new(0),
                 tool_calls: AtomicU32::new(0),
             },
@@ -165,6 +188,7 @@ impl ExecutionController {
                 started_at: utc_now(),
                 total: None,
                 source: ExecutionBudgetSource::InteractiveUnbounded,
+                semantic_phase_floor: Arc::new(AtomicU8::new(EXPLORE_FLOOR)),
                 model_calls: AtomicU32::new(0),
                 tool_calls: AtomicU32::new(0),
             },
@@ -244,6 +268,18 @@ impl ExecutionController {
         self.tool_calls.fetch_add(count, Ordering::Relaxed);
     }
 
+    /// Promotes bounded execution to at least Implement based on observed work.
+    pub(crate) fn promote_to_implement(&self) {
+        self.semantic_phase_floor
+            .fetch_max(IMPLEMENT_FLOOR, Ordering::Relaxed);
+    }
+
+    /// Promotes bounded execution to at least Validate based on observed work.
+    pub(crate) fn promote_to_validate(&self) {
+        self.semantic_phase_floor
+            .fetch_max(VALIDATE_FLOOR, Ordering::Relaxed);
+    }
+
     /// Builds the final serializable summary.
     #[must_use]
     pub fn finish(&self, cause: ExecutionTerminalCause) -> ExecutionSummary {
@@ -269,7 +305,11 @@ impl ExecutionController {
         ExecutionSnapshot {
             elapsed_ms: duration_ms(elapsed),
             remaining_ms: Some(duration_ms(total.saturating_sub(elapsed))),
-            phase: phase_at(bounded_elapsed, total),
+            phase: effective_phase(
+                bounded_elapsed,
+                total,
+                self.semantic_phase_floor.load(Ordering::Relaxed),
+            ),
             work_cutoff_reached: elapsed >= percentage(total, 90),
             hard_deadline_reached: elapsed >= total,
             model_calls,
@@ -296,6 +336,20 @@ impl ExecutionController {
             model_calls: self.model_calls.load(Ordering::Relaxed),
             tool_calls: self.tool_calls.load(Ordering::Relaxed),
         }
+    }
+}
+
+fn effective_phase(elapsed: Duration, total: Duration, semantic_floor: u8) -> ExecutionPhase {
+    match phase_at(elapsed, total) {
+        ExecutionPhase::Reserve => ExecutionPhase::Reserve,
+        ExecutionPhase::Validate => ExecutionPhase::Validate,
+        ExecutionPhase::Implement if semantic_floor < VALIDATE_FLOOR => ExecutionPhase::Implement,
+        ExecutionPhase::Explore if semantic_floor == EXPLORE_FLOOR => ExecutionPhase::Explore,
+        ExecutionPhase::Explore | ExecutionPhase::Implement if semantic_floor < VALIDATE_FLOOR => {
+            ExecutionPhase::Implement
+        }
+        ExecutionPhase::Explore | ExecutionPhase::Implement => ExecutionPhase::Validate,
+        ExecutionPhase::Unbounded => unreachable!("time phases are always bounded"),
     }
 }
 
@@ -347,6 +401,7 @@ mod tests {
             source: total.map_or(ExecutionBudgetSource::InteractiveUnbounded, |_| {
                 ExecutionBudgetSource::ConfiguredRoot
             }),
+            semantic_phase_floor: Arc::new(AtomicU8::new(EXPLORE_FLOOR)),
             model_calls: AtomicU32::new(0),
             tool_calls: AtomicU32::new(0),
         }
@@ -369,6 +424,65 @@ mod tests {
             assert_eq!(snapshot.work_cutoff_reached, cutoff);
             assert_eq!(snapshot.hard_deadline_reached, deadline);
         }
+    }
+
+    #[test]
+    fn semantic_phase_promotions_are_early_and_monotonic() {
+        let controller = controller(Some(Duration::from_secs(100)));
+        let early = controller.started + Duration::from_secs(5);
+
+        assert_eq!(controller.snapshot_at(early).phase, ExecutionPhase::Explore);
+        controller.promote_to_implement();
+        assert_eq!(
+            controller.snapshot_at(early).phase,
+            ExecutionPhase::Implement
+        );
+        controller.promote_to_validate();
+        assert_eq!(
+            controller.snapshot_at(early).phase,
+            ExecutionPhase::Validate
+        );
+        controller.promote_to_implement();
+        assert_eq!(
+            controller.snapshot_at(early).phase,
+            ExecutionPhase::Validate
+        );
+    }
+
+    #[test]
+    fn semantic_phase_floor_is_shared_across_related_window_runs() {
+        let window = ExecutionWindow::new(
+            Duration::from_secs(100),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let primary = ExecutionController::new(Some(&window));
+        primary.promote_to_validate();
+
+        let continuation = ExecutionController::new(Some(&window.clone()));
+        let early = continuation.started + Duration::from_secs(5);
+        assert_eq!(
+            continuation.snapshot_at(early).phase,
+            ExecutionPhase::Validate
+        );
+    }
+
+    #[test]
+    fn semantic_floor_never_enters_reserve_and_time_reserve_dominates() {
+        let controller = controller(Some(Duration::from_secs(100)));
+        controller.promote_to_validate();
+
+        assert_eq!(
+            controller
+                .snapshot_at(controller.started + Duration::from_secs(89))
+                .phase,
+            ExecutionPhase::Validate
+        );
+        assert_eq!(
+            controller
+                .snapshot_at(controller.started + Duration::from_secs(90))
+                .phase,
+            ExecutionPhase::Reserve
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -409,6 +523,7 @@ mod tests {
     #[test]
     fn unbounded_snapshot_has_no_cutoff_or_remaining_time() {
         let controller = controller(None);
+        controller.promote_to_validate();
         let snapshot = controller.snapshot_at(controller.started + Duration::from_secs(500));
 
         assert_eq!(snapshot.remaining_ms, None);

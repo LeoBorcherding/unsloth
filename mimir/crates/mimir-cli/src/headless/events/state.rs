@@ -87,6 +87,14 @@ impl RunState {
         PlanStore::load_artifact(&artifact)
     }
 
+    pub(in crate::headless) fn pin_primary_result(&mut self) {
+        self.run.pin_primary_result();
+    }
+
+    pub(in crate::headless) const fn primary_result_is_pinned(&self) -> bool {
+        self.run.primary_result_is_pinned()
+    }
+
     pub(in crate::headless) fn final_text(&self) -> String {
         self.run.final_text()
     }
@@ -135,6 +143,10 @@ impl RunState {
     }
 
     pub(in crate::headless) fn stats_summary(&self, final_text: &str) -> EventRunStatsSummary {
-        self.run.stats().finish(final_text)
+        let mut summary = self.run.stats().finish(final_text);
+        if self.run.primary_result_is_pinned() {
+            summary.final_output_length = final_text.len();
+        }
+        summary
     }
 }

@@ -678,6 +678,12 @@ mod tests {
                 .contains("do not include name, proposal, or delivery_plan")
         );
         assert!(contract.recovery.contains("include_anchors=true"));
+
+        let description = contract.to_definition().description;
+        assert!(description.starts_with("Description:\n"));
+        assert!(description.contains("\n\nUsage:\n"));
+        assert!(!description.contains("\n\nExamples:\n"));
+        assert!(description.contains("\n\nRecovery:\n"));
     }
 
     #[test]

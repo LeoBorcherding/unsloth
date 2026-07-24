@@ -40,6 +40,31 @@ fn active_code_selection() -> crate::turn_mode::SelectedMode {
     )
 }
 
+fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
+    crate::PromptCommandSubagentCompletion::new(
+        "agent-42",
+        "explore",
+        "Trace the relevant callers",
+        crate::SubagentRunStatus::Completed,
+        "Found the call graph",
+    )
+}
+
+async fn persist_test_mode(
+    memory: &cersei_memory::JsonlSessionStore,
+    session_id: &str,
+    selection: crate::turn_mode::SelectedMode,
+) {
+    memory
+        .append_entries(
+            session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::SelectedMode(selection)],
+        )
+        .await
+        .expect("selection should persist");
+}
+
 fn test_run_lifecycle(
     run_id: &str,
     status: cersei_memory::RunLifecycleStatus,
@@ -1894,6 +1919,66 @@ async fn run_emits_sparse_execution_lifecycle_in_order() {
 }
 
 #[tokio::test]
+async fn typed_file_change_advances_phase_event_and_next_request_context() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let provider = CreateThenEndProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::file_create::CreateFileTool)
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build"),
+    );
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+
+    let events = collect_stream_events_input(
+        agent,
+        RunInput::new("create the file").with_execution_window(window),
+    )
+    .await;
+    let execution_events = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Run(RunEvent::ExecutionStarted(snapshot)) => {
+                Some(("started", snapshot.phase))
+            }
+            SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)) => {
+                Some(("phase", snapshot.phase))
+            }
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
+                Some(("finished", summary.final_phase))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        execution_events,
+        [
+            ("started", crate::ExecutionPhase::Explore),
+            ("phase", crate::ExecutionPhase::Implement),
+            ("finished", crate::ExecutionPhase::Implement),
+        ]
+    );
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .request_context
+            .as_deref()
+            .is_some_and(|context| {
+                context.contains("phase implement")
+                    && context.contains("focus on the requested result using established evidence")
+            })
+    );
+}
+
+#[tokio::test]
 async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     memory
@@ -2751,6 +2836,204 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
                     crate::turn_mode::ModeSelectionOrigin::Router,
                 )
         )
+    }));
+}
+
+#[tokio::test]
+async fn hidden_subagent_completion_reuses_enabled_brainstorm_without_side_effects() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let selection = selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+        crate::turn_mode::ModeSelectionOrigin::Persisted,
+    );
+    persist_test_mode(&memory, "completion-reuse", selection).await;
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router = StaticTextProvider::new("MODE: [CODE]");
+    let captured_router = router.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .memory(memory.clone())
+            .session_id("completion-reuse")
+            .brainstorm_mode_enabled(true)
+            .build()
+            .expect("agent should build"),
+    );
+    let classifier_calls_before = captured_router.requests().len();
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::subagent_completion_follow_up([completed_subagent()]),
+    )
+    .await;
+
+    assert_eq!(captured_router.requests().len(), classifier_calls_before);
+    assert_eq!(captured.requests().len(), 1);
+    assert!(
+        captured.requests()[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("Active mode: [BRAINSTORM]"))
+    );
+    assert_eq!(agent.selected_mode(), Some(selection));
+    assert!(
+        events
+            .iter()
+            .all(|event| { !matches!(event, SessionEvent::Turn(TurnEvent::ModeSelected { .. })) })
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) if summary.model_calls == 1
+        )
+    }));
+
+    let transcript = memory
+        .load_transcript("completion-reuse")
+        .await
+        .expect("transcript should load");
+    assert_eq!(
+        transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.selected_mode().is_some())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn visible_continue_still_reroutes_an_active_mode() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router = StaticTextProvider::new("MODE: [CODE]");
+    let captured_router = router.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .brainstorm_mode_enabled(true)
+            .build()
+            .expect("agent should build"),
+    );
+    agent.remember_selected_mode(selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+        crate::turn_mode::ModeSelectionOrigin::Persisted,
+    ));
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::continue_task("Apply the completed subagent findings"),
+    )
+    .await;
+
+    assert_eq!(captured_router.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert!(
+        captured.requests()[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("Active mode: [CODE]"))
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. })
+                if selected.mode()
+                    == crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
+        )
+    }));
+}
+
+#[tokio::test]
+async fn hidden_subagent_completion_reroutes_when_brainstorm_is_disabled() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router = StaticTextProvider::new("MODE: [CODE]");
+    let captured_router = router.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router,
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .build()
+            .expect("agent should build"),
+    );
+    agent.remember_selected_mode(selected_mode(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
+        crate::turn_mode::ModeSelectionOrigin::Persisted,
+    ));
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::subagent_completion_follow_up([completed_subagent()]),
+    )
+    .await;
+
+    assert_eq!(captured_router.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. })
+                if selected.mode()
+                    == crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
+        )
+    }));
+}
+
+#[tokio::test]
+async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    persist_test_mode(
+        &memory,
+        "incompatible-completion",
+        selected_mode(
+            crate::turn_mode::TurnMode::Plan,
+            crate::turn_mode::ModeSelectionOrigin::Persisted,
+        ),
+    )
+    .await;
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory)
+            .session_id("incompatible-completion")
+            .build()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::subagent_completion_follow_up([completed_subagent()]),
+    )
+    .await;
+
+    assert_eq!(captured.requests().len(), 1);
+    assert!(
+        captured.requests()[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("Active mode: [CODE]"))
+    );
+    assert_eq!(agent.selected_mode(), Some(active_code_selection()));
+    assert!(events.iter().any(|event| {
+        matches!(event, SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. }) if *selected == active_code_selection())
     }));
 }
 
@@ -4843,7 +5126,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(
         plan_read
             .description
-            .contains("Directory paths are not valid")
+            .contains("directory paths are invalid")
     );
     assert!(
         plan_read.input_schema["properties"]["paths"]["description"]

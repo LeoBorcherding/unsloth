@@ -736,6 +736,19 @@ async fn select_mode_for_run(
 
     execution: &ExecutionController,
 ) -> Result<SelectedMode> {
+    if input.prompt_intent() == PromptIntent::Continue
+        && input.visible_text().is_empty()
+        && !input.subagent_completions().is_empty()
+        && let Some(selected) = agent.selected_mode()
+        && selected.compatible_with_session_mode(requested_mode)
+        && (!matches!(
+            selected.mode(),
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm)
+        ) || agent.build_brainstorm_enabled())
+    {
+        return Ok(selected);
+    }
+
     if let Some((selection, origin)) = request_local_mode_selection(input, requested_mode) {
         let selected =
             resolve_mode_candidates(agent, event_tx, input, selection, origin, execution).await;

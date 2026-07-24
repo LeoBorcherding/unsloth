@@ -570,8 +570,10 @@ mod tests {
                 );
             }
             let provider_description = contract.to_definition().description;
-            assert!(provider_description.contains("Examples:"));
-            assert!(provider_description.contains("Recovery:"));
+            assert!(provider_description.starts_with("Description:\n"));
+            assert!(provider_description.contains("\n\nUsage:\n"));
+            assert!(provider_description.contains("\n\nExamples:\n"));
+            assert!(provider_description.contains("\n\nRecovery:\n"));
         }
 
         let launch = &contracts[AGENT_TOOL_NAME];
@@ -583,6 +585,18 @@ mod tests {
                 .contains("never invent filler work, poll, or sleep")
         );
         assert!(launch.usage.contains("one get_subagent_result call"));
+
+        assert!(
+            launch
+                .usage
+                .contains("Background completion arrives automatically")
+        );
+        assert!(
+            launch
+                .usage
+                .contains("Do not finalize result-dependent work")
+        );
+        assert!(launch.recovery.contains("In Plan Mode"));
         assert!(launch.usage.contains("integration reserve"));
         assert!(launch.usage.contains("Choose foreground when"));
         assert!(launch.usage.contains("Choose background when"));

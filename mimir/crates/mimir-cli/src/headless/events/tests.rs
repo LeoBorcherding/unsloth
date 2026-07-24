@@ -19,6 +19,21 @@ use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig
 
 use super::{RunState, event_record, summary_record};
 
+fn agent_output(text: &str, turns: u32, total_tokens: u64) -> AgentOutput {
+    AgentOutput {
+        message: Message::assistant(text),
+        usage: Usage {
+            total_tokens,
+            ..Usage::default()
+        },
+        stop_reason: StopReason::EndTurn,
+        turns,
+        tool_calls: Vec::new(),
+        execution: cersei_agent::ExecutionController::new(None)
+            .finish(cersei_agent::ExecutionTerminalCause::Completed),
+    }
+}
+
 fn test_connection(provider_id: &str, model: &str) -> Connection {
     let provider = ProviderSpec {
         id: provider_id.to_string(),
@@ -572,4 +587,156 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     assert_eq!(summary["error"], "provider failed before completion");
 
     assert_eq!(summary["execution"]["terminalCause"], "provider_failure");
+}
+
+#[tokio::test]
+async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "pinned-success");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut state = RunState::new();
+
+    for event in [
+        SessionEvent::Stream(cersei_agent::events::StreamEvent::TextDelta {
+            index: 0,
+            text: "primary".to_string(),
+        }),
+        SessionEvent::Run(RunEvent::Complete(Box::new(agent_output("primary", 2, 20)))),
+    ] {
+        state
+            .record_event(&event, &session, &plan_store, &memory, SessionMode::Build)
+            .await
+            .expect("primary event should record");
+    }
+    state.pin_primary_result();
+
+    for event in [
+        SessionEvent::Stream(cersei_agent::events::StreamEvent::TextDelta {
+            index: 0,
+            text: "supplementary".to_string(),
+        }),
+        SessionEvent::Tool(ToolEvent::Finished {
+            name: "read_file".to_string(),
+            id: "late-tool".to_string(),
+            result: "late evidence".to_string(),
+            model_result: "late evidence".to_string(),
+            is_error: false,
+            details: Value::Null,
+            output_profile: ToolOutputProfile::default(),
+            presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
+            duration: Duration::from_millis(3),
+        }),
+        SessionEvent::Usage(UsageEvent::Cumulative {
+            turn_cost: 0.1,
+            cumulative_cost: 0.2,
+            input_tokens: 30,
+            output_tokens: 10,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_prompt_tokens: 0,
+        }),
+        SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
+            "supplementary",
+            3,
+            40,
+        )))),
+    ] {
+        state
+            .record_event(&event, &session, &plan_store, &memory, SessionMode::Build)
+            .await
+            .expect("supplementary event should record");
+    }
+
+    assert_eq!(state.final_text(), "primary");
+    assert_eq!(state.streamed_text(), "primary");
+    assert_eq!(state.output().expect("primary output").text(), "primary");
+    assert_eq!(state.error(), None);
+    assert!(state.is_complete());
+    assert_eq!(state.total_turns(), 5);
+    assert_eq!(state.usage().expect("aggregate usage").total_tokens, 40);
+    assert_eq!(state.tools().len(), 1);
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+    assert_eq!(summary["outcome"], "completed");
+    assert_eq!(summary["output_text"], "primary");
+    assert_eq!(summary["final_output_length"], 7);
+    assert_eq!(summary["turns"], 5);
+    assert_eq!(summary["usage"]["total_tokens"], 40);
+    assert_eq!(summary["tool_calls"], 1);
+}
+
+#[tokio::test]
+async fn pinned_primary_success_survives_late_error() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "pinned-late-error");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut state = RunState::new();
+
+    state
+        .record_event(
+            &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output("primary", 1, 10)))),
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Build,
+        )
+        .await
+        .expect("primary completion should record");
+    state.pin_primary_result();
+    state
+        .record_event(
+            &SessionEvent::Run(RunEvent::Error("late failure".to_string())),
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Build,
+        )
+        .await
+        .expect("late error should record");
+
+    assert_eq!(state.final_text(), "primary");
+    assert_eq!(state.error(), None);
+    assert!(state.is_complete());
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+    assert_eq!(summary["outcome"], "completed");
+    assert!(summary["error"].is_null());
+}
+
+#[tokio::test]
+async fn unpinned_state_retains_latest_terminal_behavior() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "unpinned");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut state = RunState::new();
+
+    for output in [agent_output("first", 1, 10), agent_output("second", 2, 20)] {
+        state
+            .record_event(
+                &SessionEvent::Run(RunEvent::Complete(Box::new(output))),
+                &session,
+                &plan_store,
+                &memory,
+                SessionMode::Build,
+            )
+            .await
+            .expect("completion should record");
+    }
+
+    assert_eq!(state.final_text(), "second");
+    assert_eq!(state.output().expect("latest output").text(), "second");
+    assert_eq!(state.total_turns(), 3);
+    assert!(state.is_complete());
 }

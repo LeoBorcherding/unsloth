@@ -51,12 +51,9 @@ impl Tool for CreateFileTool {
     }
 
     fn contract(&self) -> crate::ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Create a new regular file.",
-            "Capability: creates a new regular file from complete final content. It creates missing parent directories and rejects existing files or directories. For existing files, edit_file handles anchored updates; create does not overwrite or rewrite existing paths. Anchor prefixes are stripped defensively from content, but anchors are not an addressing mechanism for create; provide raw final content.",
-            &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
-            "If the target already exists, use edit_file instead. If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path.",
+            "Create a new regular file and missing parent directories from complete content. Existing paths require edit_file, and anchor prefixes in content are stripped.",
         )
     }
 
@@ -148,9 +145,14 @@ mod tests {
         let contract = CreateFileTool.contract();
 
         assert!(contract.summary.contains("Create a new"));
-        assert!(contract.usage.contains("rejects existing files"));
-        assert!(contract.usage.contains("For existing files"));
-        assert!(contract.usage.contains("edit_file"));
+        assert!(
+            contract
+                .summary
+                .contains("Existing paths require edit_file")
+        );
+        assert!(contract.usage.is_empty());
+        assert!(contract.examples.is_empty());
+        assert!(contract.recovery.is_empty());
     }
 
     #[tokio::test]

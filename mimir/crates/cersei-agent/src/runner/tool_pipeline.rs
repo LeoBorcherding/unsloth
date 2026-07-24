@@ -77,7 +77,16 @@ pub(super) async fn execute_tool_calls(
     for context in hook_context {
         guidance.push_tool_outcome(context);
     }
-    record_tool_results(agent, state, event_tx, tool_calls, results, guidance).await
+    record_tool_results(
+        agent,
+        run_context.execution,
+        state,
+        event_tx,
+        tool_calls,
+        results,
+        guidance,
+    )
+    .await
 }
 
 pub(super) async fn execute_tool_once(

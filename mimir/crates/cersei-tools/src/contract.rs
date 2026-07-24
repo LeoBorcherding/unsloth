@@ -32,12 +32,22 @@ impl ToolContract {
     }
 
     fn render_provider_description(&self) -> String {
+        if !self.is_detailed() {
+            return self.summary.trim().to_string();
+        }
+
         let mut text = String::new();
-        self.write_description_examples_and_recovery(&mut text);
+        self.write_detailed_description(&mut text);
         text.trim().to_string()
     }
 
-    fn write_description_examples_and_recovery(&self, text: &mut String) {
+    fn is_detailed(&self) -> bool {
+        !self.usage.trim().is_empty()
+            || !self.examples.is_empty()
+            || !self.recovery.trim().is_empty()
+    }
+
+    fn write_detailed_description(&self, text: &mut String) {
         text.push_str("\nDescription:\n");
         text.push_str(self.summary.trim());
         if self.usage.trim() != self.summary.trim() && !self.usage.trim().is_empty() {
@@ -53,6 +63,21 @@ impl ToolContract {
         if !self.recovery.trim().is_empty() {
             let _ = write!(text, "\n\nRecovery:\n{}", self.recovery.trim());
         }
+    }
+}
+
+/// Builds a compact model-facing contract for `tool`.
+///
+/// Compact contracts render only their concise description and normalized JSON Schema.
+#[must_use]
+pub fn compact_contract<T: Tool + ?Sized>(tool: &T, summary: impl Into<String>) -> ToolContract {
+    ToolContract {
+        name: tool.name().to_string(),
+        summary: summary.into(),
+        usage: String::new(),
+        schema: normalize_builtin_input_schema(tool.input_schema()),
+        examples: Vec::new(),
+        recovery: String::new(),
     }
 }
 
@@ -171,14 +196,7 @@ pub trait Tool: Send + Sync {
 
     /// Convert to a structured model-facing tool contract.
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: self.name().replace('_', " "),
-            usage: String::new(),
-            schema: self.input_schema(),
-            examples: Vec::new(),
-            recovery: String::new(),
-        }
+        compact_contract(self, self.name().replace('_', " "))
     }
 }
 
@@ -223,7 +241,7 @@ mod tests {
     };
 
     #[test]
-    fn explicit_contract_closes_representative_builtin_schemas() {
+    fn compact_and_explicit_contracts_close_representative_builtin_schemas() {
         let contracts = [
             ReadFileTool.contract(),
             ShellTool.contract(),
@@ -236,13 +254,20 @@ mod tests {
             assert_closed_object_schemas(&contract.name, &contract.schema, "$");
         }
     }
+
     #[test]
-    fn rendered_contract_labels_usage_examples_and_recovery() {
-        let description = ReadFileTool.contract().to_definition().description;
-        assert!(description.starts_with("Description:\nRead one or more regular text files."));
-        assert!(description.contains("\n\nUsage:\n"));
-        assert!(description.contains("\n\nExamples:\n"));
-        assert!(description.contains("\n\nRecovery:\n"));
+    fn compact_and_detailed_contracts_render_distinctly() {
+        let compact = ReadFileTool.contract().to_definition().description;
+        assert!(compact.starts_with("Read regular text files;"));
+        for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
+            assert!(!compact.contains(label));
+        }
+
+        let detailed = ShellTool.contract().to_definition().description;
+        assert!(detailed.starts_with("Description:\nExecute standard non-interactive"));
+        for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
+            assert!(detailed.contains(label));
+        }
     }
 
     #[test]
@@ -283,11 +308,8 @@ mod tests {
         let submit = SubmitTool.contract();
         let side_answer = IntermediateAnswerTool.contract();
 
-        assert!(
-            grep.recovery
-                .contains("include_anchors=true before editing")
-        );
-        assert!(read.recovery.contains("current full-line anchors"));
+        assert!(grep.summary.contains("request anchors"));
+        assert!(read.summary.contains("exact edit_file anchors"));
         assert!(
             edit.usage
                 .contains("copied exactly from visible anchored output")
@@ -298,9 +320,10 @@ mod tests {
         assert!(submit.usage.contains("after read-only investigation"));
         assert!(
             side_answer
-                .usage
+                .summary
                 .contains("without replacing the saved plan")
         );
+        assert!(side_answer.summary.contains("Use submit instead"));
     }
 
     fn assert_closed_object_schemas(tool_name: &str, schema: &Value, path: &str) {

@@ -66,16 +66,9 @@ impl Tool for ReadFileTool {
     }
 
     fn contract(&self) -> crate::ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Read one or more regular text files.",
-            "Capability: returns text from existing regular files at concrete paths. Inputs are paths plus an optional inclusive start_line/end_line range applied to every path. Directory paths are not valid. Output is one section per file, or a hash notice for unchanged full-file rereads; full-file reads and open-ended ranges above 50 KiB are rejected, so specify a bounded line range for large files. Set include_anchors=true when the output will supply full-line anchors for edit_file; anchored output uses Anchor§line. Compaction resets the read hash state.",
-            &[
-                r#"{"paths":["crates/mimir-cli/src/app/mod.rs"],"start_line":120,"end_line":180}"#,
-                r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,
-                r#"{"paths":["Cargo.toml","crates/cersei-tools/Cargo.toml"]}"#,
-            ],
-            "If a path is missing, copy an exact path from search results and retry. If a full or open-ended read is rejected as too large, rerun read_file with both start_line and end_line for the smaller range you need. To edit, read the affected range with include_anchors=true so you have current full-line anchors; never invent anchor words from code text.",
+            "Read regular text files; directory paths are invalid. Reads over 50 KiB require bounded line ranges; use include_anchors=true to obtain exact edit_file anchors. Unchanged full-file rereads may return a hash notice, reset by compaction.",
         )
     }
 
@@ -472,10 +465,12 @@ mod tests {
         let contract = ReadFileTool.contract();
 
         assert!(contract.summary.contains("regular text files"));
-        assert!(contract.usage.contains("Directory paths are not valid"));
-        assert!(contract.usage.contains("include_anchors=true"));
-        assert!(contract.recovery.contains("read_file"));
-        assert!(contract.recovery.contains("never invent anchor words"));
+        assert!(contract.summary.contains("directory paths are invalid"));
+        assert!(contract.summary.contains("include_anchors=true"));
+        assert!(contract.summary.contains("exact edit_file anchors"));
+        assert!(contract.usage.is_empty());
+        assert!(contract.examples.is_empty());
+        assert!(contract.recovery.is_empty());
     }
 
     #[tokio::test]

@@ -4,9 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_agent::turn_mode::{
-    BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode,
-};
+use cersei_agent::turn_mode::{BuildSubmode, ModeCandidates, TurnMode};
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
@@ -22,7 +20,7 @@ use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
     MimirAgentBuilder, ParentAgentBuild, reasoning_options_for_connection,
-    tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
+    tools::{mimir_toolset, model_visible_tool_names},
 };
 
 fn custom_provider(
@@ -771,29 +769,66 @@ fn subagent_build_catalog_excludes_plan_only_tools() {
 }
 
 #[test]
-fn mimir_visible_builtin_tools_have_explicit_contracts() {
+fn mimir_tool_contract_tiers_have_exact_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
-        let selection = SelectedMode::new(mode, ModeSelectionOrigin::Requested);
-        let tools = mimir_toolset_for_test(&session, true).tools;
-        for tool in tools
-            .iter()
-            .filter(|tool| mimir_tool_visible(selection, tool.as_ref()))
+    let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
+    let tools = mimir_toolset(
+        &session,
+        true,
+        true,
+        Some(runs),
+        None,
+        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
+    )
+    .tools;
+
+    let mut compact = HashSet::new();
+    let mut detailed = HashSet::new();
+    for tool in &tools {
+        let contract = tool.contract();
+        let target = if contract.usage.trim().is_empty()
+            && contract.examples.is_empty()
+            && contract.recovery.trim().is_empty()
         {
-            let contract = tool.contract();
-            assert!(
-                !contract.examples.is_empty(),
-                "{} in {mode:?} must define contract examples",
-                tool.name()
-            );
-            assert!(
-                !contract.recovery.trim().is_empty(),
-                "{} in {mode:?} must define contract recovery guidance",
-                tool.name()
-            );
-        }
+            &mut compact
+        } else {
+            &mut detailed
+        };
+        target.insert(contract.name);
     }
+
+    let expected_compact = [
+        cersei_tools::tool_names::READ_FILE,
+        cersei_tools::tool_names::CREATE,
+        cersei_tools::tool_names::GLOB,
+        cersei_tools::tool_names::GREP,
+        cersei_tools::tool_names::WEB_FETCH,
+        cersei_tools::tool_names::WEB_SEARCH,
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+        cersei_tools::tool_names::ASK_USER,
+        cersei_tools::tool_names::SKILL,
+        cersei_tools::tool_names::VIEW_IMAGE,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<HashSet<_>>();
+    let expected_detailed = [
+        crate::subagents::definition::AGENT_TOOL_NAME,
+        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
+        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        cersei_tools::tool_names::EDIT_FILE,
+        cersei_tools::tool_names::SHELL,
+        cersei_tools::tool_names::SUBMIT,
+        crate::mcp::TOOL_NAME,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<HashSet<_>>();
+
+    assert_eq!(compact, expected_compact);
+    assert_eq!(detailed, expected_detailed);
 }
 
 #[test]

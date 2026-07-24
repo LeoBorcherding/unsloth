@@ -47,6 +47,10 @@ pub(super) fn assemble(
         "- Progress: {} model call(s); {} tool call(s)",
         snapshot.model_calls, snapshot.tool_calls
     );
+
+    if !agent.runtime.is_git_worktree {
+        text.push_str("- Git: working directory is not in a Git worktree\n");
+    }
     append_status_fact(&mut text, agent);
 
     append_context_fact(&mut text, agent, request_messages);
@@ -259,10 +263,10 @@ fn phase_guidance(phase: ExecutionPhase) -> &'static str {
             "inspect the relevant path, establish acceptance criteria, and identify costly work"
         }
         ExecutionPhase::Implement => {
-            "prefer the smallest viable implementation; keep validation probes targeted"
+            "focus on the requested result using established evidence; keep further investigation targeted"
         }
         ExecutionPhase::Validate => {
-            "stop broad exploration; run the highest-value affordable checks and repair observed failures"
+            "stop broad exploration; check the highest-value acceptance criteria and report or address observed gaps as requested"
         }
         ExecutionPhase::Reserve => {
             "preserve the best result and provide an honest concise completion now"
@@ -550,6 +554,29 @@ mod tests {
         assert!(rendered.contains("1m 5s elapsed; 35s remaining; phase validate"));
         assert!(rendered.contains("stop broad exploration"));
         assert!(rendered.contains("0 model call(s); 0 tool call(s)"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn semantic_phase_guidance_is_early_and_mode_neutral() {
+        let window = ExecutionWindow::new(
+            Duration::from_secs(100),
+            ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+        execution.promote_to_implement();
+
+        let implement = assemble(&agent(), &execution, &[]);
+        assert!(implement.contains("0s elapsed; 1m 40s remaining; phase implement"));
+        assert!(implement.contains("focus on the requested result using established evidence"));
+        assert!(!implement.contains("write code"));
+        assert!(!implement.contains("viable implementation"));
+
+        execution.promote_to_validate();
+        let validate = assemble(&agent(), &execution, &[]);
+        assert!(validate.contains("0s elapsed; 1m 40s remaining; phase validate"));
+        assert!(validate.contains("report or address observed gaps as requested"));
+        assert!(!validate.contains("run the highest-value"));
+        assert!(!validate.contains("repair observed failures"));
     }
 
     #[tokio::test(start_paused = true)]

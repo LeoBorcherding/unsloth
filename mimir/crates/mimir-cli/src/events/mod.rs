@@ -453,6 +453,13 @@ impl CumulativeUsage {
     }
 }
 
+#[derive(Debug)]
+struct PinnedTerminalResult {
+    streamed_text: String,
+    output: Option<AgentOutput>,
+    error: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct EventRunState {
     text: String,
@@ -466,12 +473,29 @@ pub(crate) struct EventRunState {
     mode: Option<SessionMode>,
     tools: Vec<EventToolSummary>,
     stats: EventRunStats,
+
+    pinned_primary: Option<PinnedTerminalResult>,
 }
 
 impl EventRunState {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn pin_primary_result(&mut self) {
+        if self.pinned_primary.is_none() {
+            self.pinned_primary = Some(PinnedTerminalResult {
+                streamed_text: self.text.clone(),
+                output: self.output.clone(),
+                error: self.error.clone(),
+            });
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn primary_result_is_pinned(&self) -> bool {
+        self.pinned_primary.is_some()
     }
 
     pub(crate) fn record_outcome(&mut self, outcome: EventOutcome<'_>, initial_mode: SessionMode) {
@@ -535,19 +559,34 @@ impl EventRunState {
 
     #[must_use]
     pub(crate) fn final_text(&self) -> String {
-        self.output
-            .as_ref()
-            .map_or_else(|| self.text.clone(), |output| output.text().to_string())
+        self.pinned_primary.as_ref().map_or_else(
+            || {
+                self.output
+                    .as_ref()
+                    .map_or_else(|| self.text.clone(), |output| output.text().to_string())
+            },
+            |primary| {
+                primary.output.as_ref().map_or_else(
+                    || primary.streamed_text.clone(),
+                    |output| output.text().to_string(),
+                )
+            },
+        )
     }
 
     #[must_use]
     pub(crate) fn streamed_text(&self) -> &str {
-        self.text.as_str()
+        self.pinned_primary.as_ref().map_or_else(
+            || self.text.as_str(),
+            |primary| primary.streamed_text.as_str(),
+        )
     }
 
     #[must_use]
-    pub(crate) const fn output(&self) -> Option<&AgentOutput> {
-        self.output.as_ref()
+    pub(crate) fn output(&self) -> Option<&AgentOutput> {
+        self.pinned_primary
+            .as_ref()
+            .map_or_else(|| self.output.as_ref(), |primary| primary.output.as_ref())
     }
     #[must_use]
     pub(crate) fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
@@ -568,7 +607,9 @@ impl EventRunState {
 
     #[must_use]
     pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.pinned_primary
+            .as_ref()
+            .map_or_else(|| self.error.as_deref(), |primary| primary.error.as_deref())
     }
 
     #[must_use]
@@ -587,8 +628,10 @@ impl EventRunState {
     }
 
     #[must_use]
-    pub(crate) const fn is_complete(&self) -> bool {
-        self.output.is_some()
+    pub(crate) fn is_complete(&self) -> bool {
+        self.pinned_primary
+            .as_ref()
+            .map_or_else(|| self.output.is_some(), |primary| primary.output.is_some())
     }
 }
 

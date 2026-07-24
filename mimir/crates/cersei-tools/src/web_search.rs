@@ -211,12 +211,9 @@ impl Tool for WebSearchTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Search the web.",
-            "Capability: searches current public web information and returns result titles, URLs, snippets, and provider metadata. Inputs include a query, optional mode, and result count. Keep queries specific, set mode=\"recent\" only for news or fresh updates, and keep num_results at the smallest useful count.",
-            &[r#"{"query":"Rust async cancellation best practices","num_results":10}"#],
-            "If unavailable, no configured web search provider has an API key; explain that limitation or use fetch_url when the user supplied a URL.",
+            "Search current public web information. Use recent mode only for fresh updates; availability requires a configured provider API key.",
         )
     }
 

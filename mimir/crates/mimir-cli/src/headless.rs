@@ -189,6 +189,7 @@ async fn run_prepared_headless(
                 .await?;
             output.write_event(&event, &state)?;
         }
+        state.pin_primary_result();
         if args.mode == SessionMode::Plan {
             let mut completions = Vec::new();
             while let Ok(completion) = completion_rx.try_recv() {
@@ -919,7 +920,7 @@ impl<'a> RunOutput<'a> {
 
     fn write_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
         match self.format {
-            OutputFormat::Text => Self::write_text_event(event),
+            OutputFormat::Text => Self::write_text_event(event, state),
             OutputFormat::Json => Ok(()),
             OutputFormat::Jsonl => {
                 let record = event_record(event, state);
@@ -936,13 +937,23 @@ impl<'a> RunOutput<'a> {
         }
     }
 
-    fn write_text_event(event: &SessionEvent) -> Result<()> {
-        if let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = event {
+    fn write_text_event(event: &SessionEvent, state: &RunState) -> Result<()> {
+        if let Some(text) = Self::text_delta(event, state) {
             let mut stdout = io::stdout().lock();
             stdout.write_all(text.as_bytes())?;
             stdout.flush()?;
         }
         Ok(())
+    }
+
+    fn text_delta<'event>(event: &'event SessionEvent, state: &RunState) -> Option<&'event str> {
+        if state.primary_result_is_pinned() {
+            return None;
+        }
+        let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = event else {
+            return None;
+        };
+        Some(text)
     }
 
     fn write_text_finish(&self, state: &RunState) -> Result<()> {
@@ -997,6 +1008,19 @@ fn path_string(path: impl AsRef<Path>) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn text_output_suppresses_deltas_after_primary_pin() {
+        let event = SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: "answer".to_string(),
+        });
+        let mut state = RunState::new();
+
+        assert_eq!(RunOutput::text_delta(&event, &state), Some("answer"));
+        state.pin_primary_result();
+        assert_eq!(RunOutput::text_delta(&event, &state), None);
+    }
 
     #[tokio::test]
     async fn headless_batches_ready_subagent_notifications() {

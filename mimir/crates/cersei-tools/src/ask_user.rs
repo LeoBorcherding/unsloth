@@ -148,14 +148,9 @@ impl Tool for AskUserQuestionTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Ask structured clarification questions and wait for the user's reply.",
-            "Capability: asks the user up to three structured clarification questions and pauses for a reply. Inputs are question objects; predefined choices are preferred for bounded decisions, with at most four options and the best default first without a '(recommended)' suffix. Set allow_multiple only when more than one option can reasonably apply. Architecture-choice options must include Mermaid diagrams. User interruption is appropriate only when the answer cannot be discovered from the request or project context.",
-            &[
-                r#"{"questions":[{"id":"target_file","prompt":"Which file should I edit?","options":[{"label":"Current file","description":"Use the file already under discussion."},{"label":"Nearest match","description":"Use the closest codebase match."}]}]}"#,
-            ],
-            "If validation fails, remove Other-style choices, keep option counts to two to four, use unique snake_case ids, and add Mermaid diagrams for architecture choices.",
+            "Ask up to three structured clarification questions only when the answer is not discoverable from the request or project context. Architecture choices require Mermaid diagrams.",
         )
     }
 

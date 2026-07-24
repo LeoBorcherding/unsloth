@@ -49,7 +49,9 @@ pub mod web_search;
 #[doc(inline)]
 pub use context::{Extensions, InvocationDeadline, ToolContext};
 #[doc(inline)]
-pub use contract::{PermissionLevel, Tool, ToolContract, ToolUseScope, explicit_contract};
+pub use contract::{
+    PermissionLevel, Tool, ToolContract, ToolUseScope, compact_contract, explicit_contract,
+};
 #[doc(inline)]
 pub use file_context::{FileContextRecord, FileContextSource};
 #[doc(inline)]

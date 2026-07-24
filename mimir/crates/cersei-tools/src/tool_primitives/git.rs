@@ -1,8 +1,21 @@
-//! Async git operations via the git CLI.
+//! Filesystem Git-worktree detection and async operations via the Git CLI.
 //!
-//! All functions use `tokio::process::Command` — no blocking I/O.
+//! Worktree detection uses filesystem metadata only. CLI-backed operations use
+//! `tokio::process::Command`.
 
 use std::path::Path;
+
+/// Returns whether `path` is inside a Git worktree.
+///
+/// Both ordinary repositories (`.git` directories) and linked worktrees
+/// (`.git` files) are recognized without invoking Git.
+#[must_use]
+pub fn is_git_worktree(path: &Path) -> bool {
+    path.ancestors().any(|ancestor| {
+        let dot_git = ancestor.join(".git");
+        dot_git.is_dir() || dot_git.is_file()
+    })
+}
 
 /// Git repository status.
 #[derive(Debug, Clone)]
@@ -129,6 +142,43 @@ pub async fn log(path: &Path, n: usize) -> Result<Vec<GitLogEntry>, GitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_normal_repository() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
+
+        assert!(is_git_worktree(temp.path()));
+    }
+
+    #[test]
+    fn detects_repository_from_nested_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
+        let nested = temp.path().join("src/module");
+        std::fs::create_dir_all(&nested).expect("nested path should be created");
+
+        assert!(is_git_worktree(&nested));
+    }
+
+    #[test]
+    fn detects_linked_worktree_git_file() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join(".git"),
+            "gitdir: /repo/.git/worktrees/linked\n",
+        )
+        .expect(".git file should be created");
+
+        assert!(is_git_worktree(temp.path()));
+    }
+
+    #[test]
+    fn rejects_non_repository() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+
+        assert!(!is_git_worktree(temp.path()));
+    }
 
     #[tokio::test]
     async fn test_status_empty_repo() {

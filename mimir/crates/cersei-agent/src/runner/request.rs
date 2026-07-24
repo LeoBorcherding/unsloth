@@ -1182,6 +1182,50 @@ mod tests {
     }
 
     #[test]
+    fn non_git_fact_renders_on_repeated_requests_from_build_time_snapshot() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let non_git_agent = Agent::builder()
+            .provider(CacheProvider("cache-a"))
+            .working_dir(temp.path())
+            .build()
+            .expect("non-Git agent should build");
+
+        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
+        let git_agent = Agent::builder()
+            .provider(CacheProvider("cache-a"))
+            .working_dir(temp.path())
+            .build()
+            .expect("Git agent should build");
+
+        for request in [request_for(&non_git_agent), request_for(&non_git_agent)] {
+            let context = request
+                .request_context
+                .as_deref()
+                .expect("execution state should be request-local");
+            assert_eq!(
+                context
+                    .matches("Git: working directory is not in a Git worktree")
+                    .count(),
+                1
+            );
+            assert!(
+                !request
+                    .system
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("not in a Git worktree")
+            );
+        }
+
+        assert!(
+            request_for(&git_agent)
+                .request_context
+                .as_deref()
+                .is_some_and(|context| !context.contains("not in a Git worktree"))
+        );
+    }
+
+    #[test]
     fn finalization_uses_canonical_build_and_plan_tool_visibility() {
         let agent = coding_planning_agent();
         let execution = ExecutionController::new(None);

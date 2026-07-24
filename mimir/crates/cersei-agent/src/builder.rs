@@ -361,6 +361,8 @@ impl AgentBuilder {
             .working_dir
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+        let is_git_worktree = cersei_tools::tool_primitives::git::is_git_worktree(&working_dir);
+
         let session_id = self
             .conversation
             .session_id
@@ -380,6 +382,7 @@ impl AgentBuilder {
             prompts: self.prompts,
             runtime: RuntimeSettings {
                 working_dir,
+                is_git_worktree,
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
                 artifact_filesystem,
                 #[cfg(test)]

@@ -19,15 +19,6 @@ use crate::{
 const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
 const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
 
-/// Pre-computed git repository information for the contract.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GitSnapshot {
-    pub branch: String,
-    pub recent_commits: Vec<String>,
-    pub status_lines: Vec<String>,
-    pub user: Option<String>,
-}
-
 /// A named prompt block rendered into the contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractBlock {
@@ -130,9 +121,6 @@ pub struct AgentContractOptions {
     pub role_prompt: Option<String>,
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
-
-    pub git_status: Option<GitSnapshot>,
-
     pub execution_state: Option<String>,
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
@@ -153,9 +141,6 @@ impl Default for AgentContractOptions {
             role_prompt: None,
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
-
-            git_status: None,
-
             execution_state: None,
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
@@ -277,7 +262,6 @@ fn render_plan_system_prompt(
         "Response Format",
         &response_format_block(selection),
     );
-    push_markdown_section(&mut dynamic_blocks, "Git Status", &git_status_block(opts));
     if !opts.request_guidance.is_empty() {
         push_xml_block(
             &mut dynamic_blocks,
@@ -393,10 +377,6 @@ fn build_stable_prompt_blocks(
 fn build_dynamic_prompt_blocks(opts: &AgentContractOptions) -> Vec<String> {
     let mut dynamic_blocks = Vec::new();
 
-    push_prompt_block(
-        &mut dynamic_blocks,
-        &git_status_section_block(&git_status_block(opts)),
-    );
     if !opts.request_guidance.is_empty() {
         push_xml_block(
             &mut dynamic_blocks,
@@ -519,14 +499,6 @@ fn guidelines_section_block(content: &str) -> String {
         String::new()
     } else {
         format!("### USER GUIDELINES\n{}", content.trim())
-    }
-}
-
-fn git_status_section_block(content: &str) -> String {
-    if content.trim().is_empty() {
-        String::new()
-    } else {
-        format!("## GIT STATUS\n{}", content.trim())
     }
 }
 
@@ -703,29 +675,6 @@ fn git_cleanup_block() -> String {
     )
 }
 
-fn git_status_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::new();
-    if let Some(git) = &opts.git_status {
-        let _ = write!(text, "\n\nGit branch: {}", git.branch);
-        if let Some(user) = &git.user {
-            let _ = write!(text, "\nGit user: {user}");
-        }
-        if !git.status_lines.is_empty() {
-            text.push_str("\nStatus:");
-            for line in &git.status_lines {
-                let _ = write!(text, "\n- {line}");
-            }
-        }
-        if !git.recent_commits.is_empty() {
-            text.push_str("\nRecent commits:");
-            for commit in &git.recent_commits {
-                let _ = write!(text, "\n- {commit}");
-            }
-        }
-    }
-    text
-}
-
 fn response_format_block(selection: SelectedMode) -> String {
     match selection.session_mode() {
         SessionMode::Build => {
@@ -873,6 +822,23 @@ mod tests {
                 .description
                 .contains("Signature: `read_file(")
         );
+    }
+
+    #[test]
+    fn contracts_have_no_dead_git_insertion_point() {
+        for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
+            let contract = render_agent_contract(
+                &AgentContractOptions {
+                    mode_selection: selected(mode),
+                    dynamic_context: vec![ContractBlock::new("runtime", "current fact")],
+                    ..Default::default()
+                },
+                Vec::new(),
+            );
+
+            assert!(!contract.system_prompt.contains("## GIT STATUS"));
+            assert!(!contract.system_prompt.contains("Git branch:"));
+        }
     }
 
     #[test]
@@ -1042,10 +1008,12 @@ mod tests {
             )],
         );
 
-        assert!(contract.tools.first().is_some_and(|tool| {
-            tool.description
-                .contains("complete current work-status snapshot")
-        }));
+        assert!(
+            contract
+                .tools
+                .first()
+                .is_some_and(|tool| { tool.description.contains("complete status snapshot") })
+        );
         assert!(!contract.system_prompt.contains("[CHAT] - Chat Mode"));
         assert!(contract.system_prompt.contains("[CODE] - Code Mode"));
     }

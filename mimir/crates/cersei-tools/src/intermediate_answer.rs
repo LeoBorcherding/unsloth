@@ -60,14 +60,9 @@ impl Tool for IntermediateAnswerTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Answer a Plan Mode side question without replacing the saved plan.",
-            "Capability: returns a concise answer to a Plan Mode side question without replacing the saved plan. Input is the complete answer text. The answer should stay grounded in the current plan/code context and is not an approval, implementation request, or plan-change mechanism.",
-            &[
-                r#"{"full_answer":"The current plan keeps the API unchanged; it only updates the CLI-side request builder and tests."}"#,
-            ],
-            "If the answer reveals that the plan should change, edit the saved plan if one exists and call submit instead.",
+            "Answer a Plan Mode side question without replacing the saved plan. Use submit instead when the plan must change.",
         )
     }
 

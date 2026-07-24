@@ -5,7 +5,7 @@ use cersei_types::{CerseiError, ContentBlock, Message, Result, ToolResultContent
 use tokio::sync::mpsc;
 
 use crate::{
-    Agent, ToolCallRecord,
+    Agent, ExecutionController, ToolCallRecord,
     events::{SessionEvent, ToolEvent},
 };
 
@@ -24,6 +24,7 @@ use super::{
 
 pub(super) async fn record_tool_results(
     agent: &Agent,
+    execution: &ExecutionController,
     state: &mut ToolExecutionState,
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
@@ -61,6 +62,7 @@ pub(super) async fn record_tool_results(
         }
         let workspace_state =
             record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
+        promote_execution_phase(execution, &tool_name, &tool_input, &result);
         let mut details = result.details();
         projection.write_to_details(&mut details);
         if let Some(workspace_state) = workspace_state {
@@ -172,6 +174,41 @@ fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+fn promote_execution_phase(
+    execution: &ExecutionController,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+) {
+    if !result.is_error
+        && matches!(
+            result.output_profile,
+            cersei_tools::ToolOutputProfile::FileChange(_)
+        )
+    {
+        execution.promote_to_implement();
+    }
+    if is_foreground_validation_attempt(tool_name, tool_input, result) {
+        execution.promote_to_validate();
+    }
+}
+
+fn is_foreground_validation_attempt(
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+) -> bool {
+    tool_name == cersei_tools::tool_names::SHELL
+        && result
+            .shell_execution
+            .as_ref()
+            .is_some_and(|execution| !execution.background)
+        && tool_input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(execution_state::is_validation_command)
+}
+
 pub(super) fn record_runtime_observation(
     agent: &Agent,
     tool_name: &str,
@@ -193,13 +230,7 @@ pub(super) fn record_runtime_observation(
     let command = tool_input
         .get("command")
         .and_then(serde_json::Value::as_str);
-    if tool_name == cersei_tools::tool_names::SHELL
-        && result
-            .shell_execution
-            .as_ref()
-            .is_none_or(|execution| !execution.background)
-        && command.is_some_and(execution_state::is_validation_command)
-    {
+    if is_foreground_validation_attempt(tool_name, tool_input, result) {
         agent
             .runtime
             .tool_runtime
@@ -316,6 +347,7 @@ mod tests {
 
         let error = record_tool_results(
             &agent,
+            &ExecutionController::new(None),
             &mut state,
             &event_tx,
             &mut tool_calls,
@@ -351,6 +383,142 @@ mod tests {
                 .as_tool_result()
                 .is_some_and(|result| result.tool_call_id == "tool-1")
         }));
+    }
+
+    #[test]
+    fn typed_tool_result_evidence_promotes_without_regression() {
+        let window = crate::ExecutionWindow::new(
+            Duration::from_secs(100),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+        let change = ToolResult::success("updated").with_output_profile(
+            ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                path: "src/lib.rs".to_string(),
+                status: FileChangeStatus::Updated,
+                additions: 1,
+                deletions: 0,
+                replacements: Some(1),
+                hunks: Vec::new(),
+            })),
+        );
+        let failed_change = ToolResult::error("failed").with_output_profile(
+            ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                path: "src/lib.rs".to_string(),
+                status: FileChangeStatus::Updated,
+                additions: 0,
+                deletions: 0,
+                replacements: None,
+                hunks: Vec::new(),
+            })),
+        );
+
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::EDIT_FILE,
+            &serde_json::Value::Null,
+            &failed_change,
+        );
+        assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Explore);
+
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::EDIT_FILE,
+            &serde_json::Value::Null,
+            &change,
+        );
+        assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Implement);
+
+        for result in [
+            ToolResult::success("ok").with_shell_metadata(serde_json::json!({
+                "command": "cargo test -p demo",
+                "exitCode": 0,
+                "background": false
+            })),
+            ToolResult::error("failed").with_shell_metadata(serde_json::json!({
+                "command": "cargo test -p demo",
+                "exitCode": 101,
+                "background": false
+            })),
+        ] {
+            let validation_window = crate::ExecutionWindow::new(
+                Duration::from_secs(100),
+                crate::ExecutionBudgetSource::ConfiguredRoot,
+            );
+            let validation_execution = ExecutionController::new(Some(&validation_window));
+            promote_execution_phase(
+                &validation_execution,
+                cersei_tools::tool_names::SHELL,
+                &serde_json::json!({"command": "cargo test -p demo"}),
+                &result,
+            );
+            assert_eq!(
+                validation_execution.snapshot().phase,
+                crate::ExecutionPhase::Validate
+            );
+        }
+
+        let failed_validation =
+            ToolResult::error("failed").with_shell_metadata(serde_json::json!({
+                "command": "cargo test -p demo",
+                "exitCode": 101,
+                "background": false
+            }));
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo"}),
+            &failed_validation,
+        );
+
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::EDIT_FILE,
+            &serde_json::Value::Null,
+            &change,
+        );
+        assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Validate);
+    }
+
+    #[test]
+    fn background_or_unrecognized_shell_results_do_not_promote_validation() {
+        let window = crate::ExecutionWindow::new(
+            Duration::from_secs(100),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+        let background = ToolResult::success("started").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "background": true
+        }));
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo"}),
+            &background,
+        );
+        let foreground_non_validation =
+            ToolResult::success("ok").with_shell_metadata(serde_json::json!({
+                "command": "cargo run",
+                "exitCode": 0,
+                "background": false
+            }));
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo run"}),
+            &foreground_non_validation,
+        );
+
+        let rejected = ToolResult::error("permission denied");
+        promote_execution_phase(
+            &execution,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo", "background": true}),
+            &rejected,
+        );
+
+        assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Explore);
     }
 
     #[test]

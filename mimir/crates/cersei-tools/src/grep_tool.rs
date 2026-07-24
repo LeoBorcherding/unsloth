@@ -73,16 +73,9 @@ impl Tool for GrepTool {
     }
 
     fn contract(&self) -> crate::ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Search file contents with a regex.",
-            "Capability: regex search over file contents for exact strings, error messages, config keys, and other literal or regex text. Inputs include pattern plus optional path, glob, case sensitivity, context_lines, limit, and skip; plain text is valid regex when escaped as needed. Output is sorted matches with optional surrounding lines. Scope large searches with path and glob filters, use limit/skip for pagination, avoid broad `.*` patterns, and set include_anchors=true when matched lines may be edited with edit_file.",
-            &[
-                r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs","limit":50}"#,
-                r#"{"pattern":"fn render","path":"src","context_lines":2,"include_anchors":true}"#,
-                r#"{"pattern":"authentication","path":"crates","case_sensitive":true,"skip":50}"#,
-            ],
-            "If there are no matches, check escaping/case_sensitive or broaden the path. If results are noisy, add a path or glob filter. If anchors are unavailable, read_file the exact returned range with include_anchors=true before editing.",
+            "Search file contents with a regex and return sorted matches. Scope large searches, paginate broad results, and request anchors when results will feed edit_file.",
         )
     }
 

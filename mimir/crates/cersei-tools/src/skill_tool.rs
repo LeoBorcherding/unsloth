@@ -75,15 +75,9 @@ impl Tool for SkillTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Read instructions for a named skill.",
-            "Call this before applying a requested or relevant skill that was not already provided in <skill> context. name is required and must match the active skill list. Optional path must stay relative to that skill directory.",
-            &[
-                r#"{"name":"find-docs"}"#,
-                r#"{"name":"aws-deploy","path":"docs/guide.md"}"#,
-            ],
-            "If the skill is missing, use an exact name from Available skills. If path is rejected, keep it relative to that skill directory.",
+            "Read instructions for an active named skill before applying it unless already provided in <skill> context. Paths must remain inside that skill.",
         )
     }
 

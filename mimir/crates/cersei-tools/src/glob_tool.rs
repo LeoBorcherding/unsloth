@@ -54,15 +54,9 @@ impl Tool for GlobTool {
     }
 
     fn contract(&self) -> crate::ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Find files by glob pattern.",
-            "Capability: finds candidate file paths by filename, extension, or directory glob. Inputs include pattern plus optional path, case_sensitive, limit, and skip. Output is sorted paths suitable for copying exactly into read_file or edit tools. Scope with path for large repositories, use limit/skip for pagination, and avoid broad `*` searches from the workspace root unless only a quick top-level listing is needed.",
-            &[
-                r#"{"pattern":"**/*.rs","path":"crates/mimir-cli/src","limit":100}"#,
-                r#"{"pattern":"*test*.rs","path":"crates","case_sensitive":true,"limit":50,"skip":0}"#,
-            ],
-            "If there are no matches, broaden the pattern, check case_sensitive, or search from the workspace root. If there are too many matches, add a narrower path, more specific glob, or use skip to page through sorted results.",
+            "Find sorted file paths by glob pattern. Scope large searches and paginate broad result sets.",
         )
     }
 

@@ -183,14 +183,9 @@ impl Tool for StatusUpdateTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::explicit_contract(
+        crate::compact_contract(
             self,
-            "Update the current structured work status.",
-            "Send the complete current work-status snapshot for non-trivial multi-step work: optional concise analysis, items with step/active_form/status/blocked_by, and optional next_step. Keep items in stable source order. Use concise present-progress active_form text and 1-based blocked_by indexes from that order. Analysis should contain only critical findings, decisions, blockers, and verified outcomes, not a transcript or Plan Mode proposal. Keep at most one item in_progress; use failed for unsuccessful terminal work and cancelled for intentionally abandoned work.",
-            &[
-                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","active_form":"Patching the contract","status":"in_progress","blocked_by":[]},{"step":"Run focused tests","active_form":"Running focused tests","status":"pending","blocked_by":[1]}],"next_step":"Edit the contract module."}"#,
-            ],
-            "If validation fails, resend the full items array with non-empty step and active_form values, valid unique blocker indexes, and at most one in_progress item.",
+            "Publish the complete status snapshot for non-trivial multi-step work. Keep stable order, at most one in_progress item, and concise findings rather than a transcript or Plan Mode proposal.",
         )
     }
 
@@ -422,27 +417,23 @@ mod tests {
         assert!(status_description.contains("failed for unsuccessful terminal work"));
         assert!(status_description.contains("use blocked_by for task dependencies"));
         assert!(!status_description.contains("failed for blocked"));
+        assert!(contract.summary.contains("complete status snapshot"));
+        assert!(contract.summary.contains("stable order"));
+        assert!(contract.summary.contains("at most one in_progress item"));
         assert!(
             contract
-                .usage
-                .contains("step/active_form/status/blocked_by")
+                .summary
+                .contains("transcript or Plan Mode proposal")
         );
-        assert!(contract.usage.contains("stable source order"));
-        assert!(contract.usage.contains("1-based blocked_by indexes"));
-        assert!(contract.examples[0].contains("\"active_form\""));
-        assert!(contract.examples[0].contains("\"blocked_by\":[1]"));
-        assert!(
-            contract
-                .usage
-                .contains("critical findings, decisions, blockers, and verified outcomes")
-        );
+        assert!(contract.usage.is_empty());
+        assert!(contract.examples.is_empty());
+        assert!(contract.recovery.is_empty());
         assert!(
             schema["properties"]["analysis"]["description"]
                 .as_str()
                 .expect("analysis description should be a string")
                 .contains("Do not write a transcript")
         );
-        assert!(contract.usage.contains("Plan Mode proposal"));
     }
 
     #[tokio::test]

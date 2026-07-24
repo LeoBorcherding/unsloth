@@ -157,6 +157,7 @@ struct ArtifactFilesystem {
 
 struct RuntimeSettings {
     working_dir: PathBuf,
+    is_git_worktree: bool,
     tool_output_artifact_dir: Option<PathBuf>,
     artifact_filesystem: Option<ArtifactFilesystem>,
     #[cfg(test)]
