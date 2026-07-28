@@ -69,8 +69,7 @@ fn assistant_tool_calls(message: &Message) -> Vec<(String, String)> {
             | ContentBlock::ModelContext { .. }
             | ContentBlock::Image { .. }
             | ContentBlock::Thinking { .. }
-            | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Unknown { .. } => None,
+            | ContentBlock::RedactedThinking { .. } => None,
         })
         .collect()
 }

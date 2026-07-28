@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{config::ConfigStore, session::SessionConfig};
+use crate::{config::ConfigStore, session::SessionConfig, trust::ProjectResource};
 
 use super::definition::{AgentDefinition, AgentOrigin, DefinitionValidation, parse_definition};
 
@@ -22,7 +22,7 @@ impl CatalogRoots {
         let user_agents_dir = ConfigStore::from_env().agent_dir().join("agents");
         let project_agents_dir = session
             .project_trusted
-            .then(|| session.cwd.join(".mimir").join("agents"));
+            .then(|| ProjectResource::CustomAgents.path(&session.cwd));
         Self {
             user_agents_dir,
             project_agents_dir,

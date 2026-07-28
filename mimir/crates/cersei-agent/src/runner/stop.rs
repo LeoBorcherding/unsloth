@@ -1,4 +1,4 @@
-use crate::{Agent, ToolCallRecord};
+use crate::FinishedTool;
 
 use super::guidance::GuidanceQueue;
 
@@ -41,11 +41,11 @@ impl StopPolicy {
     }
 
     pub(super) fn handle_after_tool_use(
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
+        session_mode: crate::SessionMode,
+        tool_calls: &[FinishedTool],
         plan_terminal_tool_seen: bool,
     ) -> StopDecision {
-        if agent.mode() != crate::SessionMode::Plan {
+        if session_mode != crate::SessionMode::Plan {
             return StopDecision::Continue;
         }
         if plan_terminal_tool_seen {
@@ -67,7 +67,7 @@ impl StopPolicy {
         StopDecision::Continue
     }
 
-    pub(super) fn detect_doom_loop(&mut self, tool_calls: &[ToolCallRecord]) -> bool {
+    pub(super) fn detect_doom_loop(&mut self, tool_calls: &[FinishedTool]) -> bool {
         if self.doom_loop_warned || tool_calls.len() < DOOM_LOOP_IDENTICAL_FAILURES {
             return false;
         }
@@ -98,7 +98,7 @@ impl StopPolicy {
     }
 }
 
-fn failed_invocation_key(tool_call: &ToolCallRecord) -> Option<String> {
+fn failed_invocation_key(tool_call: &FinishedTool) -> Option<String> {
     if !tool_call.is_error {
         return None;
     }
@@ -186,7 +186,7 @@ mod tests {
     use crate::contract::RequestGuidance;
     use std::time::Duration;
 
-    fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> ToolCallRecord {
+    fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> FinishedTool {
         tool_call_with_result(name, input, if is_error { "error" } else { "ok" }, is_error)
     }
 
@@ -195,14 +195,15 @@ mod tests {
         input: serde_json::Value,
         result: &str,
         is_error: bool,
-    ) -> ToolCallRecord {
-        ToolCallRecord {
+    ) -> FinishedTool {
+        FinishedTool {
             name: name.to_string(),
             id: "tool-1".to_string(),
             input,
             result: result.to_string(),
 
             model_result: result.to_string(),
+
             is_error,
             details: serde_json::Value::Null,
             output_profile: cersei_tools::ToolOutputProfile::default(),

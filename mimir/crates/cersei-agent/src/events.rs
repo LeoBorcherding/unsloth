@@ -1,14 +1,16 @@
 //! Session events: the runtime event enum, `AgentStream`, and control messages.
 
 use cersei_memory::SessionProjectionSnapshot;
-use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_tools::ToolPresentation;
 use cersei_types::{CerseiError, PlanProposal, StopReason, ThinkingKind, Usage};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AgentOutput, ExecutionSnapshot, ExecutionSummary, turn_mode::SelectedMode};
+use crate::{
+    AgentOutput, ExecutionSnapshot, ExecutionSummary, FinishedTool, turn_mode::SelectedMode,
+};
 
 // ─── Session events ──────────────────────────────────────────────────────────
 
@@ -110,18 +112,7 @@ pub enum ToolEvent {
         input: serde_json::Value,
         presentation: ToolPresentation,
     },
-    Finished {
-        name: String,
-        id: String,
-        result: String,
-
-        model_result: String,
-        is_error: bool,
-        details: serde_json::Value,
-        output_profile: ToolOutputProfile,
-        presentation: ToolPresentation,
-        duration: Duration,
-    },
+    Finished(FinishedTool),
     Progress {
         id: String,
         text: String,

@@ -319,34 +319,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filters_commands_without_slash() {
-        let commands = filtered_commands("model");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Model);
-    }
-
-    #[test]
-    fn filters_commands_with_slash() {
-        let commands = filtered_commands("/help");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Help);
-    }
-
-    #[test]
-    fn includes_sessions_command() {
-        let commands = filtered_commands("sess");
-
-        assert_eq!(commands[0].id, CommandId::Sessions);
-    }
-
-    #[test]
-    fn includes_settings_command() {
-        let commands = filtered_commands("settings");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Settings);
+    fn catalog_filters_commands_by_name() {
+        for (query, expected) in [
+            ("model", CommandId::Model),
+            ("/help", CommandId::Help),
+            ("sess", CommandId::Sessions),
+            ("settings", CommandId::Settings),
+            ("quit", CommandId::Quit),
+            ("new", CommandId::New),
+            ("tree", CommandId::Tree),
+            ("/in", CommandId::Init),
+        ] {
+            let commands = filtered_commands(query);
+            assert_eq!(commands.len(), 1, "query: {query}");
+            assert_eq!(commands[0].id, expected, "query: {query}");
+        }
     }
 
     #[test]
@@ -399,14 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn includes_quit_command() {
-        let commands = filtered_commands("quit");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Quit);
-    }
-
-    #[test]
     fn command_aliases_filter_and_resolve_inline_ids() {
         assert_eq!(filtered_commands("exit")[0].id, CommandId::Quit);
         assert_eq!(filtered_commands("resume")[0].id, CommandId::Sessions);
@@ -419,25 +398,6 @@ mod tests {
         assert_eq!(inline_command_id("/clear"), Some(CommandId::New));
         assert_eq!(inline_command_id("/effort"), Some(CommandId::Effort));
         assert_eq!(inline_command_id("/effort high"), Some(CommandId::Effort));
-    }
-
-    #[test]
-    fn includes_new_and_tree_commands() {
-        let new_commands = filtered_commands("new");
-        let tree_commands = filtered_commands("tree");
-
-        assert_eq!(new_commands.len(), 1);
-        assert_eq!(new_commands[0].id, CommandId::New);
-        assert_eq!(tree_commands.len(), 1);
-        assert_eq!(tree_commands[0].id, CommandId::Tree);
-    }
-
-    #[test]
-    fn includes_init_command() {
-        let commands = filtered_commands("/in");
-
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Init);
     }
 
     #[test]

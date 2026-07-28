@@ -2,11 +2,9 @@ use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent, TreeNaviga
 use cersei_tools::ToolDisplayKind;
 
 use super::{AgentTurnInterruption, App};
-use crate::events::{
-    CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolFinished, ToolStarted,
-};
+use crate::events::{CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolStarted};
 use crate::session::ActiveStreamKind;
-use crate::state::{CumulativeUsage, InputMode, ToolFinishedUpdate, ToolStartedUpdate};
+use crate::state::{CumulativeUsage, InputMode, ToolStartedUpdate};
 
 impl App {
     #[cfg(test)]
@@ -205,20 +203,11 @@ impl App {
         ));
     }
 
-    fn handle_tool_finished(&mut self, tool: ToolFinished<'_>) {
+    fn handle_tool_finished(&mut self, tool: &cersei_agent::FinishedTool) {
         let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
         let artifact_root = self.session_config.tool_output_artifact_dir().ok();
-        let update = ToolFinishedUpdate::from_event(
-            tool.id,
-            tool.name,
-            tool.result,
-            tool.is_error,
-            tool.output_profile.clone(),
-            tool.presentation.clone(),
-            Some(tool.duration),
-        )
-        .with_persisted_details(tool.details, tool.model_result, artifact_root.as_deref());
-        self.state.finish_tool(&update);
+        self.state
+            .finish_tool_with_artifact_root(tool, artifact_root.as_deref());
         if refresh_status {
             self.refresh_status_from_session();
         }
@@ -441,8 +430,8 @@ mod tests {
         is_error: bool,
         presentation: ToolPresentation,
         duration: Option<Duration>,
-    ) -> ToolFinishedUpdate {
-        ToolFinishedUpdate::from_event(
+    ) -> cersei_agent::FinishedTool {
+        crate::state::finished_tool_for_test(
             id,
             name,
             output,
@@ -716,18 +705,14 @@ mod tests {
             &serde_json::json!({ "file_path": "src/main.rs" }),
             ToolPresentation::default(),
         ));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-            id: "tool-1".to_string(),
-            name: "OtherName".to_string(),
-            result: "done".to_string(),
-
-            model_result: "done".to_string(),
-            is_error: false,
-            details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::default(),
-            duration: Duration::from_millis(12),
-        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "OtherName",
+            "done",
+            false,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(12)),
+        )))));
 
         assert_eq!(app.state.transcript.progressing_parts().len(), 1);
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
@@ -761,18 +746,17 @@ mod tests {
             input: serde_json::json!({ "paths": ["src/main.rs"] }),
             presentation: ToolPresentation::default(),
         })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-            id: "tool-1".to_string(),
-            name: "read_file".to_string(),
-            result: "file body".to_string(),
-
-            model_result: "file body".to_string(),
-            is_error: false,
-            details: serde_json::Value::Null,
-            output_profile: output_profile.clone(),
-            presentation: ToolPresentation::default(),
-            duration: Duration::from_millis(3),
-        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
+            crate::state::finished_tool_for_test(
+                "tool-1",
+                "read_file",
+                "file body",
+                false,
+                output_profile.clone(),
+                ToolPresentation::default(),
+                Some(Duration::from_millis(3)),
+            ),
+        ))));
 
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
@@ -794,30 +778,22 @@ mod tests {
             input: serde_json::json!({ "file_path": "src/lib.rs" }),
             presentation: ToolPresentation::default(),
         })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-            id: "tool-1".to_string(),
-            name: "Read".to_string(),
-            result: "first".to_string(),
-
-            model_result: "first".to_string(),
-            is_error: false,
-            details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::default(),
-            duration: Duration::from_millis(12),
-        })));
-        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-            id: "tool-1".to_string(),
-            name: "Read".to_string(),
-            result: "second".to_string(),
-
-            model_result: "second".to_string(),
-            is_error: true,
-            details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::default(),
-            duration: Duration::from_millis(20),
-        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "Read",
+            "first",
+            false,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(12)),
+        )))));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "Read",
+            "second",
+            true,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(20)),
+        )))));
 
         assert_eq!(app.state.transcript.progressing_parts().len(), 1);
         assert_eq!(app.state.stats.tool_count, 1);

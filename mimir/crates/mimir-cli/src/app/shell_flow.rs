@@ -1,4 +1,4 @@
-use cersei_agent::ToolCallRecord;
+use cersei_agent::FinishedTool;
 
 use cersei_types::{Message, TOOL_RESULT_MODEL_GUIDANCE_KEY};
 use serde_json::json;
@@ -80,7 +80,7 @@ impl App {
     pub(super) async fn handle_shell_command_finished(
         &mut self,
         request_id: u64,
-        result: Result<ToolCallRecord, String>,
+        result: Result<FinishedTool, String>,
     ) {
         let Some(pending) = self.pending_shell_command.take() else {
             release_shell_result_artifact(&self.session, &result).await;
@@ -163,7 +163,7 @@ impl App {
 }
 async fn release_shell_result_artifact(
     session: &crate::session::MimirSession,
-    result: &Result<ToolCallRecord, String>,
+    result: &Result<FinishedTool, String>,
 ) {
     let Some(record) = result.as_ref().ok() else {
         return;
@@ -174,7 +174,7 @@ async fn release_shell_result_artifact(
         .await;
 }
 
-fn shell_record_was_cancelled(record: &ToolCallRecord) -> bool {
+fn shell_record_was_cancelled(record: &FinishedTool) -> bool {
     record
         .result
         .to_ascii_lowercase()

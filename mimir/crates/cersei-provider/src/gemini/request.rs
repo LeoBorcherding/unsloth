@@ -263,8 +263,7 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
                 ContentBlock::DisplayText { .. }
                 | ContentBlock::ToolCall { .. }
                 | ContentBlock::Thinking { .. }
-                | ContentBlock::RedactedThinking { .. }
-                | ContentBlock::Unknown { .. } => {}
+                | ContentBlock::RedactedThinking { .. } => {}
             }
         }
     } else {

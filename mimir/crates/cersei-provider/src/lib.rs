@@ -11,7 +11,6 @@
     clippy::cast_possible_truncation,
     clippy::format_push_string,
     clippy::match_same_arms,
-    clippy::match_wildcard_for_single_variants,
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
     clippy::struct_excessive_bools,

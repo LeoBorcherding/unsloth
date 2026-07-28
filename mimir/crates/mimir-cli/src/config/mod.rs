@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     session::{ClassifierSettings, SummaryModelSettings, ThinkingEffort},
-    trust::DefaultProjectTrust,
+    trust::{DefaultProjectTrust, ProjectResource},
 };
 
 #[cfg(test)]
@@ -226,7 +226,7 @@ impl ConfigStore {
         settings: &mut MimirSettings,
         warnings: &mut Vec<String>,
     ) {
-        apply_settings_file(&project_settings_path(cwd), settings, warnings);
+        apply_settings_file(&ProjectResource::Settings.path(cwd), settings, warnings);
     }
 
     pub fn save_global_web_search_provider(&self, provider: WebSearchProvider) -> io::Result<()> {
@@ -484,8 +484,9 @@ impl ConfigStore {
     }
 }
 
+#[cfg(test)]
 fn project_settings_path(cwd: &Path) -> PathBuf {
-    cwd.join(".mimir").join("settings.json")
+    ProjectResource::Settings.path(cwd)
 }
 
 fn default_agent_dir() -> PathBuf {

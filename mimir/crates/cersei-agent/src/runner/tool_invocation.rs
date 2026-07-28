@@ -42,6 +42,7 @@ pub(super) async fn run_tools_parallel(
             tool_ctx.tool_call_id = Some(tool_id.clone());
 
             tool_ctx.invocation_deadline = metadata.invocation_deadline;
+            tool_ctx.session_mode = metadata.mode_selection.session_mode();
             let request = ToolRunRequest {
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
@@ -319,6 +320,7 @@ mod tests {
             session_id: "ask-user-cancel-test".to_string(),
             cancel_token: cancel_token.clone(),
             tool_call_id: Some("ask-1".to_string()),
+            session_mode: cersei_types::SessionMode::Build,
             invocation_deadline: None,
             tool_runtime: ToolRuntimeState::default(),
             extensions: Extensions::default(),

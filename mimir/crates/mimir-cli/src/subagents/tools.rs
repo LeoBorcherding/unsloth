@@ -223,7 +223,7 @@ impl Tool for AgentTool {
             run_in_background: input.run_in_background,
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
-            plan_mode: ctx.tool_runtime.is_plan_mode(),
+            plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
         };
         let run_id = match self.runs.launch_request(request) {
             Ok(run_id) => run_id,

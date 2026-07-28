@@ -372,7 +372,6 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             })
         }),
         ContentBlock::DisplayText { .. } => None,
-        _ => None,
     }
 }
 

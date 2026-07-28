@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use cersei_hooks::{CommandHook, CommandHookFile};
 
 use super::{ConfigStore, json_io::read_optional_json};
+use crate::trust::ProjectResource;
 
 impl ConfigStore {
     pub fn hooks_path(&self) -> PathBuf {
@@ -16,7 +17,7 @@ impl ConfigStore {
     ) -> (Vec<CommandHook>, Vec<String>) {
         let mut warnings = Vec::new();
         let mut hooks = load_hooks_file(&self.hooks_path(), &mut warnings);
-        let project_path = project_hooks_path(cwd);
+        let project_path = ProjectResource::Hooks.path(cwd);
         if project_trusted {
             hooks.extend(load_hooks_file(&project_path, &mut warnings));
         } else if project_path.exists() {
@@ -29,8 +30,9 @@ impl ConfigStore {
     }
 }
 
+#[cfg(test)]
 pub(super) fn project_hooks_path(cwd: &Path) -> PathBuf {
-    cwd.join(".mimir").join("hooks.json")
+    ProjectResource::Hooks.path(cwd)
 }
 
 fn load_hooks_file(path: &Path, warnings: &mut Vec<String>) -> Vec<CommandHook> {

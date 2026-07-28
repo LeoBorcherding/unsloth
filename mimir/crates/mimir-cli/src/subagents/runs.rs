@@ -1157,11 +1157,17 @@ impl SubagentRuns {
                 record.snapshot.activity =
                     presentation.display_kind.active_summary(input).into_owned();
             }
-            SessionEvent::Tool(cersei_agent::ToolEvent::Finished {
-                is_error: false,
-                output_profile: cersei_tools::ToolOutputProfile::FileChange(profile),
-                ..
-            }) => {
+            SessionEvent::Tool(cersei_agent::ToolEvent::Finished(tool))
+                if !tool.is_error
+                    && matches!(
+                        &tool.output_profile,
+                        cersei_tools::ToolOutputProfile::FileChange(_)
+                    ) =>
+            {
+                let cersei_tools::ToolOutputProfile::FileChange(profile) = &tool.output_profile
+                else {
+                    unreachable!()
+                };
                 for file in &profile.files {
                     if record.changed_files.len() >= CHANGED_FILE_LIMIT
                         && !record.changed_files.contains(&file.path)

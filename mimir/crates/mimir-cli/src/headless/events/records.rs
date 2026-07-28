@@ -76,10 +76,10 @@ pub(in crate::headless) fn event_record(
             "is_error": tool.is_error,
             "duration_ms": tool.duration_ms(),
             "result_bytes": tool.result_bytes(),
-            "evidence_anchor_count": evidence_anchor_count(tool.details),
+            "evidence_anchor_count": evidence_anchor_count(&tool.details),
 
-            "shell_grant": shell_grant_metadata(tool.details),
-            "result_preview": preview(tool.result),
+            "shell_grant": shell_grant_metadata(&tool.details),
+            "result_preview": preview(&tool.result),
         }),
         EventOutcome::ToolProgress { id, text } => json!({
             "event": "tool_progress",

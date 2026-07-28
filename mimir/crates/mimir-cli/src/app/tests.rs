@@ -2491,18 +2491,17 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         input: json!({ "path": "crates/mimir-cli/src/app/plan_flow.rs" }),
         presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
     })));
-    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-        name: "read_file".to_string(),
-        id: "tool-1".to_string(),
-        result: "plan flow contents".to_string(),
-
-        model_result: "plan flow contents".to_string(),
-        is_error: false,
-        details: serde_json::Value::Null,
-        output_profile: ToolOutputProfile::default(),
-        presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
-        duration: Duration::from_millis(12),
-    })));
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
+        crate::state::finished_tool_for_test(
+            "tool-1",
+            "read_file",
+            "plan flow contents",
+            false,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::FileRead),
+            Some(Duration::from_millis(12)),
+        ),
+    ))));
     assert!(app.state.view.is_streaming);
     assert!(app.state.transcript.progressing_parts().iter().any(
         |part| matches!(part, crate::state::TurnPart::Text(text) if text.contains("draft text"))
@@ -4056,16 +4055,15 @@ fn terminal_background_outcome_keeps_committed_launch_static_and_adds_one_notice
         cersei_types::SubagentRunStatus::Running,
     );
     launch.background = true;
-    app.state
-        .finish_tool(&crate::state::ToolFinishedUpdate::from_event(
-            "parent-agent-call",
-            "agent",
-            "Subagent started in background.",
-            false,
-            ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(launch),
-            None,
-        ));
+    app.state.finish_tool(&crate::state::finished_tool_for_test(
+        "parent-agent-call",
+        "agent",
+        "Subagent started in background.",
+        false,
+        ToolOutputProfile::default(),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(launch),
+        None,
+    ));
     assert!(app.state.commit_assistant());
 
     let mut snapshot = completed_subagent_snapshot("agent-terminal", "Find auth files");

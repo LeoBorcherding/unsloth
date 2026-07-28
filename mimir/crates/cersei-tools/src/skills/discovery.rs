@@ -11,7 +11,9 @@ use std::{
 pub const MAX_SKILL_NAME_LEN: usize = 64;
 pub const MAX_SKILL_DESCRIPTION_LEN: usize = 1024;
 
-const PROJECT_SKILL_DIRS: &[&str] = &[".mimir/skills", ".agents/skills"];
+pub const PROJECT_MIMIR_SKILLS_DIR: &str = ".mimir/skills";
+pub const PROJECT_AGENTS_SKILLS_DIR: &str = ".agents/skills";
+const PROJECT_SKILL_DIRS: &[&str] = &[PROJECT_MIMIR_SKILLS_DIR, PROJECT_AGENTS_SKILLS_DIR];
 const GLOBAL_SKILL_DIRS: &[&str] = &[".mimir/skills", ".agents/skills"];
 const SKILL_FILE_NAME: &str = "SKILL.md";
 

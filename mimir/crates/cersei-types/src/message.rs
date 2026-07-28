@@ -101,11 +101,6 @@ pub enum ContentBlock {
     RedactedThinking {
         data: String,
     },
-    /// Lossless escape hatch for provider-specific block types.
-    Unknown {
-        block_type: String,
-        data: Map<String, Value>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -185,10 +180,6 @@ impl Serialize for ContentBlock {
                 map.insert("type".into(), Value::String("redactedThinking".into()));
                 map.insert("data".into(), Value::String(data.clone()));
             }
-            Self::Unknown { block_type, data } => {
-                map.clone_from(data);
-                map.insert("type".into(), Value::String(block_type.clone()));
-            }
         }
         Value::Object(map).serialize(serializer)
     }
@@ -258,10 +249,9 @@ impl<'de> Deserialize<'de> for ContentBlock {
             "redactedThinking" => Ok(Self::RedactedThinking {
                 data: take_string(&mut map, "data")?,
             }),
-            other => Ok(Self::Unknown {
-                block_type: other.to_string(),
-                data: map,
-            }),
+            other => Err(serde::de::Error::custom(format!(
+                "unsupported content block type `{other}`"
+            ))),
         }
     }
 }

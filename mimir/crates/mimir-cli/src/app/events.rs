@@ -31,7 +31,7 @@ pub enum AppEvent {
     },
     ShellCommandFinished {
         request_id: u64,
-        result: Box<Result<cersei_agent::ToolCallRecord, String>>,
+        result: Box<Result<cersei_agent::FinishedTool, String>>,
     },
     PlanArtifactChanged {
         generation: u64,

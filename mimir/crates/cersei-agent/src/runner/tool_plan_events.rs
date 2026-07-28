@@ -1,21 +1,20 @@
 use cersei_tools::ToolResult;
 
 use crate::{
-    Agent, SessionMode,
+    SessionMode,
     events::{PlanEvent, SessionEvent},
 };
 
 use super::tool_state::ToolExecutionState;
 
 pub(super) fn plan_event_after_tool_end(
-    agent: &Agent,
     state: &mut ToolExecutionState,
     tool_name: &str,
     tool_id: &str,
     result: &ToolResult,
     details: &serde_json::Value,
 ) -> Option<SessionEvent> {
-    if agent.mode() != SessionMode::Plan || result.is_error {
+    if state.tool_ctx.session_mode != SessionMode::Plan || result.is_error {
         return None;
     }
 

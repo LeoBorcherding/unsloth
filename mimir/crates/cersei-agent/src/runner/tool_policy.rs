@@ -91,7 +91,7 @@ pub(super) fn model_plan_mode_input_error(
     tool_input: &serde_json::Value,
 ) -> Option<String> {
     if origin != ToolInvocationOrigin::Model
-        || !ctx.tool_runtime.is_plan_mode()
+        || ctx.session_mode != cersei_types::SessionMode::Plan
         || tool_name != cersei_tools::tool_names::EDIT_FILE
         || ctx.tool_runtime.plan_file().is_none()
     {

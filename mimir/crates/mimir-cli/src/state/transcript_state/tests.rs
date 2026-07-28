@@ -38,8 +38,8 @@ fn finished(
     output: &str,
     is_error: bool,
     presentation: ToolPresentation,
-) -> ToolFinishedUpdate {
-    ToolFinishedUpdate::from_event(
+) -> FinishedTool {
+    crate::state::finished_tool_for_test(
         id,
         name,
         output,

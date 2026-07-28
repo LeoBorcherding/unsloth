@@ -132,8 +132,7 @@ fn assistant_block_item(block: &ContentBlock, different_model: bool) -> Option<s
         ContentBlock::ModelContext { .. }
         | ContentBlock::DisplayText { .. }
         | ContentBlock::Image { .. }
-        | ContentBlock::RedactedThinking { .. }
-        | ContentBlock::Unknown { .. } => None,
+        | ContentBlock::RedactedThinking { .. } => None,
     }
 }
 

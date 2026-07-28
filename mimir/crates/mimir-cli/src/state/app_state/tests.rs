@@ -10,8 +10,8 @@ use cersei_types::{
 
 use super::AppState;
 use crate::state::{
-    CumulativeUsage, InputSurface, SubmittedPrompt, ThinkingPart, ToolCall, ToolFinishedUpdate,
-    ToolStartedUpdate, ToolStatus, TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole,
+    CumulativeUsage, InputSurface, SubmittedPrompt, ThinkingPart, ToolCall, ToolStartedUpdate,
+    ToolStatus, TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole, finished_tool_for_test,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -44,8 +44,8 @@ fn finished(
     is_error: bool,
     presentation: ToolPresentation,
     duration: Option<Duration>,
-) -> ToolFinishedUpdate {
-    ToolFinishedUpdate::from_event(
+) -> cersei_agent::FinishedTool {
+    finished_tool_for_test(
         id,
         name,
         output,
@@ -505,50 +505,6 @@ fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
     assert_eq!(state.stats.cumulative_output_tokens, 8);
     assert_eq!(state.stats.cumulative_reasoning_tokens, 2);
     assert!((state.stats.cost_usd - 0.5).abs() < 1e-12);
-}
-
-#[test]
-fn replace_history_pairs_tool_result_to_original_tool_call() {
-    let mut state = AppState::new();
-
-    state.replace_history(&[
-        Message::assistant_blocks(vec![
-            ContentBlock::Text {
-                text: "before".to_string(),
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-            ContentBlock::ToolCall {
-                id: "tool-1".to_string(),
-                name: "shell".to_string(),
-                arguments: serde_json::json!({ "command": "echo ok" }),
-                provider_data: serde_json::Value::Null,
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-            ContentBlock::Text {
-                text: "after".to_string(),
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-        ]),
-        Message::tool_result("tool-1", "shell", "ok", false),
-    ]);
-
-    assert_eq!(state.transcript.turns.len(), 1);
-    assert_eq!(state.transcript.turns[0].parts.len(), 3);
-    assert!(matches!(
-        state.transcript.turns[0].parts[0],
-        TurnPart::Text(_)
-    ));
-    let tool = tool_part(&state.transcript.turns[0].parts[1]);
-    assert_eq!(tool.input.summary, "echo ok");
-    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
-    assert_eq!(tool.output_full(), Some("ok"));
-    assert!(matches!(
-        state.transcript.turns[0].parts[2],
-        TurnPart::Text(_)
-    ));
 }
 
 #[test]

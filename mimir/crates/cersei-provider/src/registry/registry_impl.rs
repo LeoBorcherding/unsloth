@@ -4,7 +4,7 @@ use cersei_types::{CerseiError, Result};
 use super::{
     auth::{AuthStore, resolve_provider_auth},
     builder::{build_provider, build_transport},
-    catalog::builtin_provider_specs,
+    profiles::provider_specs_from_profiles,
     spec::{AuthRequirement, HeaderSpec, ModelRow, ModelSpec, ProviderSpec, ResolvedModel},
 };
 
@@ -19,7 +19,7 @@ impl ProviderRegistry {
     #[must_use]
     pub fn builtin() -> Self {
         Self {
-            providers: builtin_provider_specs(),
+            providers: provider_specs_from_profiles(),
         }
     }
 

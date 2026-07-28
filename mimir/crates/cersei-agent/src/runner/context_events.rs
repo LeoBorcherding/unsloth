@@ -144,8 +144,7 @@ fn tool_result_chars(content: &ToolResultContent) -> usize {
                 cersei_types::ContentBlock::Image { .. }
                 | cersei_types::ContentBlock::ToolCall { .. }
                 | cersei_types::ContentBlock::Thinking { .. }
-                | cersei_types::ContentBlock::RedactedThinking { .. }
-                | cersei_types::ContentBlock::Unknown { .. } => 0,
+                | cersei_types::ContentBlock::RedactedThinking { .. } => 0,
             })
             .sum(),
     }

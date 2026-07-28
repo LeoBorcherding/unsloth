@@ -5,7 +5,7 @@ use cersei_types::{CerseiError, ContentBlock, Message, Result, ToolResultContent
 use tokio::sync::mpsc;
 
 use crate::{
-    Agent, ExecutionController, ToolCallRecord,
+    Agent, ExecutionController, FinishedTool,
     events::{SessionEvent, ToolEvent},
 };
 
@@ -27,7 +27,7 @@ pub(super) async fn record_tool_results(
     execution: &ExecutionController,
     state: &mut ToolExecutionState,
     event_tx: &mpsc::Sender<SessionEvent>,
-    tool_calls: &mut Vec<ToolCallRecord>,
+    tool_calls: &mut Vec<FinishedTool>,
     results: Vec<ToolExecutionResult>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
@@ -75,46 +75,41 @@ pub(super) async fn record_tool_results(
             &transcript_group_id,
         );
 
-        emit_tool_end(
-            agent,
-            event_tx,
-            &tool_name,
-            &tool_id,
-            &projection,
-            &details,
-            &result,
-            duration,
-            &mut event_delivery_error,
-        )
-        .await;
-        if let Some(event) =
-            plan_event_after_tool_end(agent, state, &tool_name, &tool_id, &result, &details)
-        {
-            emit_completed_tool_event(agent, event_tx, &mut event_delivery_error, event).await;
-        }
-
-        tool_calls.push(ToolCallRecord {
+        let finished = FinishedTool {
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
             result: projection.display.text.clone(),
-
             model_result: projection.model_text.clone(),
             is_error: result.is_error,
             details: details.clone(),
             output_profile: result.output_profile.clone(),
             presentation: completed_tool_presentation(&result),
             duration,
-        });
+        };
+        emit_completed_tool_event(
+            agent,
+            event_tx,
+            &mut event_delivery_error,
+            SessionEvent::Tool(ToolEvent::Finished(finished.clone())),
+        )
+        .await;
+        if let Some(event) =
+            plan_event_after_tool_end(state, &tool_name, &tool_id, &result, &details)
+        {
+            emit_completed_tool_event(agent, event_tx, &mut event_delivery_error, event).await;
+        }
+
         let model_content =
             model_visible_tool_result_content(agent, &result, &projection.model_text)?;
         result_blocks.push(Message::tool_result_with_details(
-            tool_id,
-            tool_name,
+            finished.id.clone(),
+            finished.name.clone(),
             model_content,
-            result.is_error,
-            details,
+            finished.is_error,
+            finished.details.clone(),
         ));
+        tool_calls.push(finished);
     }
 
     state
@@ -138,7 +133,7 @@ async fn emit_completed_tool_event(
     }
 }
 
-fn model_visible_tool_result_content(
+pub(super) fn model_visible_tool_result_content(
     agent: &Agent,
     result: &ToolResult,
     finalized_text: &str,
@@ -254,35 +249,6 @@ pub(super) fn record_runtime_observation(
     workspace_changed.then(|| agent.runtime.tool_runtime.workspace_runtime_state())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "event emission keeps the tool execution fields explicit at the call site"
-)]
-async fn emit_tool_end(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    tool_name: &str,
-    tool_id: &str,
-    projection: &crate::ToolOutputProjection,
-    details: &serde_json::Value,
-    result: &ToolResult,
-    duration: Duration,
-    event_delivery_error: &mut Option<CerseiError>,
-) {
-    let event = SessionEvent::Tool(ToolEvent::Finished {
-        name: tool_name.to_string(),
-        id: tool_id.to_string(),
-        result: projection.display.text.clone(),
-
-        model_result: projection.model_text.clone(),
-        is_error: result.is_error,
-        details: details.clone(),
-        output_profile: result.output_profile.clone(),
-        presentation: completed_tool_presentation(result),
-        duration,
-    });
-    emit_completed_tool_event(agent, event_tx, event_delivery_error, event).await;
-}
 fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
     result
         .presentation
@@ -383,6 +349,52 @@ mod tests {
                 .as_tool_result()
                 .is_some_and(|result| result.tool_call_id == "tool-1")
         }));
+    }
+    #[tokio::test]
+    async fn model_content_failure_still_emits_finished_tool_event() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let mut tool_calls = Vec::new();
+        let mut guidance = GuidanceQueue::new();
+        let result = ToolResult::success("completed side effect")
+            .with_model_content(vec![ContentBlock::Image {
+                source: cersei_types::ImageSource::local_path(
+                    "/definitely/missing/mimir-regression-image.png",
+                    None,
+                ),
+            }])
+            .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic));
+
+        record_tool_results(
+            &agent,
+            &ExecutionController::new(None),
+            &mut state,
+            &event_tx,
+            &mut tool_calls,
+            vec![(
+                "tool-image".to_string(),
+                "image_tool".to_string(),
+                serde_json::Value::Null,
+                result,
+                Duration::from_millis(5),
+            )],
+            &mut guidance,
+        )
+        .await
+        .expect_err("missing model image should fail result persistence");
+
+        assert!(
+            std::iter::from_fn(|| event_rx.try_recv().ok()).any(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Tool(ToolEvent::Finished(tool)) if tool.id == "tool-image"
+                )
+            })
+        );
     }
 
     #[test]

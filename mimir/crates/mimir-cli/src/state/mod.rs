@@ -27,8 +27,8 @@ pub(crate) use conversation::PlanPreviewSection;
 #[cfg(test)]
 pub(crate) use conversation::ThinkingPart;
 pub(crate) use conversation::{
-    DirectShellMessageDetails, McpInvocation, SubagentToolInput, ToolFinishedUpdate,
-    ToolStartedUpdate, shell_transcript_output,
+    DirectShellMessageDetails, McpInvocation, SubagentToolInput, ToolStartedUpdate,
+    shell_transcript_output,
 };
 pub use conversation::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
@@ -65,3 +65,62 @@ pub use transcript_state::{ActiveRequest, TranscriptExpansion, TranscriptState};
 pub use tree_action::{TreeActionChoice, TreeActionChooser};
 pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;
+
+#[cfg(test)]
+pub(crate) fn finished_tool_for_test(
+    id: &str,
+    name: &str,
+    output: &str,
+    is_error: bool,
+    output_profile: cersei_tools::ToolOutputProfile,
+    presentation: cersei_tools::ToolPresentation,
+    duration: Option<std::time::Duration>,
+) -> cersei_agent::FinishedTool {
+    let duration = duration.unwrap_or_default();
+    let mut details = serde_json::Value::Null;
+    presentation.write_to_details(&mut details);
+    output_profile.write_to_details(&mut details);
+    cersei_agent::ToolOutputProjection {
+        display: cersei_agent::ToolDisplayProjection {
+            text: output.to_string(),
+            availability: cersei_agent::ToolDisplayAvailability::CanonicalMessage,
+        },
+        model_text: output.to_string(),
+        raw_artifact: None,
+        reductions: Vec::new(),
+        retention: cersei_agent::ToolRetentionFacts {
+            shell: None,
+            source_reads: Vec::new(),
+            file_changes: Vec::new(),
+            retrieval: None,
+            failure: cersei_agent::ToolFailureFacts {
+                is_error,
+                retry_policy: "none".to_string(),
+                critical_lines: Vec::new(),
+            },
+        },
+    }
+    .write_to_details(&mut details);
+    if let Some(map) = details.as_object_mut() {
+        map.insert(
+            "duration_ms".to_string(),
+            serde_json::json!(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+        );
+        map.insert(
+            "transcript_group_id".to_string(),
+            serde_json::json!("test-tool-round"),
+        );
+    }
+    cersei_agent::FinishedTool {
+        name: name.to_string(),
+        id: id.to_string(),
+        input: serde_json::Value::Null,
+        result: output.to_string(),
+        model_result: output.to_string(),
+        is_error,
+        details,
+        output_profile,
+        presentation,
+        duration,
+    }
+}

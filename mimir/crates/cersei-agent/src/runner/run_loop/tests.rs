@@ -5838,7 +5838,7 @@ async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
     let (event_tx, _event_rx) = mpsc::channel(8);
     let response = request::cancelled_response("test-model");
 
-    record_model_turn(&agent, &event_tx, 2, &response)
+    record_model_turn(&agent, &event_tx, 2, &response, SessionMode::Build)
         .await
         .expect("cancelled response should record");
 
@@ -5873,7 +5873,7 @@ async fn stream_cancel_after_tool_result_preserves_tool_history() {
     let mut stream = agent.run_stream(RunInput::new("use the fast tool"));
 
     wait_for_stream_event(&mut stream, "tool finish", |event| {
-        matches!(event, SessionEvent::Tool(ToolEvent::Finished { .. }))
+        matches!(event, SessionEvent::Tool(ToolEvent::Finished(_)))
     })
     .await;
     stream.cancel();

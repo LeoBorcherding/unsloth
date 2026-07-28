@@ -9,7 +9,7 @@ pub struct AgentOutput {
     pub usage: Usage,
     pub stop_reason: StopReason,
     pub turns: u32,
-    pub tool_calls: Vec<ToolCallRecord>,
+    pub tool_calls: Vec<FinishedTool>,
     pub execution: crate::ExecutionSummary,
 }
 
@@ -21,12 +21,11 @@ impl AgentOutput {
 }
 
 #[derive(Debug, Clone)]
-pub struct ToolCallRecord {
+pub struct FinishedTool {
     pub name: String,
     pub id: String,
     pub input: serde_json::Value,
     pub result: String,
-
     /// Bounded result text suitable for model history.
     pub model_result: String,
     pub is_error: bool,
@@ -34,4 +33,16 @@ pub struct ToolCallRecord {
     pub output_profile: ToolOutputProfile,
     pub presentation: ToolPresentation,
     pub duration: Duration,
+}
+
+impl FinishedTool {
+    #[must_use]
+    pub fn duration_ms(&self) -> u64 {
+        u64::try_from(self.duration.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
+    pub fn result_bytes(&self) -> usize {
+        self.result.len()
+    }
 }

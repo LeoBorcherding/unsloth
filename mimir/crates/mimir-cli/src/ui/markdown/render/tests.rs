@@ -36,33 +36,24 @@ fn renders_heading_as_styled_line() {
 }
 
 #[test]
-fn renders_blank_line_after_heading_before_body() {
-    let lines = render_markdown("## Section\nBody text", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered, ["Section", "", "Body text"]);
-}
-
-#[test]
-fn paragraph_and_body_around_explicit_heading_get_readable_gaps() {
-    let lines = render_markdown("Prior paragraph.\n### Summary table\nMore detail.", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        ["Prior paragraph.", "", "Summary table", "", "More detail."]
-    );
-}
-
-#[test]
-fn list_and_body_around_explicit_heading_get_readable_gaps() {
-    let lines = render_markdown("- Prior item\n## Next Heading\nMore detail.", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        ["• Prior item", "", "Next Heading", "", "More detail."]
-    );
+fn explicit_headings_get_readable_section_gaps() {
+    for (markdown, expected) in [
+        ("## Section\nBody text", vec!["Section", "", "Body text"]),
+        (
+            "Prior paragraph.\n### Summary table\nMore detail.",
+            vec!["Prior paragraph.", "", "Summary table", "", "More detail."],
+        ),
+        (
+            "- Prior item\n## Next Heading\nMore detail.",
+            vec!["• Prior item", "", "Next Heading", "", "More detail."],
+        ),
+    ] {
+        let rendered = render_markdown(markdown, 80)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert_eq!(rendered, expected, "markdown: {markdown}");
+    }
 }
 
 #[test]
@@ -83,68 +74,43 @@ fn table_before_explicit_heading_has_one_section_gap() {
 }
 
 #[test]
-fn plain_title_lines_no_longer_trigger_section_spacing() {
-    let lines = render_markdown(
-        "Provide mechanisms for memory and lifecycle hooks.\nSummary of Capabilities\nMore detail.",
-        80,
-    );
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        [
-            "Provide mechanisms for memory and lifecycle hooks.",
-            "Summary of Capabilities",
-            "More detail."
-        ]
-    );
-}
-
-#[test]
-fn sentence_case_plain_title_no_longer_triggers_section_spacing() {
-    let lines = render_markdown(
-        "The process is complete.\nSummary table\n| Gate | Purpose |",
-        80,
-    );
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        [
-            "The process is complete.",
-            "Summary table",
-            "| Gate | Purpose |"
-        ]
-    );
-}
-
-#[test]
-fn numbered_plain_title_no_longer_triggers_section_spacing() {
-    let lines = render_markdown(
-        "The first section is complete.\n2. State Management\nThe system stores state.",
-        80,
-    );
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        [
-            "The first section is complete.",
-            "2. State Management",
-            "The system stores state."
-        ]
-    );
-}
-
-#[test]
-fn adjacent_paragraph_lines_do_not_get_extra_spacing() {
-    let lines = render_markdown("This is a sentence\nthat continues naturally.", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        ["This is a sentence", "that continues naturally."]
-    );
+fn plain_lines_do_not_trigger_section_spacing() {
+    for (markdown, expected) in [
+        (
+            "Provide mechanisms for memory and lifecycle hooks.\nSummary of Capabilities\nMore detail.",
+            vec![
+                "Provide mechanisms for memory and lifecycle hooks.",
+                "Summary of Capabilities",
+                "More detail.",
+            ],
+        ),
+        (
+            "The process is complete.\nSummary table\n| Gate | Purpose |",
+            vec![
+                "The process is complete.",
+                "Summary table",
+                "| Gate | Purpose |",
+            ],
+        ),
+        (
+            "The first section is complete.\n2. State Management\nThe system stores state.",
+            vec![
+                "The first section is complete.",
+                "2. State Management",
+                "The system stores state.",
+            ],
+        ),
+        (
+            "This is a sentence\nthat continues naturally.",
+            vec!["This is a sentence", "that continues naturally."],
+        ),
+    ] {
+        let rendered = render_markdown(markdown, 80)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert_eq!(rendered, expected, "markdown: {markdown}");
+    }
 }
 
 #[test]
@@ -162,40 +128,31 @@ fn html_like_placeholders_render_as_text() {
 }
 
 #[test]
-fn ordered_list_markers_are_preserved() {
-    let lines = render_markdown("1. EditFile\n2. ReplaceSymbol", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered, ["1. EditFile", "2. ReplaceSymbol"]);
-}
-
-#[test]
-fn ordered_list_items_remain_tight() {
-    let lines = render_markdown("1. Edit File\n2. Replace Symbol", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert!(
-        !rendered
-            .windows(2)
-            .any(|pair| pair == ["", "2. Replace Symbol"])
-    );
-    assert_eq!(rendered, ["1. Edit File", "2. Replace Symbol"]);
-}
-
-#[test]
-fn unordered_list_items_remain_tight() {
-    let lines = render_markdown("- Edit File\n- Replace Symbol", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered, ["• Edit File", "• Replace Symbol"]);
-}
-
-#[test]
-fn tight_numbered_sections_do_not_get_extra_spacing() {
-    let lines = render_markdown("1. State Setup\n2. State Management", 80);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered, ["1. State Setup", "2. State Management"]);
+fn list_markers_and_tight_spacing_are_preserved() {
+    for (markdown, expected) in [
+        (
+            "1. EditFile\n2. ReplaceSymbol",
+            vec!["1. EditFile", "2. ReplaceSymbol"],
+        ),
+        (
+            "1. Edit File\n2. Replace Symbol",
+            vec!["1. Edit File", "2. Replace Symbol"],
+        ),
+        (
+            "- Edit File\n- Replace Symbol",
+            vec!["• Edit File", "• Replace Symbol"],
+        ),
+        (
+            "1. State Setup\n2. State Management",
+            vec!["1. State Setup", "2. State Management"],
+        ),
+    ] {
+        let rendered = render_markdown(markdown, 80)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert_eq!(rendered, expected, "markdown: {markdown}");
+    }
 }
 
 #[test]

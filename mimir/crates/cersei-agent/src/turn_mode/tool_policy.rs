@@ -1,8 +1,7 @@
 use cersei_tools::Tool;
 
 use crate::{SessionMode, plan_worker::PlanWorker};
-
-use super::types::{SelectedMode, TurnMode};
+use cersei_types::{SelectedMode, TurnMode};
 /// Selects the canonical model-visible tool policy for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelRequestKind {

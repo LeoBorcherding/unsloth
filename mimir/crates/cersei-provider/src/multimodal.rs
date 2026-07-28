@@ -73,8 +73,7 @@ fn responses_content_blocks(blocks: &[ContentBlock]) -> Vec<serde_json::Value> {
             ContentBlock::DisplayText { .. }
             | ContentBlock::ToolCall { .. }
             | ContentBlock::Thinking { .. }
-            | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Unknown { .. } => None,
+            | ContentBlock::RedactedThinking { .. } => None,
         })
         .collect()
 }

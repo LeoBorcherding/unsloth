@@ -179,7 +179,6 @@ fn mcp_heading(tool: &ToolCall) -> ToolHeading {
         ToolStatus::Done => "Called",
         ToolStatus::Error => "MCP call failed",
         ToolStatus::Interrupted => "MCP call interrupted",
-        ToolStatus::MetadataUnavailable => "MCP call metadata unavailable",
     };
     ToolHeading::plain(title).with_mcp_invocation(tool.input.mcp_invocation.as_ref())
 }
@@ -199,7 +198,6 @@ fn image_heading(tool: &ToolCall) -> ToolHeading {
             .as_deref()
             .unwrap_or("View Image Failed"),
         ToolStatus::Interrupted => "Image viewing interrupted",
-        ToolStatus::MetadataUnavailable => "Image metadata unavailable",
     };
     ToolHeading::plain(title).with_inline_text_summary(tool.presentation.summary.clone().or_else(
         || {
@@ -434,9 +432,7 @@ pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => "Exploring",
         ToolStatus::Done => "Explored",
-        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
-            "Exploration failed"
-        }
+        ToolStatus::Error | ToolStatus::Interrupted => "Exploration failed",
     }
 }
 
@@ -559,7 +555,7 @@ fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> Stri
             ToolResultState::NoMatches | ToolResultState::Empty,
             SearchPresentationKind::Path,
         ) => "No files matched".to_string(),
-        (ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable, _, _) => {
+        (ToolStatus::Error | ToolStatus::Interrupted, _, _) => {
             lifecycle_title(tool, "Search failed")
         }
     }
@@ -574,7 +570,6 @@ fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
     match tool.status {
         ToolStatus::Preparing | ToolStatus::Running => None,
         ToolStatus::Interrupted => Some("Tool interrupted"),
-        ToolStatus::MetadataUnavailable => Some("Tool metadata unavailable"),
         ToolStatus::Error => labels.error.as_deref().or(Some("Tool failed")),
         ToolStatus::Done => match tool.presentation.result_state {
             ToolResultState::NoMatches => {

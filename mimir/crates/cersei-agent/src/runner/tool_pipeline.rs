@@ -5,7 +5,7 @@ use cersei_types::{Message, Result};
 use tokio::sync::mpsc;
 
 use crate::{
-    Agent, ExecutionController, ToolCallRecord,
+    Agent, ExecutionController, FinishedTool,
     events::SessionEvent,
     turn_mode::{ModeSelectionOrigin, SelectedMode, tool_policy::ModelRequestKind},
 };
@@ -33,11 +33,12 @@ pub(super) async fn execute_tool_calls(
     state: &mut ToolExecutionState,
     response_message: &Message,
     event_tx: &mpsc::Sender<SessionEvent>,
-    tool_calls: &mut Vec<ToolCallRecord>,
+    tool_calls: &mut Vec<FinishedTool>,
     run_context: ToolExecutionRunContext<'_>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     state.tool_ctx.extensions.insert(event_tx.clone());
+    state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await?;
 
@@ -94,7 +95,7 @@ pub(super) async fn execute_tool_once(
     tool_name: String,
     tool_input: serde_json::Value,
     cancel_token: tokio_util::sync::CancellationToken,
-) -> ToolCallRecord {
+) -> FinishedTool {
     let state = ToolExecutionState::new(agent, cancel_token);
     let blocks = vec![(
         format!("user-{}", uuid::Uuid::new_v4()),
@@ -129,18 +130,19 @@ pub(super) async fn execute_tool_once(
     .await;
 
     let Some((tool_id, tool_name, tool_input, result, duration)) = results.pop() else {
-        return ToolCallRecord {
+        return FinishedTool {
             name: String::new(),
             id: String::new(),
             input: serde_json::Value::Null,
             result: "Tool execution did not produce a result".to_string(),
 
             model_result: "Tool execution did not produce a result".to_string(),
+
             is_error: true,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::new(ToolDisplayKind::Generic)
-                .with_labels(ToolDisplayLabels::new().error("Tool metadata unavailable")),
+                .with_labels(ToolDisplayLabels::new().error("Tool execution failed")),
             duration: Duration::default(),
         };
     };
@@ -164,7 +166,7 @@ pub(super) async fn execute_tool_once(
         .presentation
         .clone()
         .expect("completed tool results carry presentation metadata");
-    ToolCallRecord {
+    FinishedTool {
         name: tool_name,
         id: tool_id,
         input: tool_input,

@@ -15,6 +15,7 @@ pub(crate) fn tool_context_with_session(
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
 
+        session_mode: cersei_types::SessionMode::Build,
         invocation_deadline: None,
         tool_runtime: ToolRuntimeState::new(),
         extensions: Extensions::default(),

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::trust::ProjectResource;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_mins(5);
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_mins(30);
@@ -87,8 +88,8 @@ fn config_paths(source: &ConfigSource) -> Vec<PathBuf> {
     }
     paths.push(source.agent_dir.join("mcp.json"));
     if source.project_trusted {
-        paths.push(source.cwd.join(".mcp.json"));
-        paths.push(source.cwd.join(".mimir").join("mcp.json"));
+        paths.push(ProjectResource::RootMcp.path(&source.cwd));
+        paths.push(ProjectResource::MimirMcp.path(&source.cwd));
     }
     paths
 }

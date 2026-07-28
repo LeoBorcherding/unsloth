@@ -1,7 +1,6 @@
-use super::{
-    spec::{BuildWorkflowContext, build_mode_spec},
-    types::{BuildSubmode, SelectedMode, TurnMode},
-};
+use cersei_types::{BuildSubmode, SelectedMode, TurnMode};
+
+use super::spec::{BuildWorkflowContext, build_mode_spec};
 
 /// Build prompt switches derived from the visible Mimir tool surface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

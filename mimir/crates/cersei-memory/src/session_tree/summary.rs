@@ -51,9 +51,6 @@ fn header_parse_error(line: &str, line_number: usize, source: &serde_json::Error
         ));
     };
     match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("session") if value.get("parentSession").is_some() => CerseiError::Config(format!(
-            "Session transcript line {line_number} uses the foreign legacy session format"
-        )),
         Some("session") => CerseiError::Config(format!(
             "Session transcript line {line_number} has an invalid Mimir session header: {source}"
         )),

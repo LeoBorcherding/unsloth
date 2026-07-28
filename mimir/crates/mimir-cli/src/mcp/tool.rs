@@ -203,7 +203,7 @@ impl McpTool {
         let Some(tool) = input.tool.as_deref().filter(|name| !name.trim().is_empty()) else {
             return contract_error("`tool` is required for call_tool");
         };
-        if ctx.tool_runtime.is_plan_mode() {
+        if ctx.session_mode == cersei_types::SessionMode::Plan {
             let server_opt_in = self.runtime.allow_in_plan_mode(server);
             let read_only = if server_opt_in {
                 false

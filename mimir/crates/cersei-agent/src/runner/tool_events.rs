@@ -27,8 +27,7 @@ pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
             | ContentBlock::Image { .. }
             | ContentBlock::ModelContext { .. }
             | ContentBlock::Thinking { .. }
-            | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Unknown { .. } => None,
+            | ContentBlock::RedactedThinking { .. } => None,
         })
         .collect()
 }

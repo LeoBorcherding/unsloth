@@ -68,7 +68,6 @@ pub struct ActiveShellProcess {
 #[derive(Default)]
 struct PlanningRuntimeState {
     status_update: Option<status_update::StatusSnapshot>,
-    plan_mode: bool,
     plan_file: Option<PlanFileArtifact>,
 }
 
@@ -434,17 +433,6 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn stale_file_context_paths(&self) -> Vec<PathBuf> {
         self.file_context.stale_paths()
-    }
-
-    /// Sets plan-mode state.
-    pub fn set_plan_mode(&self, active: bool) {
-        self.planning.lock().plan_mode = active;
-    }
-
-    /// Returns whether plan mode is active.
-    #[must_use]
-    pub fn is_plan_mode(&self) -> bool {
-        self.planning.lock().plan_mode
     }
 
     /// Returns shell state for this runtime.

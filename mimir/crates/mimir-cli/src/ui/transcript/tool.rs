@@ -41,13 +41,11 @@ pub(super) fn tool_lines(
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let kind = tool_display_kind(tool);
-    if kind == cersei_tools::ToolDisplayKind::UserRequest && tool.status == ToolStatus::Done {
-        return tool
-            .ask_user_response
-            .as_ref()
-            .map_or_else(Vec::new, |response| {
-                render::answered_user_request_lines(tool, response, width)
-            });
+    if kind == cersei_tools::ToolDisplayKind::UserRequest
+        && tool.status == ToolStatus::Done
+        && let Some(response) = &tool.ask_user_response
+    {
+        return render::answered_user_request_lines(tool, response, width);
     }
     let view = tool_transcript_view(tool, kind, output_mode);
     let header_status = if view.grouping == ToolGrouping::Explore {
@@ -237,7 +235,7 @@ const fn fallback_subagent_status_icon(status: ToolStatus) -> char {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => '⠹',
         ToolStatus::Done => '✓',
-        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => '✗',
+        ToolStatus::Error | ToolStatus::Interrupted => '✗',
     }
 }
 
@@ -497,9 +495,7 @@ fn exploration_header_status(status: ToolStatus) -> ToolStatus {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => ToolStatus::Running,
         ToolStatus::Done => ToolStatus::Done,
-        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
-            ToolStatus::Error
-        }
+        ToolStatus::Error | ToolStatus::Interrupted => ToolStatus::Error,
     }
 }
 

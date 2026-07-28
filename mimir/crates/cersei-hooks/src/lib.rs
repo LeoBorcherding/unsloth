@@ -351,11 +351,7 @@ pub struct CommandHookDefinition {
     pub name: Option<String>,
     pub matcher: Option<String>,
     pub command: String,
-    #[serde(
-        default = "default_timeout_seconds",
-        rename = "timeoutSeconds",
-        alias = "timeout_seconds"
-    )]
+    #[serde(default = "default_timeout_seconds", rename = "timeoutSeconds")]
     pub timeout_seconds: u64,
 }
 
@@ -622,10 +618,10 @@ impl Hook for CommandHook {
 struct CommandHookOutput {
     decision: Option<String>,
     reason: Option<String>,
-    #[serde(default, alias = "updated_input")]
+    #[serde(default)]
     updated_input: Option<Value>,
     context: Option<HookContextOutput>,
-    #[serde(default, alias = "additional_context")]
+    #[serde(default)]
     additional_context: Option<String>,
     #[serde(default)]
     hook_specific_output: Option<HookSpecificOutput>,

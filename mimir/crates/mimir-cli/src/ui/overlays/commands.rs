@@ -254,20 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn dialog_command_rows_show_description_only() {
-        let command = CommandItem {
-            id: crate::commands::CommandId::Sessions,
-            name: "/sessions",
-            description: "Switch session",
-        };
-        let row = command_row_text(&command, 40, CommandRows::Dialog, 14);
-
-        assert!(row.starts_with("Switch session"));
-        assert!(!row.contains("/sessions"));
-        assert_eq!(row.as_str().cell_width(), 40);
-    }
-
-    #[test]
     fn command_rows_pad_to_available_width() {
         let rows = command_lines(
             &[CommandItem {

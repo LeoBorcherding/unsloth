@@ -209,21 +209,6 @@ fn answered_user_request_is_compact_styled_and_lossless() {
 }
 
 #[test]
-fn successful_legacy_user_request_without_typed_answers_is_hidden() {
-    let mut tool = tool_with_input_kind(
-        "ask_user",
-        ToolDisplayKind::UserRequest,
-        json!({"questions": [{"id": "choice", "prompt": "Choose?"}]}),
-        Some("legacy response"),
-    );
-
-    assert!(tool_lines(&tool, 80, ToolOutputMode::Preview).is_empty());
-
-    tool.status = ToolStatus::Error;
-    assert!(!tool_lines(&tool, 80, ToolOutputMode::Preview).is_empty());
-}
-
-#[test]
 fn image_view_uses_semantic_exploration_summary() {
     let presentation = RuntimeToolPresentation::new(ToolDisplayKind::ImageView)
         .with_labels(ToolDisplayLabels::new().success("Viewed image"));
@@ -320,7 +305,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
 }
 
 #[test]
-fn interrupted_and_missing_metadata_tools_never_render_as_success() {
+fn interrupted_tool_never_renders_as_success() {
     let mut interrupted = ToolCall::running(
         "shell-1",
         "shell",
@@ -335,19 +320,6 @@ fn interrupted_and_missing_metadata_tools_never_render_as_success() {
         .collect::<Vec<_>>();
     assert!(interrupted_lines[0].starts_with("● Ran"));
     assert!(!interrupted_lines[0].contains("success"));
-
-    let mut missing = ToolCall::running(
-        "read-1",
-        "read_file",
-        &json!({ "paths": ["src/lib.rs"] }),
-        RuntimeToolPresentation::new(ToolDisplayKind::Generic)
-            .with_labels(ToolDisplayLabels::new().error("Tool metadata unavailable")),
-    );
-    missing.status = ToolStatus::MetadataUnavailable;
-    missing.output_full = Some("content".to_string());
-    let missing_lines = tool_lines(&missing, 80, ToolOutputMode::Preview);
-    assert!(line_text(&missing_lines[0]).starts_with("● Tool metadata unavailable"));
-    assert_eq!(missing_lines[0].spans[0].style.fg, theme::error_style().fg);
 }
 
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
@@ -1482,84 +1454,54 @@ fn shell_exploration_done_shows_activity_without_body() {
         lines[1].spans[3].style.fg,
         theme::tool_activity_detail_style().fg
     );
-}
 
-#[test]
-fn grouped_exploration_summarizes_shell_activity() {
-    let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "ls crates",
-        Some("cersei\nmimir-cli"),
-    );
-
-    let rendered = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
+    let grouped = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
-    assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
+    assert_eq!(grouped, rendered);
 }
 
 #[test]
-fn shell_find_piped_to_head_renders_exploration_summary() {
-    let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
-        Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered, vec!["● Explored", "│ └ List cersei"]);
-}
-
-#[test]
-fn shell_exploration_running_shows_activity() {
-    let tool = ToolCall::running(
-        "tool-1",
-        cersei_tools::tool_names::SHELL,
-        &json!({ "command": "rg ToolInput crates/mimir-cli/src" }),
-        RuntimeToolPresentation::new(ToolDisplayKind::Shell),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        vec![
-            "● Exploring",
-            "│ └ Search ToolInput in crates/mimir-cli/src"
-        ]
-    );
-}
-
-#[test]
-fn shell_exploration_error_hides_output() {
-    let mut tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "rg missing src",
-        Some("command failed"),
-    );
-    tool.status = ToolStatus::Error;
-
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        vec!["● Exploration failed", "│ └ Search missing in src"]
-    );
-    assert_eq!(span_fg(&lines[1], "Search"), theme::error_style().fg);
-    assert!(!rendered.iter().any(|line| line.contains("command failed")));
+fn shell_exploration_summaries_cover_commands_and_states() {
+    for (command, output, status, expected) in [
+        (
+            "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
+            Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
+            ToolStatus::Done,
+            vec!["● Explored", "│ └ List cersei"],
+        ),
+        (
+            "rg ToolInput crates/mimir-cli/src",
+            None,
+            ToolStatus::Running,
+            vec![
+                "● Exploring",
+                "│ └ Search ToolInput in crates/mimir-cli/src",
+            ],
+        ),
+        (
+            "rg missing src",
+            Some("command failed"),
+            ToolStatus::Error,
+            vec!["● Exploration failed", "│ └ Search missing in src"],
+        ),
+    ] {
+        let mut tool = tool_with_kind(
+            cersei_tools::tool_names::SHELL,
+            ToolDisplayKind::Shell,
+            command,
+            output,
+        );
+        tool.status = status;
+        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        assert_eq!(rendered, expected, "command: {command}");
+        if status == ToolStatus::Error {
+            assert_eq!(span_fg(&lines[1], "Search"), theme::error_style().fg);
+            assert!(!rendered.iter().any(|line| line.contains("command failed")));
+        }
+    }
 }
 
 #[test]
@@ -1588,31 +1530,7 @@ fn shell_exploration_full_mode_adds_detail() {
 }
 
 #[test]
-fn non_exploring_shell_preserves_command_and_output() {
-    let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "cargo build",
-        Some("Finished dev profile"),
-    );
-
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● Ran cargo build");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line == "│ └ Finished dev profile")
-    );
-    assert_eq!(
-        span_fg(&lines[1], "Finished dev profile"),
-        theme::shell_output_style().fg
-    );
-}
-
-#[test]
-fn non_exploring_shell_uses_themed_output_style_for_each_line() {
+fn non_exploring_shell_preserves_command_output_and_styles() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
@@ -1621,15 +1539,14 @@ fn non_exploring_shell_uses_themed_output_style_for_each_line() {
     );
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(
-        span_fg(&lines[1], "stdout line"),
-        theme::shell_output_style().fg
-    );
-    assert_eq!(
-        span_fg(&lines[2], "stderr line"),
-        theme::shell_output_style().fg
-    );
+    assert_eq!(rendered[0], "● Ran cargo test");
+    assert_eq!(rendered[1], "│ └ stdout line");
+    assert_eq!(rendered[2], "│   stderr line");
+    for (index, text) in [(1, "stdout line"), (2, "stderr line")] {
+        assert_eq!(span_fg(&lines[index], text), theme::shell_output_style().fg);
+    }
 }
 
 #[test]
@@ -1781,7 +1698,7 @@ fn generic_unified_diff_text_stays_plain_without_file_change_kind() {
 }
 
 #[test]
-fn shell_preview_uses_tighter_line_cap() {
+fn shell_preview_caps_lines_while_full_output_does_not() {
     let output = (0..30)
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
@@ -1793,125 +1710,71 @@ fn shell_preview_uses_tighter_line_cap() {
         Some(&output),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
-    assert!(rendered.iter().any(|line| line == "│ └ line-0"));
-    assert!(rendered.iter().any(|line| line == "│   line-1"));
+    assert!(preview.iter().any(|line| line == "│ └ line-0"));
+    assert!(preview.iter().any(|line| line == "│   line-1"));
     assert!(
-        rendered
+        preview
             .iter()
-            .any(|line| { line == "│   ... +26 lines (ctrl + t to view transcript)" })
+            .any(|line| line == "│   ... +26 lines (ctrl + t to view transcript)")
     );
-    assert!(rendered.iter().any(|line| line == "│   line-28"));
-    assert!(rendered.iter().any(|line| line == "│   line-29"));
-    assert!(!rendered.iter().any(|line| line == "│   line-15"));
+    assert!(preview.iter().any(|line| line == "│   line-29"));
+    assert!(!preview.iter().any(|line| line == "│   line-15"));
     assert!(
-        !rendered
+        !preview
             .iter()
             .any(|line| line.contains("ctrl+t to see the full output"))
     );
-}
 
-#[test]
-fn grep_no_matches_uses_no_matches_heading() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
-            "search_contents_by_grep",
-            labeled_presentation(
-                ToolDisplayKind::FileContentSearch,
-                "Searched",
-                Some("No matches for"),
-            ),
-            json!({ "pattern": "auto dream" }),
-            Some("No matches found."),
-        ),
-        ToolDisplayKind::FileContentSearch,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
-}
-
-#[test]
-fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
-            "SearchInternal",
-            labeled_presentation(
-                ToolDisplayKind::FileContentSearch,
-                "Searched",
-                Some("No matches for"),
-            ),
-            json!({ "pattern": "auto dream" }),
-            Some("No matches found."),
-        ),
-        ToolDisplayKind::FileContentSearch,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
-}
-
-#[test]
-fn shell_full_output_keeps_lines_beyond_preview_cap() {
-    let output = (0..30)
-        .map(|index| format!("line-{index}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let tool = tool_with_kind(
-        "shell",
-        ToolDisplayKind::Shell,
-        "cargo build",
-        Some(&output),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(rendered.iter().any(|line| line == "│   line-29"));
+    assert!(full.iter().any(|line| line == "│   line-15"));
+    assert!(full.iter().any(|line| line == "│   line-29"));
     assert!(
-        !rendered
+        !full
             .iter()
             .any(|line| line.contains("output clipped for terminal"))
     );
 }
 
 #[test]
-fn content_search_header_describes_no_match_result() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
+fn no_match_search_heading_uses_runtime_kind_and_input_subject() {
+    for (name, input) in [
+        (
             "search_contents_by_grep",
-            labeled_presentation(
-                ToolDisplayKind::FileContentSearch,
-                "Searched",
-                Some("No matches for"),
-            ),
-            json!({ "command": "auto dream" }),
-            Some("No matches found."),
+            json!({ "pattern": "auto dream" }),
         ),
-        ToolDisplayKind::FileContentSearch,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
-    assert_eq!(rendered[1], "│ └ No matches found.");
+        ("SearchInternal", json!({ "pattern": "auto dream" })),
+        (
+            "search_contents_by_grep",
+            json!({ "command": "auto dream" }),
+        ),
+    ] {
+        let tool = no_match_tool(
+            tool_with_input_presentation(
+                name,
+                labeled_presentation(
+                    ToolDisplayKind::FileContentSearch,
+                    "Searched",
+                    Some("No matches for"),
+                ),
+                input,
+                Some("No matches found."),
+            ),
+            ToolDisplayKind::FileContentSearch,
+        );
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
+        assert_eq!(rendered[1], "│ └ No matches found.");
+    }
 }
 
 #[test]

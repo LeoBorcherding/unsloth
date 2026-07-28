@@ -1,6 +1,9 @@
 use std::{collections::HashMap, time::Duration};
 
-use cersei_agent::events::{StreamEvent, ToolResultCompaction};
+use cersei_agent::{
+    FinishedTool,
+    events::{StreamEvent, ToolResultCompaction},
+};
 #[cfg(test)]
 use cersei_memory::SessionLeafTarget;
 use cersei_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
@@ -12,9 +15,10 @@ use super::{
     PlanReadyPreview, ShellTranscript, SubagentToolInput, ToolCall, ToolStatus, Turn, TurnPart,
     TurnRole,
     conversation::{
-        ThinkingPart, ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_preparing_tool_mut,
-        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
-        turns_from_display_items_with_artifact_root, turns_from_messages,
+        ThinkingPart, ToolFinishRestoration, ToolInput, ToolStartedUpdate,
+        decode_tool_finish_restoration, find_preparing_tool_mut, find_tool_by_id_mut,
+        find_tool_mut, turns_from_display_items, turns_from_display_items_with_artifact_root,
+        turns_from_messages,
     },
     scroll::TranscriptScroll,
 };
@@ -432,19 +436,34 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn finish_tool(&mut self, update: &ToolFinishedUpdate) -> bool {
-        if self.active_requests.has_seen_tool_id(&update.id)
-            && self.active_requests.finish_tool(&update.id)
+    pub(crate) fn finish_tool_with_artifact_root(
+        &mut self,
+        tool: &FinishedTool,
+        artifact_root: Option<&std::path::Path>,
+    ) -> bool {
+        if self.active_requests.has_seen_tool_id(&tool.id)
+            && self.active_requests.finish_tool(&tool.id)
         {
             self.mark_progressing_changed();
             return true;
         }
 
-        let changed = self.progressing.finish_tool(update);
+        let Ok(mut restoration) = decode_tool_finish_restoration(tool, artifact_root) else {
+            return self.progressing.finish_invalid_tool(tool);
+        };
+        // Live events already carry exact display output. Artifact restoration is only needed
+        // when rebuilding persisted transcripts.
+        restoration.use_live_output(&tool.result);
+        let changed = self.progressing.finish_tool(tool, restoration);
         if changed {
             self.mark_progressing_changed();
         }
         changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_tool(&mut self, tool: &FinishedTool) -> bool {
+        self.finish_tool_with_artifact_root(tool, None)
     }
 
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) -> bool {
@@ -1168,34 +1187,44 @@ impl ProgressingTranscript {
         true
     }
 
-    fn finish_tool(&mut self, update: &ToolFinishedUpdate) -> bool {
-        if self.ids.is_completed(&update.id) {
+    fn finish_tool(&mut self, finished: &FinishedTool, restoration: ToolFinishRestoration) -> bool {
+        if self.ids.is_completed(&finished.id) {
             return false;
         }
 
-        if let Some(tool) = find_tool_mut(&mut self.parts, &update.id, &update.name) {
-            tool.finish(update);
-            self.ids.complete(&update.id);
+        if let Some(tool) = find_tool_mut(&mut self.parts, &finished.id, &finished.name) {
+            tool.finish_with_restoration(finished, restoration);
+            self.ids.complete(&finished.id);
             true
-        } else if update.id.is_empty() {
+        } else if finished.id.is_empty() {
             false
         } else {
-            self.ids.track(&update.id);
+            self.ids.track(&finished.id);
             let mut tool = ToolCall::from_started(ToolStartedUpdate {
-                id: update.id.clone(),
-                name: update.name.clone(),
+                id: finished.id.clone(),
+                name: finished.name.clone(),
                 input: ToolInput::default(),
-                presentation: update.presentation.clone(),
+                presentation: finished.presentation.clone(),
             });
-            let mut lifecycle_error = update.clone();
-            lifecycle_error.status = ToolStatus::Error;
-            lifecycle_error.output =
-                "Tool lifecycle error: received completion without a matching start".to_string();
-            tool.finish(&lifecycle_error);
+            tool.finish_with_restoration(finished, restoration);
+            tool.status = ToolStatus::Error;
+            tool.output_full = Some(
+                "Tool lifecycle error: received completion without a matching start".to_string(),
+            );
             self.parts.push(TurnPart::Tool(tool));
-            self.ids.complete(&update.id);
+            self.ids.complete(&finished.id);
             true
         }
+    }
+
+    fn finish_invalid_tool(&mut self, finished: &FinishedTool) -> bool {
+        let Some(tool) = find_tool_mut(&mut self.parts, &finished.id, &finished.name) else {
+            return false;
+        };
+        tool.status = ToolStatus::Error;
+        tool.output_full = Some(finished.result.clone());
+        self.ids.complete(&finished.id);
+        true
     }
 
     fn remove_preparing_tool(&mut self, id: &str, name: &str) -> bool {

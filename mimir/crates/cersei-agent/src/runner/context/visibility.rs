@@ -50,8 +50,7 @@ pub(super) fn tool_result_content_text(content: &ToolResultContent) -> String {
                 ContentBlock::Image { .. }
                 | ContentBlock::ToolCall { .. }
                 | ContentBlock::Thinking { .. }
-                | ContentBlock::RedactedThinking { .. }
-                | ContentBlock::Unknown { .. } => None,
+                | ContentBlock::RedactedThinking { .. } => None,
             })
             .collect::<Vec<_>>()
             .join(""),

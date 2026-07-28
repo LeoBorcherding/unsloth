@@ -33,7 +33,7 @@ pub use execution::{
     ExecutionBudgetSource, ExecutionController, ExecutionPhase, ExecutionSnapshot,
     ExecutionSummary, ExecutionTerminalCause, ExecutionWindow,
 };
-pub use output::{AgentOutput, ToolCallRecord};
+pub use output::{AgentOutput, FinishedTool};
 
 pub use run_input::{
     LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
@@ -240,14 +240,10 @@ impl Agent {
     }
 
     fn remember_selected_mode(&self, selected: SelectedMode) {
-        self.runtime
-            .tool_runtime
-            .set_plan_mode(selected.session_mode() == SessionMode::Plan);
         *self.runtime.selected_mode.lock() = Some(selected);
     }
 
     fn clear_selected_mode(&self) {
-        self.runtime.tool_runtime.set_plan_mode(false);
         *self.runtime.selected_mode.lock() = None;
     }
 
@@ -580,7 +576,7 @@ impl Agent {
         &self,
         tool_name: impl Into<String>,
         input: serde_json::Value,
-    ) -> impl Future<Output = cersei_types::Result<ToolCallRecord>> + '_ {
+    ) -> impl Future<Output = cersei_types::Result<FinishedTool>> + '_ {
         runner::execute_tool_once(self, tool_name.into(), input)
     }
 

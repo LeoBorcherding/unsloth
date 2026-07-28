@@ -55,7 +55,9 @@ mod tests {
     }
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
-        ToolExecutionState::new(agent, CancellationToken::new())
+        let mut state = ToolExecutionState::new(agent, CancellationToken::new());
+        state.tool_ctx.session_mode = agent.mode();
+        state
     }
     fn observe_anchor_words(state: &mut ToolExecutionState, path: &str, visible_content: &str) {
         let result = ToolResult::success(visible_content).with_output_profile(
@@ -84,7 +86,7 @@ mod tests {
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
     ) -> ToolBatchMetadata {
-        let mode_selection = if state.tool_ctx.tool_runtime.is_plan_mode() {
+        let mode_selection = if state.tool_ctx.session_mode == cersei_types::SessionMode::Plan {
             crate::turn_mode::SelectedMode::new(
                 crate::turn_mode::TurnMode::Plan,
                 crate::turn_mode::ModeSelectionOrigin::Requested,
@@ -1263,6 +1265,57 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
         assert!(results[0].3.content.contains("not visible in plan mode"));
+    }
+    #[tokio::test]
+    async fn captured_plan_mode_survives_agent_mode_change_for_tools_events_and_stop() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestWriteTool)
+            .session_id("captured-plan-session")
+            .build()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let mut state = tool_state(&agent);
+        let metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+
+        agent.set_mode(crate::SessionMode::Build);
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[("tool-1".to_string(), "TestWrite".to_string(), json!({}))],
+            metadata,
+        )
+        .await;
+        assert!(results[0].3.is_error, "captured Plan mode must deny writes");
+
+        let details = json!({
+            "plan": {
+                "name": "captured-mode",
+                "tabs": [{"title": "Requirements", "body": "Keep the run local."}],
+                "delivery_steps": [{"title": "Implement", "body": "Use captured mode."}]
+            }
+        });
+        let event = super::super::tool_plan_events::plan_event_after_tool_end(
+            &mut state,
+            cersei_tools::tool_names::SUBMIT,
+            "submit-1",
+            &ToolResult::success("submitted"),
+            &details,
+        );
+        assert!(matches!(
+            event,
+            Some(crate::events::SessionEvent::Plan(
+                crate::events::PlanEvent::Submitted { .. }
+            ))
+        ));
+        assert_eq!(
+            super::super::stop::StopPolicy::handle_after_tool_use(
+                state.tool_ctx.session_mode,
+                &[],
+                state.plan_terminal_tool_seen,
+            ),
+            super::super::stop::StopDecision::Break
+        );
     }
 
     #[tokio::test]

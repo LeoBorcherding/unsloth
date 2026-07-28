@@ -1,4 +1,5 @@
 use crate::runtime_state::ToolRuntimeState;
+use cersei_types::SessionMode;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,6 +45,8 @@ pub struct ToolContext {
 
     /// Deadline granted to this invocation, when the parent run is bounded.
     pub invocation_deadline: Option<InvocationDeadline>,
+    /// Coarse mode captured for this request/tool invocation.
+    pub session_mode: SessionMode,
     pub tool_runtime: ToolRuntimeState,
     pub extensions: Extensions,
 }

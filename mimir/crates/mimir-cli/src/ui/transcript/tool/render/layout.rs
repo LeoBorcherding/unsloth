@@ -300,9 +300,7 @@ pub(super) fn tool_status_style(status: ToolStatus) -> Style {
     match status {
         ToolStatus::Preparing | ToolStatus::Running => theme::running_style(),
         ToolStatus::Done => theme::tool_name_style(),
-        ToolStatus::Error | ToolStatus::Interrupted | ToolStatus::MetadataUnavailable => {
-            theme::error_style()
-        }
+        ToolStatus::Error | ToolStatus::Interrupted => theme::error_style(),
     }
 }
 

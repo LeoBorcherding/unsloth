@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause, RunInput,
-    SessionMode, ToolCallRecord,
+    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause,
+    FinishedTool, RunInput, SessionMode,
     context_analyzer::ContextAnalysis,
     contract::RequestGuidance,
     events::{AgentControl, RunEvent, SessionEvent},
@@ -232,7 +232,14 @@ pub async fn run_agent_streaming(
                 .await;
             }
 
-            let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
+            let cumulative = record_model_turn(
+                agent,
+                &event_tx,
+                turn,
+                &response,
+                state.selection.session_mode(),
+            )
+            .await?;
             match handle_stop_reason(
                 agent,
                 &event_tx,
@@ -569,7 +576,7 @@ struct StreamingRunState {
     status_reminder: StatusReminderCadence,
     tool_state: ToolExecutionState,
     stop_policy: StopPolicy,
-    tool_calls: Vec<ToolCallRecord>,
+    tool_calls: Vec<FinishedTool>,
     last_stop_reason: StopReason,
     turn: u32,
     selection: SelectedMode,
@@ -590,10 +597,12 @@ impl StreamingRunState {
             guidance.push_acceptance_packs(input, &router_history_messages(agent, input));
         }
 
+        let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
+        tool_state.tool_ctx.session_mode = selection.session_mode();
         Self {
             guidance,
             status_reminder: StatusReminderCadence::default(),
-            tool_state: ToolExecutionState::new(agent, tool_cancel),
+            tool_state,
             stop_policy: StopPolicy::new(),
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
@@ -1387,7 +1396,14 @@ async fn checkpoint_and_rebuild_after_overflow(
     ) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(model, &error);
-        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        record_final_failed_attempt(
+            agent,
+            event_tx,
+            turn,
+            &failed_response,
+            selection.session_mode(),
+        )
+        .await?;
         return Err(error);
     }
     let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
@@ -1416,7 +1432,14 @@ async fn checkpoint_and_rebuild_after_overflow(
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(&request_bundle.model, &error);
-        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        record_final_failed_attempt(
+            agent,
+            event_tx,
+            turn,
+            &failed_response,
+            selection.session_mode(),
+        )
+        .await?;
         return Err(error);
     }
     clamp_finalization_output(&mut request_bundle, *request_kind);
@@ -1676,8 +1699,14 @@ async fn stream_model_turn(
                     let failed_response =
                         request::provider_error_response(&request_bundle.model, &error);
                     if request_kind == ModelRequestKind::Finalization {
-                        record_final_failed_attempt(agent, event_tx, turn, &failed_response)
-                            .await?;
+                        record_final_failed_attempt(
+                            agent,
+                            event_tx,
+                            turn,
+                            &failed_response,
+                            selection.session_mode(),
+                        )
+                        .await?;
                         return Err(error);
                     }
                     let _ = persist_retry_failed_attempt(agent, &failed_response).await?;
@@ -1712,6 +1741,7 @@ async fn stream_model_turn(
                     run_cancel,
                     graceful_cancel,
                     turn,
+                    selection.session_mode(),
                     &request_bundle.model,
                     &mut retry_count,
                     &mut silent_attempt_retried,
@@ -1864,7 +1894,14 @@ async fn stream_model_turn(
             let failed_response =
                 request::provider_error_response(&request_bundle.model, &attempt_error);
             if request_kind == ModelRequestKind::Finalization {
-                record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+                record_final_failed_attempt(
+                    agent,
+                    event_tx,
+                    turn,
+                    &failed_response,
+                    selection.session_mode(),
+                )
+                .await?;
                 return Err(attempt_error);
             }
             let _ = persist_retry_failed_attempt(agent, &failed_response).await?;
@@ -1899,6 +1936,7 @@ async fn stream_model_turn(
             run_cancel,
             graceful_cancel,
             turn,
+            selection.session_mode(),
             &request_bundle.model,
             &mut retry_count,
             &mut silent_attempt_retried,
@@ -2037,6 +2075,7 @@ async fn handle_failed_provider_attempt(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
+    session_mode: SessionMode,
     model: &str,
     retry_count: &mut u32,
     silent_attempt_retried: &mut bool,
@@ -2045,7 +2084,7 @@ async fn handle_failed_provider_attempt(
 ) -> Result<RetryRequest> {
     let failed_response = request::provider_error_response(model, &error);
     if error.is_context_limit() {
-        record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+        record_final_failed_attempt(agent, event_tx, turn, &failed_response, session_mode).await?;
         return Err(error);
     }
     if let Some(retry_plan) = retry_plan {
@@ -2082,7 +2121,7 @@ async fn handle_failed_provider_attempt(
         }
     }
 
-    record_final_failed_attempt(agent, event_tx, turn, &failed_response).await?;
+    record_final_failed_attempt(agent, event_tx, turn, &failed_response, session_mode).await?;
     Err(error)
 }
 
@@ -2115,8 +2154,9 @@ async fn record_final_failed_attempt(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     response: &CompletionResponse,
+    session_mode: SessionMode,
 ) -> Result<()> {
-    record_completed_model_turn(agent, event_tx, turn, response).await?;
+    record_completed_model_turn(agent, event_tx, turn, response, session_mode).await?;
     Ok(())
 }
 
@@ -2151,12 +2191,13 @@ async fn record_model_turn(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     response: &CompletionResponse,
+    session_mode: SessionMode,
 ) -> Result<Usage> {
     if response.stop_reason == StopReason::Cancelled {
         return record_cancelled_model_turn(agent, event_tx, turn, response).await;
     }
 
-    record_completed_model_turn(agent, event_tx, turn, response).await
+    record_completed_model_turn(agent, event_tx, turn, response, session_mode).await
 }
 
 async fn record_completed_model_turn(
@@ -2164,9 +2205,10 @@ async fn record_completed_model_turn(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     response: &CompletionResponse,
+    session_mode: SessionMode,
 ) -> Result<Usage> {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative = if agent.mode() == SessionMode::Plan {
+    let cumulative = if session_mode == SessionMode::Plan {
         // Plan submissions and intermediate answers should remain visible as separate
         // assistant turns in the transcript.
         record_model_response_as_distinct_turn(agent, event_tx, model, response).await?
@@ -2330,7 +2372,7 @@ async fn handle_stop_reason(
                 return Ok(TurnAction::Break);
             }
             if StopPolicy::handle_after_tool_use(
-                agent,
+                state.selection.session_mode(),
                 &state.tool_calls,
                 state.tool_state.plan_terminal_tool_seen,
             ) == StopDecision::Break

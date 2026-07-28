@@ -1489,18 +1489,17 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         0,
         "agent-change",
-        &SessionEvent::Tool(cersei_agent::ToolEvent::Finished {
-            name: "edit_file".to_string(),
-            id: "edit-1".to_string(),
-            result: "updated".to_string(),
-
-            model_result: "updated".to_string(),
-            is_error: false,
-            details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileChange),
-            duration: Duration::from_millis(5),
-        }),
+        &SessionEvent::Tool(cersei_agent::ToolEvent::Finished(
+            crate::state::finished_tool_for_test(
+                "edit-1",
+                "edit_file",
+                "updated",
+                false,
+                ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
+                ToolPresentation::new(ToolDisplayKind::FileChange),
+                Some(Duration::from_millis(5)),
+            ),
+        )),
     );
     runs.finish_completed(
         0,

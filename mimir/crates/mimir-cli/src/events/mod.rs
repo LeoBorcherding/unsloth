@@ -1,7 +1,5 @@
-use std::time::Duration;
-
 use cersei_agent::{
-    AgentOutput, SessionMode,
+    AgentOutput, FinishedTool, SessionMode,
     events::{
         ContextEvent, ContextSnapshot, HistoryCheckpointEvent, HistoryCheckpointMeasurement,
         LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
@@ -9,7 +7,7 @@ use cersei_agent::{
     },
     turn_mode::SelectedMode,
 };
-use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_tools::ToolPresentation;
 use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
 
 use crate::plan::PlanDocument;
@@ -40,7 +38,7 @@ pub(crate) enum EventOutcome<'a> {
         index: usize,
     },
     ToolStarted(ToolStarted<'a>),
-    ToolFinished(ToolFinished<'a>),
+    ToolFinished(&'a FinishedTool),
     ToolProgress {
         id: &'a str,
         text: &'a str,
@@ -158,29 +156,7 @@ impl<'a> EventOutcome<'a> {
                 input,
                 presentation,
             }),
-            ToolEvent::Finished {
-                name,
-                id,
-                result,
-
-                model_result,
-                is_error,
-                details,
-                output_profile,
-                presentation,
-                duration,
-            } => Self::ToolFinished(ToolFinished {
-                name,
-                id,
-                result,
-
-                model_result,
-                is_error: *is_error,
-                details,
-                output_profile,
-                presentation,
-                duration: *duration,
-            }),
+            ToolEvent::Finished(tool) => Self::ToolFinished(tool),
             ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
             ToolEvent::ResultCompacted(compaction) => Self::ToolResultCompacted(compaction),
         }
@@ -371,32 +347,6 @@ pub(crate) struct ToolStarted<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ToolFinished<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) id: &'a str,
-    pub(crate) result: &'a str,
-
-    pub(crate) model_result: &'a str,
-    pub(crate) is_error: bool,
-    pub(crate) details: &'a serde_json::Value,
-    pub(crate) output_profile: &'a ToolOutputProfile,
-    pub(crate) presentation: &'a ToolPresentation,
-    pub(crate) duration: Duration,
-}
-
-impl ToolFinished<'_> {
-    #[must_use]
-    pub(crate) fn duration_ms(self) -> u64 {
-        millis_u64(self.duration.as_millis())
-    }
-
-    #[must_use]
-    pub(crate) fn result_bytes(self) -> usize {
-        self.result.len()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(crate) struct PlanUpdate<'a> {
     pub(crate) id: &'a str,
     pub(crate) session_id: &'a str,
@@ -506,7 +456,7 @@ impl EventRunState {
         match outcome {
             EventOutcome::TextDelta { text, .. } => self.text.push_str(text),
             EventOutcome::ToolFinished(tool) => self.tools.push(EventToolSummary {
-                name: tool.name.to_string(),
+                name: tool.name.clone(),
                 is_error: tool.is_error,
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
@@ -691,13 +641,13 @@ impl EventRunStats {
                 self.compacted_tool_result_bytes = self
                     .compacted_tool_result_bytes
                     .saturating_add(usize_to_u64(model_bytes));
-                self.record_largest_tool_result(tool.name, original_bytes);
+                self.record_largest_tool_result(&tool.name, original_bytes);
                 if tool.is_error {
                     self.tool_error_count = self.tool_error_count.saturating_add(1);
                 }
                 self.evidence_anchor_count = self
                     .evidence_anchor_count
-                    .saturating_add(evidence_anchor_count(tool.details));
+                    .saturating_add(evidence_anchor_count(&tool.details));
             }
             EventOutcome::ToolResultCompacted(_) => {
                 self.compaction_count = self.compaction_count.saturating_add(1);
@@ -833,11 +783,6 @@ impl PlanEventState {
 }
 
 #[must_use]
-pub(crate) fn millis_u64(value: u128) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
-}
-
-#[must_use]
 pub(crate) fn evidence_anchor_count(details: &serde_json::Value) -> u64 {
     details
         .get("anchor_count")
@@ -851,13 +796,11 @@ fn usize_to_u64(value: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use cersei_agent::{
         AgentOutput,
         events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
     };
-    use cersei_tools::{ToolOutputProfile, ToolPresentation};
+    use cersei_tools::ToolPresentation;
     use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
     use serde_json::{Value, json};
     use std::path::PathBuf;
@@ -894,18 +837,19 @@ mod tests {
                 input: json!({ "paths": ["src/main.rs"] }),
                 presentation: ToolPresentation::default(),
             }),
-            SessionEvent::Tool(ToolEvent::Finished {
-                name: "read_file".to_string(),
-                id: "tool-1".to_string(),
-                result: "content".to_string(),
-
-                model_result: "content".to_string(),
-                is_error: false,
-                details: json!({ "anchor_count": 2 }),
-                output_profile: ToolOutputProfile::default(),
-                presentation: ToolPresentation::default(),
-                duration: Duration::from_millis(15),
-            }),
+            SessionEvent::Tool(ToolEvent::Finished({
+                let mut tool = crate::state::finished_tool_for_test(
+                    "tool-1",
+                    "read_file",
+                    "content",
+                    false,
+                    cersei_tools::ToolOutputProfile::default(),
+                    ToolPresentation::default(),
+                    Some(std::time::Duration::from_millis(15)),
+                );
+                tool.details["anchor_count"] = json!(2);
+                tool
+            })),
             SessionEvent::Plan(PlanEvent::Submitted {
                 id: "plan-tool".to_string(),
                 session_id: "session-a".to_string(),

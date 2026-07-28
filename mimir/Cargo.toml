@@ -31,8 +31,7 @@ categories = ["development-tools", "command-line-utilities"]
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1.52", features = ["full"] }
-tokio-stream = "0.1"
-tokio-util = { version = "0.7", features = ["codec", "rt"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 futures = "0.3"
 async-trait = "0.1"
 
@@ -53,7 +52,6 @@ thiserror = "2"
 
 # Logging
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Utilities
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -92,7 +90,7 @@ similar = "3"
 html2text = "0.17"
 
 # Process execution
-nix = { version = "0.31", features = ["process", "signal", "user"] }
+nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates

@@ -123,42 +123,6 @@ fn user_messages_with_unrelated_details_remain_plain_text() {
 }
 
 #[test]
-fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
-    let turns = turns_from_messages(&[
-        Message::assistant_blocks(vec![
-            ContentBlock::Text {
-                text: "before".to_string(),
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-            ContentBlock::ToolCall {
-                id: "tool-1".to_string(),
-                name: "shell".to_string(),
-                arguments: serde_json::json!({ "command": "echo ok" }),
-                provider_data: serde_json::Value::Null,
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-            ContentBlock::Text {
-                text: "after".to_string(),
-
-                provider_metadata: cersei_types::ProviderMetadata::default(),
-            },
-        ]),
-        Message::tool_result("tool-1", "shell", "ok", false),
-    ]);
-
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].parts.len(), 3);
-    assert!(matches!(turns[0].parts[0], TurnPart::Text(_)));
-    let tool = tool_part(&turns[0].parts[1]);
-    assert_eq!(tool.input.summary, "echo ok");
-    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
-    assert_eq!(tool.output_full(), Some("ok"));
-    assert!(matches!(turns[0].parts[2], TurnPart::Text(_)));
-}
-
-#[test]
 fn turns_from_messages_restores_structured_mcp_invocation() {
     let arguments = serde_json::json!({
         "action": "call_tool",
@@ -237,7 +201,9 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
     response.write_to_details(&mut details);
     presentation.write_to_details(&mut details);
     ToolOutputProfile::Generic.write_to_details(&mut details);
-
+    persisted_projection("User replied", "User replied", None).write_to_details(&mut details);
+    details["duration_ms"] = serde_json::json!(0);
+    details["transcript_group_id"] = serde_json::json!("tool-round-test");
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "ask-1".to_string(),
@@ -348,11 +314,8 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
     ]);
 
     let tool = tool_part(&turns[0].parts[0]);
-    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
-    assert_eq!(
-        tool.presentation.labels.error.as_deref(),
-        Some("Tool metadata unavailable")
-    );
+    assert_eq!(tool.status, ToolStatus::Error);
+    assert_eq!(tool.output_full(), Some("content"));
 }
 
 #[test]
@@ -418,42 +381,6 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
     ));
 }
 
-#[test]
-fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
-    let turns = turns_from_messages(&[
-        Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "tool-1".to_string(),
-            name: cersei_tools::tool_names::SHELL.to_string(),
-            arguments: serde_json::json!({ "command": "printf lots" }),
-            provider_data: serde_json::Value::Null,
-
-            provider_metadata: cersei_types::ProviderMetadata::default(),
-        }]),
-        Message::tool_result_with_details(
-            "tool-1",
-            cersei_tools::tool_names::SHELL,
-            ToolResultContent::Text("compact summary\nartifact path is stale".to_string()),
-            false,
-            serde_json::json!({
-                "raw_output_artifact": {
-                    "path": "artifacts/tool-output/ab/missing.txt",
-                    "sha256": "missing",
-                    "bytes": 999,
-                    "strategy": "deterministic-fallback"
-                }
-            }),
-        ),
-    ]);
-
-    let tool = tool_part(&turns[0].parts[0]);
-
-    assert_eq!(
-        tool.output_full(),
-        Some("compact summary\nartifact path is stale")
-    );
-    assert_eq!(tool.status, ToolStatus::MetadataUnavailable);
-}
-
 fn persisted_projection(
     display_text: &str,
     model_text: &str,
@@ -492,7 +419,9 @@ fn persisted_projection(
     }
 }
 
-fn projection_messages(details: serde_json::Value, model_text: &str) -> Vec<Message> {
+fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<Message> {
+    details["duration_ms"] = serde_json::json!(0);
+    details["transcript_group_id"] = serde_json::json!("tool-round-test");
     vec![
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "tool-1".to_string(),
@@ -585,33 +514,16 @@ fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
     )
     .write_to_details(&mut details);
 
-    let update = ToolFinishedUpdate::from_event(
-        "tool-live",
-        cersei_tools::tool_names::SHELL,
-        raw,
-        false,
-        ToolOutputProfile::Generic,
-        ToolPresentation::new(ToolDisplayKind::Shell),
-        None,
-    )
-    .with_persisted_details(&details, "reduced model output", Some(temp.path()));
-    assert_eq!(
-        update.restored_artifact_path.as_deref(),
-        Some(full.as_path())
-    );
+    let restored = ToolOutputProjection::from_details(&details, "reduced model output")
+        .unwrap()
+        .restored_display_text(Some(temp.path()));
+    assert_eq!(restored.artifact_path.as_deref(), Some(full.as_path()));
 
     std::fs::write(&full, "corrupt").unwrap();
-    let update = ToolFinishedUpdate::from_event(
-        "tool-live",
-        cersei_tools::tool_names::SHELL,
-        raw,
-        false,
-        ToolOutputProfile::Generic,
-        ToolPresentation::new(ToolDisplayKind::Shell),
-        None,
-    )
-    .with_persisted_details(&details, "reduced model output", Some(temp.path()));
-    assert!(update.restored_artifact_path.is_none());
+    let restored = ToolOutputProjection::from_details(&details, "reduced model output")
+        .unwrap()
+        .restored_display_text(Some(temp.path()));
+    assert!(restored.artifact_path.is_none());
 }
 
 #[test]
@@ -660,6 +572,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
     });
     presentation.write_to_details(&mut details);
     profile.write_to_details(&mut details);
+    persisted_projection("src/lib.rs", "src/lib.rs", None).write_to_details(&mut details);
 
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
@@ -692,33 +605,6 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
             .map(|visibility| visibility.state),
         Some(ToolContextVisibilityState::Hidden)
     );
-}
-
-#[test]
-fn turns_from_messages_restores_generic_output_profile() {
-    let mut details = serde_json::Value::Null;
-    ToolOutputProfile::Generic.write_to_details(&mut details);
-
-    let turns = turns_from_messages(&[
-        Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "shell-1".to_string(),
-            name: cersei_tools::tool_names::SHELL.to_string(),
-            arguments: serde_json::json!({ "command": "echo ok" }),
-            provider_data: serde_json::Value::Null,
-
-            provider_metadata: cersei_types::ProviderMetadata::default(),
-        }]),
-        Message::tool_result_with_details(
-            "shell-1",
-            cersei_tools::tool_names::SHELL,
-            ToolResultContent::Text("ok".to_string()),
-            false,
-            details,
-        ),
-    ]);
-
-    let tool = tool_part(&turns[0].parts[0]);
-    assert_eq!(tool.output_profile, Some(ToolOutputProfile::Generic));
 }
 
 #[test]
@@ -913,6 +799,18 @@ fn typed_completion_keeps_the_earlier_background_launch_static() {
     ToolPresentation::new(ToolDisplayKind::Agent)
         .with_subagent(launch)
         .write_to_details(&mut launch_details);
+    let launch_presentation =
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(expected_launch.clone());
+    launch_presentation.write_to_details(&mut launch_details);
+    ToolOutputProfile::Generic.write_to_details(&mut launch_details);
+    persisted_projection(
+        "Subagent started in background.",
+        "Subagent started in background.",
+        None,
+    )
+    .write_to_details(&mut launch_details);
+    launch_details["duration_ms"] = serde_json::json!(0);
+    launch_details["transcript_group_id"] = serde_json::json!("tool-round-test");
 
     let mut completed = cersei_types::SubagentRunPresentation::new(
         "agent-42",

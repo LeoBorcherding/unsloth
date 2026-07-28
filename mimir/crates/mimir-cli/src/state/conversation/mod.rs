@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cersei_agent::events::ToolResultCompaction;
-use cersei_agent::{RestoredToolDisplaySource, ToolOutputProjection};
+use cersei_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
 use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
@@ -246,22 +246,22 @@ pub(crate) struct ToolStartedUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolFinishedUpdate {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) output: String,
-    pub(crate) status: ToolStatus,
-    pub(crate) output_profile: Option<ToolOutputProfile>,
-    pub(crate) presentation: ToolPresentation,
-    pub(crate) ask_user_response: Option<AskUserResponse>,
-    pub(crate) duration_ms: Option<u64>,
-    pub(crate) transcript_group_id: Option<String>,
-    pub(crate) context_visibility: Option<ToolContextVisibility>,
-
-    pub(crate) output_projection: Option<ToolOutputProjection>,
-    pub(crate) restored_display_source: Option<RestoredToolDisplaySource>,
-    pub(crate) restored_artifact_path: Option<PathBuf>,
-    pub(crate) model_compactions: Vec<ToolResultCompaction>,
+pub(crate) struct ToolFinishRestoration {
+    output: String,
+    ask_user_response: Option<AskUserResponse>,
+    transcript_group_id: String,
+    context_visibility: Option<ToolContextVisibility>,
+    output_projection: ToolOutputProjection,
+    restored_display_source: RestoredToolDisplaySource,
+    restored_artifact_path: Option<PathBuf>,
+    model_compactions: Vec<ToolResultCompaction>,
+}
+impl ToolFinishRestoration {
+    pub(crate) fn use_live_output(&mut self, output: &str) {
+        self.output.clear();
+        self.output.push_str(output);
+        self.restored_display_source = RestoredToolDisplaySource::RawArtifact;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -271,22 +271,15 @@ pub enum ToolStatus {
     Done,
     Error,
     Interrupted,
-    MetadataUnavailable,
 }
 
 impl ToolStatus {
     pub(crate) const fn is_error(self) -> bool {
-        matches!(
-            self,
-            Self::Error | Self::Interrupted | Self::MetadataUnavailable
-        )
+        matches!(self, Self::Error | Self::Interrupted)
     }
 
     pub(crate) const fn is_finished(self) -> bool {
-        matches!(
-            self,
-            Self::Done | Self::Error | Self::Interrupted | Self::MetadataUnavailable
-        )
+        matches!(self, Self::Done | Self::Error | Self::Interrupted)
     }
 }
 
@@ -427,26 +420,39 @@ impl ToolCall {
         self.presentation = update.presentation;
     }
 
-    pub(crate) fn finish(&mut self, update: &ToolFinishedUpdate) {
-        self.status = update.status;
-        self.output_full = Some(update.output.clone());
-        self.output_profile.clone_from(&update.output_profile);
-        self.presentation.clone_from(&update.presentation);
-        if let Some(response) = &update.ask_user_response {
-            self.ask_user_response = Some(response.clone());
+    pub(crate) fn finish_with_restoration(
+        &mut self,
+        tool: &FinishedTool,
+        restoration: ToolFinishRestoration,
+    ) {
+        self.id.clone_from(&tool.id);
+        self.name.clone_from(&tool.name);
+        self.status = if tool.is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Done
+        };
+        self.output_full = Some(restoration.output);
+        self.output_profile = Some(tool.output_profile.clone());
+        self.presentation.clone_from(&tool.presentation);
+        if let Some(response) = restoration.ask_user_response {
+            self.ask_user_response = Some(response);
         }
-        self.duration_ms = update.duration_ms;
-        self.transcript_group_id
-            .clone_from(&update.transcript_group_id);
-        self.context_visibility
-            .clone_from(&update.context_visibility);
+        self.duration_ms = Some(tool.duration_ms());
+        self.transcript_group_id = Some(restoration.transcript_group_id);
+        self.context_visibility = restoration.context_visibility;
+        self.output_projection = Some(restoration.output_projection);
+        self.restored_display_source = Some(restoration.restored_display_source);
+        self.restored_artifact_path = restoration.restored_artifact_path;
+        for compaction in restoration.model_compactions {
+            self.add_model_compaction(compaction);
+        }
+    }
 
-        self.output_projection.clone_from(&update.output_projection);
-        self.restored_display_source = update.restored_display_source;
-        self.restored_artifact_path
-            .clone_from(&update.restored_artifact_path);
-        for compaction in &update.model_compactions {
-            self.add_model_compaction(compaction.clone());
+    #[cfg(test)]
+    pub(crate) fn finish(&mut self, tool: &FinishedTool) {
+        if let Ok(restoration) = decode_tool_finish_restoration(tool, None) {
+            self.finish_with_restoration(tool, restoration);
         }
     }
 
@@ -506,72 +512,48 @@ impl ToolStartedUpdate {
     }
 }
 
-impl ToolFinishedUpdate {
-    pub(crate) fn from_event(
-        id: impl Into<String>,
-        name: impl Into<String>,
-        output: impl Into<String>,
-        is_error: bool,
-        output_profile: ToolOutputProfile,
-        presentation: ToolPresentation,
-        duration: Option<Duration>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            output: output.into(),
-            status: if is_error {
-                ToolStatus::Error
-            } else {
-                ToolStatus::Done
-            },
-            output_profile: Some(output_profile),
-            presentation,
-            ask_user_response: None,
-            duration_ms: duration.map(duration_millis),
-            transcript_group_id: None,
-            context_visibility: None,
-
-            output_projection: None,
-            restored_display_source: None,
-            restored_artifact_path: None,
-            model_compactions: Vec::new(),
-        }
+pub(crate) fn decode_tool_finish_restoration(
+    tool: &FinishedTool,
+    artifact_root: Option<&Path>,
+) -> Result<ToolFinishRestoration, &'static str> {
+    let details = &tool.details;
+    let presentation = ToolPresentation::from_details(details).ok_or("invalid tool record")?;
+    let output_profile = ToolOutputProfile::from_details(details).ok_or("invalid tool record")?;
+    let transcript_group_id =
+        transcript_group_id_from_details(details).ok_or("invalid tool record")?;
+    let duration_ms = duration_ms_from_details(details).ok_or("invalid tool record")?;
+    let projection = ToolOutputProjection::from_details(details, &tool.model_result)
+        .ok_or("invalid tool record")?;
+    if presentation != tool.presentation
+        || output_profile != tool.output_profile
+        || duration_ms != tool.duration_ms()
+    {
+        return Err("invalid tool record");
     }
-
-    pub(crate) fn with_persisted_details(
-        mut self,
-        details: &Value,
-        model_text: impl Into<String>,
-        artifact_root: Option<&Path>,
-    ) -> Self {
-        self.transcript_group_id = transcript_group_id_from_details(details);
-        self.context_visibility = context_visibility_from_details(details);
-        self.ask_user_response = AskUserResponse::from_details(details);
-
-        if let Some(projection) = ToolOutputProjection::from_details(details, model_text) {
-            self.restored_artifact_path = projection
-                .restored_display_text(artifact_root)
-                .artifact_path;
-            self.model_compactions = projection
-                .reductions
-                .iter()
-                .map(|reduction| {
-                    ToolResultCompaction::from_reduction(
-                        &self.id,
-                        &self.name,
-                        self.output_profile
-                            .as_ref()
-                            .map_or("generic", ToolOutputProfile::diagnostic_kind),
-                        reduction,
-                        projection.raw_artifact.as_ref(),
-                    )
-                })
-                .collect();
-            self.output_projection = Some(projection);
-        }
-        self
-    }
+    let restored = projection.restored_display_text(artifact_root);
+    let model_compactions = projection
+        .reductions
+        .iter()
+        .map(|reduction| {
+            ToolResultCompaction::from_reduction(
+                &tool.id,
+                &tool.name,
+                tool.output_profile.diagnostic_kind(),
+                reduction,
+                projection.raw_artifact.as_ref(),
+            )
+        })
+        .collect();
+    Ok(ToolFinishRestoration {
+        output: restored.text,
+        ask_user_response: AskUserResponse::from_details(details),
+        transcript_group_id,
+        context_visibility: context_visibility_from_details(details),
+        output_projection: projection,
+        restored_display_source: restored.source,
+        restored_artifact_path: restored.artifact_path,
+        model_compactions,
+    })
 }
 
 pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
@@ -1042,8 +1024,7 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
             ContentBlock::Image { .. }
             | ContentBlock::DisplayText { .. }
             | ContentBlock::ModelContext { .. }
-            | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Unknown { .. } => {}
+            | ContentBlock::RedactedThinking { .. } => {}
         }
     }
     parts
@@ -1073,78 +1054,45 @@ fn apply_tool_result_message(
         return;
     };
 
-    let status = if tool_result.is_error {
-        ToolStatus::Error
-    } else {
-        ToolStatus::Done
+    let Some(presentation) = ToolPresentation::from_details(&tool_result.details) else {
+        tool.status = ToolStatus::Error;
+        tool.output_full = Some(message.display_text());
+        return;
     };
-    let presentation = ToolPresentation::from_details(&tool_result.details);
-    if presentation
-        .as_ref()
-        .is_some_and(|presentation| presentation.display_kind == ToolDisplayKind::Plan)
+    let Some(output_profile) = ToolOutputProfile::from_details(&tool_result.details) else {
+        tool.status = ToolStatus::Error;
+        tool.output_full = Some(message.display_text());
+        return;
+    };
+    if presentation.display_kind == ToolDisplayKind::Plan
         && let Some(plan) = cersei_tools::submit::proposal_from_details(&tool_result.details)
     {
         tool.input.plan_name = Some(plan.name);
     }
-    let status = match presentation {
-        Some(_) => status,
-        None => ToolStatus::MetadataUnavailable,
+    let model_result = tool_result.display_content_text().clone();
+    let Some(duration_ms) = duration_ms_from_details(&tool_result.details) else {
+        tool.status = ToolStatus::Error;
+        tool.output_full = Some(message.display_text());
+        return;
     };
-    // Restored results without typed presentation metadata are explicit failures.
-
-    let output_profile = ToolOutputProfile::from_details(&tool_result.details);
-    let projection = ToolOutputProjection::from_details(
-        &tool_result.details,
-        tool_result.display_content_text(),
-    );
-    let restored = projection
-        .as_ref()
-        .map(|projection| projection.restored_display_text(artifact_root));
-    let output = restored
-        .as_ref()
-        .map_or_else(|| message.display_text(), |display| display.text.clone());
-    let restored_display_source = restored.as_ref().map(|display| display.source);
-    let restored_artifact_path = restored
-        .as_ref()
-        .and_then(|display| display.artifact_path.clone());
-    tool.finish(&ToolFinishedUpdate {
-        id: tool_result.tool_call_id.clone(),
+    let finished = FinishedTool {
         name: tool.name.clone(),
-        output,
-        status,
-        output_profile: output_profile.clone(),
-        presentation: presentation.unwrap_or_else(metadata_unavailable_presentation),
-        ask_user_response: AskUserResponse::from_details(&tool_result.details),
-        duration_ms: duration_ms_from_details(&tool_result.details),
-        transcript_group_id: transcript_group_id_from_details(&tool_result.details),
-        context_visibility: context_visibility_from_details(&tool_result.details),
-
-        model_compactions: projection.as_ref().map_or_else(Vec::new, |projection| {
-            projection
-                .reductions
-                .iter()
-                .map(|reduction| {
-                    ToolResultCompaction::from_reduction(
-                        &tool_result.tool_call_id,
-                        &tool.name,
-                        output_profile
-                            .as_ref()
-                            .map_or("generic", ToolOutputProfile::diagnostic_kind),
-                        reduction,
-                        projection.raw_artifact.as_ref(),
-                    )
-                })
-                .collect()
-        }),
-        output_projection: projection,
-        restored_display_source,
-        restored_artifact_path,
-    });
-}
-
-fn metadata_unavailable_presentation() -> ToolPresentation {
-    ToolPresentation::new(ToolDisplayKind::Generic)
-        .with_labels(cersei_tools::ToolDisplayLabels::new().error("Tool metadata unavailable"))
+        id: tool_result.tool_call_id.clone(),
+        input: Value::Null,
+        result: message.display_text(),
+        model_result,
+        is_error: tool_result.is_error,
+        details: tool_result.details.clone(),
+        output_profile,
+        presentation,
+        duration: Duration::from_millis(duration_ms),
+    };
+    if let Ok(restoration) = decode_tool_finish_restoration(&finished, artifact_root) {
+        tool.finish_with_restoration(&finished, restoration);
+    } else {
+        tool.status = ToolStatus::Error;
+        tool.output_full = Some(message.display_text());
+    }
 }
 
 fn mark_interrupted_tools(turns: &mut [Turn]) {
@@ -1208,10 +1156,6 @@ fn context_source_span_from_value(value: &Value) -> Option<ToolContextSourceSpan
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
-}
-
-fn duration_millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

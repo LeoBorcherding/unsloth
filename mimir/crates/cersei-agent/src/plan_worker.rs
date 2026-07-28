@@ -68,7 +68,7 @@ impl PlanWorker {
         tool: &dyn Tool,
         tool_input: &serde_json::Value,
     ) -> Option<String> {
-        if !ctx.tool_runtime.is_plan_mode() {
+        if ctx.session_mode != cersei_types::SessionMode::Plan {
             return None;
         }
         if tool.name() == cersei_tools::tool_names::UPDATE_STATUS {
@@ -301,7 +301,6 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_id = "plan-session";
         let runtime = ToolRuntimeState::new();
-        runtime.set_plan_mode(true);
         runtime.set_plan_file(PlanFileArtifact::new(
             temp.path().join(".mimir/plans/active.md"),
             Some("active".to_string()),
@@ -312,6 +311,7 @@ mod tests {
             cancel_token: tokio_util::sync::CancellationToken::new(),
             tool_call_id: None,
 
+            session_mode: cersei_types::SessionMode::Plan,
             invocation_deadline: None,
             tool_runtime: runtime,
             extensions: cersei_tools::Extensions::default(),

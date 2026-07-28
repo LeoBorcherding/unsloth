@@ -117,23 +117,15 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
-        ToolEvent::Finished {
-            name,
-            id,
-            result,
-            is_error,
-            details,
-            duration,
-            ..
-        } => (
+        ToolEvent::Finished(tool) => (
             "tool_end",
             json!({
-                "name": name,
-                "id": id,
-                "is_error": is_error,
-                "duration_ms": duration.as_millis(),
-                "result": text_capture(result),
-                "details": tool_details_capture(details),
+                "name": &tool.name,
+                "id": &tool.id,
+                "is_error": tool.is_error,
+                "duration_ms": tool.duration.as_millis(),
+                "result": text_capture(&tool.result),
+                "details": tool_details_capture(&tool.details),
                 "otel_operation": "execute_tool",
             }),
         ),

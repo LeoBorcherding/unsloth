@@ -291,20 +291,15 @@ mod tests {
             },
         ));
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Finished {
-                name: cersei_tools::tool_names::READ_FILE.to_string(),
-                id: "tool-1".to_string(),
-                result: "hello".to_string(),
-
-                model_result: "hello".to_string(),
-                is_error: false,
-                details: json!({ "duration_ms": 12 }),
-                output_profile: cersei_tools::ToolOutputProfile::default(),
-                presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileRead,
-                ),
-                duration: Duration::from_millis(12),
-            },
+            cersei_agent::events::ToolEvent::Finished(crate::state::finished_tool_for_test(
+                "tool-1",
+                cersei_tools::tool_names::READ_FILE,
+                "hello",
+                false,
+                cersei_tools::ToolOutputProfile::default(),
+                cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::FileRead),
+                Some(Duration::from_millis(12)),
+            )),
         ));
     }
 
@@ -324,23 +319,21 @@ mod tests {
             },
         ));
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Finished {
-                name: cersei_tools::tool_names::GREP.to_string(),
-                id: "tool-2".to_string(),
-                result: "studio/frontend/app.ts:12: reconnect".to_string(),
-
-                model_result: "studio/frontend/app.ts:12: reconnect".to_string(),
-                is_error: false,
-                details: json!({
-                    "duration_ms": 8,
-                    "matches": 1
-                }),
-                output_profile: cersei_tools::ToolOutputProfile::default(),
-                presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileContentSearch,
-                ),
-                duration: Duration::from_millis(8),
-            },
+            cersei_agent::events::ToolEvent::Finished({
+                let mut tool = crate::state::finished_tool_for_test(
+                    "tool-2",
+                    cersei_tools::tool_names::GREP,
+                    "studio/frontend/app.ts:12: reconnect",
+                    false,
+                    cersei_tools::ToolOutputProfile::default(),
+                    cersei_tools::ToolPresentation::new(
+                        cersei_tools::ToolDisplayKind::FileContentSearch,
+                    ),
+                    Some(Duration::from_millis(8)),
+                );
+                tool.details["matches"] = json!(1);
+                tool
+            }),
         ));
     }
 

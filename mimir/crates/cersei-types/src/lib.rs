@@ -264,18 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_content_block_round_trips_all_raw_fields() {
-        let raw = json!({
-            "type": "providerThing",
-            "alpha": 1,
-            "nested": { "ok": true }
-        });
-
-        let block: ContentBlock = serde_json::from_value(raw.clone()).unwrap();
-        assert_eq!(serde_json::to_value(block).unwrap(), raw);
-    }
-
-    #[test]
     fn usage_merge_keeps_reasoning_tokens_separate() {
         let mut usage = Usage {
             input_tokens: 100,

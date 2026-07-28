@@ -7,12 +7,12 @@ pub mod prompts;
 pub mod router;
 pub mod spec;
 pub mod tool_policy;
-pub mod types;
-
-use cersei_types::SessionMode;
 
 pub use spec::code_task_selection;
-pub use types::{BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, TurnMode};
+
+pub use cersei_types::{
+    BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, SessionMode, TurnMode,
+};
 
 /// Returns Mimir's default request mode for a coarse session mode.
 #[must_use]

@@ -41,6 +41,7 @@ impl ToolExecutionState {
                     tool_call_id: None,
 
                     invocation_deadline: None,
+                    session_mode: cersei_types::SessionMode::Build,
                     tool_runtime: agent.runtime.tool_runtime.clone(),
                     extensions,
                 }

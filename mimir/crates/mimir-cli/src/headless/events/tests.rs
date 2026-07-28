@@ -285,30 +285,29 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             "structured-cap-profile",
             "retrieval:search",
         ))),
-        SessionEvent::Tool(ToolEvent::Finished {
-            name: "search_contents_by_grep".to_string(),
-            id: "tool-a".to_string(),
-            result: "a".repeat(1_000),
-
-            model_result: "a".repeat(100),
-            is_error: false,
-            details: json!({ "anchor_count": 3 }),
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileContentSearch),
-            duration: Duration::from_millis(12),
-        }),
-        SessionEvent::Tool(ToolEvent::Finished {
-            name: "shell".to_string(),
-            id: "tool-b".to_string(),
-            result: "not allowed".to_string(),
-
-            model_result: "not allowed".to_string(),
-            is_error: true,
-            details: Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::Shell),
-            duration: Duration::from_millis(2),
-        }),
+        SessionEvent::Tool(ToolEvent::Finished({
+            let mut tool = crate::state::finished_tool_for_test(
+                "tool-a",
+                "search_contents_by_grep",
+                &"a".repeat(1_000),
+                false,
+                ToolOutputProfile::default(),
+                ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+                Some(Duration::from_millis(12)),
+            );
+            tool.model_result = "a".repeat(100);
+            tool.details["anchor_count"] = json!(3);
+            tool
+        })),
+        SessionEvent::Tool(ToolEvent::Finished(crate::state::finished_tool_for_test(
+            "tool-b",
+            "shell",
+            "not allowed",
+            true,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::Shell),
+            Some(Duration::from_millis(2)),
+        ))),
         SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
             message: Message::assistant("final"),
             usage: Usage {
@@ -546,18 +545,15 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             cache_write_tokens: 0,
             cache_prompt_tokens: 0,
         }),
-        SessionEvent::Tool(ToolEvent::Finished {
-            name: "Read".to_string(),
-            id: "tool-a".to_string(),
-            result: "abc".to_string(),
-
-            model_result: "abc".to_string(),
-            is_error: false,
-            details: Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
-            duration: Duration::from_millis(1),
-        }),
+        SessionEvent::Tool(ToolEvent::Finished(crate::state::finished_tool_for_test(
+            "tool-a",
+            "Read",
+            "abc",
+            false,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::FileRead),
+            Some(Duration::from_millis(1)),
+        ))),
         SessionEvent::Run(RunEvent::ExecutionFinished(
             cersei_agent::ExecutionController::new(None)
                 .finish(cersei_agent::ExecutionTerminalCause::ProviderFailure),
@@ -616,17 +612,15 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
             index: 0,
             text: "supplementary".to_string(),
         }),
-        SessionEvent::Tool(ToolEvent::Finished {
-            name: "read_file".to_string(),
-            id: "late-tool".to_string(),
-            result: "late evidence".to_string(),
-            model_result: "late evidence".to_string(),
-            is_error: false,
-            details: Value::Null,
-            output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
-            duration: Duration::from_millis(3),
-        }),
+        SessionEvent::Tool(ToolEvent::Finished(crate::state::finished_tool_for_test(
+            "late-tool",
+            "read_file",
+            "late evidence",
+            false,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::FileRead),
+            Some(Duration::from_millis(3)),
+        ))),
         SessionEvent::Usage(UsageEvent::Cumulative {
             turn_cost: 0.1,
             cumulative_cost: 0.2,

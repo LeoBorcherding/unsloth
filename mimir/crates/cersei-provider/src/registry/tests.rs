@@ -48,27 +48,21 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
 #[test]
 fn builtin_cache_hint_policies_are_conservative() {
     let registry = ProviderRegistry::builtin();
-
-    assert_eq!(
-        registry.provider("anthropic").unwrap().cache_hints,
-        crate::ProviderCacheHintPolicy::anthropic_messages()
-    );
-    assert_eq!(
-        registry.provider("openai").unwrap().cache_hints,
-        crate::ProviderCacheHintPolicy::openai_responses()
-    );
-    assert_eq!(
-        registry.provider("openrouter").unwrap().cache_hints,
-        crate::ProviderCacheHintPolicy::sticky_session()
-    );
-    assert_eq!(
-        registry.provider("chatgpt").unwrap().cache_hints,
-        crate::ProviderCacheHintPolicy::chatgpt_responses()
-    );
-    assert_eq!(
-        registry.provider("ollama").unwrap().cache_hints,
-        crate::ProviderCacheHintPolicy::disabled()
-    );
+    for (provider, expected) in [
+        (
+            "anthropic",
+            crate::ProviderCacheHintPolicy::anthropic_messages(),
+        ),
+        ("openai", crate::ProviderCacheHintPolicy::openai_responses()),
+        (
+            "openrouter",
+            crate::ProviderCacheHintPolicy::sticky_session(),
+        ),
+        ("chatgpt", crate::ProviderCacheHintPolicy::chatgpt_responses()),
+        ("ollama", crate::ProviderCacheHintPolicy::disabled()),
+    ] {
+        assert_eq!(registry.provider(provider).unwrap().cache_hints, expected);
+    }
 }
 
 #[test]

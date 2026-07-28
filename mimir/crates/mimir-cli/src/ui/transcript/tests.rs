@@ -18,7 +18,7 @@ use cersei_tools::{
 use crate::{
     app::App,
     state::{
-        ThinkingPart, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole,
+        ThinkingPart, ToolCall, ToolStartedUpdate, Turn, TurnPart, TurnRole, finished_tool_for_test,
     },
     ui::theme,
 };
@@ -97,7 +97,7 @@ fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
 fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) -> ToolCall {
     let presentation = ToolPresentation::new(ToolDisplayKind::Generic);
     let mut tool = ToolCall::running(id, name, input, presentation.clone());
-    tool.finish(&ToolFinishedUpdate::from_event(
+    tool.finish(&finished_tool_for_test(
         id,
         name,
         output,
@@ -118,7 +118,7 @@ fn finished_presented_tool(
     output_profile: ToolOutputProfile,
 ) -> ToolCall {
     let mut tool = ToolCall::running(id, name, input, presentation.clone());
-    tool.finish(&ToolFinishedUpdate::from_event(
+    tool.finish(&finished_tool_for_test(
         id,
         name,
         output,
@@ -378,8 +378,8 @@ fn finished(
     output: &str,
     is_error: bool,
     presentation: ToolPresentation,
-) -> ToolFinishedUpdate {
-    ToolFinishedUpdate::from_event(
+) -> cersei_agent::FinishedTool {
+    finished_tool_for_test(
         id,
         name,
         output,
@@ -1846,7 +1846,7 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
         &serde_json::json!({ "paths": ["/abs/src/lib.rs"], "start_line": 10, "end_line": 12 }),
         presentation.clone(),
     ));
-    app.state.finish_tool(&ToolFinishedUpdate::from_event(
+    app.state.finish_tool(&finished_tool_for_test(
         "tool-read",
         "read_file",
         output,

@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use cersei_agent::events::{HistoryCheckpointEvent, StreamEvent, ToolResultCompaction};
+use cersei_agent::{
+    FinishedTool,
+    events::{HistoryCheckpointEvent, StreamEvent, ToolResultCompaction},
+};
 use cersei_memory::SessionProjectionSnapshot;
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionTranscript};
@@ -10,10 +13,9 @@ use crate::file_reference::MentionPicker;
 
 use super::{
     ActiveTaskMetrics, HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface,
-    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolFinishedUpdate,
-    ToolStartedUpdate, TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser,
-    TreeActionTarget, TreeNavigationSelection, ViewState, input_mode::InputModeState,
-    status::StatusState,
+    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolStartedUpdate,
+    TranscriptExpansion, TranscriptState, TreeActionChoice, TreeActionChooser, TreeActionTarget,
+    TreeNavigationSelection, ViewState, input_mode::InputModeState, status::StatusState,
 };
 
 #[derive(Debug)]
@@ -181,13 +183,25 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub(crate) fn finish_tool(&mut self, update: &ToolFinishedUpdate) {
+    pub(crate) fn finish_tool_with_artifact_root(
+        &mut self,
+        tool: &FinishedTool,
+        artifact_root: Option<&std::path::Path>,
+    ) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        if self.transcript.finish_tool(update) {
+        if self
+            .transcript
+            .finish_tool_with_artifact_root(tool, artifact_root)
+        {
             self.view.dirty = true;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_tool(&mut self, tool: &FinishedTool) {
+        self.finish_tool_with_artifact_root(tool, None);
     }
 
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) {

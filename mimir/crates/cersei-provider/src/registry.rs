@@ -5,7 +5,6 @@
 
 mod auth;
 mod builder;
-mod catalog;
 mod profiles;
 
 mod registry_impl;
