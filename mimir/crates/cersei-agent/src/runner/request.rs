@@ -39,6 +39,8 @@ const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const CACHE_FAMILY_VERSION: u32 = 2;
 
+const PLAN_CONTEXT_NAME_CHARS: usize = 500;
+
 /// Maximum silence allowed while opening or consuming one model response.
 ///
 /// This exceeds the built-in providers' five-minute transport idle timeout so
@@ -795,13 +797,12 @@ fn contract_options_for_turn(
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
         subordinate_guidelines: subordinate_guidelines(agent),
-
+        dynamic_context: plan_lifecycle_context(agent).into_iter().collect(),
         execution_state: Some(execution_state::assemble(agent, execution, messages)),
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
         available_skills: agent.runtime.available_skills.clone(),
-        ..Default::default()
     }
 }
 
@@ -858,6 +859,35 @@ fn plan_prompt_context(agent: &Agent) -> PlanPromptContext {
             .plan_file()
             .map(|artifact| artifact.path().display().to_string()),
     }
+}
+
+fn plan_lifecycle_context(agent: &Agent) -> Option<ContractBlock> {
+    let lifecycle = agent.runtime.latest_plan_lifecycle.lock().clone()?;
+
+    let display_name = lifecycle
+        .artifact
+        .display_name
+        .trim()
+        .chars()
+        .take(PLAN_CONTEXT_NAME_CHARS)
+        .collect::<String>();
+    let path = lifecycle.artifact.path_in(&agent.runtime.working_dir);
+    let status = match lifecycle.status {
+        cersei_memory::PlanLifecycleStatus::Drafting => "drafting",
+        cersei_memory::PlanLifecycleStatus::ReviewPending => "review_pending",
+        cersei_memory::PlanLifecycleStatus::SavedStopped => "saved_stopped",
+        cersei_memory::PlanLifecycleStatus::Accepted => "accepted",
+        cersei_memory::PlanLifecycleStatus::Implementing => "implementing",
+        cersei_memory::PlanLifecycleStatus::Completed => "completed",
+        cersei_memory::PlanLifecycleStatus::Abandoned => "abandoned",
+    };
+    Some(ContractBlock::new(
+        "plan_lifecycle",
+        format!(
+            "Artifact: {}\nName: {display_name}\nStatus: {status}",
+            path.display()
+        ),
+    ))
 }
 
 pub(super) fn merge_request_guidance(
@@ -1179,6 +1209,97 @@ mod tests {
                 .unwrap_or_default()
                 .contains("turn")
         );
+    }
+    #[tokio::test]
+    async fn authoritative_plan_lifecycle_is_request_local_in_build_and_plan_modes() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let memory = cersei_memory::JsonlSessionStore::temporary();
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .memory(memory)
+            .session_id("session-plan-context")
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build");
+        let artifact = cersei_types::PlanArtifactIdentity::new(
+            "persisted-plan",
+            "session-plan-context-persisted-plan-2",
+            "Persisted Plan",
+        );
+        agent
+            .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
+                artifact: artifact.clone(),
+                status: cersei_memory::PlanLifecycleStatus::ReviewPending,
+                source_tool_id: Some("submit-1".to_string()),
+            })
+            .await
+            .expect("submitted lifecycle should persist");
+
+        assert!(agent.plan_file_artifact().is_none());
+        for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
+            let request = build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("Where is the plan?")],
+                Vec::new(),
+                selection_for(mode),
+                &ExecutionController::new(None),
+                ModelRequestKind::Ordinary,
+            )
+            .request;
+            let system = request.system.as_deref().unwrap_or_default();
+            assert!(system.contains("[source: plan_lifecycle]"));
+            assert!(system.contains(&format!(
+                "Artifact: {}",
+                artifact.path_in(temp.path()).display()
+            )));
+            assert!(system.contains("Name: Persisted Plan"));
+            assert!(system.contains("Status: review_pending"));
+        }
+
+        agent
+            .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
+                artifact,
+                status: cersei_memory::PlanLifecycleStatus::SavedStopped,
+                source_tool_id: None,
+            })
+            .await
+            .expect("saved-and-stopped lifecycle should persist");
+        let failed = agent
+            .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
+                artifact: cersei_types::PlanArtifactIdentity::new("invalid", "", "Invalid"),
+                status: cersei_memory::PlanLifecycleStatus::Abandoned,
+                source_tool_id: None,
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            agent
+                .latest_plan_lifecycle()
+                .expect("failed append must preserve retained lifecycle")
+                .status,
+            cersei_memory::PlanLifecycleStatus::SavedStopped
+        );
+        let ordinary = request_for(&agent);
+        let system = ordinary.system.as_deref().unwrap_or_default();
+        assert!(system.contains("Status: saved_stopped"));
+        assert!(!system.contains("Status: review_pending"));
+
+        let long_name = "x".repeat(PLAN_CONTEXT_NAME_CHARS + 100);
+        agent
+            .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
+                artifact: cersei_types::PlanArtifactIdentity::new(
+                    "persisted-plan",
+                    "session-plan-context-persisted-plan-2",
+                    long_name,
+                ),
+                status: cersei_memory::PlanLifecycleStatus::SavedStopped,
+                source_tool_id: None,
+            })
+            .await
+            .expect("bounded lifecycle should persist");
+        let bounded = request_for(&agent).system.unwrap_or_default();
+        assert!(bounded.contains(&format!("Name: {}", "x".repeat(PLAN_CONTEXT_NAME_CHARS))));
+        assert!(!bounded.contains(&"x".repeat(PLAN_CONTEXT_NAME_CHARS + 1)));
     }
 
     #[test]

@@ -448,7 +448,7 @@ impl App {
         projection: &SessionProjectionSnapshot,
     ) -> color_eyre::Result<()> {
         let agent = self.build_agent_for_connection(provider)?;
-        agent.restore_status_state(&projection.model_messages);
+        agent.restore_session_projection(projection);
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
         self.sync_runtime_plan_artifact();

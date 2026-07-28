@@ -176,6 +176,7 @@ struct RuntimeSettings {
     selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
+    latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     cache_environment: Vec<(String, String)>,
 }
@@ -413,12 +414,29 @@ impl Agent {
 
     /// Replace conversation history and lifetime usage from a persisted branch projection.
     pub fn restore_session_projection(&self, projection: &SessionProjectionSnapshot) {
-        *self.conversation.messages.lock() = projection.model_messages.clone();
+        self.conversation
+            .messages
+            .lock()
+            .clone_from(&projection.model_messages);
         *self.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
         self.restore_status_state(&projection.model_messages);
+        self.restore_plan_lifecycle(projection);
         self.runtime
             .tool_runtime
             .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
+    }
+
+    pub(crate) fn restore_plan_lifecycle(&self, projection: &SessionProjectionSnapshot) {
+        *self.runtime.latest_plan_lifecycle.lock() = projection
+            .plan_lifecycle
+            .clone()
+            .or_else(|| projection.latest_plan_lifecycle.clone());
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn latest_plan_lifecycle(&self) -> Option<SessionPlanLifecycle> {
+        self.runtime.latest_plan_lifecycle.lock().clone()
     }
 
     /// Return the current persisted session tree target.
@@ -483,16 +501,18 @@ impl Agent {
                 "Plan lifecycle requires an ordered session store".to_string(),
             ));
         };
-        Self::first_appended_entry_id(
+        let entry_id = Self::first_appended_entry_id(
             memory
                 .append_entries(
                     session_id,
                     SessionAppendParent::Active,
-                    &[SessionAppendItem::PlanLifecycle(lifecycle)],
+                    &[SessionAppendItem::PlanLifecycle(lifecycle.clone())],
                 )
                 .await
                 .map_err(CerseiError::from)?,
-        )
+        )?;
+        *self.runtime.latest_plan_lifecycle.lock() = Some(lifecycle);
+        Ok(entry_id)
     }
 
     /// Append a caller-supplied message to the active conversation.
@@ -513,9 +533,7 @@ impl Agent {
             let projection = memory
                 .project_session(session_id, SessionLeafTarget::Default)
                 .await?;
-            if !projection.model_messages.is_empty() {
-                self.restore_session_projection(&projection);
-            }
+            self.restore_session_projection(&projection);
         }
 
         if let (Some(memory), Some(session_id)) =

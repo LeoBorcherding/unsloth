@@ -458,12 +458,21 @@ fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
 ) {
+    attach_recording_agent_with_memory(app, request, cersei_memory::JsonlSessionStore::temporary());
+}
+
+fn attach_recording_agent_with_memory(
+    app: &mut App,
+    request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+    memory: cersei_memory::JsonlSessionStore,
+) {
     let tools =
         crate::agent::tools::mimir_toolset(&app.session_config, false, false, None, None, None)
             .tools;
     let agent = cersei_agent::Agent::builder()
         .provider(RecordingProvider { request })
         .tools(tools)
+        .shared_memory(Arc::new(memory))
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
         .build()
@@ -3458,11 +3467,15 @@ async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
     let recorded = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&recorded));
     app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Ship feature"),
-    })));
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        })),
+    )
+    .await;
     complete_agent_turn(&mut app);
     let document = app
         .state
@@ -4413,10 +4426,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     app.subagents.insert_snapshot_for_test(active);
 
     app.start_agent_input(cersei_agent::RunInput::new("also inspect mode continuity"));
-    let _event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
-        .await
-        .expect("recording provider should finish")
-        .expect("recording provider should emit an event");
+    drain_until_idle(&mut app).await;
 
     let request = request
         .lock()
@@ -4967,6 +4977,102 @@ async fn save_plan_and_stop_saves_without_implementing() {
             controls_visible: true,
         }
     );
+}
+
+#[tokio::test]
+async fn ordinary_requests_see_submitted_saved_stopped_and_restored_plan_context() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let session_config = SessionConfig::with_id(temp.path(), "session-a");
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_recording_agent_with_memory(&mut app, Arc::clone(&captured), memory.clone());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.begin_stream();
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        })),
+    )
+    .await;
+    complete_agent_turn(&mut app);
+    let plan_path = temp
+        .path()
+        .join(".mimir/plans/session-a-ship-feature.md")
+        .display()
+        .to_string();
+
+    app.set_input_mode(crate::state::InputMode::Chat);
+    app.start_agent_input(cersei_agent::RunInput::new("Where is the submitted plan?"));
+    drain_until_idle(&mut app).await;
+    let submitted = captured
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("ordinary request should be captured");
+    assert!(submitted.system.contains(&format!("Artifact: {plan_path}")));
+    assert!(submitted.system.contains("Name: Ship feature"));
+    assert!(submitted.system.contains("Status: review_pending"));
+
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .expect("plan view should open");
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .await
+        .expect("save-and-stop should select");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .expect("save-and-stop should apply");
+
+    app.start_agent_input(cersei_agent::RunInput::new("What status is the plan?"));
+    drain_until_idle(&mut app).await;
+    let saved = captured
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("saved-stop request should be captured");
+    assert!(saved.system.contains(&format!("Artifact: {plan_path}")));
+    assert!(saved.system.contains("Status: saved_stopped"));
+
+    let projection = memory
+        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+    assert_eq!(
+        projection
+            .latest_plan_lifecycle
+            .as_ref()
+            .expect("latest plan lifecycle should project")
+            .status,
+        cersei_memory::PlanLifecycleStatus::SavedStopped
+    );
+    assert!(projection.model_messages.iter().all(|message| {
+        !message.display_text().contains("saved_stopped")
+            && !message.display_text().contains(&plan_path)
+    }));
+
+    let restored_capture = Arc::new(std::sync::Mutex::new(None));
+    let restored_config = SessionConfig::with_id(temp.path(), "session-a");
+    let mut restored = App::new_with_session_config(EventHandler::new_for_test(), restored_config);
+    attach_recording_agent_with_memory(&mut restored, Arc::clone(&restored_capture), memory);
+    restored.apply_session_projection(&projection);
+    restored.start_agent_input(cersei_agent::RunInput::new("Find the restored plan."));
+    drain_until_idle(&mut restored).await;
+    let restored_request = restored_capture
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("restored ordinary request should be captured");
+    assert!(
+        restored_request
+            .system
+            .contains(&format!("Artifact: {plan_path}"))
+    );
+    assert!(restored_request.system.contains("Status: saved_stopped"));
 }
 
 #[test]

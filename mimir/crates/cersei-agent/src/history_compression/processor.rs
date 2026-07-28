@@ -179,21 +179,35 @@ async fn prepare_active_checkpoint(
         .projected_entries
         .len()
         .saturating_sub(raw_entries.len());
+    let checkpoint_follow_ups = retained_follow_ups(&snapshot.projected_entries[..raw_start]);
+    facts.merge_retained_follow_ups(&checkpoint_follow_ups);
     let Some(cut_index) = active_tool_round_cut(raw_entries) else {
         return Ok(None);
     };
     facts
         .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
         .await?;
+
+    let retained_tail = &raw_entries[cut_index.saturating_add(1)..];
+    let retained_tail_follow_ups = retained_follow_ups(retained_tail);
+    facts.merge_retained_follow_ups(&retained_tail_follow_ups);
     facts.ingest_subagents(&snapshot);
     facts.limit();
 
-    let mut observation_messages =
-        preserved_active_observations(&snapshot.projected_entries[..raw_start]);
+    let mut observation_messages = preserved_active_observations(
+        &snapshot.projected_entries[..raw_start],
+        &checkpoint_follow_ups,
+    );
     observation_messages.extend(
-        raw_entries[cut_index.saturating_add(1)..]
+        retained_tail
             .iter()
-            .map(ProjectedSessionEntry::message),
+            .enumerate()
+            .filter(|(index, _)| {
+                !retained_tail_follow_ups
+                    .iter()
+                    .any(|follow_up| follow_up.removable_indices.contains(index))
+            })
+            .map(|(_, entry)| entry.message()),
     );
     let candidate_chars = message_chars(
         std::iter::once(Message::user(facts.render_for(
@@ -300,7 +314,56 @@ fn complete_tool_rounds(entries: &[ProjectedSessionEntry]) -> Vec<(usize, usize)
     complete_rounds
 }
 
-fn preserved_active_observations(entries: &[ProjectedSessionEntry]) -> Vec<Message> {
+#[derive(Debug)]
+struct RetainedFollowUp {
+    fact: FollowUpFact,
+    removable_indices: Vec<usize>,
+}
+
+fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowUp> {
+    let mut retained = Vec::<RetainedFollowUp>::new();
+    let mut pending = None;
+    for (index, entry) in entries.iter().enumerate() {
+        let message = entry.message();
+        match &message {
+            Message::User(_) => {
+                pending = None;
+                if let SemanticUserTurn::FollowUp(prompt) =
+                    semantic_user_turn(&message.model_text())
+                    && !prompt.is_empty()
+                {
+                    retained.push(RetainedFollowUp {
+                        fact: FollowUpFact {
+                            prompt: bounded(&prompt, TASK_CHARS),
+                            response: None,
+                        },
+                        removable_indices: vec![index],
+                    });
+                    pending = retained.len().checked_sub(1);
+                }
+            }
+            Message::Assistant(_) => {
+                let text = message.display_text();
+                if !text.trim().is_empty()
+                    && let Some(pending_index) = pending.take()
+                {
+                    retained[pending_index].fact.response =
+                        Some(bounded(&sanitize_factual_text(text.trim()), TASK_CHARS));
+                    if message.get_tool_call_blocks().is_empty() {
+                        retained[pending_index].removable_indices.push(index);
+                    }
+                }
+            }
+            Message::ToolResult(_) | Message::System(_) => {}
+        }
+    }
+    retained
+}
+
+fn preserved_active_observations(
+    entries: &[ProjectedSessionEntry],
+    retained_follow_ups: &[RetainedFollowUp],
+) -> Vec<Message> {
     let complete_rounds = complete_tool_rounds(entries);
     let retained_rounds = complete_rounds
         .len()
@@ -309,6 +372,11 @@ fn preserved_active_observations(entries: &[ProjectedSessionEntry]) -> Vec<Messa
     entries
         .iter()
         .enumerate()
+        .filter(|(index, _)| {
+            !retained_follow_ups
+                .iter()
+                .any(|follow_up| follow_up.removable_indices.contains(index))
+        })
         .filter_map(|(index, entry)| {
             retained_rounds
                 .iter()
@@ -895,9 +963,16 @@ struct CheckpointFacts {
 struct TaskFact {
     request: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    updates: Vec<String>,
+    follow_ups: Vec<FollowUpFact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    answer: Option<String>,
+    outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct FollowUpFact {
+    prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1063,22 +1138,41 @@ impl CheckpointFacts {
         Ok(())
     }
 
+    fn merge_retained_follow_ups(&mut self, retained: &[RetainedFollowUp]) {
+        let Some(task) = self.tasks.last_mut() else {
+            return;
+        };
+        task.follow_ups
+            .extend(retained.iter().map(|retained| retained.fact.clone()));
+    }
+
     fn ingest_user(&mut self, text: &str) {
         if text.starts_with(CHECKPOINT_HEADER) {
             return;
         }
-        let (is_update, text) = semantic_user_turn(text);
-        if text.is_empty() {
-            return;
-        }
-        if is_update && let Some(task) = self.tasks.last_mut() {
-            task.updates.push(bounded(&text, TASK_CHARS));
-        } else {
-            self.tasks.push(TaskFact {
-                request: bounded(&text, TASK_CHARS),
-                updates: Vec::new(),
-                answer: None,
-            });
+        match semantic_user_turn(text) {
+            SemanticUserTurn::Request(request) if !request.is_empty() => {
+                self.tasks.push(TaskFact {
+                    request: bounded(&request, TASK_CHARS),
+                    follow_ups: Vec::new(),
+                    outcome: None,
+                });
+            }
+            SemanticUserTurn::FollowUp(prompt) if !prompt.is_empty() => {
+                if let Some(task) = self.tasks.last_mut() {
+                    task.follow_ups.push(FollowUpFact {
+                        prompt: bounded(&prompt, TASK_CHARS),
+                        response: None,
+                    });
+                } else {
+                    self.tasks.push(TaskFact {
+                        request: bounded(&prompt, TASK_CHARS),
+                        follow_ups: Vec::new(),
+                        outcome: None,
+                    });
+                }
+            }
+            SemanticUserTurn::Request(_) | SemanticUserTurn::FollowUp(_) => {}
         }
     }
 
@@ -1087,9 +1181,19 @@ impl CheckpointFacts {
         if text.is_empty() {
             return;
         }
-        let text = bounded(&sanitize_factual_text(text), FIELD_CHARS);
-        if let Some(task) = self.tasks.last_mut() {
-            task.answer = Some(bounded(&text, TASK_CHARS));
+        let text = bounded(&sanitize_factual_text(text), TASK_CHARS);
+        let Some(task) = self.tasks.last_mut() else {
+            return;
+        };
+        if let Some(follow_up) = task
+            .follow_ups
+            .iter_mut()
+            .rev()
+            .find(|follow_up| follow_up.response.is_none())
+        {
+            follow_up.response = Some(text);
+        } else {
+            task.outcome = Some(text);
         }
     }
 
@@ -1432,8 +1536,8 @@ fn push_task_section(output: &mut String, tasks: &[TaskFact], max_chars: usize) 
 fn bounded_task_record(task: &TaskFact) -> TaskFact {
     let mut task = task.clone();
     while task_record_chars(&task) > TASK_RECORD_CHARS {
-        if task.updates.len() > 1 {
-            task.updates.remove(0);
+        if task.follow_ups.len() > 1 {
+            task.follow_ups.remove(0);
         } else if !shorten_longest_task_field(&mut task) {
             break;
         }
@@ -1446,35 +1550,53 @@ fn task_record_chars(task: &TaskFact) -> usize {
 }
 
 fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
-    let mut longest = (0usize, 0usize);
-    for (index, update) in task.updates.iter().enumerate() {
-        if update.chars().count() > longest.1 {
-            longest = (index.saturating_add(2), update.chars().count());
-        }
-    }
-    if task.request.chars().count() > longest.1 {
-        longest = (0, task.request.chars().count());
-    }
+    let mut longest = (0usize, task.request.chars().count());
     if task
-        .answer
+        .outcome
         .as_ref()
-        .map_or(0, |answer| answer.chars().count())
+        .map_or(0, |outcome| outcome.chars().count())
         > longest.1
     {
         longest = (
             1,
-            task.answer
+            task.outcome
                 .as_ref()
-                .map_or(0, |answer| answer.chars().count()),
+                .map_or(0, |outcome| outcome.chars().count()),
         );
+    }
+    for (index, follow_up) in task.follow_ups.iter().enumerate() {
+        let prompt_slot = index.saturating_mul(2).saturating_add(2);
+        if follow_up.prompt.chars().count() > longest.1 {
+            longest = (prompt_slot, follow_up.prompt.chars().count());
+        }
+        let response_chars = follow_up
+            .response
+            .as_ref()
+            .map_or(0, |response| response.chars().count());
+        if response_chars > longest.1 {
+            longest = (prompt_slot.saturating_add(1), response_chars);
+        }
     }
     let text = match longest.0 {
         0 => &mut task.request,
-        1 => match task.answer.as_mut() {
-            Some(answer) => answer,
+        1 => match task.outcome.as_mut() {
+            Some(outcome) => outcome,
             None => return false,
         },
-        index => &mut task.updates[index.saturating_sub(2)],
+        slot => {
+            let offset = slot.saturating_sub(2);
+            let Some(follow_up) = task.follow_ups.get_mut(offset / 2) else {
+                return false;
+            };
+            if offset.is_multiple_of(2) {
+                &mut follow_up.prompt
+            } else {
+                match follow_up.response.as_mut() {
+                    Some(response) => response,
+                    None => return false,
+                }
+            }
+        }
     };
     let chars = text.chars().count();
     if chars == 0 {
@@ -1566,18 +1688,22 @@ fn selected_tasks(tasks: &[TaskFact], trigger: SessionCompactionTrigger) -> Vec<
         .map(|(offset, task)| {
             let mut task = task.clone();
             if keep_from.saturating_add(offset) < full_from {
-                task.updates.clear();
-                task.answer = None;
+                task.follow_ups.clear();
+                task.outcome = None;
             }
             task
         })
         .collect()
 }
 
-fn semantic_user_turn(text: &str) -> (bool, String) {
+enum SemanticUserTurn {
+    Request(String),
+    FollowUp(String),
+}
+
+fn semantic_user_turn(text: &str) -> SemanticUserTurn {
     if let Some(update) = extract_tag(text, "issue_update") {
-        return (
-            true,
+        return SemanticUserTurn::FollowUp(
             extract_tag(update, "real_time_follow_up")
                 .unwrap_or(update)
                 .trim()
@@ -1585,12 +1711,12 @@ fn semantic_user_turn(text: &str) -> (bool, String) {
         );
     }
     if let Some(update) = extract_tag(text, "real_time_follow_up") {
-        return (true, update.trim().to_string());
+        return SemanticUserTurn::FollowUp(update.trim().to_string());
     }
     if let Some(description) = extract_tag(text, "issue_description") {
-        return (false, description.trim().to_string());
+        return SemanticUserTurn::Request(description.trim().to_string());
     }
-    (false, text.trim().to_string())
+    SemanticUserTurn::Request(text.trim().to_string())
 }
 
 fn extract_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -2718,8 +2844,11 @@ mod tests {
     fn task(index: usize) -> TaskFact {
         TaskFact {
             request: format!("task-{index}"),
-            updates: vec![format!("update-{index}")],
-            answer: Some(format!("answer-{index}")),
+            follow_ups: vec![FollowUpFact {
+                prompt: format!("update-{index}"),
+                response: Some(format!("update-answer-{index}")),
+            }],
+            outcome: Some(format!("answer-{index}")),
         }
     }
 
@@ -2728,8 +2857,8 @@ mod tests {
         let mut facts = CheckpointFacts::default();
         facts.tasks.push(TaskFact {
             request: "older task".to_string(),
-            updates: Vec::new(),
-            answer: Some("older actionable outcome".to_string()),
+            follow_ups: Vec::new(),
+            outcome: Some("older actionable outcome".to_string()),
         });
         facts.merge_command(CommandFact {
             command: normalize_command("cargo   test -p demo"),
@@ -2743,8 +2872,8 @@ mod tests {
             CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
         recovered.tasks.push(TaskFact {
             request: "later task".to_string(),
-            updates: Vec::new(),
-            answer: Some("later outcome".to_string()),
+            follow_ups: Vec::new(),
+            outcome: Some("later outcome".to_string()),
         });
         recovered.merge_command(CommandFact {
             command: normalize_command(" cargo test   -p demo "),
@@ -2758,7 +2887,7 @@ mod tests {
             CheckpointFacts::recover(&recovered.render(SessionCompactionTrigger::Automatic));
         assert_eq!(final_facts.tasks.len(), 2);
         assert_eq!(
-            final_facts.tasks[0].answer.as_deref(),
+            final_facts.tasks[0].outcome.as_deref(),
             Some("older actionable outcome")
         );
         assert_eq!(final_facts.commands[0].command, "cargo test -p demo");
@@ -2820,12 +2949,12 @@ mod tests {
         assert!(
             recovered.tasks[..5]
                 .iter()
-                .all(|task| task.answer.is_none())
+                .all(|task| task.outcome.is_none())
         );
         assert!(
             recovered.tasks[5..]
                 .iter()
-                .all(|task| task.answer.is_some())
+                .all(|task| task.outcome.is_some())
         );
     }
 
@@ -2871,8 +3000,8 @@ mod tests {
             tasks: (0..20)
                 .map(|index| TaskFact {
                     request: format!("task-{index}-{}", "x".repeat(TASK_RECORD_CHARS)),
-                    updates: Vec::new(),
-                    answer: None,
+                    follow_ups: Vec::new(),
+                    outcome: None,
                 })
                 .collect(),
             ..CheckpointFacts::default()
@@ -2911,8 +3040,13 @@ mod tests {
         let facts = CheckpointFacts {
             tasks: vec![TaskFact {
                 request: "request".repeat(TASK_RECORD_CHARS),
-                updates: vec!["update".repeat(TASK_RECORD_CHARS); 3],
-                answer: Some("answer".repeat(TASK_RECORD_CHARS)),
+                follow_ups: (0..3)
+                    .map(|_| FollowUpFact {
+                        prompt: "update".repeat(TASK_RECORD_CHARS),
+                        response: None,
+                    })
+                    .collect(),
+                outcome: Some("answer".repeat(TASK_RECORD_CHARS)),
             }],
             ..CheckpointFacts::default()
         };
@@ -2968,6 +3102,268 @@ mod tests {
         })
     }
 
+    fn active_snapshot(
+        session_id: &str,
+        entries: Vec<ProjectedSessionEntry>,
+    ) -> Arc<SessionProjectionSnapshot> {
+        let model_messages = entries.iter().map(ProjectedSessionEntry::message).collect();
+        Arc::new(SessionProjectionSnapshot {
+            session_id: session_id.to_string(),
+            generation: 1,
+            active_leaf: cersei_memory::SessionLeafTarget::Entry(
+                entries
+                    .last()
+                    .map_or_else(|| "root".to_string(), |entry| entry.entry_id().to_string()),
+            ),
+            projected_entries: entries,
+            model_messages,
+            display_items: Vec::new(),
+            selected_mode: None,
+            plan_lifecycle: None,
+            latest_plan_lifecycle: None,
+            pending_prompt_commands: Vec::new(),
+            prompt_commands: Vec::new(),
+            run_lifecycles: Vec::new(),
+            latest_completed_run: None,
+            run_lifecycle: None,
+            file_context_records: Vec::new(),
+            workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
+            transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
+            cumulative_usage: cersei_types::Usage::default(),
+        })
+    }
+
+    fn append_large_tool_rounds(
+        entries: &mut Vec<ProjectedSessionEntry>,
+        indexes: std::ops::Range<usize>,
+        label: &str,
+    ) {
+        for index in indexes {
+            let call_id = format!("call-{index}");
+            entries.push(projected_message(
+                &call_id,
+                tool_call_message(&call_id, "shell"),
+            ));
+            entries.push(projected_message(
+                &format!("result-{index}"),
+                Message::tool_result(
+                    &call_id,
+                    "shell",
+                    format!("{label} {index} {}", "x".repeat(12_000)),
+                    false,
+                ),
+            ));
+        }
+    }
+
+    fn active_checkpoint_entries(prepared: PreparedCheckpoint) -> Vec<ProjectedSessionEntry> {
+        let checkpoint_message = Message::user(prepared.facts.render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        ));
+        let checkpoint_messages = std::iter::once(checkpoint_message)
+            .chain(prepared.observation_messages)
+            .collect::<Vec<_>>();
+        let compaction = SessionCompaction {
+            trigger: SessionCompactionTrigger::Automatic,
+            source_revision: cersei_memory::SessionRevision::new(
+                1,
+                cersei_memory::SessionRevisionLeaf::entry("result-1"),
+            ),
+            source_boundary: "result-1".to_string(),
+            messages: checkpoint_messages.clone(),
+        };
+        checkpoint_messages
+            .into_iter()
+            .map(|message| {
+                ProjectedSessionEntry::Compaction(cersei_memory::ProjectedCompaction {
+                    entry_id: "checkpoint-1".to_string(),
+                    message,
+                    compaction: compaction.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn assert_answered_follow_up(facts: &CheckpointFacts, prompt: &str, response: &str) {
+        assert_eq!(
+            facts.tasks[0].follow_ups,
+            [FollowUpFact {
+                prompt: prompt.to_string(),
+                response: Some(response.to_string()),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn answered_realtime_follow_up_survives_two_active_checkpoints_for_finalization() {
+        let prompt = "does the env flag affect clipboard access?";
+        let response = "No, it only affects WebKit rendering.";
+        let mut entries = vec![projected_message(
+            "task",
+            Message::user("<issue_description>fix clipboard paste</issue_description>"),
+        )];
+        append_large_tool_rounds(&mut entries, 0..2, "tool output");
+        entries.extend([
+            projected_message(
+                "steering",
+                Message::user(format!(
+                    "<issue_update><real_time_follow_up>{prompt}</real_time_follow_up></issue_update>"
+                )),
+            ),
+            projected_message(
+                "steering-answer",
+                Message::assistant_blocks(vec![
+                    ContentBlock::Text {
+                        text: response.to_string(),
+                        provider_metadata: ProviderMetadata::default(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call-2".to_string(),
+                        name: "shell".to_string(),
+                        arguments: serde_json::Value::Null,
+                        provider_data: serde_json::Value::Null,
+                        provider_metadata: ProviderMetadata::default(),
+                    },
+                ]),
+            ),
+            projected_message(
+                "result-2",
+                Message::tool_result(
+                    "call-2",
+                    "shell",
+                    format!("tool output 2 {}", "x".repeat(12_000)),
+                    false,
+                ),
+            ),
+        ]);
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+
+        let first = prepare_active_checkpoint(
+            active_snapshot("steering-first", entries),
+            &summary,
+            &test_cancellation(),
+            None,
+        )
+        .await
+        .expect("first active checkpoint should prepare")
+        .expect("first active checkpoint should reduce history");
+        assert_answered_follow_up(&first.facts, prompt, response);
+        let first_context = first
+            .observation_messages
+            .iter()
+            .map(Message::model_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!first_context.contains("<real_time_follow_up>"));
+        assert!(first_context.contains(response));
+        let first_finalization_context = format!(
+            "{}\n{first_context}",
+            first.facts.render_for(
+                SessionCompactionTrigger::Automatic,
+                CheckpointKind::ActiveRun,
+            )
+        );
+        assert_eq!(first_finalization_context.matches(prompt).count(), 1);
+        assert_eq!(first_finalization_context.matches(response).count(), 2);
+        assert!(!first_finalization_context.contains("<real_time_follow_up>"));
+
+        let mut second_entries = active_checkpoint_entries(first);
+        append_large_tool_rounds(&mut second_entries, 3..5, "later output");
+
+        let second = prepare_active_checkpoint(
+            active_snapshot("steering-second", second_entries),
+            &summary,
+            &test_cancellation(),
+            None,
+        )
+        .await
+        .expect("second active checkpoint should prepare")
+        .expect("second active checkpoint should reduce history");
+        assert_answered_follow_up(&second.facts, prompt, response);
+
+        let finalization_context = std::iter::once(Message::user(second.facts.render_for(
+            SessionCompactionTrigger::Automatic,
+            CheckpointKind::ActiveRun,
+        )))
+        .chain(second.observation_messages)
+        .map(|message| message.model_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert_eq!(finalization_context.matches(prompt).count(), 1);
+        assert_eq!(finalization_context.matches(response).count(), 2);
+        assert!(!finalization_context.contains("<real_time_follow_up>"));
+        assert!(finalization_context.contains("\"follow_ups\""));
+    }
+
+    #[test]
+    fn retained_identical_follow_ups_preserve_chronological_responses() {
+        let mut facts = CheckpointFacts {
+            tasks: vec![TaskFact {
+                request: "active task".to_string(),
+                follow_ups: Vec::new(),
+                outcome: None,
+            }],
+            ..CheckpointFacts::default()
+        };
+        let retained = ["first answer", "newer answer"].map(|response| RetainedFollowUp {
+            fact: FollowUpFact {
+                prompt: "same question".to_string(),
+                response: Some(response.to_string()),
+            },
+            removable_indices: Vec::new(),
+        });
+
+        facts.merge_retained_follow_ups(&retained);
+
+        assert_eq!(facts.tasks[0].follow_ups.len(), 2);
+        assert_eq!(
+            facts.tasks[0].follow_ups[1].response.as_deref(),
+            Some("newer answer")
+        );
+    }
+
+    #[tokio::test]
+    async fn handled_realtime_follow_up_is_rendered_as_answered_chronology() {
+        let entries = vec![
+            projected_message(
+                "task",
+                Message::user("<issue_description>fix clipboard paste</issue_description>"),
+            ),
+            projected_message(
+                "steering",
+                Message::user(
+                    "<issue_update><real_time_follow_up>does the env flag affect clipboard access?</real_time_follow_up></issue_update>",
+                ),
+            ),
+            projected_message(
+                "steering-answer",
+                Message::assistant("No, it only affects WebKit rendering."),
+            ),
+            projected_message(
+                "final-answer",
+                Message::assistant("Clipboard paste is fixed and verified."),
+            ),
+        ];
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+        let mut facts = CheckpointFacts::default();
+
+        facts
+            .ingest_messages(&entries, &summary, &test_cancellation())
+            .await
+            .expect("answered steering should checkpoint");
+
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        assert!(rendered.contains("\"follow_ups\":[{\"prompt\":\"does the env flag affect clipboard access?\",\"response\":\"No, it only affects WebKit rendering.\"}]"));
+        assert!(rendered.contains("\"outcome\":\"Clipboard paste is fixed and verified.\""));
+        assert!(!rendered.contains("\"updates\""));
+        assert_eq!(
+            CheckpointFacts::recover(&rendered).render(SessionCompactionTrigger::Automatic),
+            rendered,
+            "repeated checkpoints must preserve handled steering chronology",
+        );
+    }
+
     #[tokio::test]
     async fn pasted_user_image_checkpoint_keeps_request_and_result_text() {
         use cersei_types::ImageSource;
@@ -3005,8 +3401,8 @@ mod tests {
             facts.tasks,
             [TaskFact {
                 request: "inspect [Image #1] for the layout bug".to_string(),
-                updates: Vec::new(),
-                answer: Some("The screenshot shows an extra blank prompt row.".to_string()),
+                follow_ups: Vec::new(),
+                outcome: Some("The screenshot shows an extra blank prompt row.".to_string()),
             }]
         );
         assert!(
@@ -3222,7 +3618,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let retained = preserved_active_observations(&entries);
+        let follow_ups = retained_follow_ups(&entries);
+        let retained = preserved_active_observations(&entries, &follow_ups);
         let retained_text = retained
             .iter()
             .map(Message::display_text)

@@ -112,3 +112,101 @@ async fn append_message_preserves_loaded_history_shape() {
 
     assert_eq!(texts, ["first", "second", "next"]);
 }
+
+#[tokio::test]
+async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messages() {
+    let memory = JsonlSessionStore::temporary();
+    let artifact =
+        cersei_types::PlanArtifactIdentity::new("plan-1", "session-a-plan-1", "Restored Plan");
+    let lifecycle_outcome = memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("root request")),
+                cersei_memory::SessionAppendItem::PlanLifecycle(
+                    cersei_memory::SessionPlanLifecycle {
+                        artifact: artifact.clone(),
+                        status: cersei_memory::PlanLifecycleStatus::ReviewPending,
+                        source_tool_id: Some("submit-1".to_string()),
+                    },
+                ),
+                cersei_memory::SessionAppendItem::PlanLifecycle(
+                    cersei_memory::SessionPlanLifecycle {
+                        artifact,
+                        status: cersei_memory::PlanLifecycleStatus::Completed,
+                        source_tool_id: None,
+                    },
+                ),
+            ],
+        )
+        .await
+        .expect("lifecycle entries should persist");
+    let source_boundary = lifecycle_outcome
+        .entry_ids
+        .first()
+        .expect("lifecycle append should have a boundary")
+        .clone();
+    let source_revision = memory
+        .session_revision("session-a")
+        .await
+        .expect("session revision should load");
+    let checkpoint = Message::user("History processor:\ncheckpoint facts");
+    memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::Compaction(
+                cersei_memory::SessionCompaction {
+                    trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+                    source_revision,
+                    source_boundary,
+                    messages: vec![checkpoint.clone()],
+                },
+            )],
+        )
+        .await
+        .expect("checkpoint should persist");
+    let projection = memory
+        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+    assert!(projection.plan_lifecycle.is_none());
+    assert_eq!(projection.model_messages, [checkpoint]);
+
+    let public_restore = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    public_restore.restore_session_projection(&projection);
+    assert_eq!(
+        public_restore
+            .latest_plan_lifecycle()
+            .expect("latest lifecycle should restore")
+            .status,
+        cersei_memory::PlanLifecycleStatus::Completed
+    );
+    public_restore.restore_session_messages(&projection.model_messages);
+    assert_eq!(
+        public_restore
+            .latest_plan_lifecycle()
+            .expect("message-only rebuild must not erase plan information")
+            .status,
+        cersei_memory::PlanLifecycleStatus::Completed
+    );
+
+    let runner_restore = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    crate::runner::history::restore_session_projection(&runner_restore, &projection)
+        .await
+        .expect("runner projection should restore");
+    assert_eq!(
+        runner_restore
+            .latest_plan_lifecycle()
+            .expect("runner should retain latest lifecycle")
+            .status,
+        cersei_memory::PlanLifecycleStatus::Completed
+    );
+}

@@ -261,6 +261,8 @@ pub(crate) async fn restore_session_projection(
         agent.set_mode(crate::SessionMode::Build);
         agent.clear_selected_mode();
     }
+    agent.restore_plan_lifecycle(projection);
+
     let records = projection
         .file_context_records
         .iter()

@@ -400,6 +400,7 @@ impl AgentBuilder {
                 selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
+                latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 cache_environment: self.runtime.cache_environment,
             },
             integrations: AgentIntegrations {

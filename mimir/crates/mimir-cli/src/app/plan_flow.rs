@@ -233,6 +233,7 @@ impl App {
                         self.state
                             .push_system(format!("Error saving plan lifecycle: {error}"));
                         self.state.set_status("Plan lifecycle save failed");
+                        return;
                     }
                     self.state.plan.set_finalizing_lifecycle(lifecycle);
                     self.sync_runtime_plan_artifact();
