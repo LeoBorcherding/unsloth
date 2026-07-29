@@ -12,8 +12,7 @@ use cersei_types::{Message, SubagentRunPresentation, ThinkingKind};
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
 use super::{
-    PlanReadyPreview, ShellTranscript, SubagentToolInput, ToolCall, ToolStatus, Turn, TurnPart,
-    TurnRole,
+    PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         ThinkingPart, ToolFinishRestoration, ToolInput, ToolStartedUpdate,
         decode_tool_finish_restoration, find_preparing_tool_mut, find_tool_by_id_mut,
@@ -31,15 +30,12 @@ mod tool_ids;
 
 pub use active_request::ActiveRequest;
 
-fn update_agent_launch_tool(
+fn update_live_subagent_tool(
     tool: &mut ToolCall,
     output: &str,
     run: &SubagentRunPresentation,
 ) -> bool {
-    if tool.presentation.display_kind != ToolDisplayKind::Agent
-        || !matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
-        || run.background
-    {
+    if tool.presentation.display_kind != ToolDisplayKind::Agent {
         return false;
     }
     let presentation_changed = tool.presentation.subagent.as_ref() != Some(run);
@@ -476,22 +472,33 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn update_agent_launch(
+    pub(crate) fn update_live_subagent(
         &mut self,
-        tool_call_id: &str,
+        parent_tool_call_id: Option<&str>,
         output: &str,
         run: &SubagentRunPresentation,
     ) -> bool {
-        if let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, tool_call_id)
-            && update_agent_launch_tool(tool, output, run)
+        fn find<'a>(
+            parts: &'a mut [TurnPart],
+            parent_tool_call_id: Option<&str>,
+            run: &SubagentRunPresentation,
+        ) -> Option<&'a mut ToolCall> {
+            if run.background {
+                super::conversation::find_subagent_result_mut(parts, &run.agent_id)
+            } else {
+                parent_tool_call_id.and_then(|id| find_tool_by_id_mut(parts, id))
+            }
+        }
+        if let Some(tool) = find(&mut self.progressing.parts, parent_tool_call_id, run)
+            && update_live_subagent_tool(tool, output, run)
         {
             self.mark_progressing_changed();
             return true;
         }
 
         for index in (0..self.turns.len()).rev() {
-            let changed = find_tool_by_id_mut(&mut self.turns[index].parts, tool_call_id)
-                .is_some_and(|tool| update_agent_launch_tool(tool, output, run));
+            let changed = find(&mut self.turns[index].parts, parent_tool_call_id, run)
+                .is_some_and(|tool| update_live_subagent_tool(tool, output, run));
             if changed {
                 self.mark_turn_render_changed(index);
                 self.mark_transcript_changed();

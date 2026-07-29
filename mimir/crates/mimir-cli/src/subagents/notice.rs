@@ -20,11 +20,7 @@ pub(crate) fn completion_heading(completion: &PromptCommandSubagentCompletion) -
     } else {
         description
     };
-    let identity = if completion.run.nickname.trim().is_empty() {
-        "Agent"
-    } else {
-        completion.run.nickname.trim()
-    };
+    let identity = crate::ui::subagents::display_agent_name(completion.agent());
     format!("{identity} {}: {description}", completion.status().as_str())
 }
 
@@ -48,7 +44,7 @@ mod tests {
 
     #[test]
     fn completion_notice_is_human_readable_and_bounded() {
-        let mut completion = PromptCommandSubagentCompletion::new(
+        let completion = PromptCommandSubagentCompletion::new(
             "agent-private-id",
             "explore",
             "Trace auth\ncallers",
@@ -56,11 +52,10 @@ mod tests {
             "x".repeat(600),
         )
         .with_result_truncated(true);
-        completion.run.nickname = "Atlas".to_string();
 
         let notice = completion_text(&completion);
 
-        assert!(notice.starts_with("● Atlas completed: Trace auth callers\n  └ "));
+        assert!(notice.starts_with("● Explore completed: Trace auth callers\n  └ "));
         assert!(notice.ends_with('…'));
         assert!(!notice.contains("agent-private-id"));
         assert!(!notice.contains("<subagent_completion>"));

@@ -524,9 +524,7 @@ mod tests {
         app.subagents
             .insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: "agent-ui-test".to_string(),
-                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
-                model: String::new(),
                 description: description.to_string(),
                 status: crate::subagents::runs::SubagentStatus::Running,
                 background: true,

@@ -36,7 +36,7 @@ pub fn build_mode_contract(
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context. Keep small, tightly coupled, or rapidly iterative work in the parent. Use foreground when the child's result determines the parent's next useful action. Use background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently. After a background launch, continue that concrete independent work. When required results remain and no useful independent work is left, call `get_subagent_result` once with `wait=true` for each required ID. Do not finalize result-dependent work until those results are incorporated; optional background work may finish in a later automatic turn; never invent filler work, poll, or sleep while waiting. After a checkpoint or completion, launch another child only for genuinely new independent work, never to duplicate an active assignment.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context. Keep small, tightly coupled, or rapidly iterative work in the parent. Use foreground when the child's result determines the parent's next useful action or no concrete non-overlapping parent work exists. Use background only when the parent has concrete non-overlapping work or multiple non-overlapping tracks can progress concurrently. After a successful background launch, the queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary `get_subagent_result` call with `wait=true` should have been used. Do not finalize result-dependent work until required results are incorporated; optional background work may finish in a later automatic turn; never invent filler work, poll, or sleep while waiting. If the child fails or is stopped, the parent may take over or redelegate its assignment; after completion, the parent may integrate its result and verify the completed work.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -270,6 +270,13 @@ mod tests {
         let investigate = build_mode_contract(BuildSubmode::Investigate, None, prompt_context());
         let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
         assert!(investigate.contains("Subagents:"));
+        assert!(investigate.contains("exclusively owns its stated assignment"));
+        assert!(
+            investigate.contains("must not perform it directly or redelegate overlapping work")
+        );
+        assert!(investigate.contains("only concrete non-overlapping work"));
+        assert!(investigate.contains("child fails or is stopped"));
+        assert!(investigate.contains("integrate its result and verify the completed work"));
         assert!(code.contains("update_status"));
     }
 

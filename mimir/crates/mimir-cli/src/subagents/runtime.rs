@@ -120,9 +120,7 @@ fn configure_catalog(
     let plan_safety = definition_plan_safety(&catalog, &child_tools, &permission_levels);
     runs.set_types(catalog_rows(
         &catalog,
-        parent_connection,
         &child_tools,
-        &definition_models,
         &definition_warnings,
         &plan_safety,
     ));
@@ -198,17 +196,10 @@ fn definition_plan_safety(
 
 fn catalog_rows(
     catalog: &AgentCatalog,
-    parent_connection: &Connection,
     installed_tools: &[String],
-    definition_models: &DefinitionModels,
     definition_warnings: &DefinitionWarnings,
     plan_safety: &PlanSafety,
 ) -> Vec<SubagentType> {
-    let inherited_model = format!(
-        "{}/{} (inherited)",
-        parent_connection.provider_id(),
-        parent_connection.model()
-    );
     catalog
         .definitions()
         .iter()
@@ -221,10 +212,6 @@ fn catalog_rows(
                 .origin
                 .path()
                 .map(|path| path.display().to_string()),
-            effective_model: definition_models
-                .get(&definition.name)
-                .and_then(Option::as_ref)
-                .map_or_else(|| inherited_model.clone(), ToString::to_string),
             effective_tools: definition
                 .tools
                 .effective(installed_tools.iter().map(String::as_str)),
@@ -311,7 +298,6 @@ impl CatalogRuntime {
             effective_tools,
             mcp_servers: definition.mcp_servers,
             preloaded_skills,
-            nickname_candidates: definition.nickname_candidates.clone(),
             reasoning_level,
             allocation,
             run_in_background: request.run_in_background,

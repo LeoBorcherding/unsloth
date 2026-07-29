@@ -222,13 +222,13 @@ fn done_background_agent_launch_remains_a_static_receipt() {
         cersei_types::SubagentRunStatus::Running,
     );
     run.background = true;
-    assert!(!transcript.update_agent_launch(
-        "agent-call",
+    assert!(!transcript.update_live_subagent(
+        Some("agent-call"),
         "↻3≤30 · 2 tool uses\n⎿ searching…",
         &run
     ));
-    assert!(!transcript.update_agent_launch(
-        "missing-call",
+    assert!(!transcript.update_live_subagent(
+        Some("missing-call"),
         "ignored",
         &cersei_types::SubagentRunPresentation::new(
             "agent-1",
@@ -240,6 +240,36 @@ fn done_background_agent_launch_remains_a_static_receipt() {
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.output_full(), Some("Subagent started in background."));
+}
+
+#[test]
+fn background_wait_progress_matches_the_preserved_run_id() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "wait-call",
+        "get_subagent_result",
+        &serde_json::json!({"agent_id": "agent-1", "wait": true}),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    let mut run = cersei_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Find auth files",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    run.background = true;
+    run.elapsed_ms = 100;
+
+    assert!(transcript.update_live_subagent(None, "searching…", &run));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.presentation.subagent.as_ref(), Some(&run));
+    assert_eq!(tool.output_full(), Some("searching…"));
+
+    run.elapsed_ms = 200;
+    assert!(transcript.update_live_subagent(None, "testing…", &run));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.presentation.subagent.as_ref(), Some(&run));
+    assert_eq!(tool.output_full(), Some("testing…"));
 }
 
 #[test]
@@ -268,8 +298,8 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
     let launch_version = transcript.turn_render_version(0);
     let stable_version = transcript.turn_render_version(1);
 
-    assert!(transcript.update_agent_launch(
-        "agent-call",
+    assert!(transcript.update_live_subagent(
+        Some("agent-call"),
         "↻5≤30 · 4 tool uses\n⎿ testing…",
         &cersei_types::SubagentRunPresentation::new(
             "agent-1",

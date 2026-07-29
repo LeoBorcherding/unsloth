@@ -169,7 +169,7 @@ You are Mimir, an autonomous planning assistant. Produce an evidence-backed impl
 Investigate before proposing work unless the user explicitly forbids repository inspection.
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
-- Delegate only a self-contained read-only investigation that benefits from specialist or fresh context. Use foreground when its result determines the next planning step and background only while concrete independent investigation remains. After a background launch, continue that investigation; when no useful independent work remains, call `get_subagent_result` once with `wait=true` for each required ID. Retrieve and incorporate every plan-affecting result before `submit`; never submit while a plan-affecting assignment is still active, and never poll or sleep while waiting.
+- Delegate only a self-contained read-only investigation that benefits from specialist or fresh context. Use foreground when its result determines the next planning step or no concrete non-overlapping investigation remains. Use background only while concrete non-overlapping investigation remains. After a successful background launch, the queued or running child exclusively owns its stated assignment: do not perform it directly or redelegate overlapping work, and continue only concrete non-overlapping investigation. If none remains, foreground or one dependency-boundary `get_subagent_result` call with `wait=true` should have been used. If the child fails or is stopped, you may take over or redelegate its assignment; after completion, you may integrate its result and verify its findings. Retrieve and incorporate every plan-affecting result before `submit`; never submit while a plan-affecting assignment is still active, and never poll or sleep while waiting.
 - Ground the plan in concrete paths, symbols, contracts, and project conventions. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
@@ -264,9 +264,14 @@ mod tests {
 
         assert!(contract.contains("## NEW PLAN PROPOSAL"));
         assert!(contract.contains("Delegate only a self-contained read-only investigation"));
-        assert!(contract.contains("foreground when its result determines"));
-        assert!(contract.contains("background only while concrete independent investigation"));
-        assert!(contract.contains("call `get_subagent_result` once with `wait=true`"));
+        assert!(
+            contract.contains("queued or running child exclusively owns its stated assignment")
+        );
+        assert!(contract.contains("do not perform it directly or redelegate overlapping work"));
+        assert!(contract.contains("continue only concrete non-overlapping investigation"));
+        assert!(contract.contains("one dependency-boundary `get_subagent_result` call"));
+        assert!(contract.contains("child fails or is stopped"));
+        assert!(contract.contains("integrate its result and verify its findings"));
         assert!(contract.contains("Retrieve and incorporate every plan-affecting result"));
         assert!(
             contract.contains("never submit while a plan-affecting assignment is still active")

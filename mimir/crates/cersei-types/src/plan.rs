@@ -161,11 +161,7 @@ impl SubagentRunStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SubagentRunPresentation {
     pub agent_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub nickname: String,
     pub agent: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub model: String,
     pub description: String,
     pub status: SubagentRunStatus,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -201,9 +197,7 @@ impl SubagentRunPresentation {
     ) -> Self {
         Self {
             agent_id: agent_id.into(),
-            nickname: String::new(),
             agent: agent.into(),
-            model: String::new(),
             description: description.into(),
             status,
             background: false,

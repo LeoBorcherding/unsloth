@@ -193,14 +193,8 @@ fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
     tool
 }
 
-fn subagent_wait_tool(
-    id: &str,
-    nickname: &str,
-    description: &str,
-    status: SubagentRunStatus,
-) -> ToolCall {
+fn subagent_wait_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
     let mut run = SubagentRunPresentation::new(id, "explore", description, status);
-    run.nickname = nickname.to_string();
     run.turns = 3;
     run.timeout_ms = 30_000;
     run.remaining_ms = 12_000;
@@ -230,13 +224,11 @@ fn adjacent_subagent_waits_render_as_one_named_group() {
         parts: vec![
             TurnPart::Tool(subagent_wait_tool(
                 "agent-private-a",
-                "Atlas",
                 "Map runtime",
                 SubagentRunStatus::Running,
             )),
             TurnPart::Tool(subagent_wait_tool(
                 "agent-private-b",
-                "Delta",
                 "Inspect TUI",
                 SubagentRunStatus::Completed,
             )),
@@ -248,8 +240,13 @@ fn adjacent_subagent_waits_render_as_one_named_group() {
         .map(line_text)
         .collect::<Vec<_>>();
     assert_eq!(preview[0], "● Waiting for 2 agents");
-    assert!(preview.iter().any(|line| line.contains("Atlas · Explore")));
-    assert!(preview.iter().any(|line| line.contains("Delta · Explore")));
+    assert_eq!(
+        preview
+            .iter()
+            .filter(|line| line.contains("Explore"))
+            .count(),
+        2
+    );
     assert!(!preview.join("\n").contains("agent-private"));
     assert!(!preview.join("\n").contains("retained result"));
 
@@ -265,15 +262,13 @@ fn adjacent_subagent_waits_render_as_one_named_group() {
 
 #[test]
 fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() {
-    let mut completion = PromptCommandSubagentCompletion::new(
+    let completion = PromptCommandSubagentCompletion::new(
         "agent-private",
         "explore",
         "Map runtime",
         SubagentRunStatus::Completed,
         "first result line\nsecond result line\nthird result line\nfourth result line",
     );
-    completion.run.nickname = "Atlas".to_string();
-    completion.run.model = "chatgpt/gpt-5.5".to_string();
     let turn = Turn {
         role: TurnRole::System,
         parts: vec![TurnPart::SubagentCompletion(completion)],
@@ -286,7 +281,7 @@ fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() 
     assert_eq!(
         preview,
         [
-            "● Atlas completed: Map runtime",
+            "● Explore completed: Map runtime",
             "  └ first result line",
             "    second result line",
             "    third result line",
@@ -336,7 +331,10 @@ fn failed_subagent_notice_also_shows_its_result_preview() {
 
     assert_eq!(
         preview,
-        ["● Agent failed: Map runtime", "  └ Provider request failed"]
+        [
+            "● Explore failed: Map runtime",
+            "  └ Provider request failed"
+        ]
     );
 }
 

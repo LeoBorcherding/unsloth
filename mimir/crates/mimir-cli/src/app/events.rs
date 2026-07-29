@@ -225,6 +225,8 @@ impl EventTask {
             tokio::task::spawn_blocking(move || read_terminal_events(&reader, &reader_sender));
         let tick_rate = Duration::from_secs_f64(1.0 / TICK_FPS);
         let mut tick = tokio::time::interval(tick_rate);
+
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let tick_delay = tick.tick();
             tokio::select! {

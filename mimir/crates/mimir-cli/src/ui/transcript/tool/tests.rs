@@ -2179,15 +2179,13 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
 }
 
 #[test]
-fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
+fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
     let mut run = SubagentRunPresentation::new(
         "agent-2026-opaque",
         "explore",
         "Map runtime contracts",
         SubagentRunStatus::Running,
     );
-    run.nickname = "Atlas".to_string();
-    run.model = "chatgpt/gpt-5.5".to_string();
     run.background = true;
     run.timeout_ms = 30_000;
     run.remaining_ms = 12_000;
@@ -2211,7 +2209,7 @@ fn typed_agent_launch_uses_nickname_without_exposing_run_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Atlas started: Map runtime contracts"]);
+    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
     let expanded = tool_lines(&tool, 100, ToolOutputMode::Full)
         .iter()
         .map(line_text)
@@ -2229,7 +2227,6 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
         "Map runtime contracts",
         SubagentRunStatus::Running,
     );
-    running.nickname = "Atlas".to_string();
     running.elapsed_ms = 200;
     let input = json!({
         "agent": "explore",
@@ -2250,7 +2247,7 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
         .map(line_text)
         .collect::<Vec<_>>();
     let spinner = crate::ui::subagents::spinner_frame(std::time::Duration::from_millis(200));
-    assert!(running_lines[0].starts_with(&format!("{spinner} Atlas")));
+    assert!(running_lines[0].starts_with(&format!("{spinner} Explore")));
 
     let mut completed = SubagentRunPresentation::new(
         "agent-2026-opaque",
@@ -2258,7 +2255,6 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
         "Map runtime contracts",
         SubagentRunStatus::Completed,
     );
-    completed.nickname = "Atlas".to_string();
     completed.tool_uses = 61;
     completed.tokens = 1_400_000;
     let completed_tool = tool_with_input_presentation(
@@ -2276,7 +2272,7 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
 
     assert_eq!(
         completed_lines[0],
-        "● Atlas completed: Map runtime contracts"
+        "● Explore completed: Map runtime contracts"
     );
     assert_eq!(
         completed_lines[1..],

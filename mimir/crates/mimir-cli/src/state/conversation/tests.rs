@@ -890,7 +890,7 @@ fn typed_subagent_completion_renders_as_a_human_notice() {
     assert_eq!(turns[0].role, TurnRole::System);
     assert_eq!(
         turns[0].text_content(),
-        "● Agent completed: Trace auth callers\n  └ Found the call graph"
+        "● Explore completed: Trace auth callers\n  └ Found the call graph"
     );
     assert!(!turns[0].text_content().contains("agent-private-id"));
     assert!(!turns[0].text_content().contains("<subagent_completion>"));

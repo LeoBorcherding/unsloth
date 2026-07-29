@@ -112,7 +112,7 @@ fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
         }
         if rendered.is_empty() {
             rendered.push_str(
-                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Otherwise leave it running. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
+                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. Each listed queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary wait should have been used. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover or redelegation; completion permits integration and verification. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
             );
         }
         rendered.push_str("<subagent>\n<agent_id>");
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn active_subagents_are_point_in_time_model_only_context() {
+    fn active_subagents_transfer_exclusive_assignment_ownership_in_model_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let active = SubagentRunPresentation::new(
@@ -815,6 +815,12 @@ mod tests {
         assert!(model_text.contains("<active_subagents_snapshot>"));
         assert!(model_text.contains("<agent_id>agent-17</agent_id>"));
         assert!(model_text.contains("Trace &lt;router&gt; callers"));
+        assert!(model_text.contains("exclusively owns its stated assignment"));
+        assert!(model_text.contains("must not perform it directly or redelegate overlapping work"));
+        assert!(model_text.contains("only concrete non-overlapping work"));
+        assert!(model_text.contains("one dependency-boundary wait"));
+        assert!(model_text.contains("Failure or stopped status permits takeover or redelegation"));
+        assert!(model_text.contains("completion permits integration and verification"));
         assert!(model_text.contains("send_subagent_message"));
         assert!(!model_text.contains("agent-18"));
         assert!(!message.display_text().contains("agent-17"));

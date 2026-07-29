@@ -41,10 +41,6 @@ pub(crate) const COMPLETION_FOLLOW_UP_MAX_ITEMS: usize = 4;
 const CHANGED_FILE_LIMIT: usize = 32;
 const COMPLETION_CHANGED_FILE_LIMIT: usize = 8;
 const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
-const DEFAULT_NICKNAMES: [&str; 12] = [
-    "Atlas", "Delta", "Echo", "Juno", "Kepler", "Lumen", "Nova", "Orion", "Quartz", "Relay",
-    "Vega", "Zenith",
-];
 
 /// Absolute child budget derived from a trusted ceiling and the parent invocation.
 
@@ -114,7 +110,6 @@ pub(crate) struct SubagentLaunch {
     pub effective_tools: Vec<String>,
     pub mcp_servers: super::definition::McpServerScope,
     pub preloaded_skills: Vec<RunSkill>,
-    pub nickname_candidates: Vec<String>,
     pub reasoning_level: Option<String>,
     pub allocation: SubagentAllocation,
     pub run_in_background: bool,
@@ -160,12 +155,10 @@ impl SubagentStatus {
 }
 
 /// Immutable state used by tools and the TUI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubagentSnapshot {
     pub id: String,
-    pub nickname: String,
     pub agent: String,
-    pub model: String,
     pub description: String,
     pub status: SubagentStatus,
     pub background: bool,
@@ -191,9 +184,7 @@ impl SubagentSnapshot {
     pub(crate) fn presentation(&self) -> SubagentRunPresentation {
         SubagentRunPresentation {
             agent_id: self.id.clone(),
-            nickname: self.nickname.clone(),
             agent: self.agent.clone(),
-            model: self.model.clone(),
             description: self.description.clone(),
             status: self.status.into(),
             background: self.background,
@@ -235,7 +226,6 @@ pub(crate) struct SubagentType {
     pub plan_safe: bool,
     pub built_in: bool,
     pub source: Option<String>,
-    pub effective_model: String,
     pub effective_tools: Vec<String>,
     pub warning: Option<String>,
 }
@@ -327,7 +317,6 @@ struct RunsState {
     running: usize,
     queued: VecDeque<String>,
     pending_completions: BTreeSet<String>,
-    used_nicknames: BTreeSet<String>,
     records: HashMap<String, RunRecord>,
 }
 
@@ -345,9 +334,7 @@ struct RunRecord {
 struct StoredSnapshot {
     ordinal: u64,
     id: String,
-    nickname: String,
     agent: String,
-    model: String,
     description: String,
     status: SubagentStatus,
     background: bool,
@@ -404,7 +391,6 @@ impl SubagentRuns {
                     running: 0,
                     queued: VecDeque::new(),
                     pending_completions: BTreeSet::new(),
-                    used_nicknames: BTreeSet::new(),
                     records: HashMap::new(),
                 }),
                 builder: RwLock::new(None),
@@ -513,7 +499,6 @@ impl SubagentRuns {
         state.records.clear();
         state.queued.clear();
         state.pending_completions.clear();
-        state.used_nicknames.clear();
         state.running = 0;
         state.next_ordinal = 0;
         state.session_id = session_id.into();
@@ -564,17 +549,13 @@ impl SubagentRuns {
             let generation = state.generation;
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
-            let nickname = state.allocate_nickname(&launch.nickname_candidates);
-            let model = launch.connection.display_label();
             state.records.insert(
                 run_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
                         ordinal,
                         id: run_id.clone(),
-                        nickname,
                         agent: launch.agent.clone(),
-                        model,
                         description: launch.description.clone(),
                         status: SubagentStatus::Queued,
                         background: launch.run_in_background,
@@ -877,9 +858,7 @@ impl SubagentRuns {
                 snapshot: StoredSnapshot {
                     ordinal,
                     id: snapshot.id,
-                    nickname: snapshot.nickname,
                     agent: snapshot.agent,
-                    model: snapshot.model,
                     description: snapshot.description,
                     status: snapshot.status,
                     background: snapshot.background,
@@ -1371,33 +1350,6 @@ impl SubagentRuns {
 }
 
 impl RunsState {
-    fn allocate_nickname(&mut self, configured: &[String]) -> String {
-        let candidates = if configured.is_empty() {
-            DEFAULT_NICKNAMES
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>()
-        } else {
-            configured.to_vec()
-        };
-        for candidate in &candidates {
-            if self.used_nicknames.insert(candidate.to_ascii_lowercase()) {
-                return candidate.clone();
-            }
-        }
-
-        let base = candidates
-            .first()
-            .expect("nickname candidates always have a default");
-        for suffix in 2_u64.. {
-            let candidate = format!("{base} {suffix}");
-            if self.used_nicknames.insert(candidate.to_ascii_lowercase()) {
-                return candidate;
-            }
-        }
-        unreachable!("an unbounded nickname suffix must eventually be unique")
-    }
-
     fn admit_queued(&mut self) -> Vec<SubagentCompletion> {
         let mut completions = Vec::new();
         while self.running < self.max_concurrent {
@@ -1516,23 +1468,23 @@ impl RunRecord {
 
 impl StoredSnapshot {
     fn snapshot(&self) -> SubagentSnapshot {
-        let elapsed = self
-            .finished_after
-            .unwrap_or_else(|| self.started_at.unwrap_or(self.queued_at).elapsed());
+        let elapsed = display_duration(
+            self.finished_after
+                .unwrap_or_else(|| self.started_at.unwrap_or(self.queued_at).elapsed()),
+        );
         SubagentSnapshot {
             id: self.id.clone(),
-            nickname: self.nickname.clone(),
             agent: self.agent.clone(),
-            model: self.model.clone(),
             description: self.description.clone(),
             status: self.status,
             background: self.background,
             parent_tool_call_id: self.parent_tool_call_id.clone(),
             turns: self.turns,
             timeout: self.allocation.timeout(),
-            remaining: self
-                .remaining_after
-                .unwrap_or_else(|| self.allocation.window().remaining()),
+            remaining: display_duration(
+                self.remaining_after
+                    .unwrap_or_else(|| self.allocation.window().remaining()),
+            ),
             phase: self.phase.clone(),
             tool_uses: self.tool_uses,
             tokens: self.tokens,
@@ -1542,6 +1494,11 @@ impl StoredSnapshot {
             activity: self.activity.clone(),
         }
     }
+}
+
+fn display_duration(value: Duration) -> Duration {
+    let milliseconds = u64::try_from(value.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(milliseconds / 100 * 100)
 }
 
 impl From<SubagentStatus> for SubagentRunStatus {

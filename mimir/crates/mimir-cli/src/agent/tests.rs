@@ -301,7 +301,6 @@ fn build_summary_parent_and_child(
                 effective_tools: Vec::new(),
                 mcp_servers: crate::subagents::definition::McpServerScope::None,
                 preloaded_skills: Vec::new(),
-                nickname_candidates: vec!["Child".to_string()],
                 reasoning_level: None,
                 allocation: crate::subagents::runs::SubagentAllocation::new(
                     std::num::NonZeroU64::new(60).expect("positive timeout"),

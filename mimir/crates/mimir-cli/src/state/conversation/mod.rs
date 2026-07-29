@@ -232,6 +232,7 @@ pub enum SubagentToolInput {
         background: bool,
     },
     Result {
+        agent_id: Option<String>,
         wait: bool,
     },
     Message,
@@ -875,6 +876,21 @@ pub(crate) fn find_tool_by_id_mut<'a>(
     id: &str,
 ) -> Option<&'a mut ToolCall> {
     find_tool_matching_mut(parts, |tool| tool.id == id)
+}
+
+pub(crate) fn find_subagent_result_mut<'a>(
+    parts: &'a mut [TurnPart],
+    agent_id: &str,
+) -> Option<&'a mut ToolCall> {
+    find_tool_matching_mut(parts, |tool| {
+        matches!(
+            tool.input.subagent.as_ref(),
+            Some(SubagentToolInput::Result {
+                agent_id: Some(id),
+                ..
+            }) if id == agent_id
+        ) && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
+    })
 }
 
 fn find_tool_matching_mut(

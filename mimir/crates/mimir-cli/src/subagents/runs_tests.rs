@@ -597,7 +597,6 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         effective_tools: Vec::new(),
         mcp_servers: crate::subagents::definition::McpServerScope::None,
         preloaded_skills: Vec::new(),
-        nickname_candidates: Vec::new(),
         reasoning_level: None,
         allocation: SubagentAllocation::new(
             NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
@@ -612,9 +611,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
 fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     SubagentSnapshot {
         id: id.to_string(),
-        nickname: "Atlas".to_string(),
         agent: "agent".to_string(),
-        model: String::new(),
         description: "Lifecycle probe".to_string(),
         status: SubagentStatus::Running,
         background,
@@ -1021,51 +1018,6 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
 }
 
 #[tokio::test]
-async fn nicknames_are_unique_and_custom_candidates_fall_back_to_suffixes() {
-    let (runs, _starts) = controlled_runs(1);
-    let first = runs
-        .launch(launch("first", true, 5))
-        .expect("first run should launch");
-    let second = runs
-        .launch(launch("second", true, 5))
-        .expect("second run should launch");
-    let mut custom_launch = launch("custom one", true, 5);
-    custom_launch.nickname_candidates = vec!["Scout".to_string()];
-    let custom_one = runs
-        .launch(custom_launch.clone())
-        .expect("custom run should launch");
-    custom_launch.description = "custom two".to_string();
-    let custom_two = runs
-        .launch(custom_launch)
-        .expect("second custom run should launch");
-
-    assert_eq!(
-        runs.snapshot(&first).expect("first snapshot").nickname,
-        "Atlas"
-    );
-    assert_eq!(
-        runs.snapshot(&first).expect("first snapshot").model,
-        "subagent-lifecycle-test/test-model"
-    );
-    assert_eq!(
-        runs.snapshot(&second).expect("second snapshot").nickname,
-        "Delta"
-    );
-    assert_eq!(
-        runs.snapshot(&custom_one)
-            .expect("custom snapshot")
-            .nickname,
-        "Scout"
-    );
-    assert_eq!(
-        runs.snapshot(&custom_two)
-            .expect("custom snapshot")
-            .nickname,
-        "Scout 2"
-    );
-}
-
-#[tokio::test]
 async fn concurrency_changes_apply_without_interrupting_active_runs() {
     let (runs, mut starts) = controlled_runs(1);
     assert!(runs.set_max_concurrent(0).is_err());
@@ -1226,7 +1178,6 @@ async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
         plan_safe: false,
         built_in: true,
         source: None,
-        effective_model: "test-model".to_string(),
         effective_tools: Vec::new(),
         warning: None,
     }]);

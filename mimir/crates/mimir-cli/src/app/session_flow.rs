@@ -199,8 +199,10 @@ impl App {
         let runs = self.subagents.snapshots();
         let definitions = self.subagents.types();
         let warnings = self.subagents.catalog_warnings();
-        if let Overlay::Agents(overlay) = &mut self.state.view.overlay {
-            overlay.refresh(runs, definitions, warnings);
+        if let Overlay::Agents(overlay) = &mut self.state.view.overlay
+            && overlay.refresh(runs, definitions, warnings)
+        {
+            self.state.request_redraw();
         }
     }
 

@@ -60,32 +60,8 @@ pub(super) fn prepare(app: &App, terminal: Rect) -> Option<PreparedAgentsWidget>
         return None;
     }
     let snapshots = visible_widget_snapshots(app, TERMINAL_ROW_RETENTION);
-    let running = snapshots
-        .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
-        .count();
-    let queued = snapshots
-        .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
-        .count();
-    let terminal_count = snapshots
-        .iter()
-        .filter(|snapshot| snapshot.status.is_terminal())
-        .count();
-    if running == 0 && queued == 0 && terminal_count == 0 {
-        return None;
-    }
-    let desired_rows = 1usize
-        .saturating_add(running.saturating_mul(2))
-        .saturating_add(terminal_count)
-        .saturating_add(usize::from(queued > 0));
-    let available_height = terminal
-        .height
-        .saturating_sub(RESERVED_NON_WIDGET_HEIGHT)
-        .min(MAX_WIDGET_HEIGHT);
-    let height = u16::try_from(desired_rows)
-        .unwrap_or(MAX_WIDGET_HEIGHT)
-        .min(available_height);
+    let references = snapshots.iter().collect::<Vec<_>>();
+    let height = widget_height(&references, terminal.height)?;
     Some(PreparedAgentsWidget { snapshots, height })
 }
 
@@ -108,36 +84,30 @@ pub(crate) fn rendered_text_for_test(app: &App, width: u16, terminal_height: u16
 }
 
 fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buffer) {
+    let snapshots = snapshots.iter().collect::<Vec<_>>();
+    let visible = visible_snapshots(&snapshots, area.height);
     let queued = snapshots
         .iter()
         .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
         .count();
-    let displayable = snapshots
+    let visible_running = visible
         .iter()
-        .filter(|snapshot| snapshot.status != SubagentStatus::Queued)
-        .collect::<Vec<_>>();
-    let available_content_rows = usize::from(area.height.saturating_sub(1));
-    let required_rows = displayable
+        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .count();
+    let visible_terminal = visible
         .iter()
-        .map(|snapshot| usize::from(snapshot.status == SubagentStatus::Running) + 1)
-        .sum::<usize>();
-    let needs_tail = queued > 0 || required_rows > available_content_rows;
-    let content_capacity = available_content_rows.saturating_sub(usize::from(needs_tail));
-    let mut used_rows = 0usize;
-    let mut visible = Vec::new();
-    let mut hidden_running = 0usize;
-    let mut hidden_terminal = 0usize;
-    for snapshot in displayable {
-        let rows = usize::from(snapshot.status == SubagentStatus::Running) + 1;
-        if used_rows.saturating_add(rows) <= content_capacity {
-            used_rows = used_rows.saturating_add(rows);
-            visible.push(snapshot);
-        } else if snapshot.status == SubagentStatus::Running {
-            hidden_running = hidden_running.saturating_add(1);
-        } else {
-            hidden_terminal = hidden_terminal.saturating_add(1);
-        }
-    }
+        .filter(|snapshot| snapshot.status.is_terminal())
+        .count();
+    let hidden_running = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .count()
+        .saturating_sub(visible_running);
+    let hidden_terminal = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status.is_terminal())
+        .count()
+        .saturating_sub(visible_terminal);
     let has_tail = queued > 0 || hidden_running > 0 || hidden_terminal > 0;
 
     let title = truncate_to_width("● Agents", usize::from(area.width));
@@ -200,6 +170,70 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
     Paragraph::new(lines).render(area, buffer);
 }
 
+fn widget_height(snapshots: &[&SubagentSnapshot], terminal_height: u16) -> Option<u16> {
+    let running = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .count();
+    let queued = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .count();
+    let terminal = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status.is_terminal())
+        .count();
+    if running == 0 && queued == 0 && terminal == 0 {
+        return None;
+    }
+    let desired_rows = 1usize
+        .saturating_add(running.saturating_mul(2))
+        .saturating_add(terminal)
+        .saturating_add(usize::from(queued > 0));
+    let available_height = terminal_height
+        .saturating_sub(RESERVED_NON_WIDGET_HEIGHT)
+        .min(MAX_WIDGET_HEIGHT);
+    Some(
+        u16::try_from(desired_rows)
+            .unwrap_or(MAX_WIDGET_HEIGHT)
+            .min(available_height),
+    )
+}
+
+fn visible_snapshots<'a>(
+    snapshots: &[&'a SubagentSnapshot],
+    height: u16,
+) -> Vec<&'a SubagentSnapshot> {
+    let queued = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .count();
+    let displayable = snapshots
+        .iter()
+        .copied()
+        .filter(|snapshot| snapshot.status != SubagentStatus::Queued)
+        .collect::<Vec<_>>();
+    let available_content_rows = usize::from(height.saturating_sub(1));
+    let required_rows = displayable
+        .iter()
+        .map(|snapshot| usize::from(snapshot.status == SubagentStatus::Running) + 1)
+        .sum::<usize>();
+    let needs_tail = queued > 0 || required_rows > available_content_rows;
+    let content_capacity = available_content_rows.saturating_sub(usize::from(needs_tail));
+    let mut used_rows = 0usize;
+    displayable
+        .into_iter()
+        .filter(|snapshot| {
+            let rows = usize::from(snapshot.status == SubagentStatus::Running) + 1;
+            if used_rows.saturating_add(rows) > content_capacity {
+                return false;
+            }
+            used_rows = used_rows.saturating_add(rows);
+            true
+        })
+        .collect()
+}
+
 fn visible_widget_snapshots(
     app: &App,
     terminal_retention: std::time::Duration,
@@ -215,10 +249,16 @@ fn visible_widget_snapshots(
         .snapshots
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WidgetVisibility {
-    pub(crate) has_rows: bool,
+    visible_ids: Vec<String>,
     pub(crate) animation_active: bool,
+}
+
+impl WidgetVisibility {
+    pub(crate) fn shows(&self, run_id: &str) -> bool {
+        self.visible_ids.iter().any(|visible| visible == run_id)
+    }
 }
 
 pub(crate) fn tick_snapshots(
@@ -227,11 +267,15 @@ pub(crate) fn tick_snapshots(
 ) -> (Vec<SubagentSnapshot>, WidgetVisibility) {
     use crate::subagents::runs::{SubagentLiveQuery, SubagentRunScope};
 
-    let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, std::time::Duration::ZERO);
-    if let Some(scope) = terminal
-        .filter(|terminal| widget_surface_available(app, *terminal))
-        .and_then(|_| widget_scope(app.subagent_widget_mode()))
-    {
+    let widget_terminal = terminal.filter(|terminal| widget_surface_available(app, *terminal));
+    let widget_scope = widget_terminal.and_then(|_| widget_scope(app.subagent_widget_mode()));
+    let snapshot_retention = if widget_scope.is_some() {
+        TERMINAL_ROW_RETENTION
+    } else {
+        std::time::Duration::ZERO
+    };
+    let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, snapshot_retention);
+    if let Some(scope) = widget_scope {
         query = query.with_presence(
             scope,
             TERMINAL_ROW_RETENTION,
@@ -239,10 +283,26 @@ pub(crate) fn tick_snapshots(
         );
     }
     let result = app.subagents.query_live(query);
+    let visible_ids = widget_terminal
+        .and_then(|terminal| {
+            let snapshots = result
+                .snapshots
+                .iter()
+                .filter(|snapshot| app.subagent_widget_mode().shows(snapshot.background))
+                .collect::<Vec<_>>();
+            let height = widget_height(&snapshots, terminal.height)?;
+            Some(
+                visible_snapshots(&snapshots, height)
+                    .into_iter()
+                    .map(|snapshot| snapshot.id.clone())
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
     (
         result.snapshots,
         WidgetVisibility {
-            has_rows: result.presence.visible,
+            visible_ids,
             animation_active: result.presence.animating,
         },
     )
@@ -371,11 +431,6 @@ fn minimal_metrics(snapshot: &SubagentSnapshot) -> String {
 }
 
 pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [String; 3] {
-    let model = if run.model.is_empty() {
-        String::new()
-    } else {
-        format!("{} · ", run.model)
-    };
     let remaining = remaining_label(run);
     let compactions = if run.compactions == 0 {
         String::new()
@@ -384,20 +439,16 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     };
     let context = run.context_percent.unwrap_or_default();
     let full = format!(
-        "{model}{remaining} · {} tools · {} token ({context}%{compactions})",
+        "{remaining} · {} tools · {} token ({context}%{compactions})",
         run.tool_uses,
         compact_count(run.tokens)
     );
     let compact = format!(
-        "{model}{remaining} · {} tools · {} · {context}%{compactions}",
+        "{remaining} · {} tools · {} · {context}%{compactions}",
         run.tool_uses,
         compact_count(run.tokens)
     );
-    let minimal = if run.model.is_empty() {
-        format!("{remaining} · {}", compact_count(run.tokens))
-    } else {
-        format!("{model}{remaining}")
-    };
+    let minimal = format!("{remaining} · {}", compact_count(run.tokens));
     [full, compact, minimal]
 }
 
@@ -419,11 +470,7 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
     if width == 0 {
         return Vec::new();
     }
-    let name = format!(
-        "{} {}",
-        snapshot.nickname,
-        display_agent_name(&snapshot.agent)
-    );
+    let name = display_agent_name(&snapshot.agent);
     let name_width = usize::from(name.as_str().cell_width());
     if name_width >= width {
         return vec![Span::styled(
@@ -524,24 +571,6 @@ pub(crate) fn display_agent_name(name: &str) -> String {
     )
 }
 
-pub(crate) fn presentation_identity(run: &SubagentRunPresentation) -> String {
-    if run.nickname.trim().is_empty() {
-        display_agent_name(&run.agent)
-    } else {
-        single_line(&run.nickname)
-    }
-}
-
-pub(crate) fn presentation_label(run: &SubagentRunPresentation) -> String {
-    let identity = presentation_identity(run);
-    let definition = display_agent_name(&run.agent);
-    if identity.eq_ignore_ascii_case(&definition) {
-        identity
-    } else {
-        format!("{identity} · {definition}")
-    }
-}
-
 fn compact_count(value: u64) -> String {
     if value >= 1_000_000 {
         compact_decimal(value, 1_000_000, "m")
@@ -617,9 +646,7 @@ mod tests {
     ) -> SubagentSnapshot {
         SubagentSnapshot {
             id: id.to_string(),
-            nickname: "Atlas".to_string(),
             agent: "explore".to_string(),
-            model: String::new(),
             description: description.to_string(),
             status,
             background,
@@ -675,6 +702,44 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(ids, ["background", "foreground"]);
+    }
+
+    #[test]
+    fn tick_visibility_tracks_only_runs_rendered_by_the_widget() {
+        let app = app_with_mode(AgentWidgetMode::Background);
+        for index in 0..5 {
+            insert(
+                &app,
+                snapshot(
+                    &format!("running-{index}"),
+                    SubagentStatus::Running,
+                    true,
+                    "Overflow work",
+                ),
+            );
+        }
+        insert(
+            &app,
+            snapshot("queued", SubagentStatus::Queued, true, "Queued work"),
+        );
+
+        let (snapshots, visibility) = tick_snapshots(&app, Some(Rect::new(0, 0, 80, 24)));
+
+        assert!(visibility.shows("running-0"));
+        assert!(visibility.shows("running-1"));
+        assert!(visibility.shows("running-2"));
+        assert!(!visibility.shows("running-3"));
+        assert!(!visibility.shows("running-4"));
+        assert!(!visibility.shows("queued"));
+        for snapshot in snapshots {
+            let progress = inline_progress(&snapshot, visibility.shows(&snapshot.id));
+            if visibility.shows(&snapshot.id) {
+                assert!(!progress.contains('\n'));
+            } else {
+                assert!(progress.contains("15m00s left"));
+                assert!(progress.contains("\n⎿ "));
+            }
+        }
     }
 
     fn insert(app: &App, snapshot: SubagentSnapshot) {
@@ -786,22 +851,20 @@ mod tests {
             true,
             "Find auth files",
         );
-        run.model = "chatgpt/gpt-5.5".to_string();
         run.compactions = 2;
         insert(&app, run);
 
         assert_eq!(prepared_height(&app, 24), 3);
         let rendered = rendered_text(&app, 120, 3);
 
-        assert!(rendered.contains("Atlas Explore"));
-        assert!(!rendered.contains("Atlas · Explore"));
-        assert!(rendered.contains("chatgpt/gpt-5.5"));
+        assert!(rendered.contains("Explore"));
+        assert!(!rendered.contains("chatgpt/gpt-5.5"));
         assert!(rendered.contains("15m00s left"));
         assert!(!rendered.contains("implement · 15m00s left"));
         assert!(rendered.contains("5 tools"));
         assert!(!rendered.contains("4s"));
         assert!(rendered.contains("searching…"));
-        assert!(rendered_text(&app, 80, 3).contains("chatgpt/gpt-5.5"));
+        assert!(!rendered_text(&app, 80, 3).contains("chatgpt/gpt-5.5"));
     }
 
     #[test]

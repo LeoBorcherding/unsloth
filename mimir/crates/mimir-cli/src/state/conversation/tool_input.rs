@@ -112,6 +112,7 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
     }
     if object.contains_key("agent_id") || object.contains_key("wait") {
         return Some(SubagentToolInput::Result {
+            agent_id: string_argument(arguments, "agent_id"),
             wait: arguments
                 .get("wait")
                 .and_then(Value::as_bool)

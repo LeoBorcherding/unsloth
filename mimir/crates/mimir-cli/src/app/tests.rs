@@ -628,9 +628,7 @@ fn completed_subagent_snapshot(
 ) -> crate::subagents::runs::SubagentSnapshot {
     crate::subagents::runs::SubagentSnapshot {
         id: id.to_string(),
-        nickname: "Atlas".to_string(),
         agent: "explore".to_string(),
-        model: String::new(),
         description: description.to_string(),
         status: crate::subagents::runs::SubagentStatus::Completed,
         background: true,

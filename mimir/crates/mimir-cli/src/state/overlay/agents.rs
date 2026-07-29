@@ -121,7 +121,10 @@ impl AgentsOverlay {
         runs: Vec<SubagentSnapshot>,
         definitions: Vec<SubagentType>,
         catalog_warnings: Vec<String>,
-    ) {
+    ) -> bool {
+        let changed = self.runs != runs
+            || self.definitions != definitions
+            || self.catalog_warnings != catalog_warnings;
         self.runs = runs;
         self.definitions = definitions;
         self.catalog_warnings = catalog_warnings;
@@ -132,6 +135,7 @@ impl AgentsOverlay {
             self.run_mode = AgentsRunMode::List;
         }
         self.clamp_selection();
+        changed
     }
 
     pub(crate) fn select_previous(&mut self) {

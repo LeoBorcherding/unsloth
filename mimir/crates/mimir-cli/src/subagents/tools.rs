@@ -69,6 +69,12 @@ impl AgentTool {
             .with_labels(labels)
             .with_preview(ToolPreviewPolicy::Compact)
     }
+
+    fn background_receipt(status: &str, run_id: &str) -> String {
+        format!(
+            "Background subagent is {status} with ID {run_id}. While queued or running, it exclusively owns its stated assignment; do not perform it directly or redelegate overlapping work. Continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary wait should have been used. Takeover is permitted after failure or stopped status; after completion, integration and verification are permitted. You will be notified when it finishes; do not poll or sleep."
+        )
+    }
 }
 
 impl GetSubagentResultTool {
@@ -174,7 +180,7 @@ impl Tool for AgentTool {
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": "Choose true to return an ID immediately while independent work continues, or false to wait for the result at this dependency boundary."
+                    "description": "Choose true only when a concrete non-overlapping parent track can continue, or false to wait for the result at this dependency boundary."
                 }
             },
             "required": ["agent", "task", "description", "run_in_background"],
@@ -190,12 +196,12 @@ impl Tool for AgentTool {
         explicit_contract(
             self,
             "Launch a fresh-context Mimir subagent.",
-            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context; keep small, tightly coupled, or rapidly iterative work in the parent. Choose foreground when the child's result determines the parent's next useful action. Choose background when the parent has concrete independent work or multiple non-overlapping tracks can progress concurrently, then continue that concrete work after launch. Background completion arrives automatically, so never invent filler work, poll, or sleep while waiting. When required results remain and no useful independent work is left, one get_subagent_result call with wait=true is valid for each required ID. Do not finalize result-dependent work until those results are incorporated; optional work may finish in a later automatic turn. After a checkpoint or completion, launch another child only for genuinely new independent work and never duplicate an active assignment. Choose the best-matching existing definition; use built-in explore for read-only investigation or agent for implementation only when no configured specialist is a better match. The selected definition owns any model or reasoning override; otherwise the child inherits the parent's provider/model and session reasoning. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
+            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context; keep small, tightly coupled, or rapidly iterative work in the parent. Choose foreground when the child's result determines the parent's next useful action or no concrete non-overlapping parent work exists. Choose background only when the parent has concrete non-overlapping work or multiple non-overlapping tracks can progress concurrently. After a successful background launch, the queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary get_subagent_result call with wait=true should have been used. Background completion arrives automatically, so never invent filler work, poll, or sleep while waiting. Do not finalize result-dependent work until required results are incorporated; optional work may finish in a later automatic turn. If the child fails or is stopped, the parent may take over or redelegate its assignment; after completion, the parent may integrate its result and verify the completed work. Choose the best-matching existing definition; use built-in explore for read-only investigation or agent for implementation only when no configured specialist is a better match. The selected definition owns any model or reasoning override; otherwise the child inherits the parent's provider/model and session reasoning. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
             &[
                 r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow","run_in_background":false}"#,
-                r#"{"agent":"agent","task":"Refactor validation in crates/auth, run its focused tests, and return the changed files and test result.","description":"Refactor auth validation","run_in_background":true}"#,
+                r#"{"agent":"agent","task":"Delegated child track: refactor crates/auth/src/validation.rs and run validation-focused tests. Independent parent track: update crates/auth/README.md; do not modify that file.","description":"Refactor auth validation","run_in_background":true}"#,
             ],
-            "If the agent name is unknown, choose one from the returned available list. Do not add launch-time model or reasoning fields; select an existing configured definition and let Mimir resolve its settings. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID, continue independent work, and use the completion notification or one dependency-boundary wait instead of launching the assignment again.",
+            "If the agent name is unknown, choose one from the returned available list. Do not add launch-time model or reasoning fields; select an existing configured definition and let Mimir resolve its settings. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and honor the child's exclusive ownership while it is queued or running. Continue only the named non-overlapping parent track, or use one dependency-boundary wait instead of repeating the assignment. Takeover or redelegation is permitted after failure or stopped status; completion permits integration and verification.",
         )
     }
 
@@ -241,10 +247,8 @@ impl Tool for AgentTool {
                 .runs
                 .snapshot(&run_id)
                 .map_or("queued", |snapshot| snapshot.status.label());
-            return ToolResult::success(format!(
-                "Background subagent is {status} with ID {run_id}. You will be notified when it finishes; do not poll or sleep."
-            ))
-            .with_presentation(presentation);
+            return ToolResult::success(Self::background_receipt(status, &run_id))
+                .with_presentation(presentation);
         }
 
         let mut cancellation_guard =
@@ -304,12 +308,12 @@ impl Tool for GetSubagentResultTool {
         explicit_contract(
             self,
             "Retrieve a subagent's retained result.",
-            "Capability: returns the full retained output for a background subagent ID. Use it after an automatic completion only when the typed preview says it was truncated and the missing detail is needed. With wait=false (the default), a non-terminal run returns one status snapshot without blocking. With wait=true, one call may synchronize at a dependency boundary after the parent has exhausted useful independent work and its next step depends on the child; cancelling that wait leaves the background subagent running. A terminal response explicitly states completed, failed, or stopped before the retained result or error. Foreground agent calls already return their result directly. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not wait immediately after launch while independent work remains, poll repeatedly, or pair this tool with sleeps.",
+            "Capability: returns the full retained output for a background subagent ID. Use it after an automatic completion only when the typed preview says it was truncated and the missing detail is needed. With wait=false (the default), a non-terminal run returns one status snapshot without blocking. With wait=true, one call may synchronize at a dependency boundary after the parent has exhausted concrete non-overlapping work and its next step depends on the child; cancelling that wait leaves the background subagent running. A terminal response explicitly states completed, failed, or stopped before the retained result or error. Foreground agent calls already return their result directly. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not wait immediately after launch while concrete non-overlapping work remains, poll repeatedly, or pair this tool with sleeps.",
             &[
                 r#"{"agent_id":"agent-3f8b2c"}"#,
                 r#"{"agent_id":"agent-3f8b2c","wait":true}"#,
             ],
-            "For an unknown ID, use the exact agent_id from the launch result or completion notification. If the run is still queued or running with wait=false, continue independent work and rely on its notification rather than polling. Once no independent work remains, a single wait=true call is valid when progress depends on that result. After a successful terminal retrieval, do not call again unless the prior output was compacted or unavailable. Failed and stopped runs are terminal and cannot be resumed.",
+            "For an unknown ID, use the exact agent_id from the launch result or completion notification. If the run is still queued or running with wait=false, continue only concrete non-overlapping work and rely on its notification rather than polling. Once no concrete non-overlapping work remains, a single wait=true call is valid when progress depends on that result. After a successful terminal retrieval, do not call again unless the prior output was compacted or unavailable. Failed and stopped runs are terminal and cannot be resumed.",
         )
     }
 
@@ -575,8 +579,12 @@ mod tests {
             assert!(provider_description.contains("\n\nExamples:\n"));
             assert!(provider_description.contains("\n\nRecovery:\n"));
         }
+    }
 
-        let launch = &contracts[AGENT_TOOL_NAME];
+    #[test]
+    fn subagent_contracts_define_delegation_ownership() {
+        let runs = SubagentRuns::new("contract-test", 1, |_| {});
+        let launch = AgentTool::new(runs.clone()).contract();
         assert!(launch.usage.contains("fresh conversation"));
         assert!(launch.usage.contains("same working tree"));
         assert!(
@@ -584,8 +592,6 @@ mod tests {
                 .usage
                 .contains("never invent filler work, poll, or sleep")
         );
-        assert!(launch.usage.contains("one get_subagent_result call"));
-
         assert!(
             launch
                 .usage
@@ -598,13 +604,38 @@ mod tests {
         );
         assert!(launch.recovery.contains("In Plan Mode"));
         assert!(launch.usage.contains("integration reserve"));
-        assert!(launch.usage.contains("Choose foreground when"));
-        assert!(launch.usage.contains("Choose background when"));
-        assert!(launch.usage.contains("concrete independent work"));
+        assert!(
+            launch
+                .usage
+                .contains("queued or running child exclusively owns its stated assignment")
+        );
+        assert!(
+            launch
+                .usage
+                .contains("must not perform it directly or redelegate overlapping work")
+        );
+        assert!(
+            launch
+                .usage
+                .contains("may continue only concrete non-overlapping work")
+        );
+        assert!(launch.usage.contains("child fails or is stopped"));
+        assert!(
+            launch
+                .usage
+                .contains("integrate its result and verify the completed work")
+        );
+        let background_example = launch
+            .examples
+            .iter()
+            .find(|example| example.contains(r#""run_in_background":true"#))
+            .expect("background example");
+        assert!(background_example.contains("Delegated child track:"));
+        assert!(background_example.contains("Independent parent track:"));
         assert!(!launch.usage.contains("Foreground is the default"));
         assert!(!launch.usage.contains("cost"));
 
-        let result = &contracts[GET_SUBAGENT_RESULT_TOOL_NAME];
+        let result = GetSubagentResultTool::new(runs.clone()).contract();
         assert!(result.usage.contains("full retained output"));
         assert!(
             result
@@ -614,11 +645,21 @@ mod tests {
         assert!(result.usage.contains("one call may synchronize"));
         assert!(
             result
+                .usage
+                .contains("exhausted concrete non-overlapping work")
+        );
+        assert!(
+            result
+                .recovery
+                .contains("continue only concrete non-overlapping work")
+        );
+        assert!(
+            result
                 .recovery
                 .contains("do not call again unless the prior output was compacted")
         );
 
-        let steering = &contracts[SEND_SUBAGENT_MESSAGE_TOOL_NAME];
+        let steering = SendSubagentMessageTool::new(runs).contract();
         assert!(steering.usage.contains("does not cancel active work"));
         assert!(
             steering
@@ -627,6 +668,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn background_launch_receipt_transfers_assignment_ownership() {
+        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
+
+        assert!(receipt.contains("exclusively owns its stated assignment"));
+        assert!(receipt.contains("do not perform it directly or redelegate overlapping work"));
+        assert!(receipt.contains("only concrete non-overlapping work"));
+        assert!(receipt.contains("one dependency-boundary wait"));
+        assert!(receipt.contains("after failure or stopped status"));
+        assert!(receipt.contains("after completion, integration and verification are permitted"));
+    }
     #[test]
     fn background_launch_has_distinct_lifecycle_labels() {
         let foreground = AgentTool::execution_presentation(false);
@@ -678,9 +730,7 @@ mod tests {
         super::super::runs::SubagentOutcome {
             snapshot: super::super::runs::SubagentSnapshot {
                 id: "agent-opaque".to_string(),
-                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
-                model: String::new(),
                 description: "Map runtime contracts".to_string(),
                 status,
                 background: true,

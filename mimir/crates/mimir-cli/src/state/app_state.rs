@@ -130,15 +130,15 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub(crate) fn update_agent_launch(
+    pub(crate) fn update_live_subagent(
         &mut self,
-        tool_call_id: &str,
+        parent_tool_call_id: Option<&str>,
         output: &str,
         run: &cersei_types::SubagentRunPresentation,
     ) -> bool {
         let changed = self
             .transcript
-            .update_agent_launch(tool_call_id, output, run);
+            .update_live_subagent(parent_tool_call_id, output, run);
         if changed {
             self.view.dirty = true;
         }

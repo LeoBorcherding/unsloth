@@ -12,6 +12,7 @@ use crate::state::{AgentsOverlay, AgentsRunMode, AgentsSection};
 
 use super::super::{
     layout::centered_rect,
+    subagents::display_agent_name,
     theme::{accent_color, modal_bg, subtle_color, text_color, warning_color},
 };
 use super::shell::{
@@ -110,7 +111,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                     owned_row(
                         &format!(
                             "{}  {} · {}{source} · {progress} · {} tools · {}",
-                            run.agent,
+                            display_agent_name(&run.agent),
                             run.description,
                             run.status.label(),
                             run.tool_uses,
@@ -178,7 +179,13 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
 fn render_run_identity(agents: &AgentsOverlay, run_id: &str, area: Rect, buffer: &mut Buffer) {
     let label = agents.runs.iter().find(|run| run.id == run_id).map_or_else(
         || run_id.to_string(),
-        |run| format!("{}  {} · {run_id}", run.agent, run.description),
+        |run| {
+            format!(
+                "{}  {} · {run_id}",
+                display_agent_name(&run.agent),
+                run.description
+            )
+        },
     );
     Paragraph::new(owned_row(&label, area.width)).render(
         Rect::new(area.x, area.y, area.width, area.height.min(1)),
@@ -245,12 +252,6 @@ fn render_definitions(agents: &AgentsOverlay, area: Rect, buffer: &mut Buffer) {
     }
     let mut details = Vec::new();
     if let Some(definition) = agents.selected_definition() {
-        details.push(detail_line(
-            "Model",
-            &definition.effective_model,
-            area.width,
-            false,
-        ));
         details.push(detail_line(
             "Tools",
             &format!(
@@ -385,9 +386,7 @@ mod tests {
     fn running_agent() -> SubagentSnapshot {
         SubagentSnapshot {
             id: "agent-123".to_string(),
-            nickname: "Atlas".to_string(),
             agent: "agent".to_string(),
-            model: String::new(),
             description: "Refactor auth module".to_string(),
             status: SubagentStatus::Running,
             background: true,
@@ -412,7 +411,6 @@ mod tests {
             plan_safe: true,
             built_in: false,
             source: Some("/workspace/.mimir/agents/reviewer.md".to_string()),
-            effective_model: "anthropic/claude-sonnet-4".to_string(),
             effective_tools: vec!["read_file".to_string(), "grep".to_string()],
             warning: Some("Requested model fell back to the parent".to_string()),
         }
@@ -438,7 +436,7 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains("reviewer"));
-        assert!(text.contains("anthropic/claude-sonnet-4"));
+        assert!(!text.contains("anthropic/claude-sonnet-4"));
         assert!(text.contains("read_file, grep"));
         assert!(text.contains("/workspace/.mimir/agents/reviewer.md"));
         assert!(text.contains("bad.md: unknown tool"));
@@ -463,13 +461,22 @@ mod tests {
     fn run_list_labels_phase_and_remaining_time() {
         let area = Rect::new(0, 0, 120, 24);
         let mut buffer = Buffer::empty(area);
-        let agents = overlay();
+        let mut agents = overlay();
+
+        let mut custom = running_agent();
+        custom.id = "agent-custom".to_string();
+        custom.agent = "explorer".to_string();
+        custom.description = "Inspect custom flow".to_string();
+        agents.runs.push(custom);
 
         render(&agents, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
         assert!(text.contains("implement"));
         assert!(text.contains("15m00s left"));
+        assert!(text.contains("Agent  Refactor auth module"));
+        assert!(!text.contains("agent  Refactor auth module"));
+        assert!(text.contains("Explorer  Inspect custom flow"));
     }
 
     #[test]

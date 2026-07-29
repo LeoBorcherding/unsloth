@@ -3,9 +3,7 @@ use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{McpInvocation, SubagentToolInput, ToolCall, ToolStatus};
-use crate::ui::subagents::{
-    display_agent_name, presentation_identity, presentation_label, presentation_metric_candidates,
-};
+use crate::ui::subagents::{display_agent_name, presentation_metric_candidates};
 
 use super::ToolOutputMode;
 use super::activity::{ToolActivity, activity_from_tool};
@@ -228,13 +226,13 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
         }) => {
             if let Some(run) = run {
                 let title = if *background && tool.status == ToolStatus::Done {
-                    format!("{} started", presentation_identity(run))
+                    format!("{} started", display_agent_name(&run.agent))
                 } else if tool.status.is_error() {
-                    format!("{} failed", presentation_identity(run))
+                    format!("{} failed", display_agent_name(&run.agent))
                 } else if run.status.is_terminal() {
-                    format!("{} {}", presentation_identity(run), run.status.as_str())
+                    format!("{} {}", display_agent_name(&run.agent), run.status.as_str())
                 } else {
-                    presentation_label(run)
+                    display_agent_name(&run.agent)
                 };
                 return ToolHeading::plain(title).with_colon_summary(agent_run_summary(
                     run,
@@ -253,19 +251,23 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
             };
             ToolHeading::plain(title).with_colon_summary(description.clone())
         }
-        Some(SubagentToolInput::Result { wait }) => {
+        Some(SubagentToolInput::Result { wait, .. }) => {
             let title = match (tool.status, run) {
                 (ToolStatus::Preparing | ToolStatus::Running, Some(run)) if *wait => {
-                    format!("Waiting for {}", presentation_identity(run))
+                    format!("Waiting for {}", display_agent_name(&run.agent))
                 }
                 (ToolStatus::Preparing | ToolStatus::Running, Some(run)) => {
-                    format!("Checking {}", presentation_identity(run))
+                    format!("Checking {}", display_agent_name(&run.agent))
                 }
                 (status, Some(run)) if status.is_finished() && run.status.is_terminal() => {
-                    format!("{} {}", presentation_identity(run), run.status.as_str())
+                    format!("{} {}", display_agent_name(&run.agent), run.status.as_str())
                 }
                 (status, Some(run)) if status.is_finished() => {
-                    format!("{} is {}", presentation_identity(run), run.status.as_str())
+                    format!(
+                        "{} is {}",
+                        display_agent_name(&run.agent),
+                        run.status.as_str()
+                    )
                 }
                 (ToolStatus::Preparing | ToolStatus::Running, None) if *wait => {
                     "Waiting for agent".to_string()
@@ -277,14 +279,14 @@ fn agent_heading(tool: &ToolCall) -> ToolHeading {
                 _ => "Agent result".to_string(),
             };
             ToolHeading::plain(title).with_colon_summary(
-                run.and_then(|run| agent_run_summary(run, !run.status.is_terminal()))
+                run.and_then(|run| agent_run_summary(run, false))
                     .or_else(|| non_empty_presentation_summary(tool)),
             )
         }
         Some(SubagentToolInput::Message) => {
             let title = run.map_or_else(
                 || lifecycle_title(tool, "Steering agent"),
-                |run| format!("Steering {}", presentation_identity(run)),
+                |run| format!("Steering {}", display_agent_name(&run.agent)),
             );
             ToolHeading::plain(title).with_colon_summary(
                 run.and_then(|run| agent_run_summary(run, false))
@@ -353,7 +355,7 @@ fn detail_policy(
                     Some(SubagentToolInput::Launch {
                         background: false, ..
                     }) => true,
-                    Some(SubagentToolInput::Result { wait }) => {
+                    Some(SubagentToolInput::Result { wait, .. }) => {
                         *wait
                             || tool
                                 .presentation

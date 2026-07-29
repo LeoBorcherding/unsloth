@@ -1037,9 +1037,7 @@ mod tests {
         for id in ids {
             runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: id.to_string(),
-                nickname: "Atlas".to_string(),
                 agent: "explore".to_string(),
-                model: String::new(),
                 description: "Inspect code".to_string(),
                 status: crate::subagents::runs::SubagentStatus::Completed,
                 background: true,
@@ -1064,9 +1062,7 @@ mod tests {
         }
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
             id: "agent-still-running".to_string(),
-            nickname: "Juno".to_string(),
             agent: "explore".to_string(),
-            model: String::new(),
             description: "Inspect sibling work".to_string(),
             status: crate::subagents::runs::SubagentStatus::Running,
             background: true,
@@ -1132,9 +1128,7 @@ mod tests {
         let runs = crate::subagents::runs::SubagentRuns::new("late-session", 1, |_| {});
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
             id: "agent-late".to_string(),
-            nickname: "Atlas".to_string(),
             agent: "explore".to_string(),
-            model: String::new(),
             description: "Late result".to_string(),
             status: crate::subagents::runs::SubagentStatus::Completed,
             background: true,

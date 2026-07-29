@@ -1,7 +1,7 @@
 use ratatui::text::Line;
 
 use crate::state::{ToolCall, ToolStatus};
-use crate::ui::subagents::{presentation_label, presentation_metric_candidates, spinner_frame};
+use crate::ui::subagents::{display_agent_name, presentation_metric_candidates, spinner_frame};
 
 mod activity;
 mod metadata;
@@ -148,7 +148,7 @@ pub(super) fn tool_is_waiting_for_subagent(tool: &ToolCall) -> bool {
     tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
         && matches!(
             tool.input.subagent,
-            Some(crate::state::SubagentToolInput::Result { wait: true })
+            Some(crate::state::SubagentToolInput::Result { wait: true, .. })
         )
 }
 
@@ -194,16 +194,20 @@ pub(super) fn grouped_subagent_wait_lines(
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
-                let metrics = presentation_metric_candidates(run)[2].clone();
+                let metrics = tool
+                    .output_full()
+                    .filter(|output| output.contains('\n'))
+                    .map(|_| presentation_metric_candidates(run)[2].clone());
                 let description = if description.is_empty() {
                     String::new()
                 } else {
                     format!("  {description}")
                 };
+                let metrics = metrics.map_or_else(String::new, |metrics| format!(" · {metrics}"));
                 format!(
-                    "{connector} {} {}{description} · {metrics}",
+                    "{connector} {} {}{description}{metrics}",
                     subagent_status_icon(run),
-                    presentation_label(run),
+                    display_agent_name(&run.agent),
                 )
             },
         );
