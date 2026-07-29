@@ -112,7 +112,7 @@ fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
         }
         if rendered.is_empty() {
             rendered.push_str(
-                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. Each listed queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary wait should have been used. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover or redelegation; completion permits integration and verification. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
+                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. Each listed queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only substantial concrete non-overlapping work. If no such work existed at launch, background mode was the wrong choice; do not invent filler. If real parent work later runs out and the next step depends on this child, one dependency-boundary wait is allowed. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover or redelegation; completion permits integration and verification. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
             );
         }
         rendered.push_str("<subagent>\n<agent_id>");
@@ -817,7 +817,10 @@ mod tests {
         assert!(model_text.contains("Trace &lt;router&gt; callers"));
         assert!(model_text.contains("exclusively owns its stated assignment"));
         assert!(model_text.contains("must not perform it directly or redelegate overlapping work"));
-        assert!(model_text.contains("only concrete non-overlapping work"));
+        assert!(model_text.contains("only substantial concrete non-overlapping work"));
+        assert!(model_text.contains("background mode was the wrong choice"));
+        assert!(model_text.contains("do not invent filler"));
+        assert!(model_text.contains("real parent work later runs out"));
         assert!(model_text.contains("one dependency-boundary wait"));
         assert!(model_text.contains("Failure or stopped status permits takeover or redelegation"));
         assert!(model_text.contains("completion permits integration and verification"));

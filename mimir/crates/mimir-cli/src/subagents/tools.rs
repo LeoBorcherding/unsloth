@@ -72,7 +72,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it exclusively owns its stated assignment; do not perform it directly or redelegate overlapping work. Continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary wait should have been used. Takeover is permitted after failure or stopped status; after completion, integration and verification are permitted. You will be notified when it finishes; do not poll or sleep."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it exclusively owns its stated assignment; do not perform it directly or redelegate overlapping work. Continue only substantial concrete non-overlapping work. If no such work existed at launch, background mode was the wrong choice; do not invent filler. If real parent work later runs out and the next step depends on this child, one dependency-boundary wait is allowed. Takeover is permitted after failure or stopped status; after completion, integration and verification are permitted. You will be notified when it finishes; do not poll or sleep."
         )
     }
 }
@@ -168,7 +168,7 @@ impl Tool for AgentTool {
             "properties": {
                 "agent": {
                     "type": "string",
-                    "description": "Subagent type, such as agent, explore, or a configured custom name."
+                    "description": "Subagent type, such as agent, explore, or a configured custom name. Select one only after delegation provides clear leverage over direct parent work."
                 },
                 "task": {
                     "type": "string",
@@ -180,7 +180,7 @@ impl Tool for AgentTool {
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": "Choose true only when a concrete non-overlapping parent track can continue, or false to wait for the result at this dependency boundary."
+                    "description": "Choose true only when a substantial concrete non-overlapping parent track can continue. Do not use background merely to start a child before waiting; use false at a dependency boundary after delegation clears the leverage gate."
                 }
             },
             "required": ["agent", "task", "description", "run_in_background"],
@@ -196,12 +196,12 @@ impl Tool for AgentTool {
         explicit_contract(
             self,
             "Launch a fresh-context Mimir subagent.",
-            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Use a subagent when a self-contained specialist investigation or implementation track benefits from fresh context; keep small, tightly coupled, or rapidly iterative work in the parent. Choose foreground when the child's result determines the parent's next useful action or no concrete non-overlapping parent work exists. Choose background only when the parent has concrete non-overlapping work or multiple non-overlapping tracks can progress concurrently. After a successful background launch, the queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If none remains, foreground or one dependency-boundary get_subagent_result call with wait=true should have been used. Background completion arrives automatically, so never invent filler work, poll, or sleep while waiting. Do not finalize result-dependent work until required results are incorporated; optional work may finish in a later automatic turn. If the child fails or is stopped, the parent may take over or redelegate its assignment; after completion, the parent may integrate its result and verify the completed work. Choose the best-matching existing definition; use built-in explore for read-only investigation or agent for implementation only when no configured specialist is a better match. The selected definition owns any model or reasoning override; otherwise the child inherits the parent's provider/model and session reasoning. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
+            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Direct parent execution is the default. Delegation is an escalation, not the default: launch only when expected leverage clearly outweighs fresh-context cold-start, repeated discovery, coordination latency, and integration cost. Valid leverage comes from at least one of: substantial independent work that can run concurrently; broad or high-volume investigation whose noisy intermediate output can be compressed into a concise result; or specialist instructions or tool restrictions that materially improve the outcome. Being self-contained, multi-step, or matched by an available agent description is not sufficient. Keep focused find/read/edit/test sequences, single-area changes, tightly coupled or rapidly iterative work, and work requiring shared evolving context in the parent. Put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Choose foreground only when a substantial delegated track clears this leverage gate and its result determines the parent's next useful action. Choose background only when the parent has substantial concrete non-overlapping work or multiple independent tracks can progress concurrently. Do not launch a background child merely to wait for it; if no such parent work exists, use foreground only when delegation still clears the leverage gate, otherwise work directly. After a successful background launch, the queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. Background completion arrives automatically, so never invent filler work, poll, or sleep while waiting. Do not finalize result-dependent work until required results are incorporated; optional work may finish in a later automatic turn. If the child fails or is stopped, the parent may take over or redelegate its assignment; after completion, the parent may integrate its result and verify the completed work. Choose the best-matching existing definition; use built-in explore for broad or high-volume read-only investigation, or agent for substantial implementation only when no configured specialist is a better match. The selected definition owns any model or reasoning override; otherwise the child inherits the parent's provider/model and session reasoning. Mimir owns the child execution timeout: the agent definition or user default supplies the trusted ceiling, and bounded parents clamp it to preserve a parent integration reserve.",
             &[
-                r#"{"agent":"explore","task":"Trace the authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow","run_in_background":false}"#,
-                r#"{"agent":"agent","task":"Delegated child track: refactor crates/auth/src/validation.rs and run validation-focused tests. Independent parent track: update crates/auth/README.md; do not modify that file.","description":"Refactor auth validation","run_in_background":true}"#,
+                r#"{"agent":"explore","task":"Survey authentication entry points across all workspace crates, trace cross-crate call paths, and return only concrete file and symbol citations. Do not modify files.","description":"Survey auth architecture","run_in_background":false}"#,
+                r#"{"agent":"agent","task":"Delegated child track: refactor the independent crates/auth validation module and its focused tests. Run validation-focused tests; do not modify crates/auth/README.md. Independent parent track: update crates/auth/README.md from the already-approved design.","description":"Refactor auth validation","run_in_background":true}"#,
             ],
-            "If the agent name is unknown, choose one from the returned available list. Do not add launch-time model or reasoning fields; select an existing configured definition and let Mimir resolve its settings. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and honor the child's exclusive ownership while it is queued or running. Continue only the named non-overlapping parent track, or use one dependency-boundary wait instead of repeating the assignment. Takeover or redelegation is permitted after failure or stopped status; completion permits integration and verification.",
+            "If the agent name is unknown, choose one from the returned available list. Do not add launch-time model or reasoning fields; select an existing configured definition and let Mimir resolve its settings. In Plan Mode, choose explore or another catalog entry whose complete toolset is read-only. After a successful background launch, keep its returned ID and honor the child's exclusive ownership while it is queued or running. Continue the named substantial non-overlapping parent track; only after that real track naturally runs out may one dependency-boundary wait replace further progress. Takeover or redelegation is permitted after failure or stopped status; completion permits integration and verification.",
         )
     }
 
@@ -632,8 +632,29 @@ mod tests {
             .expect("background example");
         assert!(background_example.contains("Delegated child track:"));
         assert!(background_example.contains("Independent parent track:"));
-        assert!(!launch.usage.contains("Foreground is the default"));
-        assert!(!launch.usage.contains("cost"));
+        assert!(
+            launch
+                .usage
+                .contains("Direct parent execution is the default")
+        );
+        assert!(
+            launch
+                .usage
+                .contains("Delegation is an escalation, not the default")
+        );
+        assert!(launch.usage.contains("cold-start"));
+        assert!(launch.usage.contains("integration cost"));
+        assert!(launch.usage.contains("Being self-contained, multi-step"));
+        assert!(
+            launch
+                .usage
+                .contains("Do not launch a background child merely to wait")
+        );
+        assert!(
+            launch
+                .usage
+                .contains("focused find/read/edit/test sequences")
+        );
 
         let result = GetSubagentResultTool::new(runs.clone()).contract();
         assert!(result.usage.contains("full retained output"));
@@ -674,7 +695,10 @@ mod tests {
 
         assert!(receipt.contains("exclusively owns its stated assignment"));
         assert!(receipt.contains("do not perform it directly or redelegate overlapping work"));
-        assert!(receipt.contains("only concrete non-overlapping work"));
+        assert!(receipt.contains("only substantial concrete non-overlapping work"));
+        assert!(receipt.contains("background mode was the wrong choice"));
+        assert!(receipt.contains("do not invent filler"));
+        assert!(receipt.contains("real parent work later runs out"));
         assert!(receipt.contains("one dependency-boundary wait"));
         assert!(receipt.contains("after failure or stopped status"));
         assert!(receipt.contains("after completion, integration and verification are permitted"));

@@ -10,11 +10,9 @@ pub(crate) const AGENT_TOOL_NAME: &str = "agent";
 pub(crate) const GET_SUBAGENT_RESULT_TOOL_NAME: &str = "get_subagent_result";
 pub(crate) const SEND_SUBAGENT_MESSAGE_TOOL_NAME: &str = "send_subagent_message";
 
-const BUILTIN_AGENT_DESCRIPTION: &str =
-    "Completes a focused task autonomously with Mimir's coding tools.";
+const BUILTIN_AGENT_DESCRIPTION: &str = "Handles a substantial, independently scoped implementation or investigation when specialist isolation or true parallelism clearly outweighs delegation overhead; not for focused primary-agent work.";
 const BUILTIN_AGENT_INSTRUCTIONS: &str = "Use the available coding tools to investigate and implement the delegated task. Base decisions on current workspace evidence.";
-const BUILTIN_EXPLORE_DESCRIPTION: &str =
-    "Explores the codebase and returns precise, read-only findings.";
+const BUILTIN_EXPLORE_DESCRIPTION: &str = "Performs broad or high-volume read-only exploration and returns compressed, precise findings when keeping search output out of the parent context creates clear leverage; not for targeted lookups or a few files.";
 const BUILTIN_EXPLORE_INSTRUCTIONS: &str = "Explore the requested area without modifying files or external state. You may use shell only for non-mutating evidence such as Git status, diff, and history inspection; do not run tests or applications. Trace relevant code paths, cite concrete files and symbols, and return a concise account of what you found.";
 
 /// Identifies where an agent definition came from.
@@ -408,6 +406,23 @@ fn is_kebab_case(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_describe_selective_delegation_boundaries() {
+        let [general, explore] = AgentDefinition::builtins();
+
+        assert!(general.description.contains("substantial"));
+        assert!(general.description.contains("delegation overhead"));
+        assert!(general.description.contains("not for focused"));
+        assert!(explore.description.contains("broad or high-volume"));
+        assert!(explore.description.contains("compressed"));
+        assert!(explore.description.contains("not for targeted lookups"));
+    }
 }
 
 // Rust guideline compliant 2026-02-21
