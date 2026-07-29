@@ -205,7 +205,11 @@ pub(super) async fn write_test_selected_mode_entry(
     )
 }
 
-pub(super) async fn append_message_rejects_without_rewriting(raw: String, expected_error: &str) {
+pub(super) async fn append_message_rejects_without_rewriting(
+    case: &str,
+    raw: String,
+    expected_error: &str,
+) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("session-a.jsonl");
     tokio::fs::write(&path, &raw).await.unwrap();
@@ -213,8 +217,21 @@ pub(super) async fn append_message_rejects_without_rewriting(raw: String, expect
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     let error = write_test_message_entry(&memory, "session-a", Message::user("new"), None)
         .await
-        .expect_err("append should reject noncanonical JSONL");
+        .expect_err(&format!(
+            "case: {case}: append should reject noncanonical JSONL"
+        ));
 
-    assert!(error.to_string().contains(expected_error));
-    assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    assert!(
+        error.to_string().contains(expected_error),
+        "case: {case}; error: {error}"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(path).await.unwrap(),
+        raw,
+        "case: {case} must preserve durable bytes"
+    );
+    assert!(
+        !memory.cached.lock().contains_key("session-a"),
+        "case: {case} must not populate the hot cache"
+    );
 }

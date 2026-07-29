@@ -87,96 +87,90 @@ async fn ordinary_prompt_uses_input_well_background_and_keeps_complete_border() 
 }
 
 #[tokio::test]
-async fn prompt_textarea_cursor_uses_accent_background() {
-    let mut app = App::new();
-    app.state.prompt.replace_text("draft");
-    let area = Rect::new(0, 0, 40, 3);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!(buffer.content.iter().all(|cell| {
-        cell.bg == super::super::theme::app_bg() || cell.bg == super::super::theme::accent_color()
-    }));
-    assert!(
-        buffer
+async fn prompt_rendered_cursor_coordinate_matrix() {
+    enum Setup {
+        Text(&'static str),
+        Paste(&'static str),
+        InterWord,
+    }
+    let cases = [
+        (
+            "draft cursor cell",
+            Setup::Text("draft"),
+            Rect::new(0, 0, 40, 3),
+            (9, 1),
+        ),
+        (
+            "second text row",
+            Setup::Paste("first\nsecond"),
+            Rect::new(0, 0, 40, 4),
+            (10, 2),
+        ),
+        (
+            "wrapped trailing position",
+            Setup::Text("one two three four five six"),
+            Rect::new(0, 0, 17, 5),
+            (12, 3),
+        ),
+        (
+            "wrapped trailing spaces",
+            Setup::Text("hello "),
+            Rect::new(0, 0, 10, 5),
+            (5, 3),
+        ),
+        (
+            "wrapped inter-word break space",
+            Setup::InterWord,
+            Rect::new(0, 0, 10, 5),
+            (4, 2),
+        ),
+    ];
+    for (case, setup, area, expected_cursor) in cases {
+        let mut app = App::new();
+        match setup {
+            Setup::Text(text) => app.state.insert_str(text),
+            Setup::Paste(text) => app.state.insert_paste(text),
+            Setup::InterWord => {
+                app.state.insert_str("hello world");
+                for _ in 0..6 {
+                    app.state.prompt.apply_edit(TextEdit::new(
+                        TextEditKey::Left,
+                        TextEditModifiers::new(false, false, false),
+                    ));
+                }
+            }
+        }
+        let mut buffer = Buffer::empty(area);
+        let mut cache = PromptRenderCache::default();
+        render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+        let cursor_cells = buffer
             .content
             .iter()
-            .any(|cell| cell.bg == super::super::theme::accent_color())
-    );
-}
-
-#[tokio::test]
-async fn prompt_cursor_stays_visible_on_second_text_row() {
-    let mut app = App::new();
-    app.state.insert_paste("first\nsecond");
-    let area = Rect::new(0, 0, 40, 4);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!(row_text(&buffer, area, 2).contains("second"));
-    assert!(row_has_cursor_background(&buffer, area, 2));
-}
-
-#[tokio::test]
-async fn prompt_cursor_survives_wrapped_trailing_position() {
-    let mut app = App::new();
-    app.state.insert_str("one two three four five six");
-    let area = Rect::new(0, 0, 17, 5);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!((2..area.bottom()).any(|row| row_has_cursor_background(&buffer, area, row)));
-}
-
-#[tokio::test]
-async fn prompt_cursor_tracks_wrapped_trailing_spaces() {
-    let mut app = App::new();
-    app.state.insert_str("hello ");
-    let area = Rect::new(0, 0, 10, 5);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!(row_text(&buffer, area, 2).contains("hello"));
-    assert!(row_has_cursor_background(&buffer, area, 3));
-}
-
-#[tokio::test]
-async fn prompt_cursor_tracks_wrapped_inter_word_space() {
-    let mut app = App::new();
-    app.state.insert_str("hello world");
-    for _ in 0..6 {
-        app.state.prompt.apply_edit(TextEdit::new(
-            TextEditKey::Left,
-            TextEditModifiers::new(false, false, false),
-        ));
+            .enumerate()
+            .filter(|(_, cell)| cell.bg == super::super::theme::accent_color())
+            .map(|(index, _)| {
+                let index = u16::try_from(index).expect("buffer index");
+                (area.x + index % area.width, area.y + index / area.width)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cursor_cells, [expected_cursor], "{case}: exact cursor cell");
+        let cursor = &buffer[expected_cursor];
+        let expected_style = super::super::theme::cursor_style();
+        assert_eq!(
+            cursor.fg,
+            expected_style.fg.unwrap(),
+            "{case}: cursor foreground role"
+        );
+        assert_eq!(
+            cursor.bg,
+            expected_style.bg.unwrap(),
+            "{case}: cursor background role"
+        );
+        assert!(
+            cursor.modifier.contains(Modifier::BOLD),
+            "{case}: cursor emphasis"
+        );
     }
-    let area = Rect::new(0, 0, 10, 5);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    let hello_row = (area.top()..area.bottom())
-        .find(|row| row_text(&buffer, area, *row).contains("hello"))
-        .expect("wrapped first word");
-    let cursor_row = (area.top()..area.bottom())
-        .find(|row| row_has_cursor_background(&buffer, area, *row))
-        .expect("cursor row");
-    assert_eq!(cursor_row, hello_row.saturating_add(1));
-    assert!(!row_has_cursor_background(&buffer, area, hello_row));
 }
 
 #[tokio::test]
@@ -251,102 +245,68 @@ async fn prompt_styles_tracked_large_paste_placeholder() {
 }
 
 #[tokio::test]
-async fn prompt_area_height_tracks_visible_prompt_rows() {
-    let mut app = App::new();
-    let width = prompt_area_width(80, false);
-
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, width, &mut cache)
-        },
-        PROMPT_HEIGHT
-    );
-
-    app.state.prompt.replace_text("one\ntwo\nthree");
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, width, &mut cache)
-        },
-        5
-    );
-
-    app.state.prompt.replace_text("one");
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, width, &mut cache)
-        },
-        PROMPT_HEIGHT
-    );
+async fn prompt_area_height_width_content_maximum_matrix() {
+    let long = std::iter::repeat_n("line", 20)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cases = [
+        ("empty uses minimum", "", 80, PROMPT_HEIGHT),
+        ("three explicit rows", "one\ntwo\nthree", 80, 5),
+        ("single row uses minimum", "one", 80, PROMPT_HEIGHT),
+        ("narrow wrapping", "hello world", 12, 4),
+        ("maximum height cap", long.as_str(), 12, PROMPT_MAX_HEIGHT),
+        ("trailing space and cursor wrap", "hello ", 12, 4),
+        ("repeated trailing spaces", "hello       ", 12, 5),
+    ];
+    for (case, text, terminal_width, expected) in cases {
+        let mut app = App::new();
+        app.state.prompt.replace_text(text);
+        let width = prompt_area_width(terminal_width, false);
+        let mut cache = PromptRenderCache::default();
+        assert_eq!(
+            prompt_area_height_cached(&app, width, &mut cache),
+            expected,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn prompt_area_height_uses_wrapped_rows_and_caps_height() {
-    let mut app = App::new();
-    let narrow_width = prompt_area_width(12, false);
-
-    app.state.prompt.replace_text("hello world");
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, narrow_width, &mut cache)
-        },
-        4
-    );
-
-    app.state.prompt.replace_text(
-        &std::iter::repeat_n("line", 20)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, narrow_width, &mut cache)
-        },
-        PROMPT_MAX_HEIGHT
-    );
-}
-
-#[tokio::test]
-async fn prompt_area_height_counts_trailing_spaces_and_cursor() {
-    let mut app = App::new();
-    let narrow_width = prompt_area_width(12, false);
-
-    app.state.insert_str("hello ");
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, narrow_width, &mut cache)
-        },
-        4
-    );
-
-    app.state.insert_str("      ");
-    assert_eq!(
-        {
-            let mut cache = PromptRenderCache::default();
-            prompt_area_height_cached(&app, narrow_width, &mut cache)
-        },
-        5
-    );
-}
-
-#[tokio::test]
-async fn prompt_render_cache_reuses_height_projection_for_render() {
+async fn prompt_render_cache_preserves_visible_parity_and_reuses_projection() {
     let mut app = App::new();
     app.state.prompt.replace_text("hello world");
     let width = prompt_area_width(80, false);
     let area = Rect::new(0, 0, width, PROMPT_HEIGHT);
-    let mut buffer = Buffer::empty(area);
     let mut cache = PromptRenderCache::default();
+    assert_eq!(
+        prompt_area_height_cached(&app, width, &mut cache),
+        PROMPT_HEIGHT,
+        "height projection"
+    );
+    let mut reused_buffer = Buffer::empty(area);
+    render_prompt_area_cached(&app, area, &mut cache, &mut reused_buffer);
 
-    let _height = prompt_area_height_cached(&app, width, &mut cache);
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert_eq!(cache.rebuild_count(), 1);
+    let mut fresh_buffer = Buffer::empty(area);
+    render_prompt_area_cached(
+        &app,
+        area,
+        &mut PromptRenderCache::default(),
+        &mut fresh_buffer,
+    );
+    assert_eq!(
+        reused_buffer, fresh_buffer,
+        "cached and fresh rendering must be visibly identical"
+    );
+    assert_eq!(
+        row_text(&reused_buffer, area, 1),
+        format!("│ > hello world{}│", " ".repeat(62)),
+        "exact visible prompt row"
+    );
+    assert_eq!(
+        cache.rebuild_count(),
+        1,
+        "height-to-render projection reuse contract"
+    );
 }
 
 #[tokio::test]
@@ -408,87 +368,64 @@ async fn prompt_bottom_border_shows_right_aligned_input_mode() {
 }
 
 #[tokio::test]
-async fn shell_prompt_uses_only_the_standard_marker() {
-    let mut app = App::new();
-    app.state.set_input_mode(InputMode::Shell);
-    let area = Rect::new(0, 0, 40, 3);
-    let mut buffer = Buffer::empty(area);
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    let prompt = row_text(&buffer, area, 1);
-    assert!(prompt.contains("> "));
-    assert!(!prompt.contains("Shell !"));
-    assert_eq!(buffer[(2, 1)].fg, super::super::theme::warning_color());
-}
-
-#[tokio::test]
-async fn prompt_border_uses_mode_color() {
-    let area = Rect::new(0, 0, 40, 3);
-
-    let mut plan_app = App::new();
-    plan_app.state.set_input_mode(InputMode::Plan);
-    let mut plan_buffer = Buffer::empty(area);
-    let mut cache = PromptRenderCache::default();
-    render_prompt_area_cached(&plan_app, area, &mut cache, &mut plan_buffer);
-
-    assert_eq!(plan_buffer[(0, 1)].symbol(), "│");
-    assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::accent_color());
-    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::app_bg());
-
-    let mut shell_app = App::new();
-    shell_app.state.set_input_mode(InputMode::Shell);
-    let mut shell_buffer = Buffer::empty(area);
-    let mut cache = PromptRenderCache::default();
-    render_prompt_area_cached(&shell_app, area, &mut cache, &mut shell_buffer);
-
-    assert_eq!(shell_buffer[(0, 1)].symbol(), "│");
-    assert_eq!(
-        shell_buffer[(0, 1)].fg,
-        super::super::theme::warning_color()
-    );
-    assert_eq!(shell_buffer[(0, 1)].bg, super::super::theme::app_bg());
-}
-
-#[tokio::test]
-async fn plan_prompt_uses_only_the_standard_marker() {
-    let mut app = App::new();
-    app.state.set_input_mode(InputMode::Plan);
-    app.state
-        .prompt
-        .replace_text("make a plan\nchanges are fine");
-    let area = Rect::new(0, 0, 60, 4);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    let first_row = row_text(&buffer, area, 1);
-    let next_row = row_text(&buffer, area, 2);
-    assert!(first_row.contains("> make a plan"));
-    assert!(!first_row.contains("Plan >"));
-    assert_eq!(char_index(&next_row, "changes"), Some(4));
-}
-
-#[tokio::test]
-async fn shell_prompt_wrapped_rows_keep_the_standard_marker_gutter() {
-    let mut app = App::new();
-    app.state.set_input_mode(InputMode::Shell);
-    app.state.prompt.replace_text("one two three four five six");
-    let area = Rect::new(0, 0, 17, 5);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    let first_row = row_text(&buffer, area, 1);
-    let next_row = row_text(&buffer, area, 2);
-    assert!(first_row.contains("> one"));
-    assert!(!first_row.contains("Shell !"));
-    assert_eq!(char_index(&next_row, "three"), Some(4));
+async fn prompt_input_mode_render_matrix() {
+    let cases = [
+        (
+            "shell standard marker",
+            InputMode::Shell,
+            "",
+            Rect::new(0, 0, 40, 3),
+            None,
+        ),
+        (
+            "plan multiline standard gutter",
+            InputMode::Plan,
+            "make a plan\nchanges are fine",
+            Rect::new(0, 0, 60, 4),
+            Some("changes"),
+        ),
+        (
+            "shell wrapped standard gutter",
+            InputMode::Shell,
+            "one two three four five six",
+            Rect::new(0, 0, 17, 5),
+            Some("three"),
+        ),
+    ];
+    for (case, mode, text, area, continuation) in cases {
+        let mut app = App::new();
+        app.state.set_input_mode(mode);
+        app.state.prompt.replace_text(text);
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area_cached(&app, area, &mut PromptRenderCache::default(), &mut buffer);
+        assert_eq!(buffer[(0, 1)].symbol(), "│", "{case}: border glyph");
+        let mode_color = if mode == InputMode::Shell {
+            super::super::theme::warning_color()
+        } else {
+            super::super::theme::accent_color()
+        };
+        assert_eq!(buffer[(0, 1)].fg, mode_color, "{case}: border role");
+        assert_eq!(buffer[(2, 1)].symbol(), ">", "{case}: standard marker");
+        assert_eq!(buffer[(2, 1)].fg, mode_color, "{case}: marker role");
+        assert!(
+            !row_text(&buffer, area, 1).contains("Shell !"),
+            "{case}: no legacy marker"
+        );
+        assert!(
+            !row_text(&buffer, area, 1).contains("Plan >"),
+            "{case}: no legacy marker"
+        );
+        if let Some(continuation) = continuation {
+            let row = (2..area.bottom())
+                .find(|row| row_text(&buffer, area, *row).contains(continuation))
+                .unwrap_or_else(|| panic!("{case}: continuation"));
+            assert_eq!(
+                char_index(&row_text(&buffer, area, row), continuation),
+                Some(4),
+                "{case}: continuation gutter"
+            );
+        }
+    }
 }
 
 #[tokio::test]

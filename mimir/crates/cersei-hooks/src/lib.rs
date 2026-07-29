@@ -882,23 +882,31 @@ mod tests {
         );
         assert_eq!(outcome.context, vec!["note"]);
     }
-
     #[test]
-    fn command_hook_parses_chatgpt_context_envelope() {
-        let outcome = parse_command_hook_stdout(
-            "impeccable",
-            br#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"fix spacing"}}"#,
-        );
+    fn command_hook_context_envelopes_matrix() {
+        let cases = [
+            (
+                "command_hook_parses_chatgpt_context_envelope",
+                br#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"fix spacing"}}"#.as_slice(),
+                vec!["fix spacing"],
+            ),
+            (
+                "command_hook_parses_flat_additional_context_envelope",
+                br#"{"additionalContext":"fix contrast"}"#.as_slice(),
+                vec!["fix contrast"],
+            ),
+        ];
 
-        assert_eq!(outcome.context, vec!["fix spacing"]);
-    }
-
-    #[test]
-    fn command_hook_parses_flat_additional_context_envelope() {
-        let outcome =
-            parse_command_hook_stdout("impeccable", br#"{"additionalContext":"fix contrast"}"#);
-
-        assert_eq!(outcome.context, vec!["fix contrast"]);
+        for (label, stdout, expected_context) in cases {
+            let outcome = parse_command_hook_stdout("impeccable", stdout);
+            assert_eq!(outcome.context, expected_context, "{label}");
+            assert_eq!(
+                outcome.decision,
+                HookDecision::NoOpinion,
+                "{label}: decision"
+            );
+            assert_eq!(outcome.updated_input, None, "{label}: input");
+        }
     }
 
     #[cfg(unix)]

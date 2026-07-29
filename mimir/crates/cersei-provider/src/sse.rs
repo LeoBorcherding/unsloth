@@ -127,33 +127,38 @@ mod tests {
     fn channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<StreamEvent>) {
         mpsc::channel(4)
     }
-
     #[tokio::test]
-    async fn split_delimiter_is_reassembled() {
-        let stream =
-            futures::stream::iter([Ok::<_, String>(b"data: one\n".to_vec()), Ok(b"\n".to_vec())]);
-        let (tx, _rx) = channel();
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-        assert!(
-            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: one")
-        );
+    async fn split_event_delimiters_are_reassembled_matrix() {
+        let cases = [
+            (
+                "split_delimiter_is_reassembled",
+                vec![b"data: one\n".to_vec(), b"\n".to_vec()],
+                vec!["data: one"],
+            ),
+            (
+                "crlf_delimiter_split_across_chunks_is_reassembled",
+                vec![b"data: one\r\n\r".to_vec(), b"\ndata: two\r\n\r\n".to_vec()],
+                vec!["data: one", "data: two"],
+            ),
+        ];
+
+        for (label, chunks, expected_events) in cases {
+            let stream = futures::stream::iter(chunks.into_iter().map(Ok::<_, String>));
+            let (tx, _rx) = channel();
+            let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+            for expected in expected_events {
+                assert!(
+                    matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == expected),
+                    "{label}: expected event {expected:?}"
+                );
+            }
+            assert!(
+                matches!(reader.next_event(&tx).await, SseRead::End),
+                "{label}: expected stream end after all events"
+            );
+        }
     }
 
-    #[tokio::test]
-    async fn crlf_delimiter_split_across_chunks_is_reassembled() {
-        let stream = futures::stream::iter([
-            Ok::<_, String>(b"data: one\r\n\r".to_vec()),
-            Ok(b"\ndata: two\r\n\r\n".to_vec()),
-        ]);
-        let (tx, _rx) = channel();
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
-        assert!(
-            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: one")
-        );
-        assert!(
-            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: two")
-        );
-    }
     #[tokio::test]
     async fn multiple_events_are_returned_in_order() {
         let stream = futures::stream::iter([Ok::<_, String>(b"first\n\nsecond\n\n".to_vec())]);

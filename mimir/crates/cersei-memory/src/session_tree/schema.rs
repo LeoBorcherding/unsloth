@@ -596,16 +596,29 @@ pub struct SessionRunLifecycle {
     pub status: RunLifecycleStatus,
     pub prompt_command_id: String,
     pub budget_source: ExecutionBudgetSource,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub budget_limit_ms: Option<u64>,
     pub started_at: String,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub deadline_at: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub finished_at: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub terminal_cause: Option<ExecutionTerminalCause>,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub final_phase: Option<ExecutionPhase>,
 
     pub consumed_ms: u64,
     pub model_calls: u32,
     pub tool_calls: u32,
+}
+
+fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 /// Lifecycle status for one active plan artifact.

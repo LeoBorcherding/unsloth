@@ -159,6 +159,13 @@ pub async fn fetch_html(
 ) -> Result<String, HttpError> {
     let resp = get(url, opts).await?;
 
+    if !(200..300).contains(&resp.status) {
+        return Err(HttpError::RequestFailed(format!(
+            "HTTP status {}: {}",
+            resp.status, resp.body
+        )));
+    }
+
     let is_html = resp
         .content_type
         .as_deref()

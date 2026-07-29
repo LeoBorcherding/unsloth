@@ -193,11 +193,49 @@ async fn late_and_duplicate_item_events_do_not_reopen_stopped_blocks() {
     assert_eq!(state.completed_items[1]["id"], "rs_1");
     assert_eq!(state.completed_items[1]["encrypted_content"], "replacement");
 }
-
 #[tokio::test]
-async fn consumer_closure_stops_the_parser() {
-    let stream = futures::stream::pending::<std::result::Result<Vec<u8>, String>>();
+async fn consumer_closure_completes_and_drops_pending_source_within_bound() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct DropObservedPending {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl futures::Stream for DropObservedPending {
+        type Item = std::result::Result<Vec<u8>, String>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl Drop for DropObservedPending {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let stream = DropObservedPending {
+        dropped: Arc::clone(&dropped),
+    };
     let (tx, rx) = mpsc::channel(1);
     drop(rx);
-    parse_byte_stream(stream, tx, Duration::from_secs(60)).await;
+
+    tokio::time::timeout(
+        Duration::from_millis(100),
+        parse_byte_stream(stream, tx, Duration::from_secs(60)),
+    )
+    .await
+    .expect("parser must observe receiver closure instead of waiting for provider data");
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "receiver closure must release the pending provider source"
+    );
 }

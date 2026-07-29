@@ -127,32 +127,34 @@ impl Tool for CreateFileTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn schema_prefers_workspace_relative_paths() {
-        let schema = CreateFileTool.input_schema();
-        let description = schema["properties"]["path"]["description"]
-            .as_str()
-            .expect("path description should be a string");
+    fn create_file_schema_and_contract_matrix() {
+        let cases = [
+            "schema_prefers_workspace_relative_paths",
+            "create_contract_rejects_existing_files",
+        ];
 
-        assert!(description.contains("Workspace-relative file path preferred"));
-        assert!(description.contains("Absolute paths are also accepted"));
-        assert!(description.contains("copy that exact path"));
-    }
-
-    #[test]
-    fn create_contract_rejects_existing_files() {
-        let contract = CreateFileTool.contract();
-
-        assert!(contract.summary.contains("Create a new"));
-        assert!(
-            contract
-                .summary
-                .contains("Existing paths require edit_file")
-        );
-        assert!(contract.usage.is_empty());
-        assert!(contract.examples.is_empty());
-        assert!(contract.recovery.is_empty());
+        for label in cases {
+            match label {
+                "schema_prefers_workspace_relative_paths" => assert_eq!(
+                    CreateFileTool.input_schema()["properties"]["path"]["description"],
+                    crate::path_guidance::FILE_PATH_DESCRIPTION,
+                    "{label}"
+                ),
+                "create_contract_rejects_existing_files" => {
+                    let contract = CreateFileTool.contract();
+                    assert_eq!(
+                        contract.summary,
+                        "Create a new regular file and missing parent directories from complete content. Existing paths require edit_file, and anchor prefixes in content are stripped.",
+                        "{label}: summary"
+                    );
+                    assert_eq!(contract.usage, "", "{label}: usage");
+                    assert_eq!(contract.examples, Vec::<String>::new(), "{label}: examples");
+                    assert_eq!(contract.recovery, "", "{label}: recovery");
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[tokio::test]

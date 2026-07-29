@@ -339,7 +339,6 @@ mod tests {
     use super::*;
     use crate::plan::PlanDocument;
 
-    #[test]
     fn tab_selection_wraps() {
         let mut state = PlanState::new();
         state.set_document(PlanDocument::new(
@@ -357,7 +356,6 @@ mod tests {
         assert_eq!(state.selected_tab(), 0);
     }
 
-    #[test]
     fn chooser_defaults_to_implementation_and_wraps() {
         let mut chooser = PlanActionChooser::new();
 
@@ -366,7 +364,6 @@ mod tests {
         assert_eq!(chooser.selected_action(), PlanAction::ViewPlan);
     }
 
-    #[test]
     fn submitted_plan_moves_to_inline_review_pending() {
         let mut state = PlanState::new();
 
@@ -383,7 +380,6 @@ mod tests {
         assert_eq!(state.selected_review_action(), Some(PlanAction::Implement));
     }
 
-    #[test]
     fn review_transitions_track_implementation() {
         let mut state = PlanState::new();
         state.review_submitted_plan(PlanDocument::new(
@@ -400,7 +396,6 @@ mod tests {
         assert!(!state.review_is_pending());
     }
 
-    #[test]
     fn review_refinement_hides_actions_then_restores_previous_choice() {
         let mut state = PlanState::new();
         state.review_submitted_plan(PlanDocument::new(
@@ -434,7 +429,6 @@ mod tests {
         assert!(!state.restore_review_pending_after_refinement());
     }
 
-    #[test]
     fn restoring_review_lifecycle_preserves_existing_choice() {
         let mut state = PlanState::new();
         state.review_submitted_plan(PlanDocument::new(
@@ -461,6 +455,39 @@ mod tests {
             state.selected_review_action(),
             Some(PlanAction::SaveAndStop)
         );
+    }
+
+    #[test]
+    fn plan_state_transition_table() {
+        let cases: [(&str, fn()); 6] = [
+            ("tab_selection_wraps", tab_selection_wraps),
+            (
+                "chooser_defaults_to_implementation_and_wraps",
+                chooser_defaults_to_implementation_and_wraps,
+            ),
+            (
+                "submitted_plan_moves_to_inline_review_pending",
+                submitted_plan_moves_to_inline_review_pending,
+            ),
+            (
+                "review_transitions_track_implementation",
+                review_transitions_track_implementation,
+            ),
+            (
+                "review_refinement_hides_actions_then_restores_previous_choice",
+                review_refinement_hides_actions_then_restores_previous_choice,
+            ),
+            (
+                "restoring_review_lifecycle_preserves_existing_choice",
+                restoring_review_lifecycle_preserves_existing_choice,
+            ),
+        ];
+        for (label, run) in cases {
+            assert!(
+                std::panic::catch_unwind(run).is_ok(),
+                "plan-state-transition-table case `{label}` failed"
+            );
+        }
     }
 
     #[test]

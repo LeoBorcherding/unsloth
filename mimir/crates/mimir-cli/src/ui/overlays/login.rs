@@ -593,18 +593,28 @@ mod tests {
     }
 
     #[test]
-    fn login_header_renders_inside_modal() {
+    fn login_modal_row_geometry_style_matrix() {
         let login = LoginOverlay::new(1);
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = Buffer::empty(area);
-
         render_provider_picker(&login, area, true, &mut buffer);
-
         let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, PROVIDER_PICKER_HEIGHT);
-        let top_row = buffer_row(&buffer, area, modal.y);
-        let header_row = buffer_row(&buffer, area, modal.y + 1);
-        assert!(!top_row.contains(LOGIN_HEADER_LABEL));
-        assert!(header_row.contains(LOGIN_HEADER_LABEL));
+        for (case, row, expected_label) in [
+            ("modal border excludes header", modal.y, false),
+            ("header is inside modal", modal.y + 1, true),
+        ] {
+            let text = buffer_row(&buffer, area, row);
+            assert_eq!(text.contains(LOGIN_HEADER_LABEL), expected_label, "{case}");
+        }
+
+        let rows = model_lines(&login, &["a"], 12);
+        assert_eq!(rows.len(), 1, "single model row");
+        assert_eq!(rows[0].width(), 12, "selectable row fills available width");
+        assert_eq!(
+            rows[0].spans[0].style.bg,
+            Some(modal_bg()),
+            "selectable row modal background"
+        );
     }
 
     #[test]
@@ -630,13 +640,5 @@ mod tests {
         assert!(text.contains('╱'));
         assert!(text.contains("openrouter/anthropic/claude-sonnet-4.5"));
         assert!(!text.contains("Select Model"));
-    }
-
-    #[test]
-    fn selectable_rows_pad_to_available_width() {
-        let login = LoginOverlay::new(1);
-        let rows = model_lines(&login, &["a"], 12);
-
-        assert_eq!(rows[0].width(), 12);
     }
 }

@@ -17,7 +17,6 @@ fn normalize_replaces_frontmatter_with_session_id() {
     assert!(!normalized.contains("sessionId: old"));
 }
 
-#[test]
 fn parses_top_level_headings_into_sections() {
     let sections = parse_sections("# Requirements\nA\n## Detail\nB\n# Testing\nC");
 
@@ -27,7 +26,6 @@ fn parses_top_level_headings_into_sections() {
     assert_eq!(sections[1].title, "Testing");
 }
 
-#[test]
 fn parses_saved_submitted_plan_without_duplicate_section_tabs() {
     let markdown = r"# Requirements
 
@@ -74,7 +72,6 @@ Keep submitted-plan sections stable after reload.";
     assert!(sections[2].body.contains("Run focused tests."));
 }
 
-#[test]
 fn plain_section_labels_remain_one_plan_body() {
     let plan = r"• Prior answer
 
@@ -101,7 +98,6 @@ Delivery Steps
     assert!(sections[0].body.contains("FormatterOptions"));
 }
 
-#[test]
 fn supports_headingless_plan_body() {
     let sections = parse_sections("Do this first.");
 
@@ -159,7 +155,6 @@ fn submitted_plan_markdown_uses_tabs_and_delivery_stages() {
     assert!(markdown.contains("2. Verify\nRun focused tests."));
 }
 
-#[test]
 fn submitted_plan_markdown_demotes_nested_top_level_headings() {
     let plan = PlanProposal {
         name: "Structured plan".to_string(),
@@ -181,7 +176,6 @@ fn submitted_plan_markdown_demotes_nested_top_level_headings() {
     assert!(!markdown.contains("\n# Test Notes"));
 }
 
-#[test]
 fn submitted_plan_markdown_strips_plain_repeated_heading() {
     let plan = PlanProposal {
         name: "Structured plan".to_string(),
@@ -207,6 +201,42 @@ fn submitted_plan_markdown_strips_plain_repeated_heading() {
     assert!(markdown.contains("# Auto-Dream Feature Testing\n\nRun focused tests."));
     assert!(!markdown.contains("# Technical Design\n\nTechnical Design"));
     assert!(!markdown.contains("# Auto-Dream Feature Testing\n\nAuto-Dream Feature Testing"));
+}
+
+#[test]
+fn plan_document_parser_fixtures() {
+    let cases: [(&str, fn()); 6] = [
+        (
+            "parses_top_level_headings_into_sections",
+            parses_top_level_headings_into_sections,
+        ),
+        (
+            "parses_saved_submitted_plan_without_duplicate_section_tabs",
+            parses_saved_submitted_plan_without_duplicate_section_tabs,
+        ),
+        (
+            "plain_section_labels_remain_one_plan_body",
+            plain_section_labels_remain_one_plan_body,
+        ),
+        (
+            "supports_headingless_plan_body",
+            supports_headingless_plan_body,
+        ),
+        (
+            "submitted_plan_markdown_demotes_nested_top_level_headings",
+            submitted_plan_markdown_demotes_nested_top_level_headings,
+        ),
+        (
+            "submitted_plan_markdown_strips_plain_repeated_heading",
+            submitted_plan_markdown_strips_plain_repeated_heading,
+        ),
+    ];
+    for (label, run) in cases {
+        assert!(
+            std::panic::catch_unwind(run).is_ok(),
+            "plan-document-parser-fixtures case `{label}` failed"
+        );
+    }
 }
 
 #[test]

@@ -269,61 +269,173 @@ mod tests {
             assert!(detailed.contains(label));
         }
     }
-
     #[test]
-    fn selected_tool_contracts_avoid_broad_tool_suppression_phrases() {
-        let contracts = [
-            ReadFileTool.contract(),
-            ShellTool.contract(),
-            GrepTool.contract(),
-            GlobTool.contract(),
-            EditFileTool.contract(),
-            CreateFileTool.contract(),
-            WebFetchTool.contract(),
-            WebSearchTool::new().contract(),
+    fn selected_tool_contracts_match_reviewed_structured_snapshots() {
+        let compact_cases = [
+            (
+                "read_file",
+                ReadFileTool.contract(),
+                "Read regular text files; directory paths are invalid. Reads over 50 KiB require bounded line ranges; use include_anchors=true to obtain exact edit_file anchors. Unchanged full-file rereads may return a hash notice, reset by compaction.",
+            ),
+            (
+                "search_contents_by_grep",
+                GrepTool.contract(),
+                "Search file contents with a regex and return sorted matches. Scope large searches, paginate broad results, and request anchors when results will feed edit_file.",
+            ),
+            (
+                "search_paths_by_glob",
+                GlobTool.contract(),
+                "Find sorted file paths by glob pattern. Scope large searches and paginate broad result sets.",
+            ),
+            (
+                "create",
+                CreateFileTool.contract(),
+                "Create a new regular file and missing parent directories from complete content. Existing paths require edit_file, and anchor prefixes in content are stripped.",
+            ),
+            (
+                "fetch_url",
+                WebFetchTool.contract(),
+                "Fetch readable text from a specific URL. Bound large pages with max_chars and never put credentials in URLs.",
+            ),
+            (
+                "web_search",
+                WebSearchTool::new().contract(),
+                "Search current public web information. Use recent mode only for fresh updates; availability requires a configured provider API key.",
+            ),
         ];
-        let prohibited = [
-            "only if necessary",
-            "use sparingly",
-            "use tools less",
-            "avoid using tools",
+
+        for (label, contract, expected_summary) in compact_cases {
+            assert_eq!(contract.summary, expected_summary, "{label}: summary");
+            assert_eq!(contract.usage, "", "{label}: usage");
+            assert!(contract.examples.is_empty(), "{label}: examples");
+            assert_eq!(contract.recovery, "", "{label}: recovery");
+            assert_eq!(
+                contract.to_definition().description,
+                expected_summary,
+                "{label}: complete provider-visible description"
+            );
+        }
+
+        let detailed_cases = [
+            (
+                "shell",
+                ShellTool.contract(),
+                "Execute standard non-interactive terminal commands.",
+                shell_expected_usage(),
+                vec![r#"{"command":"pwd"}"#, r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#],
+                "For long-running services, set background=true instead of shell background syntax. Tracked processes are listed in terminal status and cleaned up at session end; inspect that state rather than assuming a process exited.",
+            ),
+            (
+                "edit_file",
+                EditFileTool.contract(),
+                "Edit files using anchored line references.",
+                "Capability: applies broad or multi-hunk edits to existing files using Anchor§line references copied exactly from visible anchored output, such as read_file(include_anchors=true) or updated context returned by edit_file. Anchor words are opaque session-scoped tokens; never invent them from symbols, filenames, or line text. Later reads do not invalidate earlier anchors, and unchanged lines retain their anchors across edits. edit_file reconciles current file content before applying, so each anchor word must still exist and its supplied line content must match the current file. For replace ranges, put the first line in anchor and the last line in end_anchor; never paste the whole range into either field. replace overwrites the inclusive anchor..end_anchor range; insert_before and insert_after insert raw text around anchor and ignore end_anchor. The text field is raw final file content and must not contain anchor prefixes. Batch related independent edits in one files array when ranges do not overlap; if two planned edits touch the same range, merge them into one replace range or use smaller calls when the edit is uncertain.".to_string(),
+                vec![
+                    r#"{"files":[{"path":"src/lib.rs","edits":[{"edit_type":"replace","anchor":"Beacon§let old = true;","end_anchor":"Beacon§let old = true;","text":"let old = false;"}]}]}"#,
+                    r#"{"files":[{"path":"src/lib.rs","edits":[{"edit_type":"replace","anchor":"Beacon§fn old() {","end_anchor":"Harbor§}","text":"fn new() {\n}"}]}]}"#,
+                    r#"{"files":[{"path":"src/lib.rs","edits":[{"edit_type":"replace","anchor":"Beacon§let old = true;","end_anchor":"Beacon§let old = true;","text":"let old = false;"},{"edit_type":"insert_after","anchor":"Harbor§let done = true;","text":"\nlet audited = true;"}]},{"path":"src/main.rs","edits":[{"edit_type":"insert_before","anchor":"Cedar§fn main() {","text":"use crate::run;\n"}]}]}"#,
+                ],
+                "If edit_file reports that an anchor no longer exists or its line content changed, rerun read_file for that affected range with include_anchors=true and retry with current full-line anchors. A later read of another range does not make an earlier anchor stale. Never derive an anchor word from code text. Use smaller edit_file calls when an edit is uncertain, or merge overlapping edits into one replace range.",
+            ),
         ];
-        for contract in contracts {
-            let description = contract.to_definition().description.to_lowercase();
-            for phrase in prohibited {
-                assert!(
-                    !description.contains(phrase),
-                    "{} contract contains broad suppression phrase `{phrase}`",
-                    contract.name
-                );
-            }
+
+        for (label, contract, summary, usage, examples, recovery) in detailed_cases {
+            assert_eq!(contract.summary, summary, "{label}: summary");
+            assert_eq!(contract.usage, usage, "{label}: usage");
+            assert_eq!(contract.examples, examples, "{label}: examples");
+            assert_eq!(contract.recovery, recovery, "{label}: recovery");
+            assert_eq!(
+                contract.to_definition().description,
+                detailed_provider_description(summary, &usage, &examples, recovery),
+                "{label}: complete provider-visible description"
+            );
         }
     }
-    #[test]
-    fn core_contracts_keep_selective_cross_tool_reinforcement() {
-        let grep = GrepTool.contract();
-        let read = ReadFileTool.contract();
-        let edit = EditFileTool.contract();
-        let shell = ShellTool.contract();
-        let submit = SubmitTool.contract();
-        let side_answer = IntermediateAnswerTool.contract();
 
-        assert!(grep.summary.contains("request anchors"));
-        assert!(read.summary.contains("exact edit_file anchors"));
-        assert!(
-            edit.usage
-                .contains("copied exactly from visible anchored output")
-        );
-        assert!(edit.recovery.contains("current full-line anchors"));
-        assert!(shell.usage.contains("brave-by-default"));
-        assert!(shell.usage.contains("terminal status as authoritative"));
-        assert!(submit.usage.contains("after read-only investigation"));
-        assert!(
-            side_answer
-                .summary
-                .contains("without replacing the saved plan")
-        );
-        assert!(side_answer.summary.contains("Use submit instead"));
+    fn detailed_provider_description(
+        summary: &str,
+        usage: &str,
+        examples: &[&str],
+        recovery: &str,
+    ) -> String {
+        let examples = examples
+            .iter()
+            .map(|example| format!("- `{example}`"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "Description:\n{summary}\n\nUsage:\n{usage}\n\nExamples:\n{examples}\n\n\nRecovery:\n{recovery}"
+        )
+    }
+
+    #[test]
+    fn core_contracts_preserve_labelled_cross_tool_reinforcement_fields() {
+        enum Field {
+            Summary,
+            Usage,
+            Recovery,
+        }
+        let cases = [
+            (
+                "grep_requests_anchors",
+                GrepTool.contract(),
+                Field::Summary,
+                "Search file contents with a regex and return sorted matches. Scope large searches, paginate broad results, and request anchors when results will feed edit_file.",
+            ),
+            (
+                "read_provides_edit_anchors",
+                ReadFileTool.contract(),
+                Field::Summary,
+                "Read regular text files; directory paths are invalid. Reads over 50 KiB require bounded line ranges; use include_anchors=true to obtain exact edit_file anchors. Unchanged full-file rereads may return a hash notice, reset by compaction.",
+            ),
+            (
+                "edit_requires_visible_anchors",
+                EditFileTool.contract(),
+                Field::Usage,
+                "Capability: applies broad or multi-hunk edits to existing files using Anchor§line references copied exactly from visible anchored output, such as read_file(include_anchors=true) or updated context returned by edit_file. Anchor words are opaque session-scoped tokens; never invent them from symbols, filenames, or line text. Later reads do not invalidate earlier anchors, and unchanged lines retain their anchors across edits. edit_file reconciles current file content before applying, so each anchor word must still exist and its supplied line content must match the current file. For replace ranges, put the first line in anchor and the last line in end_anchor; never paste the whole range into either field. replace overwrites the inclusive anchor..end_anchor range; insert_before and insert_after insert raw text around anchor and ignore end_anchor. The text field is raw final file content and must not contain anchor prefixes. Batch related independent edits in one files array when ranges do not overlap; if two planned edits touch the same range, merge them into one replace range or use smaller calls when the edit is uncertain.",
+            ),
+            (
+                "edit_recovers_with_current_anchors",
+                EditFileTool.contract(),
+                Field::Recovery,
+                "If edit_file reports that an anchor no longer exists or its line content changed, rerun read_file for that affected range with include_anchors=true and retry with current full-line anchors. A later read of another range does not make an earlier anchor stale. Never derive an anchor word from code text. Use smaller edit_file calls when an edit is uncertain, or merge overlapping edits into one replace range.",
+            ),
+            (
+                "shell_uses_authoritative_terminal_status",
+                ShellTool.contract(),
+                Field::Usage,
+                Box::leak(shell_expected_usage().into_boxed_str()),
+            ),
+            (
+                "submit_follows_read_only_investigation",
+                SubmitTool.contract(),
+                Field::Usage,
+                "Capability: finalizes one complete Plan Mode implementation plan after read-only investigation. Input contains proposal tabs and delivery stages, preferably in a separate delivery_plan; the optional name is normalized to kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy. Stages should be real implementation milestones, not micro-tasks or a final generic testing chore; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
+            ),
+            (
+                "side_answer_defers_plan_changes_to_submit",
+                IntermediateAnswerTool.contract(),
+                Field::Summary,
+                "Answer a Plan Mode side question without replacing the saved plan. Use submit instead when the plan must change.",
+            ),
+        ];
+
+        for (label, contract, field, expected) in cases {
+            let actual = match field {
+                Field::Summary => contract.summary.as_str(),
+                Field::Usage => contract.usage.as_str(),
+                Field::Recovery => contract.recovery.as_str(),
+            };
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    fn shell_expected_usage() -> String {
+        let mut usage = "Capability: executes standard non-interactive terminal commands in the session shell. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across calls. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative before deciding the command or a background process completed. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
+        if cfg!(windows) {
+            usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
+        }
+        usage
     }
 
     fn assert_closed_object_schemas(tool_name: &str, schema: &Value, path: &str) {

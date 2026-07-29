@@ -206,20 +206,32 @@ mod tests {
         let results = glob("*.toml", dir.path()).await.unwrap();
         assert_eq!(results, vec![manifest]);
     }
+    #[test]
+    fn parse_grep_line_preserves_path_line_and_content_matrix() {
+        let cases = [
+            (
+                "test_parse_grep_line",
+                "src/main.rs:42:fn main() {",
+                PathBuf::from("src/main.rs"),
+                42,
+                "fn main() {",
+            ),
+            (
+                "test_parse_grep_line_with_colons",
+                "file.rs:10:let x = \"a:b:c\";",
+                PathBuf::from("file.rs"),
+                10,
+                "let x = \"a:b:c\";",
+            ),
+        ];
 
-    #[tokio::test]
-    async fn test_parse_grep_line() {
-        let m = parse_grep_line("src/main.rs:42:fn main() {").unwrap();
-        assert_eq!(m.file, PathBuf::from("src/main.rs"));
-        assert_eq!(m.line_number, 42);
-        assert_eq!(m.line_content, "fn main() {");
-    }
-
-    #[tokio::test]
-    async fn test_parse_grep_line_with_colons() {
-        let m = parse_grep_line("file.rs:10:let x = \"a:b:c\";").unwrap();
-        assert_eq!(m.line_number, 10);
-        assert_eq!(m.line_content, "let x = \"a:b:c\";");
+        for (label, wire_line, expected_file, expected_line, expected_content) in cases {
+            let parsed =
+                parse_grep_line(wire_line).unwrap_or_else(|| panic!("{label}: line parses"));
+            assert_eq!(parsed.file, expected_file, "{label}: file");
+            assert_eq!(parsed.line_number, expected_line, "{label}: line number");
+            assert_eq!(parsed.line_content, expected_content, "{label}: content");
+        }
     }
 
     #[tokio::test]

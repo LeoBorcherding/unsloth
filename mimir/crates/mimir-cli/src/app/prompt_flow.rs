@@ -616,7 +616,10 @@ impl App {
         self.start_next_follow_up_if_idle();
     }
 
-    fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {
+    pub(super) fn agent_input_for_current_mode(
+        &self,
+        prompt: SubmittedPrompt,
+    ) -> cersei_agent::RunInput {
         let input = prompt.into_agent_input();
         let Some(plan) = self.state.plan.document() else {
             return input;

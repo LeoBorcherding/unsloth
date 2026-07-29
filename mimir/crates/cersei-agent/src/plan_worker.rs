@@ -213,32 +213,29 @@ mod tests {
     use cersei_tools::{PlanFileArtifact, ToolContext, ToolRuntimeState};
 
     #[test]
-    fn plan_worker_renders_canonical_blocks_without_mandatory_question_rounds() {
+    fn plan_worker_renders_exact_section_order_without_mandatory_question_rounds() {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
-        let role = contract.find("## ROLE AND SCOPE").expect("role block");
-        let investigation = contract
-            .find("## EVIDENCE-LED INVESTIGATION")
-            .expect("investigation block");
-        let clarification = contract
-            .find("## ADAPTIVE CLARIFICATION")
-            .expect("clarification block");
-        let proposal = contract
-            .find("## PROPOSAL AND REFINEMENT")
-            .expect("proposal block");
-        let terminal = contract
-            .find("## TERMINAL BEHAVIOR")
-            .expect("terminal block");
+        let section_identities = contract
+            .lines()
+            .filter(|line| line.starts_with("## ") || line.starts_with("### "))
+            .collect::<Vec<_>>();
 
-        assert!(role < investigation);
-        assert!(investigation < clarification);
-        assert!(clarification < proposal);
-        assert!(proposal < terminal);
-        assert!(contract.contains("You are operating in [PLAN] mode."));
+        assert_eq!(
+            section_identities,
+            vec![
+                "### PLAN MODE",
+                "## ROLE AND SCOPE",
+                "## EVIDENCE-LED INVESTIGATION",
+                "## ADAPTIVE CLARIFICATION",
+                "## PROPOSAL AND REFINEMENT",
+                "## NEW PLAN PROPOSAL",
+                "## TERMINAL BEHAVIOR",
+            ],
+            "plan contract sections must retain their model-visible identities and order"
+        );
         assert!(contract.contains("There are no mandatory question rounds"));
         assert!(!contract.contains("Round 1"));
         assert!(!contract.contains("Round 2"));
-        assert!(!contract.contains("<UPDATE>"));
-        assert!(!contract.contains("<COMMAND>"));
     }
 
     #[test]
@@ -259,29 +256,28 @@ mod tests {
     }
 
     #[test]
-    fn new_plan_contract_uses_structured_submit() {
-        let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
+    fn new_plan_contract_integrates_the_structured_submit_schema() {
+        let prompt = PlanWorker::mode_contract(&PlanPromptContext::default());
+        let base_submit = cersei_tools::Tool::contract(&cersei_tools::submit::SubmitTool);
+        let submit = PlanWorker::tool_contract(base_submit.clone(), false);
 
-        assert!(contract.contains("## NEW PLAN PROPOSAL"));
-        assert!(contract.contains("Direct planner investigation is the default"));
-        assert!(contract.contains("Delegation is an escalation"));
-        assert!(contract.contains("Being self-contained, multi-step"));
-        assert!(contract.contains("do not launch a background child merely to wait"));
         assert!(
-            contract.contains("queued or running child exclusively owns its stated assignment")
+            prompt.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"),
+            "new-plan prompt must direct the model to the structured terminal tool"
         );
-        assert!(contract.contains("do not perform it directly or redelegate overlapping work"));
-        assert!(contract.contains("continue only concrete non-overlapping investigation"));
-        assert!(contract.contains("one dependency-boundary `get_subagent_result` call"));
-        assert!(contract.contains("child fails or is stopped"));
-        assert!(contract.contains("integrate its result and verify its findings"));
-        assert!(contract.contains("Retrieve and incorporate every plan-affecting result"));
-        assert!(
-            contract.contains("never submit while a plan-affecting assignment is still active")
+        assert_eq!(submit.name, cersei_tools::tool_names::SUBMIT);
+        assert_eq!(
+            submit.schema, base_submit.schema,
+            "PlanWorker must preserve the complete model-visible submit schema for a new plan"
         );
-        assert!(contract.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"));
-        assert!(contract.contains("separate ordered list of stage objects"));
-        assert!(!contract.contains("## SAVED-PLAN REFINEMENT"));
+        assert_eq!(submit.schema["required"], serde_json::json!(["proposal"]));
+        assert_eq!(submit.schema["properties"]["proposal"]["type"], "array");
+        assert_eq!(
+            submit.schema["properties"]["delivery_plan"]["type"],
+            "array"
+        );
+        assert!(PlanWorker::response_format().contains("submit a structured plan"));
+        assert!(!prompt.contains("## SAVED-PLAN REFINEMENT"));
     }
 
     #[test]

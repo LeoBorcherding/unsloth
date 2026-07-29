@@ -459,7 +459,6 @@ impl fmt::Debug for MimirSession {
 mod tests {
     use super::*;
 
-    #[test]
     fn default_session_has_no_agent_or_stream() {
         let session = MimirSession::new();
 
@@ -468,7 +467,6 @@ mod tests {
         assert_eq!(session.last_prompt(), None);
     }
 
-    #[test]
     fn start_without_agent_returns_error() {
         let mut session = MimirSession::new();
 
@@ -484,12 +482,35 @@ mod tests {
         assert!(!session.is_streaming());
     }
 
-    #[test]
     fn cancel_without_stream_is_safe() {
         let mut session = MimirSession::new();
 
         session.cancel();
 
         assert!(!session.is_streaming());
+    }
+
+    #[test]
+    fn empty_session_lifecycle() {
+        let cases: [(&str, fn()); 3] = [
+            (
+                "default_session_has_no_agent_or_stream",
+                default_session_has_no_agent_or_stream,
+            ),
+            (
+                "start_without_agent_returns_error",
+                start_without_agent_returns_error,
+            ),
+            (
+                "cancel_without_stream_is_safe",
+                cancel_without_stream_is_safe,
+            ),
+        ];
+        for (label, run) in cases {
+            assert!(
+                std::panic::catch_unwind(run).is_ok(),
+                "empty-session-lifecycle case `{label}` failed"
+            );
+        }
     }
 }

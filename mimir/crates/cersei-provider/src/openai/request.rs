@@ -463,16 +463,178 @@ mod tests {
                 .contains("<execution_state>now</execution_state>")
         );
     }
-
     #[test]
-    fn reasoning_budget_sets_openai_reasoning_effort_for_supported_models() {
-        let mut request = CompletionRequest::new("gpt-5.5");
-        request.options.thinking_budget = Some(8_192);
-        let map = ThinkingLevelMap::provider_default();
+    fn reasoning_controls_emit_expected_chat_completion_fields_matrix() {
+        #[derive(Clone, Copy)]
+        enum MapKind {
+            ProviderDefault,
+            Canonical,
+            Glm,
+            Override,
+            None,
+        }
 
-        let body = build_body(&request, "gpt-5.5", false, Some(&map), false);
+        struct Case {
+            label: &'static str,
+            request_model: &'static str,
+            target_model: &'static str,
+            budget: Option<u32>,
+            effort: Option<ReasoningEffort>,
+            map: MapKind,
+            thinking_toggle: bool,
+            expected_effort: Option<&'static str>,
+            expected_enable_thinking: Option<bool>,
+        }
 
-        assert_eq!(body["reasoning_effort"], "medium");
+        let cases = [
+            Case {
+                label: "reasoning_budget_sets_openai_reasoning_effort_for_supported_models",
+                request_model: "gpt-5.5",
+                target_model: "gpt-5.5",
+                budget: Some(8_192),
+                effort: None,
+                map: MapKind::ProviderDefault,
+                thinking_toggle: false,
+                expected_effort: Some("medium"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "glm52_reasoning_budget_uses_high_and_max_efforts::1024",
+                request_model: "glm-5.2-urg",
+                target_model: "glm-5.2-urg",
+                budget: Some(1_024),
+                effort: None,
+                map: MapKind::Glm,
+                thinking_toggle: false,
+                expected_effort: Some("high"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "glm52_reasoning_budget_uses_high_and_max_efforts::4096",
+                request_model: "glm-5.2-urg",
+                target_model: "glm-5.2-urg",
+                budget: Some(4_096),
+                effort: None,
+                map: MapKind::Glm,
+                thinking_toggle: false,
+                expected_effort: Some("high"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "glm52_reasoning_budget_uses_high_and_max_efforts::8192",
+                request_model: "glm-5.2-urg",
+                target_model: "glm-5.2-urg",
+                budget: Some(8_192),
+                effort: None,
+                map: MapKind::Glm,
+                thinking_toggle: false,
+                expected_effort: Some("high"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "glm52_reasoning_budget_uses_high_and_max_efforts::32768",
+                request_model: "glm-5.2-urg",
+                target_model: "glm-5.2-urg",
+                budget: Some(32_768),
+                effort: None,
+                map: MapKind::Glm,
+                thinking_toggle: false,
+                expected_effort: Some("max"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "max_reasoning_budget_sets_xhigh_effort_for_supported_models",
+                request_model: "gpt-5.5",
+                target_model: "gpt-5.5",
+                budget: Some(32_768),
+                effort: None,
+                map: MapKind::Canonical,
+                thinking_toggle: false,
+                expected_effort: Some("xhigh"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "thinking_level_map_overrides_chat_completion_effort_labels",
+                request_model: "openrouter/openai/gpt-5.5",
+                target_model: "openrouter/openai/gpt-5.5",
+                budget: Some(32_768),
+                effort: None,
+                map: MapKind::Override,
+                thinking_toggle: false,
+                expected_effort: Some("max"),
+                expected_enable_thinking: None,
+            },
+            Case {
+                label: "thinking_toggle_emits_enable_thinking_without_reasoning_effort::high",
+                request_model: "qwen3.7-max",
+                target_model: "qwen3.7-max",
+                budget: None,
+                effort: Some(ReasoningEffort::High),
+                map: MapKind::None,
+                thinking_toggle: true,
+                expected_effort: None,
+                expected_enable_thinking: Some(true),
+            },
+            Case {
+                label: "thinking_toggle_emits_enable_thinking_without_reasoning_effort::off",
+                request_model: "qwen3.7-max",
+                target_model: "qwen3.7-max",
+                budget: None,
+                effort: Some(ReasoningEffort::Off),
+                map: MapKind::None,
+                thinking_toggle: true,
+                expected_effort: None,
+                expected_enable_thinking: Some(false),
+            },
+            Case {
+                label: "reasoning_budget_is_omitted_for_non_reasoning_models",
+                request_model: "gpt-4o",
+                target_model: "gpt-4o",
+                budget: Some(8_192),
+                effort: None,
+                map: MapKind::None,
+                thinking_toggle: false,
+                expected_effort: None,
+                expected_enable_thinking: None,
+            },
+        ];
+
+        for case in cases {
+            let mut request = CompletionRequest::new(case.request_model);
+            request.options.thinking_budget = case.budget;
+            request.options.reasoning_effort = case.effort;
+            let map = match case.map {
+                MapKind::ProviderDefault => Some(ThinkingLevelMap::provider_default()),
+                MapKind::Canonical => Some(ThinkingLevelMap::canonical()),
+                MapKind::Glm => Some(ThinkingLevelMap::from_effort_values(["high", "max"])),
+                MapKind::Override => Some(ThinkingLevelMap::from_effort_values([
+                    "low", "medium", "high", "max",
+                ])),
+                MapKind::None => None,
+            };
+
+            let body = build_body(
+                &request,
+                case.target_model,
+                false,
+                map.as_ref(),
+                case.thinking_toggle,
+            );
+            assert_eq!(
+                body.get("reasoning_effort")
+                    .and_then(serde_json::Value::as_str),
+                case.expected_effort,
+                "{}",
+                case.label
+            );
+            assert_eq!(
+                body.get("enable_thinking")
+                    .and_then(serde_json::Value::as_bool),
+                case.expected_enable_thinking,
+                "{}",
+                case.label
+            );
+        }
     }
 
     #[test]
@@ -533,77 +695,6 @@ mod tests {
     }
 
     #[test]
-    fn glm52_reasoning_budget_uses_high_and_max_efforts() {
-        let mut request = CompletionRequest::new("glm-5.2-urg");
-        let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
-
-        for (budget, effort) in [(1_024, "high"), (4_096, "high"), (8_192, "high")] {
-            request.options.thinking_budget = Some(budget);
-            let body = build_body(&request, "glm-5.2-urg", true, Some(&map), false);
-            assert_eq!(body["reasoning_effort"], effort);
-        }
-
-        request.options.thinking_budget = Some(32_768);
-        let body = build_body(&request, "glm-5.2-urg", true, Some(&map), false);
-        assert_eq!(body["reasoning_effort"], "max");
-    }
-
-    #[test]
-    fn max_reasoning_budget_sets_xhigh_effort_for_supported_models() {
-        let mut request = CompletionRequest::new("gpt-5.5");
-        request.options.thinking_budget = Some(32_768);
-        let map = ThinkingLevelMap::canonical();
-
-        let body = build_body(&request, "gpt-5.5", false, Some(&map), false);
-
-        assert_eq!(body["reasoning_effort"], "xhigh");
-    }
-
-    #[test]
-    fn thinking_level_map_overrides_chat_completion_effort_labels() {
-        let mut request = CompletionRequest::new("openrouter/openai/gpt-5.5");
-        request.options.thinking_budget = Some(32_768);
-        let map = ThinkingLevelMap::from_effort_values(["low", "medium", "high", "max"]);
-
-        let body = build_body(
-            &request,
-            "openrouter/openai/gpt-5.5",
-            false,
-            Some(&map),
-            false,
-        );
-
-        assert_eq!(body["reasoning_effort"], "max");
-    }
-
-    #[test]
-    fn thinking_toggle_emits_enable_thinking_without_reasoning_effort() {
-        let mut request = CompletionRequest::new("qwen3.7-max");
-        request.options.reasoning_effort = Some(ReasoningEffort::High);
-
-        let body = build_body(&request, "qwen3.7-max", false, None, true);
-
-        assert_eq!(body["enable_thinking"], true);
-        assert!(body["reasoning_effort"].is_null());
-
-        request.options.reasoning_effort = Some(ReasoningEffort::Off);
-        let body = build_body(&request, "qwen3.7-max", false, None, true);
-
-        assert_eq!(body["enable_thinking"], false);
-        assert!(body["reasoning_effort"].is_null());
-    }
-
-    #[test]
-    fn reasoning_budget_is_omitted_for_non_reasoning_models() {
-        let mut request = CompletionRequest::new("gpt-4o");
-        request.options.thinking_budget = Some(8_192);
-
-        let body = build_body(&request, "gpt-4o", false, None, false);
-
-        assert!(body["reasoning_effort"].is_null());
-    }
-
-    #[test]
     fn tool_definitions_use_provider_safe_names() {
         let mut request = CompletionRequest::new("local");
         request.tools.push(cersei_types::ToolDefinition {
@@ -623,48 +714,39 @@ mod tests {
             "Search-Files.v2"
         );
     }
-
     #[test]
-    fn tool_call_replay_normalizes_null_arguments() {
-        let mut request = CompletionRequest::new("local");
-        request
-            .messages
-            .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "call-1".to_string(),
-                name: "Write".to_string(),
-                arguments: serde_json::Value::Null,
-                provider_data: serde_json::Value::Null,
+    fn tool_call_replay_serializes_arguments_matrix() {
+        let cases = [
+            (
+                "tool_call_replay_normalizes_null_arguments",
+                serde_json::Value::Null,
+                "{}",
+            ),
+            (
+                "tool_call_replay_preserves_object_arguments",
+                serde_json::json!({ "file_path": "vm.js", "content": "code" }),
+                "{\"content\":\"code\",\"file_path\":\"vm.js\"}",
+            ),
+        ];
 
-                provider_metadata: ProviderMetadata::default(),
-            }]));
+        for (label, arguments, expected_wire_arguments) in cases {
+            let mut request = CompletionRequest::new("local");
+            request
+                .messages
+                .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "Write".to_string(),
+                    arguments,
+                    provider_data: serde_json::Value::Null,
+                    provider_metadata: ProviderMetadata::default(),
+                }]));
 
-        let body = build_body(&request, "local", false, None, false);
-
-        assert_eq!(
-            body["messages"][0]["tool_calls"][0]["function"]["arguments"],
-            "{}"
-        );
-    }
-
-    #[test]
-    fn tool_call_replay_preserves_object_arguments() {
-        let mut request = CompletionRequest::new("local");
-        request
-            .messages
-            .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "call-1".to_string(),
-                name: "Write".to_string(),
-                arguments: serde_json::json!({ "file_path": "vm.js", "content": "code" }),
-                provider_data: serde_json::Value::Null,
-
-                provider_metadata: ProviderMetadata::default(),
-            }]));
-
-        let body = build_body(&request, "local", false, None, false);
-
-        assert_eq!(
-            body["messages"][0]["tool_calls"][0]["function"]["arguments"],
-            "{\"content\":\"code\",\"file_path\":\"vm.js\"}"
-        );
+            let body = build_body(&request, "local", false, None, false);
+            assert_eq!(
+                body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+                expected_wire_arguments,
+                "{label}"
+            );
+        }
     }
 }

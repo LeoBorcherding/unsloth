@@ -441,12 +441,57 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
     assert!(app.session.is_streaming());
 }
 
+fn assert_realtime_follow_up_schedule_owner() {
+    let first_id = "prompt-first".to_string();
+    let second_id = "prompt-second".to_string();
+    let first = cersei_agent::RunInput::new("first steering")
+        .realtime_follow_up()
+        .with_prompt_command_id(first_id.clone());
+    let second = cersei_agent::RunInput::new("second steering")
+        .realtime_follow_up()
+        .with_prompt_command_id(second_id.clone());
+    let mut session = crate::session::MimirSession::new();
+    session.push_follow_up(QueuedFollowUp::new(
+        "session-a".to_string(),
+        first_id.clone(),
+        first,
+    ));
+    session.push_follow_up(QueuedFollowUp::new(
+        "session-a".to_string(),
+        second_id.clone(),
+        second,
+    ));
+
+    assert!(
+        session.pop_next_ready_follow_up().is_none(),
+        "the scheduler must not run an unpersisted prompt"
+    );
+    assert!(session.mark_follow_up_persisted(&second_id).is_some());
+    assert!(
+        session.pop_next_ready_follow_up().is_none(),
+        "a persisted later prompt must not overtake the queue head"
+    );
+    assert!(session.mark_follow_up_persisted(&first_id).is_some());
+    let first = session
+        .pop_next_ready_follow_up()
+        .expect("persisted head should schedule first");
+    assert_eq!(first.command_id(), first_id);
+    assert_eq!(first.input().visible_text(), "first steering");
+    let second = session
+        .pop_next_ready_follow_up()
+        .expect("persisted successor should schedule second");
+    assert_eq!(second.command_id(), second_id);
+    assert_eq!(second.input().visible_text(), "second steering");
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "single chronological integration scenario verifies cancellation, persistence, tree shape, restoration, and rendering"
 )]
-async fn realtime_follow_up_persists_one_chronological_visible_turn() {
+async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
+    assert_realtime_follow_up_schedule_owner();
+
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
@@ -742,7 +787,7 @@ async fn late_follow_up_persistence_waits_during_session_resume() {
 }
 
 #[test]
-fn restore_pending_realtime_follow_up_from_lifecycle() {
+fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let session_id = app.session_config.id.clone();
     app.state.plan.start_session(&session_id);
@@ -782,6 +827,19 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     ))
     .realtime_follow_up()
     .with_prompt_command_id("prompt-1");
+
+    let expected_owner_input = input.clone();
+    let mut owner_session = crate::session::MimirSession::new();
+    owner_session.set_pending_follow_ups([QueuedFollowUp::restored(
+        "session-a".to_string(),
+        input.clone(),
+    )]);
+    let owner_restored = owner_session
+        .pop_next_ready_follow_up()
+        .expect("restored durable command is immediately schedulable");
+    assert!(owner_restored.persisted());
+    assert!(!owner_restored.displayed());
+    assert_eq!(owner_restored.into_input(), expected_owner_input);
     let transcript = cersei_memory::SessionTranscript {
         header: None,
         entries: vec![
@@ -955,8 +1013,35 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
     assert_eq!(app.session.late_cancelled_follow_up_count(), 0);
 }
 
+fn assert_cancelled_transcript_owner(
+    transcript: &cersei_memory::SessionTranscript,
+) -> Vec<cersei_memory::SessionPromptCommand> {
+    let durable_messages = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::message)
+        .map(Message::display_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        durable_messages,
+        ["active root", "partial answer before cancel"],
+        "cold history owner must preserve pre-cancel chronology"
+    );
+    let commands = transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .expect("queued follow-up should restore");
+    assert_eq!(commands.len(), 1);
+    let durable_input = cersei_agent::RunInput::from_prompt_command(commands[0].clone());
+    assert_eq!(durable_input.visible_text(), "resume follow-up");
+    assert_eq!(
+        durable_input.prompt_intent(),
+        cersei_agent::PromptIntent::RealtimeFollowUp
+    );
+    commands
+}
+
 #[tokio::test]
-async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
+async fn cancelled_session_cold_restore_preserves_history_and_schedule_order() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
@@ -997,13 +1082,8 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
         .load_transcript(&session_id)
         .await
         .expect("transcript should load");
-    assert_eq!(
-        transcript
-            .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
-            .expect("pending command reducer should run")
-            .len(),
-        1
-    );
+
+    let commands = assert_cancelled_transcript_owner(&transcript);
 
     let mut resumed = App::new_with_events(EventHandler::new_for_test());
     resumed.session_config.id.clone_from(&session_id);
@@ -1012,9 +1092,6 @@ async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
         .state
         .replace_history_transcript(&transcript)
         .expect("transcript should project");
-    let commands = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
-        .expect("queued follow-up should restore");
     resumed.restore_pending_follow_ups(&commands);
     attach_noop_agent_with_memory(&mut resumed, memory);
 

@@ -707,142 +707,217 @@ mod tests {
             Some(10)
         );
     }
-
     #[test]
-    fn request_defaults_and_clamps_count() {
-        let request = SearchRequest::from_input(ToolInput {
-            query: "  rust news  ".to_string(),
-            num_results: Some(99),
-            mode: None,
-        })
-        .expect("request should parse");
+    fn search_request_defaults_and_bounds_matrix() {
+        let cases = [
+            (
+                "request_defaults_and_clamps_count::maximum",
+                "  rust news  ",
+                Some(99),
+                None,
+                "rust news",
+                MAX_NUM_RESULTS,
+                SearchMode::General,
+            ),
+            (
+                "request_defaults_and_clamps_count::minimum",
+                "rust",
+                Some(0),
+                Some(SearchMode::Recent),
+                "rust",
+                1,
+                SearchMode::Recent,
+            ),
+            (
+                "request_uses_default_result_count",
+                "rust",
+                None,
+                None,
+                "rust",
+                DEFAULT_NUM_RESULTS,
+                SearchMode::General,
+            ),
+        ];
 
-        assert_eq!(request.query, "rust news");
-        assert_eq!(request.num_results, MAX_NUM_RESULTS);
-        assert_eq!(request.mode, SearchMode::General);
-
-        let request = SearchRequest::from_input(ToolInput {
-            query: "rust".to_string(),
-            num_results: Some(0),
-            mode: Some(SearchMode::Recent),
-        })
-        .expect("request should parse");
-        assert_eq!(request.num_results, 1);
-        assert_eq!(request.mode, SearchMode::Recent);
+        for (label, query, num_results, mode, expected_query, expected_count, expected_mode) in
+            cases
+        {
+            let request = SearchRequest::from_input(ToolInput {
+                query: query.to_string(),
+                num_results,
+                mode,
+            })
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(request.query, expected_query, "{label}: query");
+            assert_eq!(request.num_results, expected_count, "{label}: count");
+            assert_eq!(request.mode, expected_mode, "{label}: mode");
+        }
     }
 
     #[test]
-    fn request_uses_default_result_count() {
-        let request = SearchRequest::from_input(ToolInput {
-            query: "rust".to_string(),
-            num_results: None,
-            mode: None,
-        })
-        .expect("request should parse");
-
-        assert_eq!(request.num_results, 10);
+    fn provider_parser_normalizes_all_values_and_rejects_unknowns() {
+        let cases = [
+            ("auto", " auto ", Some(WebSearchProvider::Auto)),
+            (
+                "perplexity",
+                " Perplexity ",
+                Some(WebSearchProvider::Perplexity),
+            ),
+            ("exa", "EXA", Some(WebSearchProvider::Exa)),
+            ("brave", " brave", Some(WebSearchProvider::Brave)),
+            ("unknown-provider", "missing", None),
+        ];
+        for (label, input, expected) in cases {
+            assert_eq!(WebSearchProvider::parse(input), expected, "{label}");
+        }
     }
 
     #[test]
-    fn provider_values_cycle_and_parse() {
-        assert_eq!(
-            WebSearchProvider::parse(" Perplexity "),
-            Some(WebSearchProvider::Perplexity)
-        );
-        assert_eq!(WebSearchProvider::parse("missing"), None);
-        assert_eq!(
-            WebSearchProvider::Auto.next(),
-            WebSearchProvider::Perplexity
-        );
-        assert_eq!(WebSearchProvider::Auto.previous(), WebSearchProvider::Brave);
-        assert_eq!(WebSearchProvider::Brave.to_string(), "brave");
+    fn provider_selector_cycles_in_documented_order() {
+        let cases = [
+            (
+                "auto",
+                WebSearchProvider::Auto,
+                WebSearchProvider::Brave,
+                WebSearchProvider::Perplexity,
+            ),
+            (
+                "perplexity",
+                WebSearchProvider::Perplexity,
+                WebSearchProvider::Auto,
+                WebSearchProvider::Exa,
+            ),
+            (
+                "exa",
+                WebSearchProvider::Exa,
+                WebSearchProvider::Perplexity,
+                WebSearchProvider::Brave,
+            ),
+            (
+                "brave",
+                WebSearchProvider::Brave,
+                WebSearchProvider::Exa,
+                WebSearchProvider::Auto,
+            ),
+        ];
+        for (label, provider, expected_previous, expected_next) in cases {
+            assert_eq!(provider.previous(), expected_previous, "{label}: previous");
+            assert_eq!(provider.next(), expected_next, "{label}: next");
+            assert_eq!(provider.to_string(), label, "{label}: display");
+        }
     }
 
     #[test]
-    fn perplexity_adapter_uses_minimal_search_body_for_recent_mode() {
-        let request = SearchRequest {
-            query: "ai regulation".to_string(),
-            num_results: 4,
-            mode: SearchMode::Recent,
-        };
-        let body =
-            serde_json::to_value(perplexity_request_body(&request)).expect("body serializes");
-
-        assert_eq!(body["query"].as_str(), Some("ai regulation"));
-        assert_eq!(body["max_results"].as_u64(), Some(4));
-        assert!(body.get("search_context_size").is_none());
-        assert!(body.get("search_recency_filter").is_none());
+    fn perplexity_request_bodies_are_minimal_for_all_modes_matrix() {
+        let cases = [
+            (
+                "perplexity_adapter_uses_minimal_search_body_for_recent_mode",
+                SearchRequest {
+                    query: "ai regulation".to_string(),
+                    num_results: 4,
+                    mode: SearchMode::Recent,
+                },
+                serde_json::json!({"query": "ai regulation", "max_results": 4}),
+            ),
+            (
+                "perplexity_adapter_uses_minimal_search_body_for_general_mode",
+                SearchRequest {
+                    query: "rust async".to_string(),
+                    num_results: 5,
+                    mode: SearchMode::General,
+                },
+                serde_json::json!({"query": "rust async", "max_results": 5}),
+            ),
+        ];
+        for (label, request, expected_body) in cases {
+            let body = serde_json::to_value(perplexity_request_body(&request))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(body, expected_body, "{label}");
+        }
     }
 
     #[test]
-    fn perplexity_adapter_uses_minimal_search_body_for_general_mode() {
-        let request = SearchRequest {
-            query: "rust async".to_string(),
-            num_results: 5,
-            mode: SearchMode::General,
-        };
-        let body =
-            serde_json::to_value(perplexity_request_body(&request)).expect("body serializes");
-
-        assert!(body.get("search_recency_filter").is_none());
-        assert!(body.get("search_context_size").is_none());
+    fn exa_request_bodies_map_mode_matrix() {
+        let cases = [
+            (
+                "exa_adapter_maps_recent_to_news_mode",
+                SearchRequest {
+                    query: "ai regulation".to_string(),
+                    num_results: 4,
+                    mode: SearchMode::Recent,
+                },
+                serde_json::json!({
+                    "query": "ai regulation",
+                    "type": "auto",
+                    "numResults": 4,
+                    "category": "news",
+                    "contents": {"highlights": {"maxCharacters": 500}}
+                }),
+            ),
+            (
+                "exa_adapter_omits_category_for_general_mode",
+                SearchRequest {
+                    query: "rust async".to_string(),
+                    num_results: 5,
+                    mode: SearchMode::General,
+                },
+                serde_json::json!({
+                    "query": "rust async",
+                    "type": "auto",
+                    "numResults": 5,
+                    "contents": {"highlights": {"maxCharacters": 500}}
+                }),
+            ),
+        ];
+        for (label, request, expected_body) in cases {
+            let body = serde_json::to_value(exa_request_body(&request))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(body, expected_body, "{label}: complete request JSON");
+        }
     }
 
     #[test]
-    fn exa_adapter_maps_recent_to_news_mode() {
-        let request = SearchRequest {
-            query: "ai regulation".to_string(),
-            num_results: 4,
-            mode: SearchMode::Recent,
-        };
-        let body = serde_json::to_value(exa_request_body(&request)).expect("body serializes");
-
-        assert_eq!(body["query"].as_str(), Some("ai regulation"));
-        assert_eq!(body["numResults"].as_u64(), Some(4));
-        assert_eq!(body["type"].as_str(), Some("auto"));
-        assert_eq!(body["category"].as_str(), Some("news"));
-        assert!(body["contents"]["highlights"].is_object());
-    }
-
-    #[test]
-    fn exa_adapter_omits_category_for_general_mode() {
-        let request = SearchRequest {
-            query: "rust async".to_string(),
-            num_results: 5,
-            mode: SearchMode::General,
-        };
-        let body = serde_json::to_value(exa_request_body(&request)).expect("body serializes");
-
-        assert!(body.get("category").is_none());
-    }
-
-    #[test]
-    fn brave_adapter_maps_recent_when_supported() {
+    fn brave_recent_mode_support_matrix() {
         let request = SearchRequest {
             query: "rust async".to_string(),
             num_results: 3,
             mode: SearchMode::Recent,
         };
-        let params = brave_query_params(&request, true);
-
-        assert!(params.contains(&("q".to_string(), "rust async".to_string())));
-        assert!(params.contains(&("count".to_string(), "3".to_string())));
-        assert!(params.contains(&("freshness".to_string(), "pd".to_string())));
-        assert!(recent_degrade_note(request.mode, true).is_none());
-    }
-
-    #[test]
-    fn brave_adapter_degrades_recent_for_unknown_endpoint() {
-        let request = SearchRequest {
-            query: "rust async".to_string(),
-            num_results: 3,
-            mode: SearchMode::Recent,
-        };
-        let params = brave_query_params(&request, false);
-        let note = recent_degrade_note(request.mode, false).expect("recent should degrade");
-
-        assert!(!params.iter().any(|(name, _)| name == "freshness"));
-        assert!(note.contains("returned general web results"));
+        let cases = [
+            (
+                "brave_adapter_maps_recent_when_supported",
+                true,
+                vec![
+                    ("q".to_string(), "rust async".to_string()),
+                    ("count".to_string(), "3".to_string()),
+                    ("freshness".to_string(), "pd".to_string()),
+                ],
+                None,
+            ),
+            (
+                "brave_adapter_degrades_recent_for_unknown_endpoint",
+                false,
+                vec![
+                    ("q".to_string(), "rust async".to_string()),
+                    ("count".to_string(), "3".to_string()),
+                ],
+                Some(
+                    "Recent mode requested, but the configured search endpoint does not advertise freshness support; returned general web results.",
+                ),
+            ),
+        ];
+        for (label, supports_recent, expected_params, expected_note) in cases {
+            assert_eq!(
+                brave_query_params(&request, supports_recent),
+                expected_params,
+                "{label}: params"
+            );
+            assert_eq!(
+                recent_degrade_note(request.mode, supports_recent),
+                expected_note,
+                "{label}: note"
+            );
+        }
     }
 
     #[test]

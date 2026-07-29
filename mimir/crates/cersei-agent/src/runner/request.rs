@@ -1023,6 +1023,8 @@ mod tests {
         CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
     };
 
+    use cersei_tools::Tool as _;
+
     struct NoopProvider;
     struct CacheProvider(&'static str);
 
@@ -1141,6 +1143,64 @@ mod tests {
 
     fn selection_for(turn_mode: TurnMode) -> SelectedMode {
         SelectedMode::new(turn_mode, crate::turn_mode::ModeSelectionOrigin::Requested)
+    }
+    #[test]
+    fn build_contract_preserves_block_and_request_tool_structure() {
+        let expected_tools = vec![
+            cersei_tools::file_read::ReadFileTool
+                .contract()
+                .to_definition(),
+        ];
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tools(vec![Box::new(cersei_tools::file_read::ReadFileTool)])
+            .working_dir("/repo")
+            .build()
+            .expect("boundary-test agent should build");
+        let request = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("inspect the repository")],
+            Vec::new(),
+            selection_for(TurnMode::Build(BuildSubmode::Code)),
+            &ExecutionController::new(None),
+            ModelRequestKind::Ordinary,
+        )
+        .request;
+
+        let system = request
+            .system
+            .as_deref()
+            .expect("the production request must retain its system prompt");
+        let block_identities = [
+            "## ENVIRONMENT",
+            "### PRIMARY OBJECTIVE",
+            "### TASK INTERPRETATION",
+            "### EFFECTIVE REQUEST",
+            "### ACTIVE MODE",
+            "### MODE WORKFLOW",
+            "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints.",
+            "### TOOL USAGE RULES",
+            "### GIT CLEANUP",
+            "## RESPONSE FORMAT",
+        ];
+        let positions = block_identities.map(|identity| {
+            assert_eq!(
+                system.matches(identity).count(),
+                1,
+                "request system prompt must contain exactly one `{identity}` block"
+            );
+            system
+                .find(identity)
+                .expect("count assertion guarantees the block is present")
+        });
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "request system-prompt blocks must retain their exact identities and order"
+        );
+        assert_eq!(
+            request.tools, expected_tools,
+            "the production request must retain the exact rendered tool definitions"
+        );
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {

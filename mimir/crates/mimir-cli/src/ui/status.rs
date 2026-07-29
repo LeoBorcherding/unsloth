@@ -736,13 +736,27 @@ mod tests {
     }
 
     #[test]
-    fn snake_animation_bounces_and_compact_token_formatting_remains_stable() {
-        assert_eq!(snake_segment_start(0), (0, SnakeDirection::Right));
-        assert_eq!(snake_segment_start(3), (3, SnakeDirection::Right));
-        assert_eq!(snake_segment_start(4), (3, SnakeDirection::Left));
-        assert_eq!(snake_segment_start(7), (0, SnakeDirection::Left));
-        assert_eq!(compact_tokens(999), "999");
-        assert_eq!(compact_tokens(1_234), "1.2k");
-        assert_eq!(compact_tokens(1_250_000), "1.3M");
+    fn snake_animation_boundary_matrix() {
+        let cases = [
+            ("right start", 0, (0, SnakeDirection::Right)),
+            ("right edge", 3, (3, SnakeDirection::Right)),
+            ("left turn", 4, (3, SnakeDirection::Left)),
+            ("left edge", 7, (0, SnakeDirection::Left)),
+        ];
+        for (case, tick, expected) in cases {
+            assert_eq!(snake_segment_start(tick), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn compact_token_boundary_matrix() {
+        let cases = [
+            ("plain upper boundary", 999, "999"),
+            ("thousands rounding", 1_234, "1.2k"),
+            ("millions rounding", 1_250_000, "1.3M"),
+        ];
+        for (case, tokens, expected) in cases {
+            assert_eq!(compact_tokens(tokens), expected, "{case}");
+        }
     }
 }

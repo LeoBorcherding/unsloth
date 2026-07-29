@@ -320,61 +320,72 @@ mod tests {
     }
 
     #[test]
-    fn deterministically_selects_frontend_visual_tasks() {
-        let request = "Fix the responsive React checkout layout and inspect it in the browser";
-        assert_eq!(
-            names(request),
-            vec![AcceptancePack::FrontendVisualVerification]
-        );
-        assert_eq!(names(request), names(request));
-    }
-
-    #[test]
-    fn deterministically_selects_ml_reproducibility_tasks() {
-        assert_eq!(
-            names("Train and evaluate a PyTorch classifier with a fixed random seed"),
-            vec![AcceptancePack::MlStatisticalReproducibility]
-        );
-    }
-
-    #[test]
-    fn rejects_broad_model_and_html_documentation_false_positives() {
-        for request in [
-            "Update the provider model catalog",
-            "Document the HTML response format in the README",
-            "Explain the React component API documentation",
-            "Rename the database model field",
-            "Rename React package metadata",
-            "Explain how Playwright screenshot testing works",
-            "Compare PyTorch and TensorFlow for this project",
-            "Make the Rust build reproducible",
-            "Set a random seed for the procedural game map",
-        ] {
-            assert!(names(request).is_empty(), "unexpected pack for {request}");
+    fn acceptance_guidance_classification_cases() {
+        struct Case {
+            name: &'static str,
+            requests: &'static [&'static str],
+            expected: &'static [AcceptancePack],
         }
-    }
 
-    #[test]
-    fn selects_concrete_visual_work_without_framework_keywords() {
-        assert_eq!(
-            names("Fix mobile navbar clipping on the homepage"),
-            vec![AcceptancePack::FrontendVisualVerification]
-        );
-    }
-
-    #[test]
-    fn selects_both_available_packs_and_never_more() {
-        let selected = names(
-            "Build a React dashboard for a PyTorch training experiment and verify screenshots",
-        );
-        assert_eq!(
-            selected,
-            vec![
-                AcceptancePack::FrontendVisualVerification,
-                AcceptancePack::MlStatisticalReproducibility,
-            ]
-        );
-        assert!(selected.len() <= 2);
+        for case in [
+            Case {
+                name: "deterministically_selects_frontend_visual_tasks",
+                requests: &[
+                    "Fix the responsive React checkout layout and inspect it in the browser",
+                ],
+                expected: &[AcceptancePack::FrontendVisualVerification],
+            },
+            Case {
+                name: "deterministically_selects_ml_reproducibility_tasks",
+                requests: &["Train and evaluate a PyTorch classifier with a fixed random seed"],
+                expected: &[AcceptancePack::MlStatisticalReproducibility],
+            },
+            Case {
+                name: "rejects_broad_model_and_html_documentation_false_positives",
+                requests: &[
+                    "Update the provider model catalog",
+                    "Document the HTML response format in the README",
+                    "Explain the React component API documentation",
+                    "Rename the database model field",
+                    "Rename React package metadata",
+                    "Explain how Playwright screenshot testing works",
+                    "Compare PyTorch and TensorFlow for this project",
+                    "Make the Rust build reproducible",
+                    "Set a random seed for the procedural game map",
+                ],
+                expected: &[],
+            },
+            Case {
+                name: "selects_concrete_visual_work_without_framework_keywords",
+                requests: &["Fix mobile navbar clipping on the homepage"],
+                expected: &[AcceptancePack::FrontendVisualVerification],
+            },
+            Case {
+                name: "selects_both_available_packs_and_never_more",
+                requests: &[
+                    "Build a React dashboard for a PyTorch training experiment and verify screenshots",
+                ],
+                expected: &[
+                    AcceptancePack::FrontendVisualVerification,
+                    AcceptancePack::MlStatisticalReproducibility,
+                ],
+            },
+        ] {
+            for request in case.requests {
+                let selected = names(request);
+                assert_eq!(
+                    selected, case.expected,
+                    "case: {}; request: {request}",
+                    case.name
+                );
+                assert_eq!(
+                    names(request),
+                    selected,
+                    "case: {} must be deterministic; request: {request}",
+                    case.name
+                );
+            }
+        }
     }
 
     #[test]

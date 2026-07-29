@@ -93,25 +93,68 @@ async fn graceful_cancellation_precedes_post_response_deadline() {
 }
 
 #[tokio::test]
-async fn cancellation_during_slow_tool_returns_promptly() {
+async fn cancellation_during_slow_tool_drops_work_without_late_result_or_side_effect() {
     let cancel_token = tokio_util::sync::CancellationToken::new();
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let side_effects = Arc::new(AtomicUsize::new(0));
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+    let tool = SlowTool {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        side_effects: Arc::clone(&side_effects),
+        dropped: Mutex::new(Some(dropped_tx)),
+    };
     let agent = Agent::builder()
         .provider(SlowToolOnceProvider::default())
-        .tool(SlowTool)
+        .tool(tool)
+        .memory(memory.clone())
+        .session_id("cancel-slow-tool")
         .cancel_token(cancel_token.clone())
         .build()
         .expect("agent should build");
 
     let run = tokio::spawn(async move { run_agent(&agent, RunInput::new("use slow tool")).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .expect("slow tool must start before cancellation");
     cancel_token.cancel();
 
     let joined = tokio::time::timeout(Duration::from_secs(1), run)
         .await
         .expect("run should return after cancellation")
         .expect("runner task should not panic");
-
     assert!(matches!(joined, Err(CerseiError::Cancelled)));
+    tokio::time::timeout(Duration::from_secs(1), dropped_rx)
+        .await
+        .expect("cancellation must drop the pending tool future")
+        .expect("drop signal sender must survive until future cancellation");
+
+    release.notify_waiters();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        side_effects.load(Ordering::SeqCst),
+        0,
+        "dropped tool work must not commit a late side effect"
+    );
+
+    let stored = memory
+        .load("cancel-slow-tool")
+        .await
+        .expect("cancelled history must remain loadable");
+    let tool_results = stored
+        .iter()
+        .filter_map(Message::as_tool_result)
+        .collect::<Vec<_>>();
+    assert_eq!(tool_results.len(), 1, "exactly one cancellation result is durable");
+    assert_eq!(tool_results[0].tool_name, "SlowTool");
+    assert!(tool_results[0].is_error);
+    assert_eq!(tool_results[0].display_content_text(), "Tool execution cancelled");
+    assert!(
+        stored.iter().all(|message| message.display_text() != "late slow tool result"),
+        "a successful late result must never enter durable history"
+    );
 }
 
 #[tokio::test]

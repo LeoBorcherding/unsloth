@@ -156,36 +156,42 @@ fn responses_body_params_are_sent_without_overriding_core_fields() {
     assert_eq!(body["service_tier"], "flex");
     assert_eq!(body["metadata"]["mode"], "fast");
 }
-
 #[test]
-fn responses_request_includes_prompt_cache_key_hint() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
+fn responses_cache_hint_wire_fields_matrix() {
+    let cases = [
+        (
+            "responses_request_includes_prompt_cache_key_hint",
+            Some("mimir:v1:abc123"),
+            None,
+            Some("mimir:v1:abc123"),
+        ),
+        (
+            "responses_request_keeps_cache_identity_separate_from_session_affinity",
+            Some("mimir:v1:abc123"),
+            Some("mimir-session"),
+            Some("mimir:v1:abc123"),
+        ),
+        (
+            "responses_session_only_cache_hints_do_not_emit_prompt_cache_key",
+            None,
+            Some("mimir-session"),
+            None,
+        ),
+    ];
 
-    let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
+    for (label, cache_family, provider_session_id, expected_cache_key) in cases {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.options.cache_hints.cache_family = cache_family.map(str::to_string);
+        request.options.cache_hints.provider_session_id = provider_session_id.map(str::to_string);
 
-    assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
-}
-
-#[test]
-fn responses_request_keeps_cache_identity_separate_from_session_affinity() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
-    request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
-
-    let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
-
-    assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
-}
-
-#[test]
-fn responses_session_only_cache_hints_do_not_emit_prompt_cache_key() {
-    let mut request = CompletionRequest::new("gpt-5.4");
-    request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
-
-    let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
-
-    assert!(body.get("prompt_cache_key").is_none());
+        let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
+        assert_eq!(
+            body.get("prompt_cache_key")
+                .and_then(serde_json::Value::as_str),
+            expected_cache_key,
+            "{label}"
+        );
+    }
 }
 
 #[test]

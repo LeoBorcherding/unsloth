@@ -243,19 +243,33 @@ mod tests {
     }
 
     #[test]
-    fn sessions_header_and_search_render_inside_modal() {
+    fn sessions_modal_row_geometry_style_matrix() {
         let sessions = SessionsOverlay::new(Vec::new());
         let area = Rect::new(0, 0, 90, 28);
         let mut buffer = Buffer::empty(area);
-
         render_sessions_overlay(&sessions, area, true, &mut buffer);
-
         let layout = sessions_dialog_layout(area);
-        let header_row = buffer_row(&buffer, area, layout.header.y);
-        let input_row = buffer_row(&buffer, area, layout.input.y);
-        assert!(header_row.contains(SESSIONS_HEADER_LABEL));
-        assert!(header_row.contains('╱'));
-        assert!(input_row.contains('>'));
+        let cases = [
+            ("header label", layout.header.y, SESSIONS_HEADER_LABEL, true),
+            ("header diagonal", layout.header.y, "╱", true),
+            ("search prompt", layout.input.y, ">", true),
+            (
+                "modal top excludes header",
+                layout.modal.y,
+                SESSIONS_HEADER_LABEL,
+                false,
+            ),
+        ];
+        for (case, row, needle, expected) in cases {
+            let text = buffer_row(&buffer, area, row);
+            assert_eq!(
+                text.contains(needle),
+                expected,
+                "{case}: row {row}: {text:?}"
+            );
+        }
+        assert!(layout.header.y < layout.input.y, "header precedes search");
+        assert!(layout.input.y < layout.list.y, "search precedes list");
     }
 
     #[test]

@@ -115,21 +115,53 @@ mod tests {
     }
 
     #[test]
-    fn low_nonzero_cap_bounds_summary_target() {
-        assert_eq!(runtime(Some(128)).bounded_max_tokens(512), 128);
-    }
+    fn summary_runtime_budget_boundary_cases() {
+        enum Observable {
+            MaxTokens(&'static [(Option<u32>, u32)]),
+            InputChars(&'static [(Option<u32>, usize)]),
+        }
+        struct Case {
+            name: &'static str,
+            observable: Observable,
+        }
 
-    #[test]
-    fn input_budget_uses_model_context_and_hard_cap() {
-        assert_eq!(runtime(Some(512)).input_char_budget(512), 6_656);
-        assert_eq!(runtime(Some(128)).input_char_budget(512), 7_424);
-    }
-
-    #[test]
-
-    fn unknown_or_zero_cap_preserves_summary_target() {
-        assert_eq!(runtime(None).bounded_max_tokens(512), 512);
-        assert_eq!(runtime(Some(0)).bounded_max_tokens(512), 512);
+        for case in [
+            Case {
+                name: "low_nonzero_cap_bounds_summary_target",
+                observable: Observable::MaxTokens(&[(Some(128), 128)]),
+            },
+            Case {
+                name: "input_budget_uses_model_context_and_hard_cap",
+                observable: Observable::InputChars(&[(Some(512), 6_656), (Some(128), 7_424)]),
+            },
+            Case {
+                name: "unknown_or_zero_cap_preserves_summary_target",
+                observable: Observable::MaxTokens(&[(None, 512), (Some(0), 512)]),
+            },
+        ] {
+            match case.observable {
+                Observable::MaxTokens(observations) => {
+                    for &(cap, expected) in observations {
+                        assert_eq!(
+                            runtime(cap).bounded_max_tokens(512),
+                            expected,
+                            "case: {}; cap: {cap:?}",
+                            case.name
+                        );
+                    }
+                }
+                Observable::InputChars(observations) => {
+                    for &(cap, expected) in observations {
+                        assert_eq!(
+                            runtime(cap).input_char_budget(512),
+                            expected,
+                            "case: {}; cap: {cap:?}",
+                            case.name
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

@@ -51,18 +51,50 @@ fn run_lifecycle(run_id: &str, status: RunLifecycleStatus) -> SessionRunLifecycl
 }
 
 #[test]
-fn run_lifecycle_json_is_strict_and_complete() {
+fn run_lifecycle_json_required_field_matrix_is_exhaustive_and_strict() {
     let lifecycle = run_lifecycle("run-a", RunLifecycleStatus::Completed);
-    let mut value = serde_json::to_value(&lifecycle).expect("lifecycle should serialize");
-    assert_eq!(value["budgetSource"], "interactive_unbounded");
-    assert_eq!(value["consumedMs"], 5_000);
-    assert_eq!(value["status"], "completed");
+    let value = serde_json::to_value(&lifecycle).expect("lifecycle should serialize");
+    assert_eq!(
+        serde_json::from_value::<SessionRunLifecycle>(value.clone()).unwrap(),
+        lifecycle,
+        "the complete lifecycle shape must preserve its typed value"
+    );
 
-    value
+    for field in [
+        "runId",
+        "status",
+        "promptCommandId",
+        "budgetSource",
+        "budgetLimitMs",
+        "startedAt",
+        "deadlineAt",
+        "finishedAt",
+        "terminalCause",
+        "finalPhase",
+        "consumedMs",
+        "modelCalls",
+        "toolCalls",
+    ] {
+        let mut malformed = value.clone();
+        malformed
+            .as_object_mut()
+            .expect("lifecycle fixture must be an object")
+            .remove(field);
+        assert!(
+            serde_json::from_value::<SessionRunLifecycle>(malformed).is_err(),
+            "missing required lifecycle field {field} must be rejected"
+        );
+    }
+
+    let mut unknown = value;
+    unknown
         .as_object_mut()
-        .expect("lifecycle should be an object")
-        .remove("modelCalls");
-    assert!(serde_json::from_value::<SessionRunLifecycle>(value).is_err());
+        .expect("lifecycle fixture must be an object")
+        .insert("unknownField".to_string(), serde_json::Value::Null);
+    assert!(
+        serde_json::from_value::<SessionRunLifecycle>(unknown).is_err(),
+        "unknown lifecycle fields must be rejected"
+    );
 }
 #[test]
 fn run_budget_source_uses_only_the_strict_v7_configured_root_name() {
@@ -139,7 +171,7 @@ fn prompt_command_entry(
 }
 
 #[test]
-fn prompt_command_requires_all_strict_v7_context_fields() {
+fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v7() {
     let value = serde_json::json!({
         "commandId": "prompt-1",
         "status": "queued",
@@ -152,13 +184,23 @@ fn prompt_command_requires_all_strict_v7_context_fields() {
         "promptIntent": "fresh",
         "taskIntent": { "type": "auto_route" }
     });
+    let complete = serde_json::from_value::<SessionPromptCommand>(value.clone())
+        .expect("complete strict-v7 prompt command must deserialize");
+    assert_eq!(complete.command_id, "prompt-1");
+    assert_eq!(complete.prompt_intent, PromptIntent::Fresh);
+    assert_eq!(complete.task_intent, TaskIntent::AutoRoute);
 
     for field in [
+        "commandId",
+        "status",
+        "text",
         "references",
         "skills",
         "subagents",
         "subagentCompletions",
         "images",
+        "promptIntent",
+        "taskIntent",
     ] {
         let mut malformed = value.clone();
         malformed
@@ -167,9 +209,19 @@ fn prompt_command_requires_all_strict_v7_context_fields() {
             .remove(field);
         assert!(
             serde_json::from_value::<SessionPromptCommand>(malformed).is_err(),
-            "missing {field} must be rejected"
+            "missing strict-v7 prompt-command field {field} must be rejected"
         );
     }
+
+    let mut unknown = value;
+    unknown
+        .as_object_mut()
+        .expect("fixture is an object")
+        .insert("unknownField".to_string(), serde_json::Value::Null);
+    assert!(
+        serde_json::from_value::<SessionPromptCommand>(unknown).is_err(),
+        "unknown prompt-command fields must be rejected"
+    );
 }
 
 #[test]
@@ -974,21 +1026,28 @@ fn snapshot_with_later_terminal_run(status: RunLifecycleStatus) -> SessionProjec
 }
 
 #[test]
-fn cancelled_latest_run_blocks_completed_run_checkpoint() {
-    assert!(
-        snapshot_with_later_terminal_run(RunLifecycleStatus::Cancelled)
-            .latest_completed_run
-            .is_none()
-    );
-}
-
-#[test]
-fn errored_latest_run_blocks_completed_run_checkpoint() {
-    assert!(
-        snapshot_with_later_terminal_run(RunLifecycleStatus::Errored)
-            .latest_completed_run
-            .is_none()
-    );
+fn terminal_non_completion_statuses_block_completed_run_checkpoint() {
+    for (name, status) in [
+        (
+            "cancelled_latest_run_blocks_completed_run_checkpoint",
+            RunLifecycleStatus::Cancelled,
+        ),
+        (
+            "errored_latest_run_blocks_completed_run_checkpoint",
+            RunLifecycleStatus::Errored,
+        ),
+    ] {
+        let snapshot = snapshot_with_later_terminal_run(status);
+        assert!(
+            snapshot.latest_completed_run.is_none(),
+            "case: {name} must exclude the earlier completed run"
+        );
+        assert_eq!(
+            snapshot.run_lifecycle.as_ref().map(|run| run.status),
+            Some(status),
+            "case: {name} must retain the latest terminal lifecycle"
+        );
+    }
 }
 
 fn tool_call_message(calls: &[(&str, &str)]) -> Message {

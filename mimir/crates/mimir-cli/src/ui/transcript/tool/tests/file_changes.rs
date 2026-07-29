@@ -1,83 +1,147 @@
 use super::support::*;
 
 #[test]
-fn edit_profile_uses_semantic_diff_styles() {
-    let tool = edit_tool_with_file_change_profile("src/main.rs", "removed\n", "added\n", 1);
+fn file_change_diff_semantic_style_width_matrix() {
+    assert_edit_profile_semantic_styles();
+    assert_context_syntax_role_transition();
+    assert_wrapped_continuation_background();
+    assert_wide_sign_line_gutters();
+}
 
+fn assert_edit_profile_semantic_styles() {
+    let tool = edit_tool_with_file_change_profile("src/main.rs", "removed\n", "added\n", 1);
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     let removed = lines
         .iter()
         .find(|line| line_text(line).contains("-1  removed"))
-        .expect("deletion line should render");
+        .expect("edit profile: deletion line");
     let added = lines
         .iter()
         .find(|line| line_text(line).contains("+1  added"))
-        .expect("addition line should render");
-
-    assert_eq!(rendered[1], "│ src/main.rs · +1 -1 · 1 replacement");
+        .expect("edit profile: addition line");
     assert_eq!(
-        lines[1]
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "+1")
-            .expect("addition count should render")
-            .style
-            .fg,
-        Some(theme::success_color())
+        rendered[1], "│ src/main.rs · +1 -1 · 1 replacement",
+        "edit profile summary"
     );
     assert_eq!(
-        lines[1]
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "-1")
-            .expect("deletion count should render")
-            .style
-            .fg,
-        Some(theme::error_color())
+        span_fg(&lines[1], "+1"),
+        Some(theme::success_color()),
+        "edit profile addition count"
     );
-    assert!(!rendered.iter().any(|line| line.contains("--- old")));
-    assert!(!rendered.iter().any(|line| line.contains("+++ new")));
-    assert!(!rendered.iter().any(|line| line.contains("@@")));
-    assert!(!rendered.iter().any(|line| line.contains("old -")));
-    assert!(!rendered.iter().any(|line| line.contains("new +")));
+    assert_eq!(
+        span_fg(&lines[1], "-1"),
+        Some(theme::error_color()),
+        "edit profile deletion count"
+    );
     assert_eq!(
         removed
             .spans
             .iter()
             .find(|span| span.content.as_ref().starts_with('-'))
-            .expect("deletion gutter should render")
+            .expect("deletion gutter")
             .style
             .bg,
-        Some(theme::diff_deletion_bg())
+        Some(theme::diff_deletion_bg()),
+        "edit profile deletion role"
     );
     assert_eq!(
         added
             .spans
             .iter()
             .find(|span| span.content.as_ref().starts_with('+'))
-            .expect("addition gutter should render")
+            .expect("addition gutter")
             .style
             .bg,
-        Some(theme::diff_addition_bg())
+        Some(theme::diff_addition_bg()),
+        "edit profile addition role"
     );
     assert_eq!(
-        removed
-            .spans
-            .last()
-            .expect("deletion line should have padded background")
-            .style
-            .bg,
-        Some(theme::diff_deletion_bg())
+        removed.spans.last().expect("deletion padding").style.bg,
+        Some(theme::diff_deletion_bg()),
+        "edit profile padded deletion background"
     );
     assert_eq!(
-        added
+        added.spans.last().expect("addition padding").style.bg,
+        Some(theme::diff_addition_bg()),
+        "edit profile padded addition background"
+    );
+    for forbidden in ["--- old", "+++ new", "@@", "old -", "new +"] {
+        assert!(
+            !rendered.iter().any(|line| line.contains(forbidden)),
+            "edit profile omits raw diff artifact {forbidden:?}"
+        );
+    }
+}
+
+fn assert_context_syntax_role_transition() {
+    let tool = edit_tool_with_file_change_profile(
+        "src/main.rs",
+        "fn main() {\n    let value = 1;\n    removed();\n}\n",
+        "fn main() {\n    let value = 1;\n    added();\n}\n",
+        1,
+    );
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let context = lines
+        .iter()
+        .find(|line| line_text(line).contains("let value = 1;"))
+        .expect("syntax context case");
+    assert!(
+        context
             .spans
-            .last()
-            .expect("addition line should have padded background")
-            .style
-            .bg,
-        Some(theme::diff_addition_bg())
+            .iter()
+            .skip(2)
+            .any(|span| !span.content.trim().is_empty() && span.style.fg != theme::body_style().fg),
+        "syntax context role transition"
+    );
+}
+
+fn assert_wrapped_continuation_background() {
+    let long_line = "Cersei is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
+    let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);
+    let lines = tool_lines(&tool, 72, ToolOutputMode::Preview);
+    let continuation = lines
+        .iter()
+        .find(|line| line_text(line).contains("transcript rendering"))
+        .expect("wrapped continuation case");
+    assert!(
+        continuation
+            .spans
+            .iter()
+            .skip(1)
+            .all(|span| span.style.bg == Some(theme::diff_addition_bg())),
+        "wrapped continuation background"
+    );
+}
+
+fn assert_wide_sign_line_gutters() {
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
+    let tool = tool_with_input_kind(
+        "edit_file",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "src/lib.rs" }),
+        Some(diff),
+    );
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    for expected in [
+        "│     9  context",
+        "│   -10  old",
+        "│   +10  new",
+        "│   +11  more",
+    ] {
+        assert!(
+            rendered.iter().any(|line| line.trim_end() == expected),
+            "wide sign/line gutter case {expected:?}"
+        );
+    }
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("old -") || line.contains("new +")),
+        "wide gutters preserve sign-before-line ordering"
     );
 }
 
@@ -118,77 +182,6 @@ fn multi_file_change_rows_keep_paths_readable() {
 
     assert_eq!(span_fg(summary, "src/main.rs"), theme::body_style().fg);
     assert_eq!(span_fg(summary, "updated"), theme::muted_style().fg);
-}
-
-#[test]
-fn file_change_context_lines_use_syntax_highlighting() {
-    let tool = edit_tool_with_file_change_profile(
-        "src/main.rs",
-        "fn main() {\n    let value = 1;\n    removed();\n}\n",
-        "fn main() {\n    let value = 1;\n    added();\n}\n",
-        1,
-    );
-
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
-    let context = lines
-        .iter()
-        .find(|line| line_text(line).contains("let value = 1;"))
-        .expect("unchanged context line should render");
-
-    assert!(context.spans.iter().skip(2).any(|span| {
-        !span.content.trim().is_empty() && span.style.fg != theme::body_style().fg
-    }));
-}
-
-#[test]
-fn wrapped_diff_rows_paint_continuation_indent_background() {
-    let long_line = "Cersei is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
-    let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);
-
-    let lines = tool_lines(&tool, 72, ToolOutputMode::Preview);
-    let continuation = lines
-        .iter()
-        .find(|line| line_text(line).contains("transcript rendering"))
-        .expect("wrapped addition continuation should render");
-
-    for span in continuation.spans.iter().skip(1) {
-        assert_eq!(span.style.bg, Some(theme::diff_addition_bg()));
-    }
-}
-
-#[test]
-fn wide_diff_output_uses_sign_line_gutters() {
-    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
-    let tool = tool_with_input_kind(
-        "edit_file",
-        ToolDisplayKind::FileChange,
-        json!({ "file_path": "src/lib.rs" }),
-        Some(diff),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(rendered.iter().any(|line| line == "│     9  context"));
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.trim_end() == "│   -10  old")
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.trim_end() == "│   +10  new")
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.trim_end() == "│   +11  more")
-    );
-    assert!(!rendered.iter().any(|line| line.contains("old -")));
-    assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
 
 #[test]

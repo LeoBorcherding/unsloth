@@ -278,7 +278,22 @@ struct LifecycleRecordingHook {
 
 struct UnavailableReadTool;
 struct FastTool;
-struct SlowTool;
+struct SlowTool {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    side_effects: Arc<AtomicUsize>,
+    dropped: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+struct ToolFutureDropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for ToolFutureDropSignal {
+    fn drop(&mut self) {
+        if let Some(signal) = self.0.take() {
+            let _ = signal.send(());
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct SlowToolOnceProvider {
@@ -543,7 +558,16 @@ impl cersei_tools::Tool for SlowTool {
         _input: serde_json::Value,
         _ctx: &cersei_tools::ToolContext,
     ) -> cersei_tools::ToolResult {
-        pending().await
+        let _drop_signal = ToolFutureDropSignal(
+            self.dropped
+                .lock()
+                .expect("slow tool drop signal mutex should not poison")
+                .take(),
+        );
+        self.started.notify_one();
+        self.release.notified().await;
+        self.side_effects.fetch_add(1, Ordering::SeqCst);
+        cersei_tools::ToolResult::success("late slow tool result")
     }
 }
 

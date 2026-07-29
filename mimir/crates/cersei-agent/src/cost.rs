@@ -10,36 +10,44 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn usage_cost_preserves_provider_reported_cost() {
-        let usage = usage_with_model_cost(
-            &Usage {
-                input_tokens: 1_000_000,
-                output_tokens: 2_000_000,
-                total_tokens: 3_000_000,
-                cost_usd: Some(12.34),
-                provider_usage: Value::Null,
-                ..Default::default()
+    fn usage_cost_cases_preserve_provider_ownership() {
+        struct Case {
+            name: &'static str,
+            model: &'static str,
+            reported_cost: Option<f64>,
+            expected_cost: Option<f64>,
+        }
+
+        for case in [
+            Case {
+                name: "usage_cost_preserves_provider_reported_cost",
+                model: "claude-sonnet-4-6",
+                reported_cost: Some(12.34),
+                expected_cost: Some(12.34),
             },
-            "claude-sonnet-4-6",
-        );
-
-        assert_eq!(usage.cost_usd, Some(12.34));
-    }
-
-    #[test]
-    fn usage_cost_does_not_invent_unknown_model_cost() {
-        let usage = usage_with_model_cost(
-            &Usage {
+            Case {
+                name: "usage_cost_does_not_invent_unknown_model_cost",
+                model: "unknown-model",
+                reported_cost: None,
+                expected_cost: None,
+            },
+        ] {
+            let usage = Usage {
                 input_tokens: 1_000,
-                output_tokens: 1_000,
-                total_tokens: 2_000,
-                cost_usd: None,
+                output_tokens: 2_000,
+                total_tokens: 3_000,
+                cost_usd: case.reported_cost,
                 provider_usage: Value::Null,
                 ..Default::default()
-            },
-            "unknown-model",
-        );
+            };
+            let actual = usage_with_model_cost(&usage, case.model);
 
-        assert_eq!(usage.cost_usd, None);
+            assert_eq!(actual.cost_usd, case.expected_cost, "case: {}", case.name);
+            assert_eq!(
+                actual, usage,
+                "case: {} must preserve provider usage",
+                case.name
+            );
+        }
     }
 }

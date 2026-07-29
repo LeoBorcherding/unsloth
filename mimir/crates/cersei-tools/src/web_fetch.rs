@@ -85,12 +85,139 @@ impl Tool for WebFetchTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
-    #[test]
-    fn test_schema() {
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    async fn serve_response(
+        status: &'static str,
+        body: String,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = tokio::time::timeout(TEST_TIMEOUT, listener.accept())
+                .await
+                .expect("request accept should not time out")
+                .expect("request should arrive");
+            let mut request = [0_u8; 1024];
+            tokio::time::timeout(TEST_TIMEOUT, socket.read(&mut request))
+                .await
+                .expect("request read should not time out")
+                .expect("request should be readable");
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            tokio::time::timeout(TEST_TIMEOUT, socket.write_all(response.as_bytes()))
+                .await
+                .expect("response write should not time out")
+                .expect("response should be written");
+        });
+        (format!("http://{address}"), task)
+    }
+
+    async fn execute_bounded(tool: &WebFetchTool, input: Value, ctx: &ToolContext) -> ToolResult {
+        tokio::time::timeout(TEST_TIMEOUT, tool.execute(input, ctx))
+            .await
+            .expect("web fetch should finish before the test timeout")
+    }
+
+    async fn join_bounded(server: tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(TEST_TIMEOUT, server)
+            .await
+            .expect("loopback server should finish before the test timeout")
+            .expect("loopback server task should succeed");
+    }
+
+    #[tokio::test]
+    async fn execution_enforces_input_default_truncation_and_fetch_errors() {
         let tool = WebFetchTool;
-        let schema = tool.input_schema();
-        assert!(schema["properties"]["url"].is_object());
+        let ctx = crate::test_support::tool_context(std::env::temp_dir());
+
+        let missing_url = execute_bounded(&tool, serde_json::json!({}), &ctx).await;
+        assert!(missing_url.is_error, "missing-required-field");
+        assert_eq!(
+            missing_url.content, "Invalid input: missing field `url`",
+            "missing-required-field"
+        );
+
+        let (default_url, default_server) = serve_response("200 OK", "x".repeat(50_001)).await;
+        let default_result =
+            execute_bounded(&tool, serde_json::json!({"url": default_url}), &ctx).await;
+        join_bounded(default_server).await;
+        assert!(!default_result.is_error, "default-max-chars");
+        assert_eq!(
+            default_result.content,
+            format!(
+                "{}\n\n[Truncated: showing first 50000 chars]",
+                "x".repeat(50_000)
+            ),
+            "default-max-chars"
+        );
+
+        let (bounded_url, bounded_server) =
+            serve_response("200 OK", "abcdefghij".to_string()).await;
+        let bounded_result = execute_bounded(
+            &tool,
+            serde_json::json!({"url": bounded_url, "max_chars": 5}),
+            &ctx,
+        )
+        .await;
+        join_bounded(bounded_server).await;
+        assert_eq!(
+            bounded_result.content, "abcde\n\n[Truncated: showing first 5 chars]",
+            "explicit-max-chars-truncation"
+        );
+
+        let status_cases = [
+            (
+                "not-found-status",
+                "404 Not Found",
+                "missing page",
+                "Fetch failed: HTTP request failed: HTTP status 404: missing page",
+            ),
+            (
+                "server-error-status",
+                "500 Internal Server Error",
+                "server exploded",
+                "Fetch failed: HTTP request failed: HTTP status 500: server exploded",
+            ),
+        ];
+        for (label, status, body, expected_error) in status_cases {
+            let (url, server) = serve_response(status, body.to_string()).await;
+            let result = execute_bounded(&tool, serde_json::json!({"url": url}), &ctx).await;
+            join_bounded(server).await;
+            assert!(result.is_error, "{label}");
+            assert_eq!(
+                result.content, expected_error,
+                "{label}: exact error mapping"
+            );
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("closed-port listener should bind");
+        let closed_url = format!(
+            "http://{}",
+            listener.local_addr().expect("listener address")
+        );
+        drop(listener);
+        let fetch_error =
+            execute_bounded(&tool, serde_json::json!({"url": closed_url}), &ctx).await;
+        assert!(fetch_error.is_error, "fetch-error-mapping");
+        assert!(
+            fetch_error
+                .content
+                .starts_with("Fetch failed: HTTP request failed:"),
+            "fetch-error-mapping: {}",
+            fetch_error.content
+        );
         assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
     }
 }

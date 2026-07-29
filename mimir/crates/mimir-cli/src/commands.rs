@@ -318,7 +318,6 @@ fn command_match_rank(command: CommandItem, needle: &str) -> Option<u8> {
 mod tests {
     use super::*;
 
-    #[test]
     fn catalog_filters_commands_by_name() {
         for (query, expected) in [
             ("model", CommandId::Model),
@@ -385,7 +384,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn command_aliases_filter_and_resolve_inline_ids() {
         assert_eq!(filtered_commands("exit")[0].id, CommandId::Quit);
         assert_eq!(filtered_commands("resume")[0].id, CommandId::Sessions);
@@ -400,7 +398,6 @@ mod tests {
         assert_eq!(inline_command_id("/effort high"), Some(CommandId::Effort));
     }
 
-    #[test]
     fn filters_by_command_name_before_arguments() {
         let init_commands = filtered_commands("/init ttttest");
         let plan_commands = filtered_commands("/plan refactor");
@@ -420,13 +417,11 @@ mod tests {
         assert_eq!(effort_commands[0].id, CommandId::Effort);
     }
 
-    #[test]
     fn hides_commands_that_do_not_accept_arguments() {
         assert!(filtered_commands("/model claude").is_empty());
         assert!(filtered_commands("/help shortcuts").is_empty());
     }
 
-    #[test]
     fn multi_word_description_filter_is_not_treated_as_arguments() {
         let commands = filtered_commands("select model");
 
@@ -434,7 +429,6 @@ mod tests {
         assert_eq!(commands[0].id, CommandId::Model);
     }
 
-    #[test]
     fn slash_command_tail_matches_exact_command() {
         assert_eq!(slash_command_tail("/init", "/init"), Some(""));
         assert_eq!(
@@ -447,6 +441,42 @@ mod tests {
         );
         assert_eq!(slash_command_tail("/initx", "/init"), None);
         assert_eq!(slash_command_tail("/initialize", "/init"), None);
+    }
+
+    #[test]
+    fn command_query_matrix() {
+        let cases: [(&str, fn()); 6] = [
+            (
+                "catalog_filters_commands_by_name",
+                catalog_filters_commands_by_name,
+            ),
+            (
+                "command_aliases_filter_and_resolve_inline_ids",
+                command_aliases_filter_and_resolve_inline_ids,
+            ),
+            (
+                "filters_by_command_name_before_arguments",
+                filters_by_command_name_before_arguments,
+            ),
+            (
+                "hides_commands_that_do_not_accept_arguments",
+                hides_commands_that_do_not_accept_arguments,
+            ),
+            (
+                "multi_word_description_filter_is_not_treated_as_arguments",
+                multi_word_description_filter_is_not_treated_as_arguments,
+            ),
+            (
+                "slash_command_tail_matches_exact_command",
+                slash_command_tail_matches_exact_command,
+            ),
+        ];
+        for (label, run) in cases {
+            assert!(
+                std::panic::catch_unwind(run).is_ok(),
+                "command-query-matrix case `{label}` failed"
+            );
+        }
     }
 
     #[test]

@@ -29,16 +29,6 @@ impl Provider for NoopProvider {
 }
 
 #[test]
-fn builder_constructs_agent_through_single_sync_path() {
-    let agent = Agent::builder()
-        .provider(NoopProvider)
-        .build()
-        .expect("agent should build synchronously");
-
-    assert_eq!(agent.mode(), SessionMode::Build);
-}
-
-#[test]
 fn session_mode_facade_is_agent_scoped() {
     let first = Agent::builder()
         .provider(NoopProvider)

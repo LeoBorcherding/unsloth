@@ -485,27 +485,103 @@ mod tests {
     }
 
     #[test]
-    fn role_styles_map_to_opaline_semantics() {
-        assert_eq!(prompt_style().fg, Some(text_color()));
-        assert_eq!(prompt_style().bg, Some(prompt_bg()));
-        assert_eq!(prompt_marker_style().fg, Some(accent_color()));
-        assert_eq!(shell_prompt_marker_style().fg, Some(warning_color()));
-        assert_eq!(input_border_style().fg, Some(border_color()));
-        assert_eq!(user_marker_style().fg, Some(success_color()));
-        assert_eq!(system_marker_style().fg, Some(accent_color()));
-        assert_eq!(inline_code_style().fg, Some(accent_color()));
-        assert_eq!(tool_name_style().fg, Some(accent_color()));
-        assert_eq!(table_border_style().fg, Some(border_color()));
-        assert_eq!(table_header_style().fg, Some(text_color()));
-        assert_eq!(table_cell_style().fg, Some(text_color()));
-        assert_eq!(text_selection_style().fg, Some(text_color()));
-        assert_eq!(text_selection_style().bg, Some(highlight_bg()));
-        assert_eq!(tool_activity_detail_style().fg, Some(text_color()));
-        assert_eq!(thinking_body_style().fg, Some(muted_color()));
-        assert!(!thinking_body_style().add_modifier.contains(Modifier::DIM));
+    fn named_theme_role_matrix() {
+        let role_cases = [
+            ("prompt foreground", prompt_style().fg, Some(text_color())),
+            ("prompt background", prompt_style().bg, Some(prompt_bg())),
+            (
+                "prompt marker",
+                prompt_marker_style().fg,
+                Some(accent_color()),
+            ),
+            (
+                "shell prompt marker",
+                shell_prompt_marker_style().fg,
+                Some(warning_color()),
+            ),
+            (
+                "input border",
+                input_border_style().fg,
+                Some(border_color()),
+            ),
+            ("user marker", user_marker_style().fg, Some(success_color())),
+            (
+                "system marker",
+                system_marker_style().fg,
+                Some(accent_color()),
+            ),
+            ("inline code", inline_code_style().fg, Some(accent_color())),
+            ("tool name", tool_name_style().fg, Some(accent_color())),
+            (
+                "table border",
+                table_border_style().fg,
+                Some(border_color()),
+            ),
+            ("table header", table_header_style().fg, Some(text_color())),
+            ("table cell", table_cell_style().fg, Some(text_color())),
+            (
+                "selection foreground",
+                text_selection_style().fg,
+                Some(text_color()),
+            ),
+            (
+                "selection background",
+                text_selection_style().bg,
+                Some(highlight_bg()),
+            ),
+            (
+                "tool activity detail",
+                tool_activity_detail_style().fg,
+                Some(text_color()),
+            ),
+            (
+                "thinking body",
+                thinking_body_style().fg,
+                Some(muted_color()),
+            ),
+        ];
+        for (case, actual, expected) in role_cases {
+            assert_eq!(actual, expected, "{case}");
+        }
+        assert!(
+            !thinking_body_style().add_modifier.contains(Modifier::DIM),
+            "thinking body is readable"
+        );
+        assert!(
+            user_marker_style().add_modifier.contains(Modifier::BOLD),
+            "user marker emphasis"
+        );
+        assert!(
+            table_header_style().add_modifier.contains(Modifier::BOLD),
+            "table header emphasis"
+        );
 
-        assert!(user_marker_style().add_modifier.contains(Modifier::BOLD));
-        assert!(table_header_style().add_modifier.contains(Modifier::BOLD));
+        let heading = heading_style(1);
+        assert_eq!(heading.fg, Some(info_highlight_color()), "heading color");
+        assert!(
+            heading.add_modifier.contains(Modifier::BOLD),
+            "heading emphasis"
+        );
+        assert!(
+            !heading.add_modifier.contains(Modifier::ITALIC),
+            "heading is not italic"
+        );
+        for level in 2..=6 {
+            assert_eq!(heading_style(level), heading, "heading level {level}");
+        }
+
+        set_active_theme("nord").expect("builtin theme should load");
+        assert_eq!(
+            shell_output_style().fg,
+            Some(Color::Rgb(0x4c, 0x56, 0x6a)),
+            "nord shell output role"
+        );
+        assert_eq!(
+            muted_style().fg,
+            Some(Color::Rgb(0xd8, 0xde, 0xe9)),
+            "nord muted role remains distinct"
+        );
+        set_active_theme(DEFAULT_THEME_NAME).expect("default theme should restore");
     }
 
     #[test]
@@ -520,14 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn nord_uses_nord3_for_shell_output_only() {
-        set_active_theme("nord").expect("builtin theme should load");
-
-        assert_eq!(shell_output_style().fg, Some(Color::Rgb(0x4c, 0x56, 0x6a)));
-        assert_eq!(muted_style().fg, Some(Color::Rgb(0xd8, 0xde, 0xe9)));
-    }
-
-    #[test]
     fn theme_switch_updates_revision_and_roles() {
         let before_revision = theme_revision();
         set_active_theme("catppuccin-mocha").expect("builtin theme should load");
@@ -539,17 +607,5 @@ mod tests {
         assert_ne!(accent_color(), mocha_accent);
 
         set_active_theme(DEFAULT_THEME_NAME).expect("default theme should load");
-    }
-
-    #[test]
-    fn heading_levels_share_one_visual_style() {
-        let heading = heading_style(1);
-
-        assert_eq!(heading.fg, Some(info_highlight_color()));
-        assert!(heading.add_modifier.contains(Modifier::BOLD));
-        assert!(!heading.add_modifier.contains(Modifier::ITALIC));
-        for level in 2..=6 {
-            assert_eq!(heading_style(level), heading);
-        }
     }
 }

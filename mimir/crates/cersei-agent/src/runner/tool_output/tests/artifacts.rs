@@ -174,6 +174,7 @@ fn forged_artifact_paths_are_rejected_before_restoration_or_hydration() {
 }
 
 async fn assert_extension_swap_rejected(
+    case: &str,
     raw: String,
     expected_extension: &str,
     forged_extension: &str,
@@ -192,7 +193,8 @@ async fn assert_extension_swap_rejected(
         Path::new(&original_artifact.path)
             .extension()
             .and_then(std::ffi::OsStr::to_str),
-        Some(expected_extension)
+        Some(expected_extension),
+        "case: {case} must publish bytes with their detected extension"
     );
 
     let mut forged_artifact = original_artifact.clone();
@@ -210,8 +212,12 @@ async fn assert_extension_swap_rejected(
     projection.raw_artifact = Some(forged_artifact);
 
     let restored = projection.restored_display_text(Some(root.path()));
-    assert_eq!(restored.source, RestoredToolDisplaySource::ModelProjection);
-    assert_eq!(restored.text, projection.model_text);
+    assert_eq!(
+        restored.source,
+        RestoredToolDisplaySource::ModelProjection,
+        "case: {case} must reject forged artifact restoration"
+    );
+    assert_eq!(restored.text, projection.model_text, "case: {case}");
 
     let mut details = serde_json::Value::Null;
     projection.write_to_details(&mut details);
@@ -224,26 +230,39 @@ async fn assert_extension_swap_rejected(
     )];
     hydrate_artifact_recovery_paths(&mut messages, Some(root.path()));
     let hydrated = messages[0].as_tool_result().unwrap().display_content_text();
-    assert_eq!(hydrated, projection.model_text);
-    assert!(!hydrated.contains(&forged_path.display().to_string()));
+    assert_eq!(hydrated, projection.model_text, "case: {case}");
+    assert!(
+        !hydrated.contains(&forged_path.display().to_string()),
+        "case: {case} must not expose a forged artifact path"
+    );
 }
 
 #[tokio::test]
-async fn txt_extension_is_rejected_for_json_artifact_bytes() {
-    let records = (0..2_000)
+async fn artifact_extension_content_mismatch_cases_are_rejected() {
+    let json_records = (0..2_000)
         .map(|index| format!("record-{index}-{}", "payload".repeat(16)))
         .collect::<Vec<_>>();
-    let raw = serde_json::to_string(&serde_json::json!({"records": records})).unwrap();
-    assert_extension_swap_rejected(raw, "json", "txt").await;
-}
+    let cases = [
+        (
+            "txt_extension_is_rejected_for_json_artifact_bytes",
+            serde_json::to_string(&serde_json::json!({"records": json_records})).unwrap(),
+            "json",
+            "txt",
+        ),
+        (
+            "json_extension_is_rejected_for_text_artifact_bytes",
+            (0..2_000)
+                .map(|index| format!("record {index}: {}", "plain text ".repeat(16)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "txt",
+            "json",
+        ),
+    ];
 
-#[tokio::test]
-async fn json_extension_is_rejected_for_text_artifact_bytes() {
-    let raw = (0..2_000)
-        .map(|index| format!("record {index}: {}", "plain text ".repeat(16)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_extension_swap_rejected(raw, "txt", "json").await;
+    for (name, raw, expected_extension, forged_extension) in cases {
+        assert_extension_swap_rejected(name, raw, expected_extension, forged_extension).await;
+    }
 }
 
 #[cfg(unix)]

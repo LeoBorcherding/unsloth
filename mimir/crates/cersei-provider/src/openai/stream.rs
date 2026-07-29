@@ -465,87 +465,110 @@ mod tests {
 
         assert_eq!(reason, Some(StopReason::MaxTokens));
     }
-
     #[tokio::test]
-    async fn usage_chunk_extracts_reasoning_tokens() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut state = OpenAiStreamState::default();
+    async fn usage_chunks_map_provider_token_fields_matrix() {
+        struct Case {
+            label: &'static str,
+            payload: serde_json::Value,
+            input_tokens: u64,
+            output_tokens: u64,
+            reasoning_tokens: u64,
+            total_tokens: u64,
+            cache_prompt_tokens: u64,
+            cache_read_tokens: u64,
+            cache_write_tokens: u64,
 
-        handle_chunk(
-            &tx,
-            &serde_json::json!({
-                "choices": [{
-                    "delta": {},
-                    "finish_reason": null
-                }],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 15,
-                    "prompt_tokens_details": {
-                        "cached_tokens": 7,
-                        "cache_write_tokens": 2
-                    },
-                    "completion_tokens_details": {
-                        "reasoning_tokens": 6
+            openai_prompt_tokens: u64,
+        }
+
+        let cases = [
+            Case {
+                label: "usage_chunk_extracts_reasoning_tokens",
+                payload: serde_json::json!({
+                    "choices": [{"delta": {}, "finish_reason": null}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 15,
+                        "prompt_tokens_details": {"cached_tokens": 7, "cache_write_tokens": 2},
+                        "completion_tokens_details": {"reasoning_tokens": 6}
                     }
-                }
-            }),
-            &mut state,
-        )
-        .await;
+                }),
+                input_tokens: 1,
+                output_tokens: 15,
+                reasoning_tokens: 6,
+                total_tokens: 25,
+                cache_prompt_tokens: 10,
+                cache_read_tokens: 7,
+                cache_write_tokens: 2,
 
-        let Some(StreamEvent::MessageDelta {
-            usage: Some(usage), ..
-        }) = rx.recv().await
-        else {
-            panic!("usage delta should be emitted");
-        };
-        assert_eq!(usage.input_tokens, 1);
-        assert_eq!(usage.output_tokens, 15);
-        assert_eq!(usage.reasoning_tokens, 6);
-        assert_eq!(usage.total_tokens, 25);
-        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);
-        assert_eq!(usage.cache_read_tokens(), 7);
-        assert_eq!(usage.cache_write_tokens(), 2);
-        assert_eq!(usage.provider_usage["openai"]["prompt_tokens"], 10);
-    }
-
-    #[tokio::test]
-    async fn usage_chunk_extracts_openai_cache_fields() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut state = OpenAiStreamState::default();
-
-        handle_chunk(
-            &tx,
-            &serde_json::json!({
-                "choices": [{
-                    "delta": {},
-                    "finish_reason": null
-                }],
-                "usage": {
-                    "prompt_tokens": 20,
-                    "completion_tokens": 1,
-                    "prompt_cache_hit_tokens": 5,
-                    "prompt_tokens_details": {
-                        "cache_write_tokens": 3
+                openai_prompt_tokens: 10,
+            },
+            Case {
+                label: "usage_chunk_extracts_openai_cache_fields",
+                payload: serde_json::json!({
+                    "choices": [{"delta": {}, "finish_reason": null}],
+                    "usage": {
+                        "prompt_tokens": 20,
+                        "completion_tokens": 1,
+                        "prompt_cache_hit_tokens": 5,
+                        "prompt_tokens_details": {"cache_write_tokens": 3}
                     }
-                }
-            }),
-            &mut state,
-        )
-        .await;
+                }),
+                input_tokens: 12,
+                output_tokens: 1,
+                reasoning_tokens: 0,
+                total_tokens: 21,
+                cache_prompt_tokens: 20,
+                cache_read_tokens: 5,
+                cache_write_tokens: 3,
 
-        let Some(StreamEvent::MessageDelta {
-            usage: Some(usage), ..
-        }) = rx.recv().await
-        else {
-            panic!("usage delta should be emitted");
-        };
-        assert_eq!(usage.input_tokens, 12);
-        assert_eq!(usage.total_tokens, 21);
-        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 20);
-        assert_eq!(usage.cache_read_tokens(), 5);
-        assert_eq!(usage.cache_write_tokens(), 3);
+                openai_prompt_tokens: 20,
+            },
+        ];
+
+        for case in cases {
+            let (tx, mut rx) = mpsc::channel(4);
+            let mut state = OpenAiStreamState::default();
+            handle_chunk(&tx, &case.payload, &mut state).await;
+
+            let Some(StreamEvent::MessageDelta {
+                usage: Some(usage), ..
+            }) = rx.recv().await
+            else {
+                panic!("{}: usage delta should be emitted", case.label);
+            };
+            assert_eq!(usage.input_tokens, case.input_tokens, "{}", case.label);
+            assert_eq!(usage.output_tokens, case.output_tokens, "{}", case.label);
+            assert_eq!(
+                usage.reasoning_tokens, case.reasoning_tokens,
+                "{}",
+                case.label
+            );
+            assert_eq!(usage.total_tokens, case.total_tokens, "{}", case.label);
+            assert_eq!(
+                usage.provider_usage["cache_prompt_tokens"], case.cache_prompt_tokens,
+                "{}",
+                case.label
+            );
+            assert_eq!(
+                usage.cache_read_tokens(),
+                case.cache_read_tokens,
+                "{}",
+                case.label
+            );
+            assert_eq!(
+                usage.cache_write_tokens(),
+                case.cache_write_tokens,
+                "{}",
+                case.label
+            );
+
+            assert_eq!(
+                usage.provider_usage["openai"]["prompt_tokens"], case.openai_prompt_tokens,
+                "{}",
+                case.label
+            );
+        }
     }
 
     #[tokio::test]

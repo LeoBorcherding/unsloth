@@ -53,27 +53,29 @@ fn is_provider_safe_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::ProviderToolNameMapper;
-
     #[test]
-    fn safe_tool_names_pass_through() {
-        assert_eq!(
-            ProviderToolNameMapper::to_provider_name("update_status"),
-            "update_status"
-        );
-        assert_eq!(
-            ProviderToolNameMapper::to_original_name("update_status"),
-            "update_status"
-        );
-    }
+    fn provider_tool_names_encode_and_round_trip_matrix() {
+        let cases = [
+            (
+                "safe_tool_names_pass_through",
+                "update_status",
+                "update_status",
+            ),
+            (
+                "unsafe_tool_names_round_trip",
+                "Search-Files.v2",
+                "tool__5365617263682d46696c65732e7632",
+            ),
+        ];
 
-    #[test]
-    fn unsafe_tool_names_round_trip() {
-        let provider = ProviderToolNameMapper::to_provider_name("Search-Files.v2");
-
-        assert!(provider.starts_with("tool__"));
-        assert_eq!(
-            ProviderToolNameMapper::to_original_name(&provider),
-            "Search-Files.v2"
-        );
+        for (label, original, expected_provider) in cases {
+            let provider = ProviderToolNameMapper::to_provider_name(original);
+            assert_eq!(provider, expected_provider, "{label}: provider wire name");
+            assert_eq!(
+                ProviderToolNameMapper::to_original_name(&provider),
+                original,
+                "{label}: decoded original name"
+            );
+        }
     }
 }

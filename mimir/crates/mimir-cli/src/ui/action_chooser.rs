@@ -168,10 +168,6 @@ mod tests {
             .collect::<String>()
     }
 
-    fn row_is_blank(buffer: &Buffer, area: Rect, row: u16) -> bool {
-        (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
-    }
-
     fn char_index(value: &str, needle: &str) -> Option<usize> {
         value
             .find(needle)
@@ -179,53 +175,41 @@ mod tests {
     }
 
     #[test]
-    fn renders_blank_title_blank_options_blank_shape() {
+    fn action_chooser_geometry_and_selection_matrix() {
+        let choices = [
+            choice("First", "First description.", true),
+            choice("Much longer label", "Second description.", false),
+        ];
+        let expected_rows = [
+            "",
+            "  Choose one",
+            "",
+            "→ 1. First                First description.",
+            "  2. Much longer label    Second description.",
+            "",
+        ];
+
+        for (case, height, visible_rows) in [("normal height", 6, 6), ("minimum height", 4, 4)] {
+            let area = Rect::new(0, 0, 48, height);
+            let mut buffer = Buffer::empty(area);
+            render_action_chooser("Choose one", &choices, area, &mut buffer);
+            let actual = (0..height)
+                .map(|row| row_text(&buffer, area, row))
+                .collect::<Vec<_>>();
+            let expected = expected_rows[..visible_rows]
+                .iter()
+                .map(|row| format!("{row:<48}"))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{case}: exact row geometry");
+        }
+
         let area = Rect::new(0, 0, 48, 6);
         let mut buffer = Buffer::empty(area);
-        let choices = [
-            choice("First", "Pick the first option.", true),
-            choice("Second", "Pick the second option.", false),
-        ];
-
         render_action_chooser("Choose one", &choices, area, &mut buffer);
-
-        assert!(row_is_blank(&buffer, area, 0));
-        assert_eq!(row_text(&buffer, area, 1).trim(), "Choose one");
-        assert!(row_is_blank(&buffer, area, 2));
-        assert!(row_text(&buffer, area, 3).starts_with("→ 1. First"));
-        assert!(row_text(&buffer, area, 4).starts_with("  2. Second"));
-        assert!(row_is_blank(&buffer, area, 5));
-    }
-
-    #[test]
-    fn aligns_title_to_option_number() {
-        let area = Rect::new(0, 0, 48, 5);
-        let mut buffer = Buffer::empty(area);
-        let choices = [choice("First option", "", true)];
-
-        render_action_chooser("Choose one", &choices, area, &mut buffer);
-
-        assert_eq!(
-            char_index(&row_text(&buffer, area, 1), "Choose"),
-            char_index(&row_text(&buffer, area, 3), "1.")
-        );
-    }
-
-    #[test]
-    fn selected_row_uses_marker_accent_bold_and_no_highlight_background() {
-        let area = Rect::new(0, 0, 48, 5);
-        let mut buffer = Buffer::empty(area);
-        let choices = [
-            choice("First", "Pick the first option.", false),
-            choice("Second", "Pick the second option.", true),
-        ];
-
-        render_action_chooser("Choose one", &choices, area, &mut buffer);
-
-        assert_eq!(buffer[(0, 4)].symbol(), "→");
-        assert_eq!(buffer[(0, 4)].fg, super::super::theme::accent_color());
+        assert_eq!(buffer[(0, 3)].symbol(), "→", "selected marker");
+        assert_eq!(buffer[(0, 3)].fg, super::super::theme::accent_color());
         assert!(
-            buffer[(0, 4)]
+            buffer[(0, 3)]
                 .modifier
                 .contains(ratatui::style::Modifier::BOLD)
         );
@@ -235,22 +219,14 @@ mod tests {
                 .iter()
                 .all(|cell| cell.bg != super::super::theme::highlight_bg())
         );
-    }
-
-    #[test]
-    fn aligns_descriptions_to_fixed_column() {
-        let area = Rect::new(0, 0, 64, 6);
-        let mut buffer = Buffer::empty(area);
-        let choices = [
-            choice("Short", "First description.", true),
-            choice("Much longer label", "Second description.", false),
-        ];
-
-        render_action_chooser("Choose one", &choices, area, &mut buffer);
-
+        assert_eq!(char_index(&row_text(&buffer, area, 1), "Choose"), Some(2));
         assert_eq!(
-            char_index(&row_text(&buffer, area, 3), "First"),
-            char_index(&row_text(&buffer, area, 4), "Second")
+            char_index(&row_text(&buffer, area, 3), "First description."),
+            Some(26)
+        );
+        assert_eq!(
+            char_index(&row_text(&buffer, area, 4), "Second description."),
+            Some(26)
         );
     }
 

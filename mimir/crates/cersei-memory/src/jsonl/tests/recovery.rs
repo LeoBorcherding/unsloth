@@ -16,6 +16,14 @@ async fn cached_append_rejects_corrupted_durable_file() {
         .tree_snapshot("session-a", SessionLeafTarget::Default)
         .await
         .unwrap();
+    let before_projection = memory
+        .project_session("session-a", SessionLeafTarget::Default)
+        .await
+        .expect("hot projection should be readable before corruption");
+    let before_revision = memory
+        .session_revision("session-a")
+        .await
+        .expect("hot revision should be readable before corruption");
 
     let path = temp.path().join("session-a.jsonl");
     let before = tokio::fs::read(&path).await.unwrap();
@@ -25,6 +33,9 @@ async fn cached_append_rejects_corrupted_durable_file() {
         .await
         .unwrap();
     file.write_all(b"{not valid json\n").await.unwrap();
+    file.flush().await.unwrap();
+    drop(file);
+    let corrupted_bytes = tokio::fs::read(&path).await.unwrap();
 
     let error = write_test_message_entry(
         &memory,
@@ -35,12 +46,41 @@ async fn cached_append_rejects_corrupted_durable_file() {
     .await
     .expect_err("cached appends must validate the durable JSONL after locking");
     assert!(error.to_string().contains("not valid JSON"));
-    let after = tokio::fs::read(&path).await.unwrap();
-    assert_eq!(&after[..before.len()], before);
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        corrupted_bytes,
+        "rejected append must preserve the exact corrupted durable bytes"
+    );
+    assert_eq!(&corrupted_bytes[..before.len()], before);
     assert!(
-        !String::from_utf8(after)
+        !String::from_utf8(corrupted_bytes)
             .unwrap()
             .contains("must not append")
+    );
+
+    let (after_projection, after_revision) = {
+        let cached = memory.cached.lock();
+        let session = cached
+            .get("session-a")
+            .expect("rejected append must retain the hot cached session");
+        let active_leaf = session
+            .normalize_target(&SessionLeafTarget::Default)
+            .expect("hot cached leaf must remain valid");
+        let projection = session
+            .projection("session-a", active_leaf)
+            .expect("rejected append must preserve the hot cached projection");
+        let revision = projection.revision();
+        (projection, revision)
+    };
+    assert_eq!(after_revision, before_revision);
+    assert_eq!(after_projection.revision(), before_projection.revision());
+    assert_eq!(
+        after_projection.model_messages,
+        before_projection.model_messages
+    );
+    assert_eq!(
+        after_projection.display_items,
+        before_projection.display_items
     );
 }
 #[tokio::test]
@@ -170,28 +210,54 @@ async fn untyped_jsonl_returns_error() {
     assert!(error.to_string().contains("typed entry kind"));
 }
 #[tokio::test]
-async fn untyped_jsonl_append_rejects_without_rewriting() {
-    append_message_rejects_without_rewriting(
-        format!("{}\n", json!({ "role": "user", "content": "untyped" })),
-        "typed entry kind",
-    )
-    .await;
-}
-#[tokio::test]
-async fn header_id_mismatch_append_rejects_without_rewriting() {
-    let raw = jsonl_lines([
-        json!({
-            "type": "session",
-            "version": TREE_SESSION_VERSION,
-            "id": "other-session",
-            "timestamp": "2026-06-02T08:23:48.917Z",
-            "cwd": "/workspace/app"
-        }),
-        canonical_message("root", None, "root"),
-    ]);
+async fn malformed_append_cases_reject_without_rewriting_or_cache_mutation() {
+    let cases = [
+        (
+            "untyped_jsonl_append_rejects_without_rewriting",
+            format!("{}\n", json!({ "role": "user", "content": "untyped" })),
+            "typed entry kind",
+        ),
+        (
+            "header_id_mismatch_append_rejects_without_rewriting",
+            jsonl_lines([
+                json!({
+                    "type": "session",
+                    "version": TREE_SESSION_VERSION,
+                    "id": "other-session",
+                    "timestamp": "2026-06-02T08:23:48.917Z",
+                    "cwd": "/workspace/app"
+                }),
+                canonical_message("root", None, "root"),
+            ]),
+            "does not match session id",
+        ),
+        (
+            "empty_existing_jsonl_append_rejects_without_rewriting",
+            String::new(),
+            "empty",
+        ),
+        (
+            "header_after_entry_append_rejects_without_rewriting",
+            jsonl_lines([canonical_message("root", None, "root"), canonical_header()]),
+            "before the session header",
+        ),
+        (
+            "duplicate_header_append_rejects_without_rewriting",
+            jsonl_lines([canonical_header(), canonical_header()]),
+            "duplicate session header",
+        ),
+        (
+            "empty_entry_id_append_rejects_without_rewriting",
+            jsonl_lines([canonical_header(), canonical_message("", None, "root")]),
+            "empty id",
+        ),
+    ];
 
-    append_message_rejects_without_rewriting(raw, "does not match session id").await;
+    for (name, raw, expected_error) in cases {
+        append_message_rejects_without_rewriting(name, raw, expected_error).await;
+    }
 }
+
 #[tokio::test]
 async fn header_id_mismatch_branch_rejects_without_creating_target() {
     let temp = tempfile::tempdir().unwrap();
@@ -217,34 +283,6 @@ async fn header_id_mismatch_branch_rejects_without_creating_target() {
     assert!(error.to_string().contains("does not match session id"));
     assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
     assert!(!temp.path().join("target.jsonl").exists());
-}
-#[tokio::test]
-async fn empty_existing_jsonl_append_rejects_without_rewriting() {
-    append_message_rejects_without_rewriting(String::new(), "empty").await;
-}
-#[tokio::test]
-async fn header_after_entry_append_rejects_without_rewriting() {
-    append_message_rejects_without_rewriting(
-        jsonl_lines([canonical_message("root", None, "root"), canonical_header()]),
-        "before the session header",
-    )
-    .await;
-}
-#[tokio::test]
-async fn duplicate_header_append_rejects_without_rewriting() {
-    append_message_rejects_without_rewriting(
-        jsonl_lines([canonical_header(), canonical_header()]),
-        "duplicate session header",
-    )
-    .await;
-}
-#[tokio::test]
-async fn empty_entry_id_append_rejects_without_rewriting() {
-    append_message_rejects_without_rewriting(
-        jsonl_lines([canonical_header(), canonical_message("", None, "root")]),
-        "empty id",
-    )
-    .await;
 }
 #[tokio::test]
 async fn sessions_counts_message_entries() {

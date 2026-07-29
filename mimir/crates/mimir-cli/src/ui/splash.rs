@@ -356,16 +356,32 @@ mod tests {
     }
 
     #[test]
-    fn metadata_labels_use_product_label_style() {
-        let line = metadata_line(Path::new("/workspace/project"), Some("glm-5.2-urg"));
-
+    fn startup_splash_semantic_role_matrix() {
+        let metadata = metadata_line(Path::new("/workspace/project"), Some("glm-5.2-urg"));
         for label in [VERSION_PREFIX, DIR_PREFIX, MODEL_PREFIX] {
-            let span = line
+            let span = metadata
                 .spans
                 .iter()
                 .find(|span| span.content.as_ref() == label)
-                .unwrap_or_else(|| panic!("expected metadata label {label:?}"));
-            assert_eq!(span.style, metadata_label_style());
+                .unwrap_or_else(|| panic!("metadata label {label:?}"));
+            assert_eq!(span.style, metadata_label_style(), "metadata label {label}");
+        }
+
+        let info = splash_info(vec!["AGENTS.md"], vec!["ms-rust"]);
+        let lines = startup_splash_transcript_lines(&info, None, 120);
+        let cases = [
+            ("context section label", "[Context]", section_label_style()),
+            ("context item", "AGENTS.md", item_text_style()),
+            ("skills section label", "[Skills]", section_label_style()),
+            ("skill item", "ms-rust", item_text_style()),
+        ];
+        for (case, content, expected_style) in cases {
+            let span = lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content.as_ref() == content)
+                .unwrap_or_else(|| panic!("{case}: missing {content:?}"));
+            assert_eq!(span.style, expected_style, "{case}");
         }
     }
 
@@ -384,29 +400,6 @@ mod tests {
         assert_eq!(agents_index, context_index + 1);
         assert_eq!(skills_index, agents_index + 2);
         assert_eq!(skill_names_index, skills_index + 1);
-    }
-
-    #[test]
-    fn startup_splash_uses_context_and_skill_theme_styles() {
-        let info = splash_info(vec!["AGENTS.md"], vec!["ms-rust"]);
-
-        let lines = startup_splash_transcript_lines(&info, None, 120);
-
-        let context_line = &lines[line_index(&lines, "[Context]")];
-        let context_span = context_line
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "[Context]")
-            .expect("context label span");
-        assert_eq!(context_span.style, section_label_style());
-
-        let agents_line = &lines[line_index(&lines, "AGENTS.md")];
-        let agents_span = agents_line
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "AGENTS.md")
-            .expect("context item span");
-        assert_eq!(agents_span.style, item_text_style());
     }
 
     #[test]

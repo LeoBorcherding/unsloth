@@ -339,7 +339,11 @@ pub(crate) fn copy_text(text: &str) -> io::Result<CopyMethod> {
 }
 
 fn native_copy(text: &str) -> io::Result<()> {
-    for command in native_copy_commands() {
+    run_copy_commands(&native_copy_commands(), text)
+}
+
+fn run_copy_commands(commands: &[CopyCommand], text: &str) -> io::Result<()> {
+    for &command in commands {
         if run_copy_command(command, text).is_ok() {
             return Ok(());
         }
@@ -484,7 +488,38 @@ mod tests {
         );
     }
     #[test]
-    fn native_copy_commands_are_declared() {
-        assert!(!native_copy_commands().is_empty());
+    fn native_copy_commands_follow_platform_preference() {
+        #[cfg(target_os = "macos")]
+        let expected = vec![CopyCommand::new("pbcopy", &[])];
+        #[cfg(target_os = "windows")]
+        let expected = vec![CopyCommand::new("clip.exe", &[])];
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let expected = vec![
+            CopyCommand::new("wl-copy", &[]),
+            CopyCommand::new("xclip", &["-selection", "clipboard"]),
+            CopyCommand::new("xsel", &["--clipboard", "--input"]),
+        ];
+
+        assert_eq!(native_copy_commands(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_copy_falls_back_in_order_and_passes_the_exact_text() {
+        let commands = [
+            CopyCommand::new("sh", &["-c", "cat >/dev/null; exit 7"]),
+            CopyCommand::new("sh", &["-c", "test \"$(cat)\" = 'copy me'"]),
+        ];
+
+        run_copy_commands(&commands, "copy me")
+            .expect("the second command should receive the copied text");
+
+        let failure = run_copy_commands(
+            &[CopyCommand::new("sh", &["-c", "cat >/dev/null; exit 9"])],
+            "copy me",
+        )
+        .expect_err("an all-failed command list should report failure");
+        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
+        assert_eq!(failure.to_string(), "no native clipboard command succeeded");
     }
 }

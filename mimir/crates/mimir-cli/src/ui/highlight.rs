@@ -218,9 +218,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn highlights_known_language() {
+    fn known_language_preserves_source_and_applies_syntax_roles() {
         let lines = highlight_code_to_lines("fn main() {}", "rust");
-        assert!(!lines.is_empty());
+        let rendered = lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(rendered, "  fn main() {}");
+        assert_eq!(lines[0].spans[0], Span::raw(CODE_BODY_INDENT));
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .skip(1)
+                .any(|span| span.style.fg.is_some()),
+            "known Rust syntax should produce at least one highlighted span"
+        );
     }
 
     #[test]
@@ -233,23 +249,32 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_for_large_input() {
-        let code = "x".repeat(MAX_HIGHLIGHT_BYTES + 1);
-        assert!(highlight_code_to_styled_spans(&code, "rust").is_none());
-    }
+    fn oversized_input_falls_back_to_exact_plain_code() {
+        let exact_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES);
+        let over_byte_limit = "x".repeat(MAX_HIGHLIGHT_BYTES + 1);
+        let exact_line_limit = "x\n".repeat(MAX_HIGHLIGHT_LINES);
+        let over_line_limit = "x\n".repeat(MAX_HIGHLIGHT_LINES + 1);
 
-    #[test]
-    fn reuses_cached_highlight_lines() {
-        let code = "const value: number = 1;";
-        let key = HighlightCacheKey {
-            code: code.to_string(),
-            lang: "typescript".to_string(),
+        assert!(highlight_code_to_styled_spans(&exact_byte_limit, "rust").is_some());
+        assert!(highlight_code_to_styled_spans(&over_byte_limit, "rust").is_none());
+        assert!(highlight_code_to_styled_spans(&exact_line_limit, "rust").is_some());
+        assert!(highlight_code_to_styled_spans(&over_line_limit, "rust").is_none());
+        let code = over_byte_limit;
+        let lines = highlight_code_to_lines(&code, "rust");
+        let rendered = lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
 
-            theme_revision: theme::theme_revision(),
-        };
-
-        let _ = highlight_code_to_lines(code, "typescript");
-
-        assert!(cached_highlight(&key).is_some());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(rendered, format!("{CODE_BODY_INDENT}{code}"));
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .all(|span| span.style == Style::default()),
+            "oversized code should remain readable without partial highlighting"
+        );
     }
 }

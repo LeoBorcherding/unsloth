@@ -142,42 +142,56 @@ pub async fn log(path: &Path, n: usize) -> Result<Vec<GitLogEntry>, GitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn detects_normal_repository() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
+    fn git_worktree_detection_matrix() {
+        enum Fixture {
+            DirectoryAtRoot,
+            DirectoryFromNested,
+            LinkedWorktreeFile,
+            Missing,
+        }
 
-        assert!(is_git_worktree(temp.path()));
-    }
+        let cases = [
+            ("detects_normal_repository", Fixture::DirectoryAtRoot, true),
+            (
+                "detects_repository_from_nested_path",
+                Fixture::DirectoryFromNested,
+                true,
+            ),
+            (
+                "detects_linked_worktree_git_file",
+                Fixture::LinkedWorktreeFile,
+                true,
+            ),
+            ("rejects_non_repository", Fixture::Missing, false),
+        ];
 
-    #[test]
-    fn detects_repository_from_nested_path() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::create_dir(temp.path().join(".git")).expect(".git directory should be created");
-        let nested = temp.path().join("src/module");
-        std::fs::create_dir_all(&nested).expect("nested path should be created");
+        for (label, fixture, expected) in cases {
+            let temp = tempfile::tempdir().expect("tempdir should be created");
+            let candidate = match fixture {
+                Fixture::DirectoryAtRoot => {
+                    std::fs::create_dir(temp.path().join(".git")).expect(".git directory");
+                    temp.path().to_path_buf()
+                }
+                Fixture::DirectoryFromNested => {
+                    std::fs::create_dir(temp.path().join(".git")).expect(".git directory");
+                    let nested = temp.path().join("src/module");
+                    std::fs::create_dir_all(&nested).expect("nested path");
+                    nested
+                }
+                Fixture::LinkedWorktreeFile => {
+                    std::fs::write(
+                        temp.path().join(".git"),
+                        "gitdir: /repo/.git/worktrees/linked\n",
+                    )
+                    .expect(".git file");
+                    temp.path().to_path_buf()
+                }
+                Fixture::Missing => temp.path().to_path_buf(),
+            };
 
-        assert!(is_git_worktree(&nested));
-    }
-
-    #[test]
-    fn detects_linked_worktree_git_file() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            temp.path().join(".git"),
-            "gitdir: /repo/.git/worktrees/linked\n",
-        )
-        .expect(".git file should be created");
-
-        assert!(is_git_worktree(temp.path()));
-    }
-
-    #[test]
-    fn rejects_non_repository() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-
-        assert!(!is_git_worktree(temp.path()));
+            assert_eq!(is_git_worktree(&candidate), expected, "{label}");
+        }
     }
 
     #[tokio::test]

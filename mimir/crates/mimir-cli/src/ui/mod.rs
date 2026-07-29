@@ -590,13 +590,6 @@ mod tests {
         assert!(selected.contains("https://chatgpt.com/activate"));
     }
 
-    fn has_cell_with_fg(buffer: &Buffer, symbol: &str, fg: ratatui::style::Color) -> bool {
-        buffer
-            .content
-            .iter()
-            .any(|cell| cell.symbol() == symbol && cell.fg == fg)
-    }
-
     #[tokio::test]
     async fn streaming_marks_dynamic_areas_for_repaint() {
         let mut app = App::new();
@@ -669,39 +662,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_app_shows_startup_splash_for_empty_session() {
+    async fn render_app_startup_splash_has_exact_ordered_rows_and_clipping() {
         let mut app = App::new();
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 100, 26);
         let mut buffer = Buffer::empty(area);
-
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
-        let text = buffer_text(&buffer);
-        let version = format!("version: v{}", env!("CARGO_PKG_VERSION"));
-        assert!(text.contains("mimir coding agent"));
-        assert!(text.contains(&version));
-        assert!(text.contains("dir:"));
-        assert!(!text.contains("model:"));
-        assert!(text.contains("/ available commands"));
-        assert!(text.contains("@ search for a file or a folder"));
-        assert!(text.contains("! shell command"));
-        assert!(text.contains("? show help"));
-        assert!(text.contains("Ask anything…"));
-        assert!(!text.contains("abhinand"));
-        assert!(!text.contains("other-setup"));
-        assert!(row_text(&buffer, area, 0).contains("↑0 ↓0"));
-        assert_eq!(buffer[(1, 2)].symbol(), " ");
-        assert_eq!(buffer[(5, 2)].symbol(), "/");
-        assert_eq!(buffer[(5, 2)].fg, theme::accent_color());
-        assert!(has_cell_with_fg(
-            &buffer,
-            "/",
-            theme::info_highlight_color()
-        ));
-        for symbol in ["/", "@", "!", "?"] {
-            assert!(has_cell_with_fg(&buffer, symbol, theme::link_color()));
+        let banner = include_str!("../../assets/mimir-banner.txt")
+            .trim_end_matches('\n')
+            .lines()
+            .map(|row| format!("  {row:<98}"))
+            .collect::<Vec<_>>();
+        for (visible_offset, source_offset) in (2..8).enumerate() {
+            let row = 1 + u16::try_from(visible_offset).expect("visible banner row");
+            assert_eq!(
+                row_text(&buffer, area, row),
+                banner[source_offset],
+                "clipped banner source row {source_offset}"
+            );
         }
+        assert_eq!(
+            row_text(&buffer, area, 7),
+            " ".repeat(100),
+            "banner-to-metadata gap"
+        );
+        let metadata = row_text(&buffer, area, 8);
+        let version = format!(
+            "mimir coding agent  ●  version: v{}  ●  dir: ",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            metadata.trim_start().starts_with(&version),
+            "exact metadata ordering: {metadata:?}"
+        );
+        assert!(!metadata.contains("model:"), "unset model is omitted");
+        assert_eq!(
+            row_text(&buffer, area, 9),
+            " ".repeat(100),
+            "metadata-to-command gap"
+        );
+        for (offset, expected) in [
+            "  / available commands",
+            "  @ search for a file or a folder",
+            "  ! shell command",
+            "  ? show help",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let row = 10 + u16::try_from(offset).expect("command row");
+            assert_eq!(
+                row_text(&buffer, area, row),
+                format!("{expected:<100}"),
+                "command row {offset}"
+            );
+        }
+        assert_eq!(
+            buffer[(5, 1)].fg,
+            theme::accent_color(),
+            "logo role at first surviving banner row"
+        );
+        assert_eq!(
+            buffer[(2, 10)].fg,
+            theme::link_color(),
+            "first command symbol role"
+        );
+        assert_eq!(
+            row_text(&buffer, area, 14),
+            " ".repeat(100),
+            "splash clipping boundary after commands"
+        );
     }
 
     #[tokio::test]
@@ -1062,68 +1093,87 @@ mod tests {
     }
 
     #[test]
-    fn app_areas_place_header_and_status_before_normal_composer() {
-        let areas = app_areas(
-            Rect::new(0, 0, 80, 12),
-            AppAreaSpec {
-                work_status_height: 0,
-                agents_height: 0,
-                prompt_height: PROMPT_HEIGHT,
-                inline_prompt_visible: false,
-            },
-        );
-
-        let panel = areas.composer_panel.expect("composer panel");
-        let status = areas.composer_status.expect("composer status");
-        let help = areas.composer_help.expect("composer help");
-        assert_eq!(areas.header, Rect::new(1, 0, 78, 1));
-        assert_eq!(status.bottom(), areas.input.top());
-        assert_eq!(areas.input.bottom(), help.top());
-        assert_eq!(panel, Rect::new(0, status.y, 80, PROMPT_HEIGHT + 2));
-        assert_eq!(areas.input.x, 1);
-        assert_eq!(areas.input.width, 78);
-    }
-
-    #[test]
-    fn app_areas_leave_blank_row_between_transcript_and_work_status() {
-        let areas = app_areas(
-            Rect::new(0, 0, 80, 12),
-            AppAreaSpec {
-                work_status_height: 3,
-                agents_height: 0,
-                prompt_height: PROMPT_HEIGHT,
-                inline_prompt_visible: false,
-            },
-        );
-        let work_status = areas.work_status.expect("task status should be visible");
-        let composer_status = areas.composer_status.expect("composer status");
-
-        assert_eq!(work_status.y, areas.messages.bottom() + 1);
-        assert_eq!(composer_status.y, work_status.bottom());
-        assert_eq!(areas.input.y, composer_status.bottom());
-    }
-
-    #[test]
-    fn app_areas_keep_dynamic_full_width_prompt_for_choosers() {
-        let chooser_height = 7;
-        let areas = app_areas(
-            Rect::new(0, 0, 80, 14),
-            AppAreaSpec {
-                work_status_height: 0,
-                agents_height: 0,
-                prompt_height: chooser_height,
-                inline_prompt_visible: true,
-            },
-        );
-
-        assert_eq!(areas.input.x, 0);
-        assert_eq!(areas.input.width, 80);
-        assert_eq!(areas.input.height, chooser_height);
-        assert_eq!(areas.input.y, areas.messages.bottom() + 1);
-        assert!(areas.composer_status.is_none());
-
-        assert!(areas.composer_panel.is_none());
-        assert!(areas.composer_help.is_none());
+    fn root_composer_app_area_spec_layout_matrix() {
+        let cases = [
+            (
+                "normal composer",
+                Rect::new(0, 0, 80, 12),
+                AppAreaSpec {
+                    work_status_height: 0,
+                    agents_height: 0,
+                    prompt_height: PROMPT_HEIGHT,
+                    inline_prompt_visible: false,
+                },
+            ),
+            (
+                "work status with transcript gap",
+                Rect::new(0, 0, 80, 12),
+                AppAreaSpec {
+                    work_status_height: 3,
+                    agents_height: 0,
+                    prompt_height: PROMPT_HEIGHT,
+                    inline_prompt_visible: false,
+                },
+            ),
+            (
+                "full-width chooser",
+                Rect::new(0, 0, 80, 14),
+                AppAreaSpec {
+                    work_status_height: 0,
+                    agents_height: 0,
+                    prompt_height: 7,
+                    inline_prompt_visible: true,
+                },
+            ),
+        ];
+        for (case, area, spec) in cases {
+            let areas = app_areas(area, spec);
+            assert_eq!(areas.header, Rect::new(1, 0, 78, 1), "{case}: header");
+            if case == "normal composer" {
+                let panel = areas.composer_panel.expect("normal composer panel");
+                let status = areas.composer_status.expect("normal composer status");
+                let help = areas.composer_help.expect("normal composer help");
+                assert_eq!(
+                    status.bottom(),
+                    areas.input.top(),
+                    "{case}: status before input"
+                );
+                assert_eq!(
+                    areas.input.bottom(),
+                    help.top(),
+                    "{case}: input before help"
+                );
+                assert_eq!(
+                    panel,
+                    Rect::new(0, status.y, 80, PROMPT_HEIGHT + 2),
+                    "{case}: panel geometry"
+                );
+                assert_eq!(
+                    (areas.input.x, areas.input.width),
+                    (1, 78),
+                    "{case}: inset input"
+                );
+            } else if case == "work status with transcript gap" {
+                let work = areas.work_status.expect("work status");
+                let status = areas.composer_status.expect("composer status");
+                assert_eq!(
+                    work.y,
+                    areas.messages.bottom() + 1,
+                    "{case}: blank transcript gap"
+                );
+                assert_eq!(status.y, work.bottom(), "{case}: status ordering");
+                assert_eq!(areas.input.y, status.bottom(), "{case}: input ordering");
+            } else {
+                assert_eq!(
+                    areas.input,
+                    Rect::new(0, areas.messages.bottom() + 1, 80, 7),
+                    "{case}: chooser geometry"
+                );
+                assert!(areas.composer_status.is_none(), "{case}: no status");
+                assert!(areas.composer_panel.is_none(), "{case}: no panel");
+                assert!(areas.composer_help.is_none(), "{case}: no generic help");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1230,17 +1280,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tiny_terminals_render_composer_without_panicking() {
-        for area in [
-            Rect::new(0, 0, 1, 1),
-            Rect::new(0, 0, 2, 3),
-            Rect::new(0, 0, 8, 4),
-        ] {
+    async fn tiny_terminal_composer_clipping_matrix() {
+        let cases = [
+            ("single cell", Rect::new(0, 0, 1, 1), vec![" "]),
+            (
+                "two by three",
+                Rect::new(0, 0, 2, 3),
+                vec!["  ", "  ", "  "],
+            ),
+            (
+                "eight by four",
+                Rect::new(0, 0, 8, 4),
+                vec!["  ↑0 ↓0 ", "   o-ci ", "        ", " ┌─>  ┐ "],
+            ),
+        ];
+        for (case, area, expected_rows) in cases {
             let mut app = App::new();
             let mut cache = TranscriptRenderCache::default();
-            let mut buffer = Buffer::empty(area);
-            render_app_for_test(&mut app, area, &mut buffer, &mut cache);
-            assert_eq!(buffer.area, area);
+            let mut first = Buffer::empty(area);
+            render_app_for_test(&mut app, area, &mut first, &mut cache);
+            let actual = (area.top()..area.bottom())
+                .map(|row| row_text(&first, area, row))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected_rows, "{case}: deterministic clipping");
+            assert_eq!(
+                first.content.len(),
+                usize::from(area.width) * usize::from(area.height),
+                "{case}: every cell in bounds"
+            );
+            let mut second = Buffer::empty(area);
+            render_app_for_test(&mut app, area, &mut second, &mut cache);
+            assert_eq!(first, second, "{case}: stable repaint");
         }
     }
 

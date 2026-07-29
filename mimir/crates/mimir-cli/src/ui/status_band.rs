@@ -638,10 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn nord_task_details_use_the_shell_output_muting() {
+    fn task_detail_theme_role_matrix() {
         let original_theme = crate::ui::theme::active_theme_name();
-        crate::ui::theme::set_active_theme("nord").expect("nord theme should load");
-
         let mut item = status(
             "Acquire plutonium",
             "Acquiring plutonium",
@@ -649,20 +647,29 @@ mod tests {
         );
         item.blocked_by = vec![1];
         let active = metrics(2, "Acquire plutonium", Duration::from_secs(22));
-        let spans = task_spans(&item, 2, Some(&active), true, true, true);
-        let label_index = spans
-            .iter()
-            .position(|span| span.content.starts_with("#2"))
-            .expect("active label");
-        let detail_color = shell_output_style().fg;
 
-        assert_ne!(detail_color, Some(muted_color()));
-        assert!(
-            spans[label_index + 1..]
+        for theme_name in [crate::ui::theme::DEFAULT_THEME_NAME, "nord"] {
+            crate::ui::theme::set_active_theme(theme_name).expect("theme should load");
+            let spans = task_spans(&item, 2, Some(&active), true, true, true);
+            let label_index = spans
                 .iter()
-                .all(|span| span.style.fg == detail_color)
-        );
-
+                .position(|span| span.content.starts_with("#2"))
+                .unwrap_or_else(|| panic!("{theme_name}: active label"));
+            let detail_color = shell_output_style().fg;
+            assert!(
+                spans[label_index + 1..]
+                    .iter()
+                    .all(|span| span.style.fg == detail_color),
+                "{theme_name}: task details use shell-output role"
+            );
+            if theme_name == "nord" {
+                assert_ne!(
+                    detail_color,
+                    Some(muted_color()),
+                    "nord: shell output remains distinct from muted text"
+                );
+            }
+        }
         crate::ui::theme::set_active_theme(&original_theme).expect("original theme should restore");
     }
 
@@ -682,13 +689,31 @@ mod tests {
     }
 
     #[test]
-    fn duration_and_tokens_are_compact() {
-        assert_eq!(format_duration(Duration::from_secs(8)), "8s");
-        assert_eq!(format_duration(Duration::from_secs(169)), "2m 49s");
-        assert_eq!(format_duration(Duration::from_secs(7_384)), "2h 03m 04s");
-        assert_eq!(compact_tokens(999), "999");
-        assert_eq!(compact_tokens(1_249), "1.2k");
-        assert_eq!(compact_tokens(1_300_000), "1.3M");
+    fn duration_format_boundary_matrix() {
+        let cases = [
+            ("seconds", Duration::from_secs(8), "8s"),
+            ("minutes and seconds", Duration::from_secs(169), "2m 49s"),
+            (
+                "hours with padded remainder",
+                Duration::from_secs(7_384),
+                "2h 03m 04s",
+            ),
+        ];
+        for (case, duration, expected) in cases {
+            assert_eq!(format_duration(duration), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn status_token_format_boundary_matrix() {
+        let cases = [
+            ("plain upper boundary", 999, "999"),
+            ("thousands truncation", 1_249, "1.2k"),
+            ("millions", 1_300_000, "1.3M"),
+        ];
+        for (case, tokens, expected) in cases {
+            assert_eq!(compact_tokens(tokens), expected, "{case}");
+        }
     }
 
     #[test]

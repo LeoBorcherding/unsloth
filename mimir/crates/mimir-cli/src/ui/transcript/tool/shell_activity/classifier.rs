@@ -970,15 +970,91 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_lists_reads_and_searches() {
-        assert_eq!(
-            summaries("ls crates && cat Cargo.toml && rg ToolInput crates/mimir-cli/src"),
-            Some(vec![
-                "List crates".to_string(),
-                "Read Cargo.toml".to_string(),
-                "Search ToolInput in crates/mimir-cli/src".to_string(),
-            ])
-        );
+    fn shell_activity_classifier_acceptance_matrix() {
+        let cases: &[(&str, &str, Option<&[&str]>)] = &[
+            (
+                "lists reads and searches",
+                "ls crates && cat Cargo.toml && rg ToolInput crates/mimir-cli/src",
+                Some(&[
+                    "List crates",
+                    "Read Cargo.toml",
+                    "Search ToolInput in crates/mimir-cli/src",
+                ]),
+            ),
+            (
+                "unwraps shell -lc",
+                "bash -lc 'ls crates && rg ToolInput crates/mimir-cli/src'",
+                Some(&["List crates", "Search ToolInput in crates/mimir-cli/src"]),
+            ),
+            (
+                "tracks simple cd state",
+                "cd crates && cat mimir-cli/Cargo.toml",
+                Some(&["Read crates/mimir-cli/Cargo.toml"]),
+            ),
+            (
+                "dedupes adjacent matches",
+                "ls crates && ls crates",
+                Some(&["List crates"]),
+            ),
+            (
+                "coalesces adjacent reads",
+                "cat a.txt && head -n 5 b.txt && cat b.txt",
+                Some(&["Read a.txt, b.txt"]),
+            ),
+            (
+                "accepts safe find",
+                "find src -name '*.rs'",
+                Some(&["Search *.rs in src"]),
+            ),
+            ("ignores empty input", "   ", None),
+            (
+                "head after pipe limits output",
+                "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
+                Some(&["List cersei"]),
+            ),
+            (
+                "ripgrep files ignores formatters",
+                "rg --files webview/src | sed -n '1,20p' | nl -ba",
+                Some(&["List webview/src"]),
+            ),
+            (
+                "ripgrep files counts through wc",
+                "rg --files | wc -l",
+                Some(&["List files"]),
+            ),
+            (
+                "reads common variants",
+                "cat -n Cargo.toml && batcat --theme TwoDark README.md",
+                Some(&["Read Cargo.toml, README.md"]),
+            ),
+            (
+                "accepts common search commands",
+                "egrep -R TODO src && fgrep -l FIXME crates && pt needle app && rga pdf docs",
+                Some(&[
+                    "Search TODO in src",
+                    "Search FIXME in crates",
+                    "Search needle in app",
+                    "Search pdf in docs",
+                ]),
+            ),
+            (
+                "splits fd list and search",
+                "fd -t f src/ && fd main src",
+                Some(&["List src", "Search main in src"]),
+            ),
+            (
+                "drops safe decorators",
+                "printf '\\n== Cargo ==\\n'; cat Cargo.toml && rg --files || true",
+                Some(&["Read Cargo.toml", "List files"]),
+            ),
+        ];
+        for (case, command, expected) in cases {
+            let actual = summaries(command);
+            let actual = actual
+                .as_deref()
+                .map(|values| values.iter().map(String::as_str).collect::<Vec<_>>());
+            assert_eq!(actual.as_deref(), *expected, "{case}: {command}");
+        }
     }
 
     #[test]
@@ -1001,17 +1077,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_unwraps_shell_lc() {
-        assert_eq!(
-            summaries("bash -lc 'ls crates && rg ToolInput crates/mimir-cli/src'"),
-            Some(vec![
-                "List crates".to_string(),
-                "Search ToolInput in crates/mimir-cli/src".to_string(),
-            ])
-        );
-    }
-
-    #[test]
     fn windows_shell_commands_skip_posix_activity_parsing() {
         for command in [
             "dir crates",
@@ -1029,38 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_tracks_simple_cd_state() {
-        assert_eq!(
-            summaries("cd crates && cat mimir-cli/Cargo.toml"),
-            Some(vec!["Read crates/mimir-cli/Cargo.toml".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_dedupes_adjacent_matches() {
-        assert_eq!(
-            summaries("ls crates && ls crates"),
-            Some(vec!["List crates".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_coalesces_adjacent_reads() {
-        assert_eq!(
-            summaries("cat a.txt && head -n 5 b.txt && cat b.txt"),
-            Some(vec!["Read a.txt, b.txt".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_accepts_safe_find() {
-        assert_eq!(
-            summaries("find src -name '*.rs'"),
-            Some(vec!["Search *.rs in src".to_string()])
-        );
-    }
-
-    #[test]
     fn shell_activity_rejects_unsafe_find() {
         assert_eq!(summaries("find src -delete"), None);
     }
@@ -1069,12 +1102,6 @@ mod tests {
     fn shell_activity_rejects_malformed_quotes() {
         assert_eq!(summaries("cat \"unterminated"), None);
     }
-
-    #[test]
-    fn shell_activity_ignores_empty_input() {
-        assert_eq!(summaries("   "), None);
-    }
-
     #[test]
     fn shell_activity_rejects_mixed_unknown_commands() {
         assert_eq!(summaries("ls crates && cargo build"), None);
@@ -1091,71 +1118,6 @@ mod tests {
         assert_eq!(summaries("cat $(pwd)/Cargo.toml"), None);
         assert_eq!(summaries("cat `pwd`/Cargo.toml"), None);
         assert_eq!(summaries("cat <(rg needle src)"), None);
-    }
-
-    #[test]
-    fn shell_activity_treats_head_after_pipe_as_output_limiter() {
-        assert_eq!(
-            summaries("find /home/alice/code/cersei -maxdepth 2 -type d | head -50"),
-            Some(vec!["List cersei".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_lists_ripgrep_files_and_ignores_pipe_formatters() {
-        assert_eq!(
-            summaries("rg --files webview/src | sed -n '1,20p' | nl -ba"),
-            Some(vec!["List webview/src".to_string()])
-        );
-        assert_eq!(
-            summaries("rg --files | wc -l"),
-            Some(vec!["List files".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_reads_common_read_variants() {
-        assert_eq!(
-            summaries("cat -n Cargo.toml && batcat --theme TwoDark README.md"),
-            Some(vec!["Read Cargo.toml, README.md".to_string()])
-        );
-    }
-
-    #[test]
-    fn shell_activity_accepts_common_search_commands() {
-        assert_eq!(
-            summaries(
-                "egrep -R TODO src && fgrep -l FIXME crates && pt needle app && rga pdf docs"
-            ),
-            Some(vec![
-                "Search TODO in src".to_string(),
-                "Search FIXME in crates".to_string(),
-                "Search needle in app".to_string(),
-                "Search pdf in docs".to_string(),
-            ])
-        );
-    }
-
-    #[test]
-    fn shell_activity_splits_fd_list_and_search() {
-        assert_eq!(
-            summaries("fd -t f src/ && fd main src"),
-            Some(vec![
-                "List src".to_string(),
-                "Search main in src".to_string(),
-            ])
-        );
-    }
-
-    #[test]
-    fn shell_activity_drops_safe_decorators() {
-        assert_eq!(
-            summaries("printf '\\n== Cargo ==\\n'; cat Cargo.toml && rg --files || true"),
-            Some(vec![
-                "Read Cargo.toml".to_string(),
-                "List files".to_string(),
-            ])
-        );
     }
 
     #[test]

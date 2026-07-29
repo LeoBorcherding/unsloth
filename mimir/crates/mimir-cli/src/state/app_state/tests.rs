@@ -375,29 +375,71 @@ fn prepare_input_submission_keeps_draft_until_commit() {
     assert!(state.prompt.history().is_empty());
 }
 
-#[test]
-fn request_redraw_marks_state_dirty() {
-    let mut state = AppState::new();
-    state.mark_clean();
+#[derive(Default)]
+struct CommittedTranscriptProjectionCache {
+    revision: Option<u64>,
+    rows: Vec<String>,
+    rebuilds: usize,
+}
 
-    state.request_redraw();
-
-    assert!(state.view.dirty);
+impl CommittedTranscriptProjectionCache {
+    fn rows<'a>(&'a mut self, state: &AppState) -> &'a [String] {
+        let revision = state.transcript_generation();
+        if self.revision != Some(revision) {
+            self.rows = state
+                .transcript
+                .turns
+                .iter()
+                .map(crate::state::Turn::text_content)
+                .collect();
+            self.revision = Some(revision);
+            self.rebuilds += 1;
+        }
+        &self.rows
+    }
 }
 
 #[test]
-fn committed_turns_increment_transcript_generation() {
+fn committed_transcript_owner_invalidates_cached_projection_on_meaningful_paths() {
     let mut state = AppState::new();
-    let initial_generation = state.transcript.transcript_generation();
+    let mut consumer = CommittedTranscriptProjectionCache::default();
+
+    assert!(consumer.rows(&state).is_empty());
+    assert_eq!(consumer.rebuilds, 1);
 
     state.push_user("hello");
-    let user_generation = state.transcript.transcript_generation();
-    stream_text(&mut state, 0, "hi");
-    state.commit_assistant();
-    let assistant_generation = state.transcript.transcript_generation();
+    assert_eq!(consumer.rows(&state), ["hello"]);
+    assert_eq!(
+        consumer.rebuilds, 2,
+        "user commit must rebuild the projection"
+    );
 
-    assert!(user_generation > initial_generation);
-    assert!(assistant_generation > user_generation);
+    stream_text(&mut state, 0, "partial");
+    assert_eq!(consumer.rows(&state), ["hello"]);
+    assert_eq!(
+        consumer.rebuilds, 2,
+        "progressing text must not invalidate the committed-turn consumer"
+    );
+
+    assert!(state.commit_assistant());
+    assert_eq!(consumer.rows(&state), ["hello", "partial"]);
+    assert_eq!(
+        consumer.rebuilds, 3,
+        "assistant commit must expose the newly committed row"
+    );
+
+    state.replace_history(&[
+        Message::user("restored request"),
+        Message::assistant("restored answer"),
+    ]);
+    assert_eq!(
+        consumer.rows(&state),
+        ["restored request", "restored answer"]
+    );
+    assert_eq!(
+        consumer.rebuilds, 4,
+        "cold history replacement must discard the cached projection"
+    );
 }
 
 #[test]

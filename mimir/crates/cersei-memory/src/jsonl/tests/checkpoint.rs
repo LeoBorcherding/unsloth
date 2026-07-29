@@ -273,7 +273,7 @@ async fn checkpoint_writes_messages_and_file_contexts_on_active_chain() {
     assert!(stored.contains("\"requiresReread\":true"));
 }
 #[tokio::test]
-async fn checkpoint_rejects_active_projection_rewrite() {
+async fn checkpoint_rejects_active_projection_rewrite_without_mutating_hot_or_cold_state() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
 
@@ -285,6 +285,11 @@ async fn checkpoint_rejects_active_projection_rewrite() {
         )
         .await
         .unwrap();
+    let path = memory.session_path("session-a");
+    let before_bytes = tokio::fs::read(&path).await.unwrap();
+    let before_revision = memory.session_revision("session-a").await.unwrap();
+    let before_hot = memory.load("session-a").await.unwrap();
+
     let error = memory
         .checkpoint(
             "session-a",
@@ -299,6 +304,26 @@ async fn checkpoint_rejects_active_projection_rewrite() {
         .expect_err("checkpoint should reject active projection rewrites");
 
     assert!(error.to_string().contains("cannot rewrite"));
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), before_bytes);
+    assert_eq!(
+        memory.session_revision("session-a").await.unwrap(),
+        before_revision
+    );
+    assert_eq!(memory.load("session-a").await.unwrap(), before_hot);
+    {
+        let cached = memory.cached.lock();
+        let hot = cached
+            .get("session-a")
+            .expect("hot cache must remain present");
+        assert_eq!(hot.generation, before_revision.generation);
+    }
+
+    let cold = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    assert_eq!(
+        cold.session_revision("session-a").await.unwrap(),
+        before_revision
+    );
+    assert_eq!(cold.load("session-a").await.unwrap(), before_hot);
 }
 #[tokio::test]
 async fn checkpoint_keeps_entry_ids_outside_messages() {
@@ -323,36 +348,44 @@ async fn checkpoint_keeps_entry_ids_outside_messages() {
     assert!(message["message"].get("id").is_none());
 }
 #[tokio::test]
-async fn untyped_jsonl_checkpoint_rejects_without_rewriting() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("session-a.jsonl");
-    let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
-    tokio::fs::write(&path, &raw).await.unwrap();
+async fn malformed_checkpoint_input_and_message_count_cases_are_non_mutating() {
+    for (name, messages) in [
+        (
+            "untyped_jsonl_checkpoint_rejects_without_rewriting",
+            vec![Message::user("new")],
+        ),
+        (
+            "untyped_jsonl_empty_checkpoint_rejects_without_rewriting",
+            Vec::new(),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
+        tokio::fs::write(&path, &raw).await.unwrap();
 
-    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-    let error = memory
-        .checkpoint("session-a", &[Message::user("new")], &[])
-        .await
-        .expect_err("checkpoint should reject untyped JSONL before writing");
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .checkpoint("session-a", &messages, &[])
+            .await
+            .expect_err(&format!(
+                "case: {name}: malformed checkpoint must be rejected"
+            ));
 
-    assert!(error.to_string().contains("typed entry kind"));
-    assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
-}
-#[tokio::test]
-async fn untyped_jsonl_empty_checkpoint_rejects_without_rewriting() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("session-a.jsonl");
-    let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
-    tokio::fs::write(&path, &raw).await.unwrap();
-
-    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-    let error = memory
-        .checkpoint("session-a", &[], &[])
-        .await
-        .expect_err("empty checkpoint should still reject untyped JSONL");
-
-    assert!(error.to_string().contains("typed entry kind"));
-    assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+        assert!(
+            error.to_string().contains("typed entry kind"),
+            "case: {name} must report the malformed entry"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(path).await.unwrap(),
+            raw,
+            "case: {name} must not rewrite durable bytes"
+        );
+        assert!(
+            !memory.cached.lock().contains_key("session-a"),
+            "case: {name} must not populate a cache from rejected bytes"
+        );
+    }
 }
 #[tokio::test]
 async fn header_id_mismatch_empty_checkpoint_rejects_without_rewriting() {

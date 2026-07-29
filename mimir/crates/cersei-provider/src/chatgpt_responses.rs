@@ -1235,26 +1235,64 @@ mod tests {
 
         assert!(body.get("temperature").is_none());
     }
-
     #[test]
-    fn standard_and_chatgpt_share_history_conversion() {
+    fn chatgpt_history_matches_expected_wire_payload() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.messages.push(Message::user("hello"));
-        request.messages.push(Message::assistant("hi"));
+        request.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::Text {
+                text: "hi".to_string(),
+                provider_metadata: ProviderMetadata::openai_responses(
+                    "msg_provider_item_1",
+                    Some(OpenAiResponsesPhase::FinalAnswer),
+                ),
+            },
+            ContentBlock::ToolCall {
+                id: "call_1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({"path": "src/lib.rs"}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::openai_responses("fc_provider_item_1", None),
+            },
+        ]));
         request
             .messages
             .push(Message::tool_result("call_1", "read_file", "done", false));
 
-        let standard = crate::openai_responses::build_body(
-            &request,
-            "gpt-5.5",
-            false,
-            None,
-            &serde_json::Map::new(),
-        );
         let chatgpt = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
-
-        assert_eq!(standard["input"], chatgpt["input"]);
+        assert_eq!(
+            chatgpt["input"],
+            serde_json::json!([
+                {
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "hello"}]
+                },
+                {
+                    "type": "message",
+                    "id": "msg_provider_item_1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "phase": "final_answer",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "hi",
+                        "annotations": []
+                    }]
+                },
+                {
+                    "type": "function_call",
+                    "id": "fc_provider_item_1",
+                    "call_id": "call_1",
+                    "name": "read_file",
+                    "arguments": "{\"path\":\"src/lib.rs\"}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "done"
+                }
+            ])
+        );
     }
 
     #[test]

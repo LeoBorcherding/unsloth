@@ -223,37 +223,52 @@ mod tests {
     fn test_ctx() -> ToolContext {
         crate::test_support::tool_context_with_session(std::env::temp_dir(), "skill-test")
     }
-
     #[tokio::test]
-    async fn test_skill_requires_name() {
-        let tool = SkillTool::new();
-        let r = tool.execute(serde_json::json!({}), &test_ctx()).await;
-        assert!(r.is_error);
-        assert!(r.content.contains("requires a non-empty name"));
-    }
+    async fn skill_required_name_execution_and_contract_matrix() {
+        let cases = [
+            "test_skill_requires_name",
+            "skill_tool_contract_matches_required_name_schema",
+        ];
 
-    #[test]
-    fn skill_tool_contract_matches_required_name_schema() {
-        let tool = SkillTool::new();
-        let contract = tool.contract();
+        for label in cases {
+            let tool = SkillTool::new();
+            match label {
+                "test_skill_requires_name" => {
+                    let result = tool.execute(serde_json::json!({}), &test_ctx()).await;
+                    assert!(result.is_error, "{label}");
+                    assert_eq!(
+                        result.content, "read_skill requires a non-empty name.",
+                        "{label}"
+                    );
+                }
+                "skill_tool_contract_matches_required_name_schema" => {
+                    let contract = tool.contract();
+                    assert_eq!(
+                        contract.summary,
+                        "Read instructions for an active named skill before applying it unless already provided in <skill> context. Paths must remain inside that skill.",
+                        "{label}: summary"
+                    );
 
-        assert!(!contract.usage.contains("List available skills"));
-        assert!(contract.summary.contains("named skill"));
-        assert_eq!(
-            tool.input_schema()["required"]
-                .as_array()
-                .expect("required fields should be an array")[0],
-            "name"
-        );
-        assert_eq!(tool.name(), crate::tool_names::SKILL);
-        assert_eq!(
-            tool.presentation(&Value::Null).preview,
-            ToolPreviewPolicy::Compact
-        );
-        assert_eq!(
-            tool.presentation(&Value::Null).labels.success.as_deref(),
-            Some("Read skill")
-        );
+                    assert_eq!(contract.usage, "", "{label}: usage");
+                    assert!(contract.examples.is_empty(), "{label}: examples");
+                    assert_eq!(contract.recovery, "", "{label}: recovery");
+                    assert_eq!(
+                        tool.input_schema()["required"],
+                        serde_json::json!(["name"]),
+                        "{label}"
+                    );
+                    assert_eq!(tool.name(), crate::tool_names::SKILL, "{label}");
+                    let presentation = tool.presentation(&Value::Null);
+                    assert_eq!(presentation.preview, ToolPreviewPolicy::Compact, "{label}");
+                    assert_eq!(
+                        presentation.labels.success.as_deref(),
+                        Some("Read skill"),
+                        "{label}"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[tokio::test]

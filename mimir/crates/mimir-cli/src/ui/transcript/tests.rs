@@ -754,33 +754,26 @@ fn live_turn_lines_expand_trailing_active_summary_thinking() {
     );
 }
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single cache parity regression fixture compares markdown finalization and interleaved tool layout"
-)]
 fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
     let markdown_fixtures = [
         (
             "wrapped markdown",
             "**Wrapped heading**\n\nA paragraph that wraps across several terminal columns.",
             24,
-            true,
         ),
         (
             "fenced code",
             "Before the fence.\n\n```rust\nlet answer = 42;\nprintln!(\"{answer}\");\n```",
             28,
-            true,
         ),
         (
             "list",
             "- First item\n- Second item with a longer description\n- Third item",
             30,
-            false,
         ),
     ];
 
-    for (name, content, width, finalization_can_add_spacing) in markdown_fixtures {
+    for (name, content, width) in markdown_fixtures {
         let split = content
             .find("\n\n")
             .map_or(content.len() / 2, |index| index.saturating_add(2));
@@ -793,28 +786,10 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         }
         .display_lines(width);
 
-        if finalization_can_add_spacing {
-            let live_text = live.iter().map(line_text).collect::<Vec<_>>();
-            let committed_text = committed.iter().map(line_text).collect::<Vec<_>>();
-            assert_eq!(
-                live_text
-                    .iter()
-                    .filter(|line| line.trim() != "│")
-                    .collect::<Vec<_>>(),
-                committed_text
-                    .iter()
-                    .filter(|line| line.trim() != "│")
-                    .collect::<Vec<_>>(),
-                "finalized {name} should preserve streaming content and ordering"
-            );
-            assert_eq!(committed_text.len(), live_text.len() + 1);
-            assert_eq!(committed_text[1].trim(), "│");
-        } else {
-            assert_eq!(
-                live, committed,
-                "finalized {name} should match its live streaming render"
-            );
-        }
+        assert_eq!(
+            live, committed,
+            "finalized {name} should exactly match its live streaming render"
+        );
     }
 
     let initial_parts = vec![

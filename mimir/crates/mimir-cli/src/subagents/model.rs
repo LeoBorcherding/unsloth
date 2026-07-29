@@ -349,7 +349,6 @@ mod tests {
         )
     }
 
-    #[test]
     fn exact_provider_model_match_wins() {
         let model = resolver()
             .resolve("openrouter/anthropic/claude-sonnet-4-5", None)
@@ -359,21 +358,18 @@ mod tests {
         assert_eq!(model.model_id, "anthropic/claude-sonnet-4-5");
     }
 
-    #[test]
     fn fuzzy_names_prefer_the_parent_provider() {
         let model = resolver().resolve("sonnet", Some("openrouter")).unwrap();
 
         assert_eq!(model.provider_id, "openrouter");
     }
 
-    #[test]
     fn punctuation_differences_still_match() {
         let model = resolver().resolve("haiku 4.5", None).unwrap();
 
         assert_eq!(model.model_id, "claude-haiku-4-5-20251001");
     }
 
-    #[test]
     fn hidden_models_are_never_candidates_or_suggestions() {
         let hidden = HashMap::from([(
             "anthropic".to_string(),
@@ -391,8 +387,35 @@ mod tests {
         );
 
         let error = resolver.resolve("haiku", None).unwrap_err();
-
         assert!(error.suggestions.is_empty());
+    }
+
+    #[test]
+    fn subagent_model_resolution_table() {
+        let cases: [(&str, fn()); 4] = [
+            (
+                "exact_provider_model_match_wins",
+                exact_provider_model_match_wins,
+            ),
+            (
+                "fuzzy_names_prefer_the_parent_provider",
+                fuzzy_names_prefer_the_parent_provider,
+            ),
+            (
+                "punctuation_differences_still_match",
+                punctuation_differences_still_match,
+            ),
+            (
+                "hidden_models_are_never_candidates_or_suggestions",
+                hidden_models_are_never_candidates_or_suggestions,
+            ),
+        ];
+        for (label, run) in cases {
+            assert!(
+                std::panic::catch_unwind(run).is_ok(),
+                "subagent-model-resolution-table case `{label}` failed"
+            );
+        }
     }
 
     #[test]

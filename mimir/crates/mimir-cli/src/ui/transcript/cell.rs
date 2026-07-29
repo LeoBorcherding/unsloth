@@ -738,15 +738,43 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_uses_single_bullet() {
-        let lines = assistant_message_lines("first\nsecond", 40, true);
-        let bullet_count = lines
-            .iter()
-            .map(line_text)
-            .filter(|line| line.starts_with('●'))
-            .count();
+    fn transcript_cell_marker_background_semantic_role_matrix() {
+        let assistant = assistant_message_lines("first\nsecond", 40, true);
+        let assistant_text = assistant.iter().map(line_text).collect::<Vec<_>>();
+        assert_eq!(
+            assistant_text,
+            ["● first", "│ second"],
+            "assistant single marker and continuation rail"
+        );
 
-        assert_eq!(bullet_count, 1);
+        let user = user_message_lines("hello", 40);
+        assert_eq!(user.len(), 1, "user row count");
+        assert_eq!(line_text(&user[0]), "> hello", "user marker text");
+        assert_eq!(user[0].style.bg, None, "user row has no background");
+        assert_eq!(
+            user[0].spans[0].style.fg,
+            Some(theme::success_color()),
+            "user marker success role"
+        );
+        assert_eq!(
+            user[0].spans[0].style.bg, None,
+            "user marker has no background"
+        );
+
+        let branch = branch_summary_lines(
+            "[BRANCH_SUMMARY]\n\n## Current objective\n- Preserve abandoned branch context.",
+            48,
+        );
+        let area = Rect::new(0, 0, 48, u16::try_from(branch.len()).unwrap());
+        let mut buffer = Buffer::empty(area);
+        Paragraph::new(branch).render(area, &mut buffer);
+        for row in area.y..area.bottom() {
+            assert!(
+                (area.x..area.right()).all(|column| buffer[(column, row)].bg == theme::prompt_bg()),
+                "branch summary row {row} background"
+            );
+        }
+        assert_eq!(buffer[(2, 0)].symbol(), "[", "branch summary content inset");
     }
 
     #[test]
@@ -763,17 +791,6 @@ mod tests {
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert_eq!(rendered, ["● MCP servers", "│ • docs: connected · http"]);
-    }
-
-    #[test]
-    fn user_message_uses_success_marker_without_background() {
-        let lines = user_message_lines("hello", 40);
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(line_text(&lines[0]), "> hello");
-        assert_eq!(lines[0].style.bg, None);
-        assert_eq!(lines[0].spans[0].style.fg, Some(theme::success_color()));
-        assert_eq!(lines[0].spans[0].style.bg, None);
     }
 
     #[test]
@@ -824,27 +841,6 @@ mod tests {
             .find(|span| span.content.contains("whats on the image?"))
             .expect("surrounding prompt span");
         assert_ne!(prompt.style.fg, Some(theme::link_color()));
-    }
-
-    #[test]
-    fn branch_summary_uses_prompt_background_for_whole_width() {
-        let lines = branch_summary_lines(
-            "[BRANCH_SUMMARY]\n\n## Current objective\n- Preserve abandoned branch context.",
-            48,
-        );
-        let area = Rect::new(0, 0, 48, u16::try_from(lines.len()).unwrap());
-        let mut buffer = Buffer::empty(area);
-
-        Paragraph::new(lines).render(area, &mut buffer);
-
-        for row in area.y..area.bottom() {
-            assert!(
-                (area.x..area.right())
-                    .all(|column| { buffer[(column, row)].bg == theme::prompt_bg() })
-            );
-        }
-        assert_eq!(buffer[(2, 0)].symbol(), "[");
-        assert_eq!(buffer[(2, 0)].bg, theme::prompt_bg());
     }
 
     #[test]

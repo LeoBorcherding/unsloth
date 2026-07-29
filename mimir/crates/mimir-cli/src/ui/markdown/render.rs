@@ -582,11 +582,17 @@ impl StreamingMarkdownCache {
         }
 
         let suffix = &text[self.stable_prefix.len()..];
-        let unstable_lines = if suffix.trim().is_empty() {
+        let mut unstable_lines = if suffix.trim().is_empty() {
             Vec::new()
         } else {
             render(suffix, width)
         };
+        if !self.stable_lines.is_empty()
+            && !unstable_lines.is_empty()
+            && self.stable_prefix.ends_with("\n\n")
+        {
+            unstable_lines.insert(0, Line::default());
+        }
 
         StreamingMarkdownSegments {
             stable_prefix_len: self.stable_prefix.len(),

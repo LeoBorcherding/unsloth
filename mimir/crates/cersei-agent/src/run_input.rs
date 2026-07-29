@@ -789,33 +789,45 @@ mod tests {
     }
 
     #[test]
-    fn accepted_plan_task_renders_fresh_context_guidance() {
-        let input = RunInput::accepted_plan_artifact(
-            "Plan body",
-            AcceptedPlanContext::FreshSession,
-            plan_identity(),
-        );
-        let guidance = input
-            .plan_guidance(std::path::Path::new("/repo"))
-            .expect("plan guidance");
+    fn accepted_plan_context_guidance_cases_are_distinct() {
+        struct Case {
+            name: &'static str,
+            context: AcceptedPlanContext,
+            expected_prefix: &'static str,
+            expected_plan_block: &'static str,
+        }
 
-        assert!(guidance.contains("Implement the plan in a fresh context"));
-        assert!(guidance.contains("[FRESH_SESSION_PLAN]\nPlan body"));
-    }
+        for case in [
+            Case {
+                name: "accepted_plan_task_renders_fresh_context_guidance",
+                context: AcceptedPlanContext::FreshSession,
+                expected_prefix: "Implement the plan in a fresh context",
+                expected_plan_block: "[FRESH_SESSION_PLAN]\nPlan body",
+            },
+            Case {
+                name: "accepted_plan_task_renders_current_session_guidance",
+                context: AcceptedPlanContext::CurrentSession,
+                expected_prefix: "The user accepted the saved plan",
+                expected_plan_block: "[CURRENT_SESSION_PLAN]\nPlan body",
+            },
+        ] {
+            let input =
+                RunInput::accepted_plan_artifact("Plan body", case.context, plan_identity());
+            let guidance = input
+                .plan_guidance(std::path::Path::new("/repo"))
+                .expect("accepted plan must produce guidance");
 
-    #[test]
-    fn accepted_plan_task_renders_current_session_guidance() {
-        let input = RunInput::accepted_plan_artifact(
-            "Plan body",
-            AcceptedPlanContext::CurrentSession,
-            plan_identity(),
-        );
-        let guidance = input
-            .plan_guidance(std::path::Path::new("/repo"))
-            .expect("plan guidance");
-
-        assert!(guidance.contains("The user accepted the saved plan"));
-        assert!(guidance.contains("[CURRENT_SESSION_PLAN]\nPlan body"));
+            assert!(
+                guidance.contains(case.expected_prefix),
+                "case: {} missing context contract",
+                case.name
+            );
+            assert!(
+                guidance.contains(case.expected_plan_block),
+                "case: {} missing exact plan block",
+                case.name
+            );
+        }
     }
 
     #[test]

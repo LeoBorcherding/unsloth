@@ -221,19 +221,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_header_renders_inside_modal() {
+    fn command_modal_row_geometry_style_matrix() {
         let commands = CommandPalette::new();
         let area = Rect::new(0, 0, 80, 24);
         let mut buffer = Buffer::empty(area);
-
         render_command_palette(&commands, area, true, &mut buffer);
-
         let layout = command_dialog_layout(area);
-        let top_row = buffer_row(&buffer, area, layout.modal.y);
-        let header_row = buffer_row(&buffer, area, layout.header.y);
-        assert!(!top_row.contains(COMMAND_HEADER_LABEL));
-        assert!(header_row.contains(COMMAND_HEADER_LABEL));
-        assert!(header_row.contains('╱'));
+        let row_cases = [
+            ("modal border excludes header", layout.modal.y, false, false),
+            ("header is inside modal", layout.header.y, true, true),
+        ];
+        for (case, row, has_label, has_diagonal) in row_cases {
+            let text = buffer_row(&buffer, area, row);
+            assert_eq!(
+                text.contains(COMMAND_HEADER_LABEL),
+                has_label,
+                "{case}: label"
+            );
+            assert_eq!(text.contains('╱'), has_diagonal, "{case}: diagonal");
+        }
+
+        let rows = command_lines(
+            &[CommandItem {
+                id: crate::commands::CommandId::Model,
+                name: "/model",
+                description: "Select model",
+            }],
+            40,
+            CommandRows::Inline,
+            None,
+        );
+        assert_eq!(rows[0].width(), 40, "command row fills available width");
+        let style = command_row_style(None);
+        assert_eq!(style.fg, Some(accent_color()), "selected row accent");
+        assert_eq!(style.bg, None, "selected inline row has no background");
+        assert!(
+            style.add_modifier.contains(Modifier::BOLD),
+            "selected row emphasis"
+        );
     }
 
     #[test]
@@ -251,31 +276,6 @@ mod tests {
         assert!(row.starts_with("/sessions"));
         assert_eq!(row.as_str().cell_width(), 40);
         assert_eq!(row[..description_start].cell_width(), 14);
-    }
-
-    #[test]
-    fn command_rows_pad_to_available_width() {
-        let rows = command_lines(
-            &[CommandItem {
-                id: crate::commands::CommandId::Model,
-                name: "/model",
-                description: "Select model",
-            }],
-            40,
-            CommandRows::Inline,
-            None,
-        );
-
-        assert_eq!(rows[0].width(), 40);
-    }
-
-    #[test]
-    fn selected_command_rows_use_accent_style() {
-        let style = command_row_style(None);
-
-        assert_eq!(style.fg, Some(accent_color()));
-        assert_eq!(style.bg, None);
-        assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]

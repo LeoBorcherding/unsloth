@@ -304,62 +304,40 @@ mod tests {
         };
         assert_eq!(name.as_deref(), Some("Search-Files.v2"));
     }
-
     #[tokio::test]
-    async fn function_call_omits_synthetic_id_when_provider_has_no_id() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut state = GeminiStreamState::default();
+    async fn function_call_ids_follow_provider_presence_matrix() {
+        let cases = [
+            (
+                "function_call_omits_synthetic_id_when_provider_has_no_id",
+                serde_json::json!({
+                    "functionCall": { "name": "read_file", "args": {} }
+                }),
+                None,
+            ),
+            (
+                "function_call_uses_provider_id_when_present",
+                serde_json::json!({
+                    "functionCall": { "id": "fc-123", "name": "read_file", "args": {} }
+                }),
+                Some("fc-123"),
+            ),
+        ];
 
-        handle_part(
-            &tx,
-            &serde_json::json!({
-                "functionCall": {
-                    "name": "read_file",
-                    "args": {}
-                }
-            }),
-            &mut state,
-        )
-        .await;
-        drop(tx);
+        for (label, part, expected_id) in cases {
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut state = GeminiStreamState::default();
+            handle_part(&tx, &part, &mut state).await;
+            drop(tx);
 
-        let event = rx
-            .recv()
-            .await
-            .expect("content block start should be emitted");
-        let StreamEvent::ContentBlockStart { id, .. } = event else {
-            panic!("expected content block start");
-        };
-        assert_eq!(id, None);
-    }
-
-    #[tokio::test]
-    async fn function_call_uses_provider_id_when_present() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut state = GeminiStreamState::default();
-
-        handle_part(
-            &tx,
-            &serde_json::json!({
-                "functionCall": {
-                    "id": "fc-123",
-                    "name": "read_file",
-                    "args": {}
-                }
-            }),
-            &mut state,
-        )
-        .await;
-        drop(tx);
-
-        let event = rx
-            .recv()
-            .await
-            .expect("content block start should be emitted");
-        let StreamEvent::ContentBlockStart { id, .. } = event else {
-            panic!("expected content block start");
-        };
-        assert_eq!(id.as_deref(), Some("fc-123"));
+            let event = rx
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("{label}: content block start should be emitted"));
+            let StreamEvent::ContentBlockStart { id, .. } = event else {
+                panic!("{label}: expected content block start");
+            };
+            assert_eq!(id.as_deref(), expected_id, "{label}");
+        }
     }
 
     #[tokio::test]

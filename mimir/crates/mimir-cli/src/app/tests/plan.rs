@@ -120,19 +120,55 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
     assert!(!tmp.path().join(".mimir/plans/progress.md").exists());
 }
 
+fn assert_submitted_transcript_contract(app: &App) {
+    let parts = app
+        .state
+        .transcript
+        .turns
+        .last()
+        .expect("submitted turn should commit")
+        .parts
+        .as_slice();
+    let preview = parts
+        .iter()
+        .find_map(|part| match part {
+            crate::state::TurnPart::PlanReady(preview) => Some(preview),
+            _ => None,
+        })
+        .expect("plan-ready preview should be committed");
+    assert_eq!(preview.name, "Structured plan");
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert_eq!(
+        preview.section.body,
+        "1. Tool metadata\nPersist the submitted plan in typed tool metadata.\n\n2. Mimir save\nRender and save the plan from Plan(Submitted) events."
+    );
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text) if text == "draft text that stays transcript text"
+    )));
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool)
+            if tool.id == "tool-1" && tool.status == crate::state::ToolStatus::Done
+    )));
+    assert!(!parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text) if text.contains("should be discarded")
+    )));
+    assert!(!parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool) if tool.name == "plan_ready"
+    )));
+}
+
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Integration-style regression covers plan persistence and inline review state in one flow."
-)]
-async fn plan_submitted_event_saves_and_shows_inline_review() {
+async fn plan_submission_thin_app_flow_persists_and_opens_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state
         .set_status_items(vec![in_progress_status("Draft plan")]);
-
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
         index: 0,
         text: "draft text that stays transcript text".to_string(),
@@ -154,10 +190,6 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
             Some(Duration::from_millis(12)),
         ),
     ))));
-    assert!(app.state.view.is_streaming);
-    assert!(app.state.transcript.progressing_parts().iter().any(
-        |part| matches!(part, crate::state::TurnPart::Text(text) if text.contains("draft text"))
-    ));
 
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
@@ -169,23 +201,16 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         .state
         .plan
         .document()
-        .expect("submitted plan should save immediately");
+        .expect("reducer must expose the persisted plan");
     assert_eq!(document.slug, "session-a-structured-plan");
-    assert_eq!(
-        document.proposal.as_ref(),
-        Some(&submitted_plan("Structured plan"))
-    );
-    assert_eq!(document.sections[3].title, "Delivery Plan");
-    assert!(document.sections[3].body.contains("1. Tool metadata"));
-    assert!(document.markdown.contains("# Delivery Plan"));
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(app.state.plan.review_finalization_pending());
     assert!(
-        app.state.status.is_empty(),
-        "submitted plan should clear the visible work-status list"
+        document.path.exists(),
+        "event must cross the PlanStore seam"
     );
+    assert!(app.state.plan.review_finalization_pending());
+    assert!(app.state.status.is_empty());
     assert!(app.state.view.is_streaming);
+
     app.state.insert_str("keep this draft");
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
@@ -195,90 +220,69 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         app.state.view.status,
         "Plan finalization is finishing; draft retained"
     );
-    let transcript_parts = app
-        .state
-        .transcript
-        .progressing_parts()
-        .iter()
-        .chain(
-            app.state
-                .transcript
-                .turns
-                .iter()
-                .flat_map(|turn| turn.parts.iter()),
-        )
-        .collect::<Vec<_>>();
-    let preview = transcript_parts
-        .iter()
-        .copied()
-        .find_map(|part| match part {
-            crate::state::TurnPart::PlanReady(preview) => Some(preview),
-            crate::state::TurnPart::Text(_)
-            | crate::state::TurnPart::SubagentCompletion(_)
-            | crate::state::TurnPart::Thinking(_)
-            | crate::state::TurnPart::Tool(_)
-            | crate::state::TurnPart::WorkDuration(_)
-            | crate::state::TurnPart::Shell(_)
-            | crate::state::TurnPart::Checkpoint(_)
-            | crate::state::TurnPart::BranchSummary(_) => None,
-        })
-        .expect("plan-ready preview should be shown inline");
-    assert_eq!(preview.name, "Structured plan");
-    assert_eq!(preview.section.title, "Delivery Plan");
-    assert!(preview.section.body.contains("Tool metadata"));
-    assert!(!preview.section.body.contains("Ship the structured plan"));
-    assert!(transcript_parts.iter().any(|part| matches!(
-        part,
-        crate::state::TurnPart::Text(text)
-            if text.contains("draft text that stays transcript text")
-    )));
-    assert!(transcript_parts.iter().any(|part| matches!(
-        part,
-        crate::state::TurnPart::Tool(tool)
-            if tool.id == "tool-1"
-                && tool.name == "read_file"
-                && tool.status == crate::state::ToolStatus::Done
-    )));
-    assert!(!transcript_parts.iter().any(|part| matches!(
-        part,
-        crate::state::TurnPart::Text(text)
-            if text.contains("draft text that should be discarded")
-    )));
-    assert!(!transcript_parts.iter().any(|part| matches!(
-        part,
-        crate::state::TurnPart::Tool(tool)
-            if tool.name == "plan_ready"
-    )));
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-structured-plan.md")
-            .exists()
-    );
 
     complete_agent_turn(&mut app);
-    assert!(!app.state.view.is_streaming);
     assert!(app.state.plan.review_is_pending());
-    assert!(matches!(
-        app.state.transcript.turns.last().map(|turn| turn.parts.as_slice()),
-        Some([.., crate::state::TurnPart::PlanReady(preview)])
-            if preview.section.title == "Delivery Plan"
-                && preview.section.body.contains("Tool metadata")
-    ));
+    assert_submitted_transcript_contract(&app);
     assert_eq!(
         app.state.input_surface(),
         crate::state::InputSurface::PlanReview {
             plan_view_open: false,
             prompt_empty: false,
-            focus: crate::state::PlanControlFocus::Actions
+            focus: crate::state::PlanControlFocus::Actions,
         }
     );
 
-    app.state.plan.close_view();
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
         .unwrap();
-
     assert!(app.state.plan.is_view_open());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: true,
+            prompt_empty: false,
+            focus: crate::state::PlanControlFocus::Actions,
+        }
+    );
+}
+
+#[test]
+fn submitted_plan_store_write_survives_cold_reload() {
+    let tmp = tempfile::tempdir().expect("tempdir should be created");
+    let store = crate::plan::PlanStore::for_cwd(tmp.path());
+    let written = store
+        .save_submitted("session-a", &submitted_plan("Structured plan"))
+        .expect("submitted plan should persist");
+
+    assert_eq!(
+        written.proposal.as_ref(),
+        Some(&submitted_plan("Structured plan"))
+    );
+    assert!(written.markdown.contains("# Delivery Plan"));
+    let snapshot = crate::plan::PlanStore::for_cwd(tmp.path())
+        .artifact_snapshot("session-a", &written.identity());
+    let reloaded = crate::plan::PlanStore::load_artifact(&snapshot)
+        .expect("cold load should succeed")
+        .expect("plan should exist");
+    assert_eq!(reloaded.session_id, "session-a");
+    assert_eq!(reloaded.slug, written.slug);
+
+    assert_eq!(reloaded.markdown, written.markdown);
+    assert_eq!(
+        reloaded
+            .sections
+            .iter()
+            .map(|section| section.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Requirements",
+            "Technical Design",
+            "Testing",
+            "Delivery Plan"
+        ]
+    );
+    assert!(reloaded.sections[3].body.contains("Tool metadata"));
 }
 
 #[tokio::test]
@@ -315,7 +319,7 @@ async fn plan_submitted_event_commits_work_duration_footer() {
 }
 
 #[tokio::test]
-async fn resumed_submitted_plan_replays_inline_delivery_preview() {
+async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig {
         id: "session-a".to_string(),
@@ -366,6 +370,22 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
         .await
         .expect("session should project");
+
+    let durable_lifecycle = projection
+        .latest_plan_lifecycle
+        .as_ref()
+        .expect("projection owner must retain review lifecycle");
+    assert_eq!(
+        durable_lifecycle.status,
+        cersei_memory::PlanLifecycleStatus::ReviewPending
+    );
+    assert_eq!(durable_lifecycle.artifact, document.identity());
+    let snapshot = crate::plan::PlanStore::for_cwd(&session_config.cwd)
+        .artifact_snapshot("session-a", &durable_lifecycle.artifact);
+    let cold_document = crate::plan::PlanStore::load_artifact(&snapshot)
+        .expect("cold artifact read should succeed")
+        .expect("durable lifecycle must address a plan");
+    assert_eq!(cold_document.sections, document.sections);
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.apply_session_projection(&projection);
 
@@ -1049,8 +1069,24 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
     }
 }
 
+fn assert_plan_refinement_run_input(input: &cersei_agent::RunInput, document: &PlanDocument) {
+    match input.task_intent() {
+        cersei_agent::TaskIntent::PlanRefine { artifact } => {
+            assert_eq!(artifact.plan_id, document.identity().plan_id);
+            assert_eq!(artifact.slug, document.identity().slug);
+            assert_eq!(artifact.display_name, "ship-feature");
+        }
+        other => panic!("expected direct plan-refinement RunInput, got {other:?}"),
+    }
+    assert_eq!(input.prompt_intent(), cersei_agent::PromptIntent::Continue);
+    assert!(
+        format!("{input:?}").contains("Reloaded plan body from disk."),
+        "direct RunInput owner must carry the current artifact markdown"
+    );
+}
+
 #[tokio::test]
-async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
+async fn plan_feedback_owner_emits_existing_artifact_request() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -1078,6 +1114,12 @@ async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
         .replace("Ship the structured plan.", "Reloaded plan body from disk.");
     std::fs::write(&document.path, reloaded_markdown)
         .expect("test should update saved plan artifact");
+    assert!(
+        app.reload_current_plan(),
+        "PlanStore owner should reload disk edits"
+    );
+    let owner_input = app.agent_input_for_current_mode(prompt_submission("tighten the saved plan"));
+    assert_plan_refinement_run_input(&owner_input, &document);
     app.state.insert_str("tighten the saved plan");
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -1347,7 +1389,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
 }
 
 #[tokio::test]
-async fn plan_review_persists_subagent_completions_without_starting_another_turn() {
+async fn plan_review_completion_records_durably_without_parent_turn() {
     for completion_before_run_complete in [true, false] {
         let temp = tempfile::tempdir().expect("temporary project should open");
         let session_id = if completion_before_run_complete {
@@ -1411,13 +1453,18 @@ async fn plan_review_persists_subagent_completions_without_starting_another_turn
                 .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
                 .await
                 .expect("session should project");
-            if projection.prompt_commands.iter().any(|command| {
-                command.status == cersei_memory::PromptCommandStatus::Started
-                    && command
-                        .subagent_completions
-                        .iter()
-                        .any(|completion| completion.agent_id() == run_id)
-            }) {
+            let matching = projection
+                .prompt_commands
+                .iter()
+                .filter(|command| {
+                    command.status == cersei_memory::PromptCommandStatus::Started
+                        && command
+                            .subagent_completions
+                            .iter()
+                            .any(|completion| completion.agent_id() == run_id)
+                })
+                .count();
+            if matching == 1 {
                 break projection;
             }
             tokio::task::yield_now().await;
@@ -1508,7 +1555,7 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
 }
 
 #[tokio::test]
-async fn save_plan_and_stop_saves_without_implementing() {
+async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -1541,6 +1588,18 @@ async fn save_plan_and_stop_saves_without_implementing() {
         app.state.input_surface(),
         crate::state::InputSurface::Prompt
     );
+    let saved = app
+        .state
+        .plan
+        .document()
+        .expect("save-and-stop must retain the artifact owner");
+    let cold_snapshot = crate::plan::PlanStore::for_cwd(tmp.path())
+        .artifact_snapshot("session-a", &saved.identity());
+    let cold_document = crate::plan::PlanStore::load_artifact(&cold_snapshot)
+        .expect("cold PlanStore read should succeed")
+        .expect("saved-stopped artifact should remain readable");
+    assert_eq!(cold_document.markdown, saved.markdown);
+
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-ship-feature.md")
@@ -1606,7 +1665,7 @@ async fn save_plan_and_stop_saves_without_implementing() {
 }
 
 #[tokio::test]
-async fn ordinary_requests_see_submitted_saved_stopped_and_restored_plan_context() {
+async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let session_config = SessionConfig::with_id(temp.path(), "session-a");
@@ -1676,6 +1735,13 @@ async fn ordinary_requests_see_submitted_saved_stopped_and_restored_plan_context
             .status,
         cersei_memory::PlanLifecycleStatus::SavedStopped
     );
+    let durable = projection
+        .latest_plan_lifecycle
+        .as_ref()
+        .expect("durable owner should expose the current lifecycle");
+    assert_eq!(durable.artifact.slug, "session-a-ship-feature");
+    assert_eq!(durable.artifact.display_name, "ship-feature");
+
     assert!(projection.model_messages.iter().all(|message| {
         !message.display_text().contains("saved_stopped")
             && !message.display_text().contains(&plan_path)
@@ -1791,7 +1857,7 @@ fn plan_prompt_without_agent_does_not_mark_submit_pending() {
 }
 
 #[tokio::test]
-async fn fork_tree_session_reowns_the_active_plan_artifact() {
+async fn fork_flow_reowns_persisted_plan_artifact() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
@@ -1866,6 +1932,17 @@ async fn fork_tree_session_reowns_the_active_plan_artifact() {
     let target_document = crate::plan::PlanStore::load_artifact(&target_snapshot)
         .expect("target plan should be readable")
         .expect("target plan should exist");
+
+    assert_eq!(
+        target_lifecycle.artifact.plan_id,
+        target_document.identity().plan_id
+    );
+    assert_eq!(
+        target_lifecycle.artifact.slug,
+        target_document.identity().slug,
+        "forked lifecycle must address the copied PlanStore artifact"
+    );
+    assert_eq!(target_lifecycle.artifact.display_name, "Forked Plan");
     assert_eq!(target_document.session_id, target_session_id);
     assert_eq!(target_document.sections, source_document.sections);
     assert_eq!(

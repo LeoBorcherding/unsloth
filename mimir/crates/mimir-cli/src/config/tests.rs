@@ -570,7 +570,6 @@ fn models_json_budget_only_reasoning_omits_request_effort_map() {
     assert!(model.thinking_level_map.is_none());
 }
 
-#[test]
 fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -608,7 +607,6 @@ fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
     assert!(model.thinking_level_map.is_none());
 }
 
-#[test]
 fn models_dev_reasoning_effort_values_ignore_null_entries() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -654,7 +652,6 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
     assert!(!map.supports_effort(cersei_provider::registry::ReasoningEffort::Minimal));
 }
 
-#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one catalog fixture verifies cross-provider normalization behavior"
@@ -799,7 +796,6 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
     );
 }
 
-#[test]
 fn models_dev_providers_with_implicit_urls_are_normalized() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -873,7 +869,6 @@ fn models_dev_providers_with_implicit_urls_are_normalized() {
     );
 }
 
-#[test]
 fn models_dev_unknown_transport_provider_is_silently_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -896,7 +891,6 @@ fn models_dev_unknown_transport_provider_is_silently_skipped() {
     assert!(warnings.is_empty());
 }
 
-#[test]
 fn models_dev_catalog_projects_experimental_modes_as_models() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -949,6 +943,42 @@ fn models_dev_catalog_projects_experimental_modes_as_models() {
         fast.body_params.get("service_tier"),
         Some(&serde_json::json!("priority"))
     );
+}
+
+#[test]
+fn models_dev_normalization_table() {
+    let cases: [(&str, fn()); 6] = [
+        (
+            "models_dev_empty_reasoning_options_do_not_invent_request_controls",
+            models_dev_empty_reasoning_options_do_not_invent_request_controls,
+        ),
+        (
+            "models_dev_reasoning_effort_values_ignore_null_entries",
+            models_dev_reasoning_effort_values_ignore_null_entries,
+        ),
+        (
+            "models_dev_catalog_normalizes_core_providers_and_reasoning_maps",
+            models_dev_catalog_normalizes_core_providers_and_reasoning_maps,
+        ),
+        (
+            "models_dev_providers_with_implicit_urls_are_normalized",
+            models_dev_providers_with_implicit_urls_are_normalized,
+        ),
+        (
+            "models_dev_unknown_transport_provider_is_silently_skipped",
+            models_dev_unknown_transport_provider_is_silently_skipped,
+        ),
+        (
+            "models_dev_catalog_projects_experimental_modes_as_models",
+            models_dev_catalog_projects_experimental_modes_as_models,
+        ),
+    ];
+    for (label, run) in cases {
+        assert!(
+            std::panic::catch_unwind(run).is_ok(),
+            "models-dev-normalization-table case `{label}` failed"
+        );
+    }
 }
 
 #[test]

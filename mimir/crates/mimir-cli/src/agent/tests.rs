@@ -501,7 +501,6 @@ async fn explicit_summary_model_does_not_replace_active_turn_providers() {
     assert!(summary_requests.is_empty());
 }
 
-#[test]
 fn tools_include_skill_status_and_submission_contracts() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
@@ -528,7 +527,6 @@ fn tools_include_skill_status_and_submission_contracts() {
     );
 }
 
-#[test]
 fn broad_code_discovery_tools_are_available_in_plan_mode() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
@@ -541,7 +539,6 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     }));
 }
 
-#[test]
 fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
@@ -562,7 +559,6 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
     assert!(available_tools.contains(&cersei_tools::tool_names::SHELL.to_string()));
 }
 
-#[test]
 fn build_mode_visible_tools_include_source_edit_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
@@ -575,7 +571,6 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
 }
 
-#[test]
 fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
@@ -590,7 +585,6 @@ fn parent_toolset_installs_mimir_subagent_tools() {
     }
 }
 
-#[test]
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let [general, explore] = crate::subagents::definition::AgentDefinition::builtins();
@@ -689,7 +683,6 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
     );
 }
 
-#[test]
 fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let interactive = mimir_toolset_for_test(&session, true);
@@ -755,7 +748,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     assert_eq!(vision_names, expected_vision);
 }
 
-#[test]
 fn subagent_build_catalog_excludes_plan_only_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let toolset = mimir_toolset_for_test(&session, false);
@@ -767,7 +759,6 @@ fn subagent_build_catalog_excludes_plan_only_tools() {
     assert!(!visible.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
 }
 
-#[test]
 fn mimir_tool_contract_tiers_have_exact_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
@@ -828,6 +819,54 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
 
     assert_eq!(compact, expected_compact);
     assert_eq!(detailed, expected_detailed);
+}
+
+#[test]
+fn agent_tool_contract_matrix() {
+    let cases: [(&str, fn()); 9] = [
+        (
+            "tools_include_skill_status_and_submission_contracts",
+            tools_include_skill_status_and_submission_contracts,
+        ),
+        (
+            "broad_code_discovery_tools_are_available_in_plan_mode",
+            broad_code_discovery_tools_are_available_in_plan_mode,
+        ),
+        (
+            "plan_mode_trace_available_tools_include_shell_tool",
+            plan_mode_trace_available_tools_include_shell_tool,
+        ),
+        (
+            "build_mode_visible_tools_include_source_edit_tools",
+            build_mode_visible_tools_include_source_edit_tools,
+        ),
+        (
+            "parent_toolset_installs_mimir_subagent_tools",
+            parent_toolset_installs_mimir_subagent_tools,
+        ),
+        (
+            "child_toolsets_are_non_recursive_and_explore_is_strictly_read_only",
+            child_toolsets_are_non_recursive_and_explore_is_strictly_read_only,
+        ),
+        (
+            "mimir_tool_catalog_names_match_product_contract_and_vision_capability",
+            mimir_tool_catalog_names_match_product_contract_and_vision_capability,
+        ),
+        (
+            "subagent_build_catalog_excludes_plan_only_tools",
+            subagent_build_catalog_excludes_plan_only_tools,
+        ),
+        (
+            "mimir_tool_contract_tiers_have_exact_membership",
+            mimir_tool_contract_tiers_have_exact_membership,
+        ),
+    ];
+    for (label, run) in cases {
+        assert!(
+            std::panic::catch_unwind(run).is_ok(),
+            "agent-tool-contract-matrix case `{label}` failed"
+        );
+    }
 }
 
 #[test]

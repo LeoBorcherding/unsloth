@@ -295,12 +295,17 @@ mod tests {
         let files = load_all_instruction_files(tmp.path());
         let project_idx = files
             .iter()
-            .position(|file| file.scope == InstructionScope::Project);
+            .position(|file| file.scope == InstructionScope::Project)
+            .expect("project instruction entry must be retained");
         let local_idx = files
             .iter()
-            .position(|file| file.scope == InstructionScope::Local);
+            .position(|file| file.scope == InstructionScope::Local)
+            .expect("local instruction entry must be retained");
 
-        assert!(project_idx < local_idx);
+        assert!(
+            project_idx < local_idx,
+            "project instructions must precede local instructions in the same directory"
+        );
     }
 
     #[test]
@@ -324,82 +329,64 @@ mod tests {
     }
 
     #[test]
-    fn detects_circular_include() {
+    fn circular_include_is_bounded_and_retains_noncyclic_content() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("a.md"), "@include b.md").unwrap();
-        std::fs::write(tmp.path().join("b.md"), "@include a.md").unwrap();
+        std::fs::write(tmp.path().join("a.md"), "A before\n@include b.md\nA after").unwrap();
+        std::fs::write(tmp.path().join("b.md"), "B before\n@include a.md\nB after").unwrap();
 
         let mut visited = HashSet::new();
         visited.insert(tmp.path().join("a.md"));
         let content = std::fs::read_to_string(tmp.path().join("a.md")).unwrap();
         let expanded = expand_includes(&content, tmp.path(), &mut visited, 0);
 
-        assert!(expanded.contains("circular"));
+        assert_eq!(
+            expanded,
+            "A before\nB before\n<!-- circular @include: a.md -->\nB after\n\nA after\n"
+        );
+        assert!(expanded.len() < 200, "cycle expansion must remain bounded");
     }
 
     #[test]
-    fn builds_instruction_prompt_with_global_and_local_sections() {
-        let files = vec![
-            InstructionFileInfo {
-                path: PathBuf::from("a.md"),
-                scope: InstructionScope::User,
-                content: "Rule 1".into(),
-                mtime: 0,
-            },
-            InstructionFileInfo {
-                path: PathBuf::from("b.md"),
-                scope: InstructionScope::Project,
-                content: "Rule 2".into(),
-                mtime: 0,
-            },
-        ];
-
-        let prompt = build_instruction_prompt(&files);
-
-        assert!(prompt.starts_with("<guidelines>"));
-        assert!(prompt.contains("<guidelines>"));
-        assert!(prompt.contains("<guideline_source name=\"global\" priority=\"lower\">"));
-        assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
-        assert!(prompt.contains("Rule 1"));
-        assert!(prompt.contains("Rule 2"));
-        assert!(prompt.contains(
-            "<priority>If global and local guidelines conflict, local_project takes precedence.</priority>"
-        ));
-        assert!(prompt.ends_with("</guidelines>"));
-    }
-
-    #[test]
-    fn builds_global_only_instruction_prompt() {
-        let files = vec![InstructionFileInfo {
-            path: PathBuf::from("a.md"),
-            scope: InstructionScope::User,
-            content: "Global rule".into(),
+    fn instruction_prompt_scope_matrix() {
+        struct Case {
+            name: &'static str,
+            files: Vec<InstructionFileInfo>,
+            expected: &'static str,
+        }
+        let file = |path: &str, scope, content: &str| InstructionFileInfo {
+            path: PathBuf::from(path),
+            scope,
+            content: content.to_string(),
             mtime: 0,
-        }];
+        };
 
-        let prompt = build_instruction_prompt(&files);
-
-        assert!(prompt.contains("<guideline_source name=\"global\" priority=\"lower\">"));
-        assert!(prompt.contains("Global rule"));
-        assert!(!prompt.contains("local_project"));
-        assert!(!prompt.contains("<priority>"));
-    }
-
-    #[test]
-    fn builds_local_only_instruction_prompt() {
-        let files = vec![InstructionFileInfo {
-            path: PathBuf::from("b.md"),
-            scope: InstructionScope::Project,
-            content: "Local rule".into(),
-            mtime: 0,
-        }];
-
-        let prompt = build_instruction_prompt(&files);
-
-        assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
-        assert!(prompt.contains("Local rule"));
-        assert!(!prompt.contains("name=\"global\""));
-        assert!(!prompt.contains("<priority>"));
+        for case in [
+            Case {
+                name: "builds_instruction_prompt_with_global_and_local_sections",
+                files: vec![
+                    file("a.md", InstructionScope::User, "Rule 1"),
+                    file("b.md", InstructionScope::Project, "Rule 2"),
+                ],
+                expected: "<guidelines>\n<guideline_source name=\"global\" priority=\"lower\">\nRule 1\n</guideline_source>\n\n<guideline_source name=\"local_project\" priority=\"higher\">\nRule 2\n</guideline_source>\n\n<priority>If global and local guidelines conflict, local_project takes precedence.</priority>\n</guidelines>",
+            },
+            Case {
+                name: "builds_global_only_instruction_prompt",
+                files: vec![file("a.md", InstructionScope::User, "Global rule")],
+                expected: "<guidelines>\n<guideline_source name=\"global\" priority=\"lower\">\nGlobal rule\n</guideline_source>\n\n</guidelines>",
+            },
+            Case {
+                name: "builds_local_only_instruction_prompt",
+                files: vec![file("b.md", InstructionScope::Project, "Local rule")],
+                expected: "<guidelines>\n<guideline_source name=\"local_project\" priority=\"higher\">\nLocal rule\n</guideline_source>\n\n</guidelines>",
+            },
+        ] {
+            assert_eq!(
+                build_instruction_prompt(&case.files),
+                case.expected,
+                "case: {}",
+                case.name
+            );
+        }
     }
 
     #[test]

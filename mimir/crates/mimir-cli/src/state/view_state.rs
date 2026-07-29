@@ -205,7 +205,6 @@ mod tests {
         )
     }
 
-    #[test]
     fn input_surface_defaults_to_prompt() {
         let view = ViewState::default();
         let plan = PlanState::new();
@@ -217,7 +216,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn input_surface_prioritizes_overlay_over_plan_review() {
         let mut view = ViewState {
             overlay: Overlay::CommandMenu(Box::new(CommandPalette::inline())),
@@ -243,7 +241,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn input_surface_prioritizes_user_request_over_plan_review() {
         let view = ViewState::default();
         let mut plan = PlanState::new();
@@ -271,7 +268,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn input_surface_prioritizes_tree_action_over_plan_review() {
         let view = ViewState::default();
         let mut plan = PlanState::new();
@@ -290,7 +286,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn input_surface_keeps_streaming_plan_review_on_plan_view_surface() {
         let mut view = ViewState::default();
         view.begin_stream();
@@ -319,7 +314,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn input_surface_uses_transcript_expansion_after_plan_view() {
         let view = ViewState::default();
         let mut plan = PlanState::new();
@@ -340,6 +334,42 @@ mod tests {
                 controls_visible: true
             }
         );
+    }
+
+    #[test]
+    fn view_surface_priority_table() {
+        let cases: [(&str, fn()); 6] = [
+            (
+                "input_surface_defaults_to_prompt",
+                input_surface_defaults_to_prompt,
+            ),
+            (
+                "input_surface_prioritizes_overlay_over_plan_review",
+                input_surface_prioritizes_overlay_over_plan_review,
+            ),
+            (
+                "input_surface_prioritizes_user_request_over_plan_review",
+                input_surface_prioritizes_user_request_over_plan_review,
+            ),
+            (
+                "input_surface_prioritizes_tree_action_over_plan_review",
+                input_surface_prioritizes_tree_action_over_plan_review,
+            ),
+            (
+                "input_surface_keeps_streaming_plan_review_on_plan_view_surface",
+                input_surface_keeps_streaming_plan_review_on_plan_view_surface,
+            ),
+            (
+                "input_surface_uses_transcript_expansion_after_plan_view",
+                input_surface_uses_transcript_expansion_after_plan_view,
+            ),
+        ];
+        for (label, run) in cases {
+            assert!(
+                std::panic::catch_unwind(run).is_ok(),
+                "view-surface-priority-table case `{label}` failed"
+            );
+        }
     }
 
     #[test]

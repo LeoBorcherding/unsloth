@@ -259,74 +259,98 @@ async fn running_child_deadline_is_terminal_even_while_provider_is_pending() {
     );
 }
 
-#[test]
-fn model_lifecycle_events_replace_stale_subagent_activity() {
+fn model_activity_runs() -> SubagentRuns {
     let runs = SubagentRuns::new("model-activity-session", 1, |_| {});
     let mut snapshot = running_snapshot("model-activity", true);
     snapshot.activity = "guidance queued".to_string();
     runs.insert_snapshot_for_test(snapshot);
+    runs
+}
 
-    runs.observe_event(
-        0,
-        "model-activity",
-        &SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted {
-            turn: 2,
-            message_count: 4,
-            token_estimate: 100,
-            system_prompt_tokens: 20,
-            tool_definitions_tokens: 10,
-            conversation_history_tokens: 60,
-            tool_results_tokens: 10,
-            attachments_tokens: 0,
-            request_local_guidance: Vec::new(),
+fn model_request_started() -> SessionEvent {
+    SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted {
+        turn: 2,
+        message_count: 4,
+        token_estimate: 100,
+        system_prompt_tokens: 20,
+        tool_definitions_tokens: 10,
+        conversation_history_tokens: 60,
+        tool_results_tokens: 10,
+        attachments_tokens: 0,
+        request_local_guidance: Vec::new(),
+        acceptance_pack_ids: Vec::new(),
+        workspace_revision: 0,
+        current_validation_count: 0,
+        stale_validation_count: 0,
+    })
+}
 
-            acceptance_pack_ids: Vec::new(),
-            workspace_revision: 0,
-            current_validation_count: 0,
-            stale_validation_count: 0,
-        }),
-    );
+fn model_retry_scheduled() -> SessionEvent {
+    SessionEvent::Run(cersei_agent::RunEvent::ModelRetryScheduled(
+        cersei_agent::events::ModelRetryScheduled {
+            attempt: 2,
+            max_attempts: 3,
+            delay: Duration::from_secs(4),
+            retry_after: None,
+            reason: "provider idle".to_string(),
+            removed_from_active_context: true,
+        },
+    ))
+}
+
+fn model_response_started() -> SessionEvent {
+    SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted {
+        turn: 2,
+        model: "test-model".to_string(),
+    })
+}
+
+fn observe_activity(runs: &SubagentRuns, event: &SessionEvent) -> String {
+    runs.observe_event(0, "model-activity", event);
+    runs.snapshot("model-activity")
+        .expect("running snapshot")
+        .activity
+}
+
+#[test]
+fn model_request_replaces_stale_subagent_activity() {
     assert_eq!(
-        runs.snapshot("model-activity")
-            .expect("running snapshot")
-            .activity,
+        observe_activity(&model_activity_runs(), &model_request_started()),
         "waiting for model"
     );
+}
 
-    runs.observe_event(
-        0,
-        "model-activity",
-        &SessionEvent::Run(cersei_agent::RunEvent::ModelRetryScheduled(
-            cersei_agent::events::ModelRetryScheduled {
-                attempt: 2,
-                max_attempts: 3,
-                delay: Duration::from_secs(4),
-                retry_after: None,
-                reason: "provider idle".to_string(),
-                removed_from_active_context: true,
-            },
-        )),
-    );
+#[test]
+fn model_retry_replaces_request_activity() {
+    let runs = model_activity_runs();
+    observe_activity(&runs, &model_request_started());
     assert_eq!(
-        runs.snapshot("model-activity")
-            .expect("running snapshot")
-            .activity,
+        observe_activity(&runs, &model_retry_scheduled()),
         "model retry 2/3"
     );
+}
 
-    runs.observe_event(
-        0,
-        "model-activity",
-        &SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted {
-            turn: 2,
-            model: "test-model".to_string(),
-        }),
-    );
+#[test]
+fn model_response_replaces_retry_activity() {
+    let runs = model_activity_runs();
+    observe_activity(&runs, &model_retry_scheduled());
     assert_eq!(
-        runs.snapshot("model-activity")
-            .expect("running snapshot")
-            .activity,
+        observe_activity(&runs, &model_response_started()),
         "model responding"
+    );
+}
+
+#[test]
+fn model_lifecycle_activity_projection_preserves_exact_order() {
+    let runs = model_activity_runs();
+    let activities = [
+        observe_activity(&runs, &model_request_started()),
+        observe_activity(&runs, &model_retry_scheduled()),
+        observe_activity(&runs, &model_response_started()),
+    ];
+    assert_eq!(
+        activities,
+        ["waiting for model", "model retry 2/3", "model responding"]
     );
 }
 

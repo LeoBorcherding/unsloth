@@ -321,8 +321,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_overlay_renders_selector() {
-        let model = ModelOverlay::new(
+    fn model_overlay_renders_exact_selector_geometry_and_focus() {
+        let mut model = ModelOverlay::new(
             vec![crate::state::ModelChoice::new(
                 "openrouter".to_string(),
                 "OpenRouter".to_string(),
@@ -332,19 +332,79 @@ mod tests {
             None,
             None,
         );
+        model.selected = 1;
         let area = Rect::new(0, 0, 100, 24);
         let mut buffer = Buffer::empty(area);
-
         render_model_overlay(&model, area, true, &mut buffer);
 
-        let text = buffer_text(&buffer);
-        assert!(text.contains("Select model"));
-        assert!(text.contains("+ Connect provider"));
-        assert!(text.contains("Search"));
-        assert!(text.contains("OpenRouter"));
-        assert!(text.contains("anthropic/claude-sonnet-4.5"));
-        assert!(text.contains("Refresh provider models"));
-        assert!(text.contains("Manage models"));
+        let dialog = centered_rect(area, MODEL_DIALOG_WIDTH, MODEL_DIALOG_HEIGHT);
+        let inner = Rect::new(
+            dialog.x + 1,
+            dialog.y + 1,
+            dialog.width - 2,
+            dialog.height - 2,
+        );
+        let expected_rows = [
+            ("header", inner.y, "Select model".to_string()),
+            ("search label", inner.y + 2, "Search".to_string()),
+            ("model section", inner.y + 5, "Models".to_string()),
+            (
+                "connect action",
+                inner.y + 6,
+                "+ Connect provider".to_string(),
+            ),
+            ("provider group", inner.y + 7, "OpenRouter".to_string()),
+            (
+                "selected model",
+                inner.y + 8,
+                format!("{MODEL_HIGHLIGHT_SYMBOL}  anthropic/claude-sonnet-4.5"),
+            ),
+            (
+                "refresh action",
+                inner.y + 9,
+                "↻ Refresh provider models".to_string(),
+            ),
+            ("manage action", inner.y + 10, "Manage models".to_string()),
+        ];
+        for (case, row, expected) in expected_rows {
+            let text = (inner.left()..inner.right())
+                .map(|x| buffer[(x, row)].symbol())
+                .collect::<String>();
+            let semantic = text.trim_end_matches([' ', '╱']).trim();
+            assert_eq!(semantic, expected, "{case}: row {row}");
+        }
+        let selected_row = inner.y + 8;
+        assert_eq!(
+            buffer[(content_x(inner), selected_row)].symbol(),
+            MODEL_HIGHLIGHT_SYMBOL.trim_end(),
+            "focus marker coordinate"
+        );
+        let marker = &buffer[(content_x(inner), selected_row)];
+        let selected_style = selected_row_style();
+        assert_eq!(
+            marker.fg,
+            selected_style.fg.unwrap(),
+            "focus marker foreground role"
+        );
+        assert_eq!(
+            marker.bg,
+            selected_style.bg.unwrap(),
+            "focus marker background role"
+        );
+        assert!(
+            marker.modifier.contains(Modifier::BOLD),
+            "focus marker emphasis"
+        );
+        assert_eq!(
+            buffer[(dialog.x - 1, dialog.y)].symbol(),
+            " ",
+            "outside left bound remains untouched"
+        );
+        assert_eq!(
+            buffer[(dialog.right(), dialog.y)].symbol(),
+            " ",
+            "outside right bound remains untouched"
+        );
     }
 
     #[test]

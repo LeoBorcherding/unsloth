@@ -106,48 +106,74 @@ pub async fn create_file(path: &Path, content: &str) -> Result<(), std::io::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[tokio::test]
-    async fn test_read_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
+    async fn read_file_returns_exact_ranges_matrix() {
+        struct Case {
+            label: &'static str,
+            source: String,
+            offset: usize,
+            limit: usize,
+            expected_total_lines: usize,
+            expected_lines_returned: usize,
+            expected_content: &'static str,
+        }
 
-        tokio::fs::write(&path, "line1\nline2\nline3\n")
-            .await
-            .unwrap();
-        let fc = read_file(&path, 0, 0).await.unwrap();
-        assert_eq!(fc.total_lines, 3);
-        assert_eq!(fc.lines_returned, 3);
-        assert!(fc.content.contains("line2"));
-        assert_eq!(fc.content, "1  line1\n2  line2\n3  line3\n");
-    }
+        let cases = [
+            Case {
+                label: "test_read_file",
+                source: "line1\nline2\nline3\n".to_string(),
+                offset: 0,
+                limit: 0,
+                expected_total_lines: 3,
+                expected_lines_returned: 3,
+                expected_content: "1  line1\n2  line2\n3  line3\n",
+            },
+            Case {
+                label: "test_read_with_offset",
+                source: "a\nb\nc\nd\ne\n".to_string(),
+                offset: 2,
+                limit: 2,
+                expected_total_lines: 5,
+                expected_lines_returned: 2,
+                expected_content: "3  c\n4  d\n",
+            },
+            Case {
+                label: "test_read_keeps_line_numbers_close_to_content",
+                source: (1..=12)
+                    .map(|line| format!("line{line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                offset: 8,
+                limit: 3,
+                expected_total_lines: 12,
+                expected_lines_returned: 3,
+                expected_content: "9  line9\n10  line10\n11  line11\n",
+            },
+        ];
 
-    #[tokio::test]
-    async fn test_read_with_offset() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        tokio::fs::write(&path, "a\nb\nc\nd\ne\n").await.unwrap();
+        for case in cases {
+            let temp = tempfile::tempdir().expect("tempdir should be created");
+            let path = temp.path().join("test.txt");
+            tokio::fs::write(&path, case.source)
+                .await
+                .expect("fixture should be written");
+            let content = read_file(&path, case.offset, case.limit)
+                .await
+                .unwrap_or_else(|error| panic!("{}: {error}", case.label));
 
-        let fc = read_file(&path, 2, 2).await.unwrap();
-        assert_eq!(fc.lines_returned, 2);
-        assert_eq!(fc.content, "3  c\n4  d\n");
-        assert!(fc.content.contains('c'));
-        assert!(fc.content.contains('d'));
-        assert!(!fc.content.contains('a'));
-    }
-
-    #[tokio::test]
-    async fn test_read_keeps_line_numbers_close_to_content() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        let content = (1..=12)
-            .map(|line| format!("line{line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        tokio::fs::write(&path, &content).await.unwrap();
-
-        let fc = read_file(&path, 8, 3).await.unwrap();
-
-        assert_eq!(fc.content, "9  line9\n10  line10\n11  line11\n");
+            assert_eq!(
+                content.total_lines, case.expected_total_lines,
+                "{}",
+                case.label
+            );
+            assert_eq!(content.offset, case.offset, "{}", case.label);
+            assert_eq!(
+                content.lines_returned, case.expected_lines_returned,
+                "{}",
+                case.label
+            );
+            assert_eq!(content.content, case.expected_content, "{}", case.label);
+            assert_eq!(content.path, path.display().to_string(), "{}", case.label);
+        }
     }
 }

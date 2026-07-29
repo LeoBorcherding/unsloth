@@ -740,52 +740,65 @@ mod tests {
     }
 
     #[test]
-    fn footer_marks_active_mode() {
-        let line = footer_line(MentionSearchMode::Skills, 80);
-        let text = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
+    fn mention_footer_responsive_mode_matrix() {
+        let cases = [
+            (
+                "active skills at standard width",
+                MentionSearchMode::Skills,
+                80,
+                "All Results  Filesystem Only  [Skills]  Subagents",
+            ),
+            (
+                "full hint and active all at wide width",
+                MentionSearchMode::All,
+                140,
+                "enter insert · esc close · ←/→ switch search modes",
+            ),
+            (
+                "compact active subagents at narrow width",
+                MentionSearchMode::Subagents,
+                34,
+                "All  Files  Skills  [Agents]",
+            ),
+            (
+                "only active subagents at minimum width",
+                MentionSearchMode::Subagents,
+                8,
+                "[Agents]",
+            ),
+        ];
 
-        assert!(text.contains("All Results"));
-        assert!(text.contains("Filesystem Only"));
-        assert!(text.ends_with("All Results  Filesystem Only  [Skills]  Subagents"));
-        assert_eq!(usize::from(text.as_str().cell_width()), 80);
-    }
-
-    #[test]
-    fn footer_shows_full_hint_when_space_allows() {
-        let line = footer_line(MentionSearchMode::All, 140);
-        let text = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-
-        assert!(text.starts_with(MENTION_FOOTER_HINT));
-        assert!(text.ends_with("[All Results]  Filesystem Only  Skills  Subagents"));
-    }
-
-    #[test]
-    fn footer_compacts_modes_to_fit_narrow_prompts() {
-        let line = footer_line(MentionSearchMode::Subagents, 34);
-        let text = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-
-        assert!(text.ends_with("All  Files  Skills  [Agents]"));
-        assert_eq!(usize::from(text.as_str().cell_width()), 34);
-
-        let very_narrow = footer_line(MentionSearchMode::Subagents, 8);
-        let very_narrow_text = very_narrow
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-        assert_eq!(very_narrow_text, "[Agents]");
-        assert_eq!(usize::from(very_narrow_text.as_str().cell_width()), 8);
+        for (case, mode, width, expected_visible) in cases {
+            let line = footer_line(mode, width);
+            let text = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+            assert_eq!(
+                usize::from(text.as_str().cell_width()),
+                usize::from(width),
+                "{case}: width"
+            );
+            if width == 140 {
+                assert!(text.starts_with(expected_visible), "{case}: {text:?}");
+                assert!(
+                    text.ends_with("[All Results]  Filesystem Only  Skills  Subagents"),
+                    "{case}: {text:?}"
+                );
+            } else {
+                assert!(text.ends_with(expected_visible), "{case}: {text:?}");
+            }
+            let active_span = line
+                .spans
+                .iter()
+                .find(|span| span.content.contains('['))
+                .unwrap_or_else(|| panic!("{case}: active mode span"));
+            assert_eq!(
+                active_span.style.fg,
+                Some(accent_color()),
+                "{case}: active style"
+            );
+        }
     }
 }

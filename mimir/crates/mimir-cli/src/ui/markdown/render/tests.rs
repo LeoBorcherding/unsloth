@@ -5,11 +5,11 @@ use ratatui::text::Line;
 use crate::ui::theme;
 
 use super::{
-    MarkdownCacheKey, StreamingMarkdownCache, cached_markdown,
+    StreamingMarkdownCache, StreamingMarkdownSegments,
     mermaid::{
         COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_HEIGHT, MAX_MERMAID_RENDER_WIDTH,
-        NATIVE_FALLBACK_MAX_OVERFLOW_PERCENT, TIGHT_MERMAID_RENDER_WIDTH, left_to_right_source,
-        render_width_for_terminal, should_try_native_fallback, tight_render_width,
+        TIGHT_MERMAID_RENDER_WIDTH, left_to_right_source, render_width_for_terminal,
+        tight_render_width,
     },
     render_markdown,
 };
@@ -385,19 +385,59 @@ fn wide_mermaid_fences_fall_back_to_source_when_render_overflows() {
 }
 
 #[test]
-fn native_mermaid_fallback_is_only_used_for_near_misses() {
-    let near_miss = "x".repeat(MAX_MERMAID_RENDER_WIDTH + 1);
-    let max_native_width = MAX_MERMAID_RENDER_WIDTH * NATIVE_FALLBACK_MAX_OVERFLOW_PERCENT / 100;
-    let too_wide = "x".repeat(max_native_width.saturating_add(1));
+fn near_miss_mermaid_uses_native_fallback_before_exposing_source() {
+    use std::fmt::Write as _;
+    let mut source = String::from("flowchart LR\n");
+    for index in 0..4 {
+        writeln!(source, "N{index}[{}]", "long label ".repeat(4))
+            .expect("writing a Mermaid fixture to String should succeed");
+        if index > 0 {
+            writeln!(source, "N{} --> N{index}", index - 1)
+                .expect("writing a Mermaid fixture to String should succeed");
+        }
+    }
+    let default = mermaid_text::render_with_options(
+        &source,
+        &mermaid_text::RenderOptions {
+            max_width: Some(TIGHT_MERMAID_RENDER_WIDTH),
+            ..mermaid_text::RenderOptions::default()
+        },
+    )
+    .expect("default-layout fixture should render");
+    let native = mermaid_text::render_with_options(
+        &source,
+        &mermaid_text::RenderOptions {
+            max_width: Some(TIGHT_MERMAID_RENDER_WIDTH),
+            backend: mermaid_text::layout::LayoutBackend::Native,
+            ..mermaid_text::RenderOptions::default()
+        },
+    )
+    .expect("native-layout fixture should render");
+    let rendered_width = |rendered: &str| {
+        rendered
+            .lines()
+            .map(CellWidth::cell_width)
+            .max()
+            .unwrap_or(0)
+    };
+    assert!(
+        usize::from(rendered_width(&default)) > TIGHT_MERMAID_RENDER_WIDTH,
+        "fixture must overflow before the native fallback"
+    );
+    assert!(
+        usize::from(rendered_width(&native)) <= TIGHT_MERMAID_RENDER_WIDTH,
+        "fixture must fit when the native fallback is used"
+    );
 
-    assert!(should_try_native_fallback(
-        &near_miss,
-        MAX_MERMAID_RENDER_WIDTH
-    ));
-    assert!(!should_try_native_fallback(
-        &too_wide,
-        MAX_MERMAID_RENDER_WIDTH
-    ));
+    let lines = render_markdown(&format!("```mermaid\n{source}```"), 85);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    let text = rendered.join("\n");
+
+    assert_eq!(rendered.first().map(String::as_str), Some("┌─ Mermaid"));
+    assert!(lines.iter().all(|line| line.width() <= 85));
+    assert!(text.contains("long label"));
+    assert!(!text.contains("Mermaid diagram unavailable"));
+    assert!(!text.contains("flowchart LR"));
 }
 
 #[test]
@@ -526,50 +566,140 @@ fn renders_markdown_links_with_visible_target() {
 }
 
 #[test]
-fn wraps_wide_text_without_byte_boundary_panics() {
+fn wide_text_wraps_at_cell_boundaries_without_losing_unicode() {
     let lines = render_markdown("ééééé", 3);
-    assert!(lines.len() > 1);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["ééé", "éé"]);
+    assert_eq!(rendered.concat(), "ééééé");
+    assert!(lines.iter().all(|line| line.width() <= 3));
 }
-
 #[test]
-fn reuses_cached_markdown_lines() {
-    let text = "```typescript\nconst value: number = 1;\n```";
-    let key = MarkdownCacheKey::new(text, 80).expect("small markdown should be cached");
-
-    let _ = render_markdown(text, 80);
-
-    assert!(cached_markdown(&key).is_some());
-}
-
-#[test]
-fn streaming_markdown_reuses_stable_lines_while_suffix_changes() {
+fn streaming_markdown_preserves_stable_prefix_and_updates_visible_suffix() {
     let mut cache = StreamingMarkdownCache::default();
 
     let first = cache.render_segments("First paragraph.\n\nSecond", 80);
-    let stable = first.stable_lines.clone();
-    let first_stable = first.stable_lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(first_stable, ["First paragraph."]);
+    assert_eq!(
+        first.stable_lines.iter().map(line_text).collect::<Vec<_>>(),
+        ["First paragraph."]
+    );
     assert_eq!(
         first
             .unstable_lines
             .iter()
             .map(line_text)
             .collect::<Vec<_>>(),
-        ["Second"]
+        ["", "Second"]
     );
 
     let second = cache.render_segments("First paragraph.\n\nSecond grows", 80);
+    let visible = second
+        .stable_lines
+        .iter()
+        .chain(second.unstable_lines.iter())
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let complete = render_markdown("First paragraph.\n\nSecond grows", 80)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
 
-    assert!(std::sync::Arc::ptr_eq(&stable, &second.stable_lines));
+    assert_eq!(
+        second
+            .stable_lines
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>(),
+        ["First paragraph."]
+    );
     assert_eq!(
         second
             .unstable_lines
             .iter()
             .map(line_text)
             .collect::<Vec<_>>(),
-        ["Second grows"]
+        ["", "Second grows"]
     );
+    assert_eq!(visible, complete);
+}
+
+fn streaming_segment_lines(segments: &StreamingMarkdownSegments) -> Vec<Line<'static>> {
+    segments
+        .stable_lines
+        .iter()
+        .cloned()
+        .chain(segments.unstable_lines.iter().cloned())
+        .collect()
+}
+
+#[test]
+fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
+    let original = "First paragraph.\n\nSecond paragraph.";
+    let mut cache = StreamingMarkdownCache::default();
+    let _ = cache.render_segments(original, 80);
+
+    let narrowed = cache.render_segments(original, 12);
+    assert_eq!(
+        streaming_segment_lines(&narrowed),
+        render_markdown(original, 12),
+        "a width change must invalidate wrapped stable lines"
+    );
+
+    let replacement = "Replacement paragraph.\n\nDifferent suffix.";
+    let replaced = cache.render_segments(replacement, 12);
+    assert_eq!(
+        streaming_segment_lines(&replaced),
+        render_markdown(replacement, 12),
+        "non-prefix content must not retain the previous stable segment"
+    );
+
+    let mut stable_only_cache = StreamingMarkdownCache::default();
+    let _ = stable_only_cache.render_segments("Stable paragraph.\n\nSuffix", 80);
+    let stable_only = stable_only_cache.render_segments("Stable paragraph.\n\n", 80);
+    assert_eq!(
+        streaming_segment_lines(&stable_only),
+        render_markdown("Stable paragraph.\n\n", 80),
+        "an empty suffix must not acquire a synthetic separator"
+    );
+
+    let unclosed_fence = "```rust\nlet first = 1;\n\nlet second = 2;";
+    let mut fence_cache = StreamingMarkdownCache::default();
+    let fenced = fence_cache.render_segments(unclosed_fence, 80);
+    assert_eq!(fenced.stable_prefix_len, 0);
+    assert_eq!(
+        streaming_segment_lines(&fenced),
+        render_markdown(unclosed_fence, 80),
+        "blank lines inside an unclosed fence must remain in the unstable render"
+    );
+
+    let trailing_separator = "Trailing paragraph.\n\n";
+    let mut trailing_cache = StreamingMarkdownCache::default();
+    let trailing = trailing_cache.render_segments(trailing_separator, 80);
+    assert_eq!(trailing.stable_prefix_len, 0);
+    assert_eq!(
+        streaming_segment_lines(&trailing),
+        render_markdown(trailing_separator, 80),
+        "a terminal separator is not a completed following block"
+    );
+}
+
+#[test]
+fn streaming_markdown_invalidates_styled_segments_after_theme_change() {
+    let original_theme = theme::active_theme_name();
+    theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
+    let text = "Use `cargo test`.\n\nThen inspect the result.";
+    let mut cache = StreamingMarkdownCache::default();
+    let _ = cache.render_segments(text, 80);
+
+    theme::set_active_theme("github-light").expect("alternate theme should load");
+    let themed = cache.render_segments(text, 80);
+    assert_eq!(
+        streaming_segment_lines(&themed),
+        render_markdown(text, 80),
+        "cached stable spans must use the active theme"
+    );
+
+    theme::set_active_theme(&original_theme).expect("original theme should restore");
 }
 
 #[test]

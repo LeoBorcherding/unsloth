@@ -713,82 +713,94 @@ mod tests {
     }
 
     #[test]
-    fn cursor_projection_tracks_wrapped_trailing_spaces() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("hello ");
+    fn prompt_projection_source_offset_cell_coordinate_matrix() {
+        struct Case {
+            label: &'static str,
+            text: &'static str,
+            width: u16,
+            paste: bool,
+            expected_lines: &'static [&'static str],
+            cursor_line: usize,
+        }
+        let cases = [
+            Case {
+                label: "wrapped trailing space",
+                text: "hello ",
+                width: 6,
+                paste: false,
+                expected_lines: &["hello ", " "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "repeated spaces at wrap boundary",
+                text: "      ",
+                width: 3,
+                paste: false,
+                expected_lines: &["   ", "   ", " "],
+                cursor_line: 2,
+            },
+            Case {
+                label: "wrapped word-end cursor",
+                text: "hello world",
+                width: 6,
+                paste: false,
+                expected_lines: &["hello ", "world "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "break spaces do not add a gap",
+                text: "hello  world",
+                width: 6,
+                paste: false,
+                expected_lines: &["hello ", "world "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "inserted multiline cursor",
+                text: "first\nsecond",
+                width: 80,
+                paste: false,
+                expected_lines: &["first", "second "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "pasted CRLF multiline cursor",
+                text: "first\r\nsecond",
+                width: 80,
+                paste: true,
+                expected_lines: &["first", "second "],
+                cursor_line: 1,
+            },
+        ];
 
-        let projection = projected_lines(&prompt, 6);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["hello ", " "]);
-        assert_eq!(projection.cursor_line, Some(1));
-
-        assert!(line_has_cursor(&projection.lines[1]));
-    }
-
-    #[test]
-    fn cursor_projection_tracks_repeated_space_wrap_boundary() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("      ");
-
-        let projection = projected_lines(&prompt, 3);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["   ", "   ", " "]);
-        assert_eq!(projection.cursor_line, Some(2));
-
-        assert!(line_has_cursor(&projection.lines[2]));
-    }
-
-    #[test]
-    fn cursor_projection_styles_wrapped_word_end_cursor() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("hello world");
-
-        let projection = projected_lines(&prompt, 6);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["hello ", "world "]);
-        assert_eq!(projection.cursor_line, Some(1));
-        assert!(line_has_cursor(&projection.lines[1]));
-        assert!(!line_has_cursor(&projection.lines[0]));
-    }
-
-    #[test]
-    fn wrapped_break_spaces_do_not_create_gap_rows() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("hello  world");
-
-        let projection = projected_lines(&prompt, 6);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["hello ", "world "]);
-        assert_eq!(projection.cursor_line, Some(1));
-    }
-
-    #[test]
-    fn cursor_projection_tracks_multiline_cursor() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_str("first");
-        prompt.insert_newline();
-        prompt.insert_str("second");
-
-        let projection = projected_lines(&prompt, 80);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["first", "second "]);
-        assert_eq!(projection.cursor_line, Some(1));
-    }
-
-    #[test]
-    fn cursor_projection_tracks_pasted_multiline_cursor() {
-        let mut prompt = PromptComposer::new();
-        prompt.insert_paste("first\r\nsecond");
-
-        let projection = projected_lines(&prompt, 80);
-        let lines = projection.lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(lines, ["first", "second "]);
-        assert_eq!(projection.cursor_line, Some(1));
+        for case in cases {
+            let mut prompt = PromptComposer::new();
+            if case.paste {
+                prompt.insert_paste(case.text);
+            } else {
+                prompt.insert_str(case.text);
+            }
+            let projection = projected_lines(&prompt, case.width);
+            let actual = projection.lines.iter().map(line_text).collect::<Vec<_>>();
+            assert_eq!(actual, case.expected_lines, "{}: line breaks", case.label);
+            assert_eq!(
+                projection.cursor_line,
+                Some(case.cursor_line),
+                "{}: cursor line",
+                case.label
+            );
+            assert!(
+                line_has_cursor(&projection.lines[case.cursor_line]),
+                "{}: cursor style",
+                case.label
+            );
+            assert!(
+                projection.lines[..case.cursor_line]
+                    .iter()
+                    .all(|line| !line_has_cursor(line)),
+                "{}: no stale cursor",
+                case.label
+            );
+        }
     }
 }

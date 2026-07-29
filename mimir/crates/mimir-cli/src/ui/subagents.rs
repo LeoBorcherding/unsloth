@@ -783,21 +783,54 @@ mod tests {
     }
 
     #[test]
-    fn every_widget_tree_glyph_uses_the_primary_accent() {
-        fn render_buffer(app: &App, height: u16) -> Buffer {
-            let area = Rect::new(0, 0, 100, height);
+    fn widget_semantic_role_and_responsive_width_matrix() {
+        fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
+            let area = Rect::new(0, 0, width, height);
             let mut buffer = Buffer::empty(area);
-            prepare(app, Rect::new(0, 0, 100, 24))
+            prepare(app, Rect::new(0, 0, width, 24))
                 .expect("widget should render")
                 .render(Some(area), &mut buffer);
             buffer
         }
 
-        let single = app_with_mode(AgentWidgetMode::Background);
-        insert(
-            &single,
-            snapshot("single", SubagentStatus::Running, true, "Last agent"),
+        let app = app_with_mode(AgentWidgetMode::Background);
+        let mut run = snapshot(
+            "agent-test",
+            SubagentStatus::Running,
+            true,
+            "Find auth files",
         );
+        run.compactions = 2;
+        insert(&app, run);
+        assert_eq!(prepared_height(&app, 24), 3, "wide fixture height");
+        let width_cases = [
+            (
+                "full metrics at 120 columns",
+                120,
+                vec![
+                    "● Agents",
+                    "└─ ⠹ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "     ⎿  searching…",
+                ],
+            ),
+            (
+                "priority clipping at 80 columns",
+                80,
+                vec![
+                    "● Agents",
+                    "└─ ⠹ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "     ⎿  searching…",
+                ],
+            ),
+        ];
+        for (case, width, expected) in width_cases {
+            let actual = rendered_rows(&app, width, 3)
+                .into_iter()
+                .map(|row| row.trim_end().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{case}: exact rows");
+        }
+
         let overflow = app_with_mode(AgentWidgetMode::Background);
         for index in 0..5 {
             insert(
@@ -814,10 +847,9 @@ mod tests {
             &overflow,
             snapshot("queued", SubagentStatus::Queued, true, "Queued agent"),
         );
-
         let buffers = [
-            render_buffer(&single, 3),
-            render_buffer(&overflow, MAX_WIDGET_HEIGHT),
+            render_buffer(&app, 100, 3),
+            render_buffer(&overflow, 100, MAX_WIDGET_HEIGHT),
         ];
         let mut seen = std::collections::HashSet::new();
         for buffer in &buffers {
@@ -826,7 +858,7 @@ mod tests {
                     assert_eq!(
                         cell.fg,
                         accent_color(),
-                        "connector {} was not accented",
+                        "connector {} semantic role",
                         cell.symbol()
                     );
                     seen.insert(cell.symbol().to_string());
@@ -838,33 +870,9 @@ mod tests {
             ["├", "└", "─", "│", "⎿"]
                 .into_iter()
                 .map(ToString::to_string)
-                .collect()
+                .collect(),
+            "all connector glyph cases"
         );
-    }
-
-    #[test]
-    fn wide_widget_snapshot_preserves_semantic_activity_and_metrics() {
-        let app = app_with_mode(AgentWidgetMode::Background);
-        let mut run = snapshot(
-            "agent-test",
-            SubagentStatus::Running,
-            true,
-            "Find auth files",
-        );
-        run.compactions = 2;
-        insert(&app, run);
-
-        assert_eq!(prepared_height(&app, 24), 3);
-        let rendered = rendered_text(&app, 120, 3);
-
-        assert!(rendered.contains("Explore"));
-        assert!(!rendered.contains("chatgpt/gpt-5.5"));
-        assert!(rendered.contains("15m00s left"));
-        assert!(!rendered.contains("implement · 15m00s left"));
-        assert!(rendered.contains("5 tools"));
-        assert!(!rendered.contains("4s"));
-        assert!(rendered.contains("searching…"));
-        assert!(!rendered_text(&app, 80, 3).contains("chatgpt/gpt-5.5"));
     }
 
     #[test]
