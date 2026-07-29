@@ -6,9 +6,12 @@ mod context_events;
 mod context_frame;
 mod guidance;
 pub(crate) mod history;
+mod model_turn;
 mod output;
 mod reference_context;
 mod request;
+mod retry;
+mod run_lifecycle;
 mod run_loop;
 
 mod execution_state;

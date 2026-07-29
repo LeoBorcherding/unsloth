@@ -1,0 +1,620 @@
+mod context;
+mod lifecycle;
+mod stream;
+
+use cersei_agent::events::{LifecycleEvent, SessionEvent};
+
+use super::App;
+use crate::events::EventOutcome;
+use crate::session::ActiveStreamKind;
+
+impl App {
+    #[cfg(test)]
+    pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
+        block_on_ready(
+            self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event),
+        );
+    }
+
+    pub(super) async fn handle_agent_event_for_stream(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        event: Option<SessionEvent>,
+    ) {
+        let Some(event) = event else {
+            self.handle_agent_stream_closed(stream_kind);
+            return;
+        };
+
+        self.handle_event_outcome(stream_kind, EventOutcome::from_event(&event))
+            .await;
+    }
+
+    // This intentionally flat match is the single exhaustive SessionEvent projection boundary.
+    // Cohesive handlers own all effects; keeping every variant here makes enum growth a compile error.
+    async fn handle_event_outcome(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        outcome: EventOutcome<'_>,
+    ) {
+        match outcome {
+            EventOutcome::ContentBlockStart {
+                index,
+                block_type,
+                id,
+                name,
+                presentation,
+                provider_data,
+            } => self.apply_content_block_start(
+                index,
+                block_type,
+                id,
+                name,
+                presentation,
+                provider_data,
+            ),
+            EventOutcome::TextDelta { index, text } => self.apply_text_delta(index, text),
+            EventOutcome::ThinkingDelta {
+                index,
+                thinking,
+                kind,
+            } => self.apply_thinking_delta(index, thinking, kind),
+            EventOutcome::InputJsonDelta {
+                index,
+                partial_json,
+            } => self.apply_input_json_delta(index, partial_json),
+            EventOutcome::ContentBlockStop { index } => self.apply_content_block_stop(index),
+            EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
+            EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
+            EventOutcome::ToolProgress { id, text } => self.state.update_tool_progress(id, text),
+            EventOutcome::ToolResultCompacted(compaction) => {
+                self.state.apply_tool_result_compaction(compaction.clone());
+            }
+            EventOutcome::PlanSubmitted(plan) | EventOutcome::PlanUpdated(plan) => {
+                self.handle_plan_proposal(plan.id, plan.session_id, plan.plan)
+                    .await;
+            }
+            EventOutcome::ModeSelected { selected, .. } => {
+                self.sync_input_mode_to_session_mode(selected.session_mode());
+            }
+            EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
+            EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
+            EventOutcome::HistoryCheckpoint(checkpoint) => {
+                self.handle_history_checkpoint(checkpoint);
+            }
+            EventOutcome::ContextProjection {
+                projection,
+                input_token_estimate,
+            } => self.handle_context_projection(projection, input_token_estimate),
+            EventOutcome::TreeNavigationFinished(outcome) => {
+                self.handle_tree_navigation_finished(outcome);
+            }
+            EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
+            EventOutcome::RunStatus(status) => self.state.set_status(status),
+            EventOutcome::ModelRetryScheduled(retry) => {
+                self.state
+                    .view
+                    .set_model_retry(retry.attempt, retry.max_attempts, retry.delay);
+            }
+            EventOutcome::ExecutionFinished(_) => self.handle_execution_finished(stream_kind),
+            EventOutcome::ExecutionStarted(snapshot) => self.handle_execution_started(snapshot),
+            EventOutcome::ExecutionPhaseChanged(snapshot) => {
+                self.handle_execution_phase_changed(snapshot);
+            }
+            EventOutcome::RunError(message) => self.handle_run_error(stream_kind, message),
+            EventOutcome::RunComplete(output) => {
+                self.handle_run_complete(stream_kind, output).await;
+            }
+            EventOutcome::ModelResponseStarted { .. } => self.state.view.clear_model_retry(),
+            EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
+            EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::TokenWarning
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::Lifecycle(
+                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
+            ) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+fn block_on_ready<F>(future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    use std::task::{Context, Poll};
+
+    let waker = std::task::Waker::noop();
+    let mut context = Context::from_waker(waker);
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("test event handler future unexpectedly yielded"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cersei_agent::HistoryCheckpointPhase;
+    use cersei_agent::events::{
+        ContextEvent, ContextSnapshot, HistoryCheckpointEvent, SessionEvent, StreamEvent,
+        ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
+    };
+    use cersei_tools::{ToolOutputProfile, ToolPresentation};
+    use cersei_types::{StopReason, Usage};
+
+    use super::super::events::EventHandler;
+    use crate::state::ToolStartedUpdate;
+
+    use super::*;
+
+    fn output(stop_reason: StopReason) -> cersei_agent::AgentOutput {
+        let terminal_cause = if stop_reason == StopReason::Deadline {
+            cersei_agent::ExecutionTerminalCause::Deadline
+        } else {
+            cersei_agent::ExecutionTerminalCause::Completed
+        };
+        cersei_agent::AgentOutput {
+            message: cersei_types::Message::assistant("done"),
+            usage: Usage::default(),
+            stop_reason,
+            turns: 1,
+            tool_calls: Vec::new(),
+            execution: cersei_agent::ExecutionController::new(None).finish(terminal_cause),
+        }
+    }
+    use crate::state::{ToolCall, ToolStatus, TurnPart};
+
+    fn app() -> App {
+        App::new_with_events(EventHandler::new_for_test())
+    }
+
+    fn tool_part(part: &TurnPart) -> &ToolCall {
+        match part {
+            TurnPart::Tool(tool) => tool,
+            TurnPart::Text(_)
+            | TurnPart::SubagentCompletion(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
+            | TurnPart::Shell(_)
+            | TurnPart::Checkpoint(_)
+            | TurnPart::BranchSummary(_) => {
+                panic!("expected tool part");
+            }
+        }
+    }
+
+    fn started(
+        id: &str,
+        name: &str,
+        input: &serde_json::Value,
+        presentation: ToolPresentation,
+    ) -> ToolStartedUpdate {
+        ToolStartedUpdate::from_arguments(id, name, input, presentation)
+    }
+
+    fn finished(
+        id: &str,
+        name: &str,
+        output: &str,
+        is_error: bool,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) -> cersei_agent::FinishedTool {
+        crate::state::finished_tool_for_test(
+            id,
+            name,
+            output,
+            is_error,
+            ToolOutputProfile::default(),
+            presentation,
+            duration,
+        )
+    }
+
+    #[test]
+    fn deadline_agent_completion_keeps_visible_terminal_status() {
+        let mut app = app();
+        app.state.begin_stream();
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "done".to_string(),
+        });
+
+        block_on_ready(app.handle_run_complete(None, &output(StopReason::Deadline)));
+
+        assert_eq!(app.state.view.status, "Deadline reached");
+        assert!(!app.state.view.is_streaming);
+        assert_eq!(app.state.transcript.turns.len(), 1);
+    }
+
+    #[test]
+    fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
+        let mut app = app();
+        app.state.begin_stream();
+
+        block_on_ready(app.handle_run_complete(
+            Some(ActiveStreamKind::TreeNavigation),
+            &output(StopReason::Deadline),
+        ));
+
+        assert_eq!(app.state.view.status, "Deadline reached");
+        assert!(!app.state.view.is_streaming);
+    }
+
+    #[test]
+    fn agent_text_delta_starts_streaming() {
+        let mut app = app();
+
+        app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: "hello".to_string(),
+        })));
+
+        assert!(app.state.view.is_streaming);
+        assert_eq!(
+            app.state.transcript.progressing_parts(),
+            [TurnPart::Text("hello".to_string())]
+        );
+        assert_eq!(app.state.view.status, "Streaming");
+    }
+
+    #[test]
+    fn unexpected_agent_stream_close_commits_partial_turn() {
+        let mut app = app();
+        app.state.begin_stream();
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "partial".to_string(),
+        });
+
+        app.handle_agent_event(None);
+
+        assert!(!app.state.view.is_streaming);
+        assert_eq!(app.state.view.status, "Ready");
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        assert_eq!(app.state.transcript.turns[0].text_content(), "partial");
+    }
+
+    #[test]
+    fn tree_navigation_terminal_failures_finish_stream() {
+        let mut cancelled = app();
+        cancelled.state.begin_stream();
+        cancelled.handle_agent_event(Some(SessionEvent::Tree(TreeEvent::NavigationFinished(
+            TreeNavigationOutcome::Cancelled,
+        ))));
+
+        assert!(!cancelled.state.view.is_streaming);
+        assert_eq!(cancelled.state.view.status, "Operation aborted");
+
+        let mut failed = app();
+        failed.state.begin_stream();
+        failed.handle_agent_event(Some(SessionEvent::Tree(TreeEvent::NavigationFinished(
+            TreeNavigationOutcome::Failed("navigation failed".to_string()),
+        ))));
+
+        assert!(!failed.state.view.is_streaming);
+        assert_eq!(failed.state.view.status, "Error");
+        assert_eq!(
+            failed.state.transcript.turns[0].text_content(),
+            "Error: navigation failed"
+        );
+    }
+
+    #[test]
+    fn usage_events_keep_cumulative_usage_after_turn_completion() {
+        let mut app = app();
+
+        app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
+            turn_cost: 0.4,
+            cumulative_cost: 1.2,
+            input_tokens: 104_000,
+            output_tokens: 3_300,
+            reasoning_tokens: 1_100,
+            cache_read_tokens: 21_000,
+            cache_write_tokens: 0,
+            cache_prompt_tokens: 100_000,
+        })));
+        app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::Completed {
+            turn: 3,
+            stop_reason: StopReason::EndTurn,
+            usage: Usage {
+                input_tokens: 15_700,
+                output_tokens: 1_800,
+                reasoning_tokens: 0,
+                total_tokens: 17_500,
+                cost_usd: None,
+                provider_usage: serde_json::json!({
+                    "cache_read_tokens": 9_500,
+                    "cache_prompt_tokens": 10_000,
+                }),
+            },
+        })));
+
+        assert_eq!(app.state.stats.cumulative_input_tokens, 104_000);
+        assert_eq!(app.state.stats.cumulative_output_tokens, 3_300);
+        assert_eq!(app.state.stats.cumulative_reasoning_tokens, 1_100);
+        assert_eq!(app.state.stats.cache_read_tokens, 21_000);
+        assert_eq!(app.state.stats.cache_prompt_tokens, 100_000);
+        assert_eq!(app.state.stats.last_cache_read_tokens, 9_500);
+        assert_eq!(app.state.stats.last_cache_prompt_tokens, 10_000);
+        assert_eq!(app.state.stats.last_cache_hit_rate_tenths(), Some(950));
+        assert!((app.state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn context_snapshot_updates_footer_stats() {
+        let mut app = app();
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
+            ContextSnapshot {
+                turn: 2,
+                message_count: 11,
+                token_estimate: 15_700,
+
+                system_prompt_tokens: 8_000,
+                tool_definitions_tokens: 2_000,
+                conversation_history_tokens: 4_500,
+                tool_results_tokens: 1_200,
+                attachments_tokens: 0,
+                input_token_estimate: 13_200,
+                output_token_estimate: 2_500,
+                context_window: 200_000,
+                tool_result_chars: 49_800,
+                tool_results_by_tool: Vec::new(),
+            },
+        ))));
+
+        assert_eq!(app.state.stats.context_token_estimate, 15_700);
+        assert_eq!(app.state.stats.context_input_token_estimate, 13_200);
+        assert_eq!(app.state.stats.context_output_token_estimate, 2_500);
+        assert_eq!(app.state.stats.context_message_count, 11);
+        assert_eq!(app.state.stats.context_window, 200_000);
+        assert_eq!(app.state.stats.tool_result_chars, 49_800);
+    }
+
+    #[test]
+    fn completed_turn_usage_replaces_fallback_with_normalized_provider_input() {
+        let mut app = app();
+        app.state.stats.context_window = 1_000;
+        app.state.stats.context_input_token_estimate = 999;
+        app.handle_agent_event(Some(SessionEvent::Turn(
+            cersei_agent::events::TurnEvent::Completed {
+                turn: 1,
+                stop_reason: cersei_types::StopReason::EndTurn,
+                usage: cersei_types::Usage {
+                    input_tokens: 600,
+                    provider_usage: serde_json::json!({
+                        "cache_read_tokens": 95,
+                        "cache_write_tokens": 5,
+                        "cache_prompt_tokens": 700
+                    }),
+                    ..Default::default()
+                },
+            },
+        )));
+        assert_eq!(app.state.stats.context_input_token_estimate, 700);
+        assert_eq!(app.state.stats.context_window, 1_000);
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
+            ContextSnapshot {
+                turn: 2,
+                message_count: 1,
+                token_estimate: 123,
+                input_token_estimate: 120,
+                context_window: 1_000,
+                ..ContextSnapshot::default()
+            },
+        ))));
+        assert_eq!(app.state.stats.context_input_token_estimate, 120);
+    }
+
+    #[test]
+    fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
+        let mut app = app();
+        let event = |phase| HistoryCheckpointEvent {
+            trigger: cersei_memory::SessionCompactionTrigger::Manual,
+            phase,
+            reason: None,
+
+            duration_ms: None,
+            execution: None,
+        };
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+            event(HistoryCheckpointPhase::Running),
+        ))));
+        assert!(app.state.checkpoint.active().is_some());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Checkpoint(
+            event(HistoryCheckpointPhase::Applied),
+        ))));
+        assert!(app.state.checkpoint.active().is_none());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        assert!(matches!(
+            app.state.transcript.turns[0].parts[0],
+            TurnPart::Checkpoint(ref notice) if notice.phase == HistoryCheckpointPhase::Applied
+        ));
+    }
+
+    #[test]
+    fn tool_result_compaction_attaches_to_progressing_tool_by_id() {
+        let mut app = app();
+        app.state.start_tool(started(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        ));
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
+            ToolResultCompaction::new(
+                cersei_agent::events::ToolResultCompactionStage::OutputCap,
+                "Read",
+                12_000,
+                1_200,
+                "generic-char-cap",
+                "file_read",
+            )
+            .with_tool_call_id("tool-1"),
+        ))));
+
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.model_compactions.len(), 1);
+        assert_eq!(
+            tool.model_compactions[0].tool_call_id.as_deref(),
+            Some("tool-1")
+        );
+    }
+
+    #[test]
+    fn tool_result_compaction_attaches_to_committed_tool_by_id() {
+        let mut app = app();
+        app.state.start_tool(started(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        ));
+        app.state.finish_tool(&finished(
+            "tool-1",
+            "Read",
+            "1  fn main() {}",
+            false,
+            ToolPresentation::default(),
+            None,
+        ));
+        app.state.commit_assistant();
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
+            ToolResultCompaction::new(
+                cersei_agent::events::ToolResultCompactionStage::OutputCap,
+                "Read",
+                12_000,
+                1_200,
+                "structured-cap-profile",
+                "file_read",
+            )
+            .with_tool_call_id("tool-1"),
+        ))));
+
+        let tool = tool_part(&app.state.transcript.turns[0].parts[0]);
+        assert_eq!(tool.model_compactions.len(), 1);
+        assert_eq!(
+            tool.model_compactions[0].stage,
+            cersei_agent::events::ToolResultCompactionStage::OutputCap
+        );
+    }
+
+    #[test]
+    fn tool_finished_event_matches_by_id() {
+        let mut app = app();
+
+        app.state.start_tool(started(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        ));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "OtherName",
+            "done",
+            false,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(12)),
+        )))));
+
+        assert_eq!(app.state.transcript.progressing_parts().len(), 1);
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.duration_ms, Some(12));
+        assert_eq!(tool.output_full(), Some("done"));
+    }
+
+    #[test]
+    fn tool_finished_event_uses_typed_output_profile() {
+        let mut app = app();
+        let output_profile = ToolOutputProfile::FileRead(cersei_tools::FileReadProfile {
+            files: vec![cersei_tools::FileReadEntry {
+                path: "src/main.rs".to_string(),
+                include_anchors: false,
+                file_hash: "file-hash".to_string(),
+                start_line: Some(1),
+                end_line: Some(2),
+                total_lines: 10,
+                lines_returned: 2,
+                requested_start_line: Some(1),
+                requested_end_line: Some(2),
+                content_fingerprint: "file-fingerprint".to_string(),
+            }],
+            content_fingerprint: "result-fingerprint".to_string(),
+        });
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "read_file".to_string(),
+            input: serde_json::json!({ "paths": ["src/main.rs"] }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
+            crate::state::finished_tool_for_test(
+                "tool-1",
+                "read_file",
+                "file body",
+                false,
+                output_profile.clone(),
+                ToolPresentation::default(),
+                Some(Duration::from_millis(3)),
+            ),
+        ))));
+
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
+    }
+
+    #[test]
+    fn duplicate_tool_events_by_id_do_not_duplicate_progressing_blocks() {
+        let mut app = app();
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({ "file_path": "src/main.rs" }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({ "file_path": "src/lib.rs" }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "Read",
+            "first",
+            false,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(12)),
+        )))));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "tool-1",
+            "Read",
+            "second",
+            true,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(20)),
+        )))));
+
+        assert_eq!(app.state.transcript.progressing_parts().len(), 1);
+        assert_eq!(app.state.stats.tool_count, 1);
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.duration_ms, Some(12));
+        assert_eq!(tool.output_full(), Some("first"));
+    }
+}

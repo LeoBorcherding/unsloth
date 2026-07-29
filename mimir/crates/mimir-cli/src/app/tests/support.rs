@@ -1,0 +1,608 @@
+use super::super::*;
+pub(super) use crate::plan::PlanDocument;
+pub(super) use crate::session::{ActiveStreamKind, QueuedFollowUp};
+
+pub(super) use crate::state::{PlanActionChooser, TurnPart};
+pub(super) use cersei_agent::events::{
+    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent,
+};
+pub(super) use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+pub(super) use cersei_types::{
+    ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
+};
+pub(super) use ratatui::termina::{
+    Event as TerminalEvent, WindowSize,
+    event::{
+        KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    },
+};
+pub(super) use ratatui_textarea::DataCursor;
+pub(super) use serde_json::json;
+pub(super) use std::path::PathBuf;
+pub(super) use std::sync::Arc;
+pub(super) use std::time::{Duration, Instant};
+
+pub(super) fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model: &str) {
+    let cache_path = store.models_dev_cache_path();
+    std::fs::create_dir_all(
+        cache_path
+            .parent()
+            .expect("models.dev cache should have parent"),
+    )
+    .expect("cache dir should be created");
+    std::fs::write(
+        cache_path,
+        format!(
+            r#"{{"openrouter":{{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"api":"https://openrouter.ai/api/v1","models":{{"{model}":{{"name":"OpenRouter Test","reasoning":false,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":128000,"output":8192}}}}}}}}}}"#
+        ),
+    )
+    .expect("openrouter catalog should be written");
+}
+
+pub(super) fn test_image_source(data: &str) -> ImageSource {
+    ImageSource::base64("image/png", data, None)
+}
+
+pub(super) fn instruction_file(
+    path: PathBuf,
+    scope: InstructionScope,
+) -> cersei_memory::instructions::InstructionFileInfo {
+    cersei_memory::instructions::InstructionFileInfo {
+        path,
+        scope,
+        content: "rules".to_string(),
+        mtime: 0,
+    }
+}
+
+pub(super) struct NoopProvider;
+#[derive(Debug, Default)]
+pub(super) struct RecordedCompletionRequest {
+    pub(super) system: String,
+    pub(super) tool_names: Vec<String>,
+    pub(super) submit_schema: Option<serde_json::Value>,
+    pub(super) messages: Vec<Message>,
+}
+
+pub(super) struct RecordingProvider {
+    pub(super) request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for NoopProvider {
+    fn name(&self) -> &'static str {
+        "noop"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        4096
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        Err(cersei_types::CerseiError::Provider(
+            "noop provider should not run".to_string(),
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for RecordingProvider {
+    fn name(&self) -> &'static str {
+        "recording"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        request: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        let recorded = RecordedCompletionRequest {
+            system: request.system.unwrap_or_default(),
+            tool_names: request.tools.iter().map(|tool| tool.name.clone()).collect(),
+            submit_schema: request
+                .tools
+                .iter()
+                .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+                .map(|tool| tool.input_schema.clone()),
+            messages: request.messages,
+        };
+        *self
+            .request
+            .lock()
+            .expect("recorded request mutex should not be poisoned") = Some(recorded);
+        Err(cersei_types::CerseiError::Provider(
+            "recording provider stops after capturing request".to_string(),
+        ))
+    }
+}
+
+pub(super) struct PendingProvider;
+
+pub(super) struct AskUserProvider {
+    pub(super) calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for PendingProvider {
+    fn name(&self) -> &'static str {
+        "pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        4096
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl cersei_provider::Provider for AskUserProvider {
+    fn name(&self) -> &'static str {
+        "ask-user"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            system_prompt: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(
+        &self,
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if call > 0 {
+            return std::future::pending().await;
+        }
+
+        let input = json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        });
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for event in [
+            cersei_types::StreamEvent::MessageStart {
+                id: "response-1".to_string(),
+                model: "test-model".to_string(),
+            },
+            cersei_types::StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("ask-1".to_string()),
+                name: Some(cersei_tools::tool_names::ASK_USER.to_string()),
+                provider_data: serde_json::Value::Null,
+            },
+            cersei_types::StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: input.to_string(),
+            },
+            cersei_types::StreamEvent::ContentBlockStop { index: 0 },
+            cersei_types::StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(Usage::default()),
+            },
+            cersei_types::StreamEvent::MessageStop,
+        ] {
+            tx.send(event)
+                .await
+                .expect("ask_user provider stream should stay open");
+        }
+        drop(tx);
+        Ok(cersei_provider::CompletionStream::new(rx))
+    }
+}
+
+pub(super) fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
+    Box::new(cersei_agent::AgentOutput {
+        message: Message::assistant(""),
+        usage: Usage::default(),
+        stop_reason: StopReason::Cancelled,
+        turns: 1,
+        tool_calls: Vec::new(),
+        execution: cersei_agent::ExecutionController::new(None)
+            .finish(cersei_agent::ExecutionTerminalCause::UserCancelled),
+    })
+}
+
+pub(super) fn submitted_plan(name: &str) -> PlanProposal {
+    PlanProposal {
+        name: name.to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Requirements".to_string(),
+                body: "Ship the structured plan.".to_string(),
+            },
+            PlanTab {
+                title: "Technical Design".to_string(),
+                body: "Wire submitted plan proposals through crates/mimir-cli/src/app/mod.rs."
+                    .to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Cover live save and resume.".to_string(),
+            },
+        ],
+        delivery_steps: vec![
+            PlanDeliveryStage {
+                title: "Tool metadata".to_string(),
+                body: "Persist the submitted plan in typed tool metadata.".to_string(),
+            },
+            PlanDeliveryStage {
+                title: "Mimir save".to_string(),
+                body: "Render and save the plan from Plan(Submitted) events.".to_string(),
+            },
+        ],
+    }
+}
+
+pub(super) fn in_progress_status(step: &str) -> cersei_tools::status_update::StatusItem {
+    cersei_tools::status_update::StatusItem {
+        step: step.to_string(),
+        active_form: step.to_string(),
+        status: cersei_tools::status_update::StatusItemStatus::InProgress,
+        blocked_by: vec![],
+    }
+}
+
+pub(super) fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
+    crate::state::SubmittedPrompt::new(text.to_string(), Vec::new(), Vec::new())
+}
+
+pub(super) fn text_only_connection() -> crate::llm::connection::Connection {
+    let provider = cersei_provider::registry::ProviderSpec {
+        id: "text-only".to_string(),
+        name: "Text Only".to_string(),
+        base_url: "http://localhost".to_string(),
+        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+        auth: cersei_provider::registry::AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
+        default_model: "text-only-model".to_string(),
+        models: vec![cersei_provider::registry::ModelSpec {
+            context_window: Some(128_000),
+            ..cersei_provider::registry::ModelSpec::new("text-only-model")
+        }],
+    };
+    crate::llm::connection::ConnectionDraft::new(
+        provider,
+        cersei_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("text-only-model")
+    .expect("text-only test connection should resolve")
+}
+
+pub(super) fn reasoning_connection(
+    thinking_level_map: Option<cersei_provider::registry::ThinkingLevelMap>,
+) -> crate::llm::connection::Connection {
+    let mut model = cersei_provider::registry::ModelSpec::new("reasoning-model");
+    model.capabilities.thinking = true;
+    model.thinking_level_map = thinking_level_map;
+    let provider = cersei_provider::registry::ProviderSpec {
+        id: "reasoning".to_string(),
+        name: "Reasoning".to_string(),
+        base_url: "http://localhost".to_string(),
+        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+        auth: cersei_provider::registry::AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
+        default_model: "reasoning-model".to_string(),
+        models: vec![model],
+    };
+    crate::llm::connection::ConnectionDraft::new(
+        provider,
+        cersei_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("reasoning-model")
+    .expect("reasoning test connection should resolve")
+}
+
+pub(super) fn empty_agent_output() -> cersei_agent::AgentOutput {
+    cersei_agent::AgentOutput {
+        message: Message::assistant(""),
+        usage: Usage::default(),
+        stop_reason: StopReason::EndTurn,
+        turns: 0,
+        tool_calls: Vec::new(),
+        execution: cersei_agent::ExecutionController::new(None)
+            .finish(cersei_agent::ExecutionTerminalCause::Completed),
+    }
+}
+
+pub(super) fn complete_agent_turn(app: &mut App) {
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+        empty_agent_output(),
+    )))));
+}
+
+pub(super) async fn open_sessions_and_wait(app: &mut App) {
+    app.open_sessions();
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("sessions event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+}
+
+pub(super) fn attach_noop_agent(app: &mut App) {
+    attach_noop_agent_with_memory(app, cersei_memory::JsonlSessionStore::temporary());
+}
+
+pub(super) fn attach_noop_agent_with_memory(
+    app: &mut App,
+    memory: cersei_memory::JsonlSessionStore,
+) {
+    let agent = cersei_agent::Agent::builder()
+        .provider(NoopProvider)
+        .shared_memory(Arc::new(memory))
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .build()
+        .expect("noop agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+pub(super) fn attach_recording_agent(
+    app: &mut App,
+    request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+) {
+    attach_recording_agent_with_memory(app, request, cersei_memory::JsonlSessionStore::temporary());
+}
+
+pub(super) fn attach_recording_agent_with_memory(
+    app: &mut App,
+    request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
+    memory: cersei_memory::JsonlSessionStore,
+) {
+    let tools =
+        crate::agent::tools::mimir_toolset(&app.session_config, false, false, None, None, None)
+            .tools;
+    let agent = cersei_agent::Agent::builder()
+        .provider(RecordingProvider { request })
+        .tools(tools)
+        .shared_memory(Arc::new(memory))
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .build()
+        .expect("recording agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+pub(super) fn attach_pending_agent_with_memory(
+    app: &mut App,
+    memory: cersei_memory::JsonlSessionStore,
+) {
+    let agent = cersei_agent::Agent::builder()
+        .provider(PendingProvider)
+        .shared_memory(Arc::new(memory))
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .build()
+        .expect("pending agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsize>) {
+    let agent = cersei_agent::Agent::builder()
+        .provider(AskUserProvider { calls })
+        .tool(cersei_tools::ask_user::AskUserQuestionTool)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .build()
+        .expect("ask_user agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+pub(super) fn completed_subagent_snapshot(
+    id: &str,
+    description: &str,
+) -> crate::subagents::runs::SubagentSnapshot {
+    crate::subagents::runs::SubagentSnapshot {
+        id: id.to_string(),
+        agent: "explore".to_string(),
+        description: description.to_string(),
+        status: crate::subagents::runs::SubagentStatus::Completed,
+        background: true,
+        parent_tool_call_id: None,
+        turns: 3,
+        timeout: Duration::from_mins(30),
+        remaining: Duration::ZERO,
+        phase: "reserve".to_string(),
+        tool_uses: 2,
+        tokens: 1_024,
+        context_percent: 12.0,
+        compactions: 0,
+        elapsed: Duration::from_secs(2),
+        activity: "completed".to_string(),
+    }
+}
+
+pub(super) fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
+    let artifact = app
+        .session
+        .plan_artifact()
+        .expect("plan artifact should register on the agent runtime");
+    assert_eq!(artifact.path(), document.path.as_path());
+    assert_eq!(artifact.name(), Some(name));
+}
+pub(super) fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifecycleStatus) {
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan document should exist before setting lifecycle");
+    app.state
+        .plan
+        .set_lifecycle(document.lifecycle(status, None));
+}
+
+pub(super) fn transcript_with_plan_lifecycle(
+    document: &PlanDocument,
+    status: cersei_memory::PlanLifecycleStatus,
+) -> cersei_memory::SessionTranscript {
+    cersei_memory::SessionTranscript {
+        header: None,
+        entries: vec![
+            cersei_memory::SessionEntry::new_message(
+                "root".to_string(),
+                None,
+                "2026-06-24T12:00:00.000Z".to_string(),
+                Message::user("root"),
+            ),
+            cersei_memory::SessionEntry::new_plan_lifecycle(
+                "plan".to_string(),
+                Some("root".to_string()),
+                "2026-06-24T12:00:01.000Z".to_string(),
+                document.lifecycle(status, None),
+            ),
+        ],
+        path: None,
+    }
+}
+
+pub(super) fn restore_plan_for_document(
+    app: &mut App,
+    document: &PlanDocument,
+    status: cersei_memory::PlanLifecycleStatus,
+) -> color_eyre::Result<()> {
+    let transcript = transcript_with_plan_lifecycle(document, status);
+    let lifecycle = transcript
+        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))?;
+    app.restore_plan_for_session(lifecycle);
+    Ok(())
+}
+
+pub(super) fn restore_without_plan_lifecycle(app: &mut App) {
+    app.restore_plan_for_session(None);
+}
+
+pub(super) fn open_plan_review(app: &mut App) {
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.refresh_plan_status();
+}
+
+pub(super) async fn handle_next_session_event(app: &mut App, reason: &str) {
+    let stream_kind = app.session.active_stream_kind();
+    let event = tokio::time::timeout(Duration::from_secs(1), app.session.next_event())
+        .await
+        .expect(reason)
+        .expect(reason);
+    app.handle_agent_event_for_stream(stream_kind, Some(event))
+        .await;
+}
+
+pub(super) async fn drain_until_tree_navigation_starts(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.active_stream_kind() != Some(ActiveStreamKind::TreeNavigation) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tree rewind should start after cancel barrier"
+        );
+        handle_next_session_event(app, "cancelled stream should emit events").await;
+    }
+}
+
+pub(super) async fn drain_until_idle(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.is_streaming() || app.state.view.is_streaming {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session stream should finish"
+        );
+        handle_next_session_event(app, "session stream should emit events").await;
+    }
+}
+
+pub(super) async fn drain_until_stream_cancelled(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.session.is_streaming() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cancelled stream should finish"
+        );
+        handle_next_session_event(app, "cancelled stream should emit events").await;
+    }
+}
+
+pub(super) async fn wait_for_active_session_entry(app: &App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session active leaf should update"
+        );
+        if matches!(
+            app.session.active_leaf_target().await.unwrap(),
+            cersei_memory::SessionLeafTarget::Entry(_)
+        ) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+pub(super) fn write_test_png(path: &std::path::Path) {
+    let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([0, 255, 0, 255]),
+    ));
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .expect("test image should be written");
+}

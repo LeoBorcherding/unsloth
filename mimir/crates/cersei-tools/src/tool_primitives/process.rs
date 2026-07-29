@@ -397,17 +397,107 @@ mod tests {
 
     #[tokio::test]
     async fn test_exec_timeout() {
+        let timeout = Duration::from_millis(100);
         let out = exec(
             "sleep 10",
             ExecOptions {
-                timeout: Some(Duration::from_millis(100)),
+                timeout: Some(timeout),
                 shell: sh_shell(),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
+
         assert!(out.timed_out);
+        assert_eq!(out.stderr, "Command timed out after 0s");
+    }
+
+    #[tokio::test]
+    async fn test_exec_cancel_diagnostic_is_distinct_from_timeout() {
+        let cancel_token = CancellationToken::new();
+        cancel_token.cancel();
+        let out = exec(
+            "sleep 10",
+            ExecOptions {
+                timeout: Some(Duration::from_secs(10)),
+                shell: sh_shell(),
+                cancel_token,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(!out.timed_out);
+        assert_eq!(out.stderr, "Command cancelled");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn timeout_terminates_child_and_grandchild() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let child_pid_file = dir.path().join("child.pid");
+        let grandchild_pid_file = dir.path().join("grandchild.pid");
+        let command = r#"sh -c 'echo $$ > "$CHILD_PID_FILE"; sh -c "echo \$\$ > \"\$GRANDCHILD_PID_FILE\"; exec sleep 10" & wait' & wait"#;
+        let out = exec(
+            command,
+            ExecOptions {
+                env: HashMap::from([
+                    (
+                        "CHILD_PID_FILE".to_string(),
+                        child_pid_file.display().to_string(),
+                    ),
+                    (
+                        "GRANDCHILD_PID_FILE".to_string(),
+                        grandchild_pid_file.display().to_string(),
+                    ),
+                ]),
+                timeout: Some(Duration::from_secs(1)),
+                shell: sh_shell(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("timed command should return output");
+
+        assert!(out.timed_out);
+        assert_eq!(out.stderr, "Command timed out after 1s");
+        let child_pid = read_pid(&child_pid_file);
+        let grandchild_pid = read_pid(&grandchild_pid_file);
+        assert_ne!(child_pid, grandchild_pid);
+        assert_process_stopped(child_pid).await;
+        assert_process_stopped(grandchild_pid).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_pid(path: &std::path::Path) -> u32 {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+            .trim()
+            .parse()
+            .unwrap_or_else(|error| panic!("parse PID from {}: {error}", path.display()))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn assert_process_stopped(pid: u32) {
+        tokio::time::timeout(Duration::from_secs(1), async move {
+            while linux_process_is_running(pid) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("process {pid} survived process-tree termination"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_is_running(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        stat.rsplit_once(") ")
+            .and_then(|(_, fields)| fields.chars().next())
+            != Some('Z')
     }
 
     #[tokio::test]
@@ -434,6 +524,46 @@ mod tests {
     #[tokio::test]
     async fn active_process_is_removed_after_completion() {
         let runtime = ToolRuntimeState::new();
+        let cancel_token = CancellationToken::new();
+        let command = "sleep 10";
+        let cwd = std::env::temp_dir();
+        let execution = tokio::spawn(exec(
+            command,
+            ExecOptions {
+                shell: sh_shell(),
+                cancel_token: cancel_token.clone(),
+                active_process: Some(ActiveProcessRegistration {
+                    runtime: runtime.clone(),
+                    command: command.to_string(),
+                    cwd: cwd.clone(),
+                }),
+                ..Default::default()
+            },
+        ));
+
+        let tracked = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let tracked = runtime.active_shell_processes_snapshot();
+                if !tracked.is_empty() {
+                    break tracked;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        // Request and await cleanup before asserting so a failed assertion cannot detach
+        // the spawned task and leave its process alive.
+        cancel_token.cancel();
+        let out = execution.await.expect("exec task").expect("exec output");
+
+        let tracked = tracked.expect("foreground process should be registered");
+        assert_eq!(tracked.len(), 1);
+        assert_eq!(tracked[0].command, command);
+        assert_eq!(tracked[0].cwd, cwd.display().to_string());
+        assert_eq!(out.stderr, "Command cancelled");
+        assert!(runtime.active_shell_processes_snapshot().is_empty());
+
         let out = exec(
             "echo done",
             ExecOptions {
@@ -441,15 +571,15 @@ mod tests {
                 active_process: Some(ActiveProcessRegistration {
                     runtime: runtime.clone(),
                     command: "echo done".to_string(),
-                    cwd: std::env::temp_dir(),
+                    cwd: cwd.clone(),
                 }),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-
         assert_eq!(out.exit_code, 0);
-        runtime.cancel_active_shell_executions().await;
+        assert_eq!(out.stdout.trim(), "done");
+        assert!(runtime.active_shell_processes_snapshot().is_empty());
     }
 }

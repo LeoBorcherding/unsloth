@@ -1,0 +1,88 @@
+use cersei_agent::ExecutionSnapshot;
+
+use super::super::{AgentTurnInterruption, App};
+use crate::session::ActiveStreamKind;
+
+impl App {
+    pub(super) fn handle_execution_finished(&mut self, stream_kind: Option<ActiveStreamKind>) {
+        if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn {
+            self.state.end_parent_agent_execution();
+        }
+    }
+
+    pub(super) fn handle_execution_started(&mut self, snapshot: &ExecutionSnapshot) {
+        self.refresh_status_from_session();
+        self.state
+            .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
+    }
+
+    pub(super) fn handle_execution_phase_changed(&mut self, snapshot: &ExecutionSnapshot) {
+        self.state
+            .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
+    }
+
+    pub(super) fn handle_run_error(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        message: &str,
+    ) {
+        let is_agent_turn =
+            stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn;
+        if is_agent_turn {
+            self.state.end_parent_agent_execution();
+            self.active_agent_turn_interruption = AgentTurnInterruption::None;
+            if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
+                return;
+            }
+            self.mark_agent_turn_cancelled();
+        }
+        self.restore_plan_review_after_refinement_failure();
+        self.state.fail_stream(message);
+    }
+
+    pub(super) async fn handle_run_complete(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        output: &cersei_agent::AgentOutput,
+    ) {
+        match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+            ActiveStreamKind::AgentTurn => self.complete_agent_run(output).await,
+            ActiveStreamKind::TreeNavigation => self.complete_tree_navigation_run(output),
+        }
+    }
+
+    async fn complete_agent_run(&mut self, output: &cersei_agent::AgentOutput) {
+        if self.continue_stream_rewind_after_cancel() {
+            return;
+        }
+        let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
+        if output.stop_reason == cersei_types::StopReason::EndTurn {
+            self.complete_implementing_plan().await;
+        }
+        self.finish_agent_turn();
+        if cancelled {
+            self.state.set_status("Operation aborted");
+            self.mark_agent_turn_cancelled();
+        } else {
+            self.clear_stream_control();
+            if output.stop_reason == cersei_types::StopReason::Deadline {
+                self.state.set_status("Deadline reached");
+            }
+        }
+    }
+
+    fn complete_tree_navigation_run(&mut self, output: &cersei_agent::AgentOutput) {
+        let status = match output.stop_reason {
+            cersei_types::StopReason::Cancelled => "Operation aborted",
+            cersei_types::StopReason::Deadline => "Deadline reached",
+            _ => "Ready",
+        };
+        self.state.view.finish_stream(status);
+    }
+
+    fn restore_plan_review_after_refinement_failure(&mut self) {
+        if self.state.plan.restore_review_pending_after_refinement() {
+            self.sync_runtime_plan_artifact();
+        }
+    }
+}

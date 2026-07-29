@@ -585,108 +585,79 @@ mod tests {
     fn subagent_contracts_define_delegation_ownership() {
         let runs = SubagentRuns::new("contract-test", 1, |_| {});
         let launch = AgentTool::new(runs.clone()).contract();
-        assert!(launch.usage.contains("fresh conversation"));
-        assert!(launch.usage.contains("same working tree"));
-        assert!(
-            launch
-                .usage
-                .contains("never invent filler work, poll, or sleep")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("Background completion arrives automatically")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("Do not finalize result-dependent work")
-        );
-        assert!(launch.recovery.contains("In Plan Mode"));
-        assert!(launch.usage.contains("integration reserve"));
-        assert!(
-            launch
-                .usage
-                .contains("queued or running child exclusively owns its stated assignment")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("must not perform it directly or redelegate overlapping work")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("may continue only concrete non-overlapping work")
-        );
-        assert!(launch.usage.contains("child fails or is stopped"));
-        assert!(
-            launch
-                .usage
-                .contains("integrate its result and verify the completed work")
-        );
+        let result = GetSubagentResultTool::new(runs.clone()).contract();
+        let steering = SendSubagentMessageTool::new(runs).contract();
+
+        let invariants: &[(&str, &str, &[&str])] = &[
+            (
+                "launch usage",
+                &launch.usage,
+                &[
+                    "fresh conversation",
+                    "same working tree",
+                    "never invent filler work, poll, or sleep",
+                    "Background completion arrives automatically",
+                    "Do not finalize result-dependent work",
+                    "integration reserve",
+                    "queued or running child exclusively owns its stated assignment",
+                    "must not perform it directly or redelegate overlapping work",
+                    "may continue only concrete non-overlapping work",
+                    "child fails or is stopped",
+                    "integrate its result and verify the completed work",
+                    "Direct parent execution is the default",
+                    "Delegation is an escalation, not the default",
+                    "cold-start",
+                    "integration cost",
+                    "Being self-contained, multi-step",
+                    "Do not launch a background child merely to wait",
+                    "focused find/read/edit/test sequences",
+                ],
+            ),
+            ("launch recovery", &launch.recovery, &["In Plan Mode"]),
+            (
+                "result usage",
+                &result.usage,
+                &[
+                    "full retained output",
+                    "cancelling that wait leaves the background subagent running",
+                    "one call may synchronize",
+                    "exhausted concrete non-overlapping work",
+                ],
+            ),
+            (
+                "result recovery",
+                &result.recovery,
+                &[
+                    "continue only concrete non-overlapping work",
+                    "do not call again unless the prior output was compacted",
+                ],
+            ),
+            (
+                "steering usage",
+                &steering.usage,
+                &[
+                    "does not cancel active work",
+                    "queued or terminal runs cannot be steered",
+                ],
+            ),
+        ];
+        for (section, text, needles) in invariants {
+            for needle in *needles {
+                assert!(text.contains(needle), "{section} lacks {needle:?}");
+            }
+        }
+
         let background_example = launch
             .examples
             .iter()
             .find(|example| example.contains(r#""run_in_background":true"#))
             .expect("background example");
-        assert!(background_example.contains("Delegated child track:"));
-        assert!(background_example.contains("Independent parent track:"));
-        assert!(
-            launch
-                .usage
-                .contains("Direct parent execution is the default")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("Delegation is an escalation, not the default")
-        );
-        assert!(launch.usage.contains("cold-start"));
-        assert!(launch.usage.contains("integration cost"));
-        assert!(launch.usage.contains("Being self-contained, multi-step"));
-        assert!(
-            launch
-                .usage
-                .contains("Do not launch a background child merely to wait")
-        );
-        assert!(
-            launch
-                .usage
-                .contains("focused find/read/edit/test sequences")
-        );
-
-        let result = GetSubagentResultTool::new(runs.clone()).contract();
-        assert!(result.usage.contains("full retained output"));
-        assert!(
-            result
-                .usage
-                .contains("cancelling that wait leaves the background subagent running")
-        );
-        assert!(result.usage.contains("one call may synchronize"));
-        assert!(
-            result
-                .usage
-                .contains("exhausted concrete non-overlapping work")
-        );
-        assert!(
-            result
-                .recovery
-                .contains("continue only concrete non-overlapping work")
-        );
-        assert!(
-            result
-                .recovery
-                .contains("do not call again unless the prior output was compacted")
-        );
-
-        let steering = SendSubagentMessageTool::new(runs).contract();
-        assert!(steering.usage.contains("does not cancel active work"));
-        assert!(
-            steering
-                .usage
-                .contains("queued or terminal runs cannot be steered")
-        );
+        for needle in ["Delegated child track:", "Independent parent track:"] {
+            assert!(
+                background_example.contains(needle),
+                "background example lacks {needle:?}"
+            );
+        }
     }
 
     #[test]

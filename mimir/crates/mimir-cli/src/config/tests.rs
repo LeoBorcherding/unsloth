@@ -232,6 +232,27 @@ fn settings_load_brainstorm_mode_gate() {
     assert!(!settings.brainstorm_mode_enabled);
     assert!(!session.brainstorm_mode_enabled);
 }
+#[test]
+fn non_boolean_brainstorm_mode_opt_in_keeps_exact_default() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"brainstormModeEnabled":"true"}"#,
+    )
+    .expect("settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let session = crate::session::SessionConfig::for_cwd(&cwd);
+
+    assert_eq!(warnings, Vec::<String>::new());
+    assert!(settings.brainstorm_mode_enabled);
+    assert!(session.brainstorm_mode_enabled);
+}
 
 #[test]
 fn summary_model_settings_parse_and_survive_unrelated_save() {

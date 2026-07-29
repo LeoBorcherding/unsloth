@@ -219,16 +219,64 @@ mod tests {
         let mut policy = StopPolicy::new();
         let mut guidance = GuidanceQueue::new();
 
+        for (call, expected_decision, expected_guidance) in [
+            (
+                1,
+                StopDecision::Continue,
+                vec![RequestGuidance::MaxTokenContinuation],
+            ),
+            (
+                2,
+                StopDecision::Continue,
+                vec![RequestGuidance::MaxTokenContinuation],
+            ),
+            (
+                3,
+                StopDecision::Continue,
+                vec![RequestGuidance::MaxTokenContinuation],
+            ),
+            (4, StopDecision::Break, Vec::new()),
+        ] {
+            assert_eq!(
+                policy.handle_max_tokens(&mut guidance),
+                expected_decision,
+                "decision for max-tokens call {call}"
+            );
+            assert_eq!(
+                guidance.drain(),
+                expected_guidance,
+                "request-local guidance for max-tokens call {call}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_use_resets_max_tokens_retry_budget() {
+        let mut policy = StopPolicy::new();
+        let mut guidance = GuidanceQueue::new();
+
+        for call in 1..=MAX_TOKENS_RETRY_LIMIT {
+            assert_eq!(
+                policy.handle_max_tokens(&mut guidance),
+                StopDecision::Continue,
+                "pre-reset max-tokens call {call}"
+            );
+            assert_eq!(
+                guidance.drain(),
+                vec![RequestGuidance::MaxTokenContinuation]
+            );
+        }
+
+        // The run loop invokes this reset when the model stop reason is ToolUse.
+        policy.reset_max_tokens();
+
         assert_eq!(
             policy.handle_max_tokens(&mut guidance),
             StopDecision::Continue
         );
-        let request_guidance = guidance.drain();
-
-        assert!(
-            request_guidance
-                .iter()
-                .any(|item| matches!(item, RequestGuidance::MaxTokenContinuation))
+        assert_eq!(
+            guidance.drain(),
+            vec![RequestGuidance::MaxTokenContinuation]
         );
     }
 
@@ -296,6 +344,48 @@ mod tests {
     }
 
     #[test]
+    fn doom_loop_requires_three_identical_failures() {
+        let mut policy = StopPolicy::new();
+        let calls = vec![
+            tool_call(
+                cersei_tools::tool_names::READ_FILE,
+                serde_json::json!({ "paths": ["missing.rs"] }),
+                true,
+            ),
+            tool_call(
+                cersei_tools::tool_names::READ_FILE,
+                serde_json::json!({ "paths": ["missing.rs"] }),
+                true,
+            ),
+        ];
+
+        assert!(!policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_three_call_pattern_requires_both_key_conjunctions() {
+        for recent_paths in [["a", "b", "b"], ["a", "a", "b"]] {
+            let calls = recent_paths
+                .into_iter()
+                .rev()
+                .map(|path| {
+                    tool_call(
+                        cersei_tools::tool_names::READ_FILE,
+                        serde_json::json!({ "paths": [path] }),
+                        true,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut policy = StopPolicy::new();
+
+            assert!(
+                !policy.detect_doom_loop(&calls),
+                "three-call mismatch {recent_paths:?} must not be detected"
+            );
+        }
+    }
+
+    #[test]
     fn doom_loop_detects_repeated_failed_invocation() {
         let mut policy = StopPolicy::new();
         let calls = vec![
@@ -317,6 +407,10 @@ mod tests {
         ];
 
         assert!(policy.detect_doom_loop(&calls));
+        assert!(
+            !policy.detect_doom_loop(&calls),
+            "doom-loop reporting must be one-shot"
+        );
     }
 
     #[test]
@@ -356,6 +450,61 @@ mod tests {
         ];
 
         assert!(policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_mixed_success_and_failure_never_matches_alternating_pattern() {
+        for successful_call in 0..DOOM_LOOP_WINDOW {
+            let calls = (0..DOOM_LOOP_WINDOW)
+                .map(|index| {
+                    let path = if index % 2 == 0 {
+                        "missing-a.rs"
+                    } else {
+                        "missing-b.rs"
+                    };
+                    tool_call(
+                        cersei_tools::tool_names::READ_FILE,
+                        serde_json::json!({ "paths": [path] }),
+                        index != successful_call,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut policy = StopPolicy::new();
+
+            assert!(
+                !policy.detect_doom_loop(&calls),
+                "a successful call at conjunction position {successful_call} must break the failed pattern"
+            );
+        }
+    }
+
+    #[test]
+    fn doom_loop_alternating_pattern_requires_every_key_conjunction() {
+        let mismatches = [
+            ["b", "a", "b", "a", "b", "c"],
+            ["b", "c", "b", "a", "b", "a"],
+            ["b", "a", "b", "a", "c", "a"],
+            ["c", "a", "b", "a", "b", "a"],
+        ];
+
+        for (conjunction, paths) in mismatches.into_iter().enumerate() {
+            let calls = paths
+                .into_iter()
+                .map(|path| {
+                    tool_call(
+                        cersei_tools::tool_names::READ_FILE,
+                        serde_json::json!({ "paths": [path] }),
+                        true,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut policy = StopPolicy::new();
+
+            assert!(
+                !policy.detect_doom_loop(&calls),
+                "alternating-pattern conjunction {conjunction} must be required"
+            );
+        }
     }
 
     #[test]

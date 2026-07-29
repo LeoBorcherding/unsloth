@@ -1,0 +1,34 @@
+mod artifacts;
+mod projection;
+mod retention;
+
+const TOOL_OUTPUT_PROJECTION_DETAILS_KEY: &str = "tool_output_projection";
+
+fn usize_to_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+pub use artifacts::{ArtifactCleanupOutcome, RawOutputArtifact};
+pub use projection::{
+    OutputReduction, OutputReductionKind, RestoredToolDisplay, RestoredToolDisplaySource,
+    ToolDisplayAvailability, ToolDisplayProjection, ToolOutputProjection,
+};
+pub use retention::{
+    RetainedFileChange, RetainedShellFacts, RetainedSourceRead, ToolFailureFacts,
+    ToolRetentionFacts,
+};
+
+pub(crate) use artifacts::{
+    InFlightArtifact, checkpoint_artifact_details, cleanup_artifacts, delete_session,
+    mark_artifacts_durable, open_artifact_filesystem, recover_pending_artifact_deletion,
+    recover_pending_artifact_deletions, release_unpersisted_artifacts,
+};
+pub(in crate::runner) use projection::{
+    hydrate_artifact_recovery_paths_from_filesystem, project_tool_output,
+};
+
+#[cfg(test)]
+pub(in crate::runner) use projection::hydrate_artifact_recovery_paths;
+
+#[cfg(test)]
+mod tests;

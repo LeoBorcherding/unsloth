@@ -1,0 +1,948 @@
+use super::super::*;
+
+use super::support::*;
+
+#[tokio::test]
+async fn resize_event_requests_redraw() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.mark_clean();
+
+    app.handle_event(Event::Terminal(TerminalEvent::WindowResized(WindowSize {
+        cols: 120,
+        rows: 40,
+        pixel_width: None,
+        pixel_height: None,
+    })))
+    .await
+    .unwrap();
+
+    assert!(app.state.view.dirty);
+}
+
+#[tokio::test]
+async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_command_menu();
+    assert!(app.state.view.overlay.is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.overlay.is_open());
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slash_quit_exits_after_shutdown_event() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/quit"));
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::Quit).await.unwrap();
+
+    assert!(app.state.view.should_quit);
+}
+
+#[tokio::test]
+async fn slash_mcp_status_delivers_a_terminal_app_event() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/mcp"));
+    let event = app.events.next().await.unwrap();
+    let Event::App(AppEvent::McpCommandFinished {
+        request_id,
+        session_id,
+        action,
+        reload_catalog,
+        warnings,
+        result,
+    }) = event
+    else {
+        panic!("expected MCP completion event");
+    };
+    assert!(warnings.is_empty());
+    assert!(result.as_ref().is_ok_and(Vec::is_empty));
+
+    app.handle_app_event(AppEvent::McpCommandFinished {
+        request_id,
+        session_id,
+        action,
+        reload_catalog,
+        warnings,
+        result,
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.state.view.status, "MCP status");
+}
+
+#[tokio::test]
+async fn inline_quit_command_uses_the_shutdown_event() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
+    running.status = crate::subagents::runs::SubagentStatus::Running;
+    app.subagents.insert_snapshot_for_test(running);
+    let mut commands = crate::commands::CommandPalette::inline();
+    commands.filter.insert_str("quit");
+    app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(!app.state.view.should_quit);
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+    app.handle_app_event(AppEvent::Quit).await.unwrap();
+
+    assert!(app.state.view.should_quit);
+    assert!(app.subagents.snapshots().is_empty());
+}
+
+#[tokio::test]
+async fn q_inserts_text_instead_of_quitting() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "q");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn escape_idle_does_not_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(!app.state.view.should_quit);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn expired_user_request_submit_exits_question_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert_eq!(app.state.view.status, "Question expired");
+}
+
+#[tokio::test]
+async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, calls.clone());
+    app.submit_prompt(prompt_submission("ask me"));
+
+    for _ in 0..32 {
+        if app.state.transcript.active_user_request().is_some() {
+            break;
+        }
+        handle_next_session_event(&mut app, "ask_user should emit a start event").await;
+    }
+    assert!(app.state.transcript.active_user_request().is_some());
+    let user_turns_before = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .filter(|turn| turn.role == crate::state::TurnRole::User)
+        .count();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let note = "  Keep commas, exactly,\nand trailing text  ";
+    app.state.insert_str(note);
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(app.state.input_is_empty());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| turn.role == crate::state::TurnRole::User)
+            .count(),
+        user_turns_before
+    );
+    let answered = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            TurnPart::Tool(tool) => tool.ask_user_response.as_ref(),
+            _ => None,
+        })
+        .expect("answered request should remain as a tool transcript row");
+    assert_eq!(answered.answers[0].selected_options, ["Both"]);
+    assert_eq!(answered.answers[0].freeform_text.as_deref(), Some(note));
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while calls.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("agent should resume after the answer");
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    drain_until_stream_cancelled(&mut app).await;
+}
+
+#[tokio::test]
+async fn user_request_notes_accept_text_after_tab() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for digit in ['1', '2', '3', '4', '5'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(app.state.prompt.text(), "a b12345");
+    assert!(
+        app.state
+            .transcript
+            .active_user_request()
+            .is_some_and(crate::state::ActiveRequest::notes_visible)
+    );
+}
+
+#[tokio::test]
+async fn user_request_large_paste_is_restored_as_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [
+                {"id": "first", "prompt": "First answer?"},
+                {"id": "second", "prompt": "Second answer?"}
+            ]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    let pasted = "12345".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD / 5 + 1);
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(pasted.clone())))
+        .await
+        .unwrap();
+    assert!(app.state.prompt.text().starts_with("[Pasted Content "));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), pasted);
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .map(crate::state::ActiveRequest::current_freeform_answer),
+        Some(pasted.as_str())
+    );
+}
+
+#[tokio::test]
+async fn enter_submits_buffered_input() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("hello agent");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt.text(), "hello agent"),
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}
+
+#[test]
+fn blocked_submission_does_not_overwrite_newer_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image(test_image_source("abc123"));
+    let submitted = app
+        .state
+        .prepare_input_submission()
+        .expect("image prompt should prepare");
+    app.state.commit_input_submission(&submitted);
+    app.state.insert_str("newer draft");
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id,
+        cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
+    });
+
+    app.submit_prompt(submitted);
+
+    assert_eq!(app.state.prompt.text(), "newer draft");
+    assert_eq!(app.state.prompt.image_count(), 0);
+}
+
+#[test]
+fn blocked_submission_restores_image_attachment() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image(test_image_source("abc123"));
+    let submitted = app
+        .state
+        .prepare_input_submission()
+        .expect("image prompt should prepare");
+    app.state.commit_input_submission(&submitted);
+    let session_id = app.session_config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id,
+        cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
+    });
+
+    app.submit_prompt(submitted);
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Waiting for context compression...");
+}
+
+#[tokio::test]
+async fn slash_opens_inline_command_menu() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    assert_eq!(commands.filter.text(), "/");
+    assert!(app.state.prompt.is_empty());
+}
+
+#[test]
+fn slash_init_submits_bundled_prompt_without_agent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/init api docs"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert_eq!(app.state.view.status, "No agent attached");
+    let text = app
+        .state
+        .transcript
+        .turns
+        .first()
+        .map(crate::state::Turn::text_content)
+        .expect("init prompt should be submitted");
+    assert!(text.contains("## [INIT] Project Guidelines"));
+    assert!(text.contains("Create a project-root `AGENTS.md`"));
+    assert!(text.contains("## User Focus\napi docs"));
+    assert!(!text.contains(".mimir"));
+    assert!(!text.contains("playbook"));
+    assert!(!text.contains("@include"));
+    assert!(!text.to_ascii_lowercase().contains("global"));
+}
+
+#[test]
+fn slash_init_exact_matching_rejects_longer_commands() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/initx"));
+
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .as_deref(),
+        Some("/initx")
+    );
+}
+
+#[tokio::test]
+async fn inline_command_menu_filters_live() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    let filtered = commands.filtered_commands();
+    assert_eq!(commands.filter.text(), "/se");
+    assert!(filtered.len() >= 2);
+    assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
+}
+
+#[tokio::test]
+async fn inline_command_menu_keeps_space_as_filter_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['p', 'l', 'a', 'n', ' ', 'r'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    assert_eq!(commands.filter.text(), "/plan r");
+}
+
+#[tokio::test]
+async fn inline_init_command_submits_expanded_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['i', 'n', 'i', 't', ' ', 'a', 'p', 'i'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .is_some_and(|text| text.contains("## User Focus\napi"))
+    );
+}
+
+#[tokio::test]
+async fn backspace_on_bare_slash_closes_inline_command_menu() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn escape_closes_open_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn modified_enter_and_ctrl_j_insert_prompt_newline() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("first");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    app.state.insert_str("second");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+    app.state.insert_str("third");
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    app.state.insert_str("fourth");
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird\nfourth");
+}
+
+#[tokio::test]
+async fn ctrl_u_clears_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.prompt.is_empty());
+}
+
+#[tokio::test]
+async fn up_keeps_non_empty_multiline_prompt_in_editor() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("history");
+    app.state.submit_input();
+    app.state.insert_str("draft");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "draft");
+}
+
+#[tokio::test]
+async fn up_and_down_move_multiline_prompt_cursor() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("abc");
+    app.state.insert_prompt_newline();
+    app.state.insert_str("de");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 2));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(1, 2));
+}
+
+#[tokio::test]
+async fn up_and_down_move_within_recalled_multiline_history() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("abc");
+    app.state.insert_prompt_newline();
+    app.state.insert_str("de");
+    app.state.submit_input();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "abc\nde");
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 0));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "abc\nde");
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(1, 0));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 0));
+}
+
+#[tokio::test]
+async fn modified_arrows_move_prompt_cursor_by_word() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("alpha beta gamma");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 11));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 6));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 11));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 16));
+}
+
+#[tokio::test]
+async fn page_up_scrolls_chat_with_non_empty_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft");
+    app.state.update_transcript_scroll_dimensions(20, 5);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "draft");
+    assert!(!app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 5);
+}
+
+#[test]
+fn mouse_wheel_scrolls_chat() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.update_transcript_scroll_dimensions(20, 5);
+
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert!(!app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
+}
+
+#[test]
+fn mouse_wheel_does_not_scroll_behind_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.update_transcript_scroll_dimensions(20, 5);
+    app.open_commands();
+
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert!(app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 15);
+}
+
+#[tokio::test]
+async fn paste_inserts_multiline_prompt_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
+        "first\nsecond".to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond");
+}
+
+#[tokio::test]
+async fn paste_normalizes_carriage_return_newlines() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
+        "first\rsecond\r\nthird".to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
+}
+
+#[tokio::test]
+async fn ctrl_v_requests_a_native_clipboard_image() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(KeyEvent::new(
+        KeyCode::Char('v'),
+        KeyModifiers::CONTROL,
+    ))))
+    .await
+    .unwrap();
+
+    assert!(app.pending_clipboard_paste.is_some());
+    assert!(app.state.prompt.is_empty());
+}
+
+#[tokio::test]
+async fn paste_file_url_image_attaches_prompt_image() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let url = url::Url::from_file_path(&path).expect("file URL should be built");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Copied");
+}
+
+#[tokio::test]
+async fn paste_quoted_image_path_attaches_prompt_image() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen shot.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(format!(
+        "\"{}\"",
+        path.display()
+    ))))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Copied");
+}
+
+#[tokio::test]
+async fn paste_non_image_path_remains_prompt_text() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("notes.txt");
+    std::fs::write(&path, "not an image").expect("test text file should be written");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
+        path.display().to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), path.display().to_string());
+    assert_eq!(app.state.prompt.image_count(), 0);
+}
+
+#[test]
+fn clipboard_paste_error_is_visible_and_actionable() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.pending_clipboard_paste = Some(7);
+
+    app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
+
+    assert_eq!(app.state.view.status, "Paste failed: no image on clipboard");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| { turn.text_content().contains("try Ctrl+Alt+V") })
+    );
+}
+
+#[tokio::test]
+async fn pasted_image_path_invalidates_stale_clipboard_completion() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let url = url::Url::from_file_path(&path).expect("file URL should be built");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.pending_clipboard_paste = Some(7);
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
+        .await
+        .unwrap();
+    app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert_eq!(app.state.view.status, "Copied");
+}
+
+#[tokio::test]
+async fn repeated_space_key_inserts_prompt_spaces() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut repeated_space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    repeated_space.kind = KeyEventKind::Repeat;
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_space)))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), " ");
+}
+
+#[tokio::test]
+async fn image_submit_blocks_no_agent_and_preserves_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_image(test_image_source("abc123"));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "[Image #1]");
+    assert!(app.state.prompt.history().is_empty());
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Connect a model before submitting images.")
+    }));
+}
+
+#[tokio::test]
+async fn repeated_ctrl_c_does_not_arm_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut repeated_ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    repeated_ctrl_c.kind = KeyEventKind::Repeat;
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_ctrl_c)))
+        .await
+        .unwrap();
+
+    assert!(!app.quit_armed);
+    assert!(!app.state.view.should_quit);
+}
+
+#[tokio::test]
+async fn large_paste_displays_placeholder_and_submits_full_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let large = "x".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD + 10);
+    let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(large.clone())))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), placeholder);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt.text(), large),
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}

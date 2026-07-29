@@ -1,0 +1,509 @@
+use super::super::*;
+
+use super::support::*;
+
+#[tokio::test]
+async fn only_parent_agent_runs_activate_task_metrics() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
+    app.state
+        .set_status_items(vec![in_progress_status("Continue implementation")]);
+
+    app.start_agent_input(cersei_agent::RunInput::new("keep working"));
+    let metrics = app
+        .state
+        .active_task_metrics()
+        .expect("parent agent run should activate task metrics");
+    assert_eq!(metrics.task_index, 1);
+    assert_eq!(metrics.step, "Continue implementation");
+
+    app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
+        turn_cost: 0.1,
+        cumulative_cost: 0.1,
+        input_tokens: 110,
+        output_tokens: 25,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_prompt_tokens: 0,
+    })));
+    let metrics = app
+        .state
+        .active_task_metrics()
+        .expect("usage updates should keep task metrics active");
+    assert_eq!(metrics.input_tokens, 110);
+    assert_eq!(metrics.output_tokens, 25);
+
+    let finished = cersei_agent::ExecutionController::new(None)
+        .finish(cersei_agent::ExecutionTerminalCause::Completed);
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionFinished(
+        finished,
+    ))));
+    assert!(app.state.active_task_metrics().is_none());
+    assert_eq!(
+        app.state.status.items()[0].status,
+        cersei_tools::status_update::StatusItemStatus::InProgress
+    );
+    app.session.hard_cancel();
+
+    app.state.begin_stream();
+    assert!(app.state.active_task_metrics().is_none());
+    app.state.begin_tree_navigation();
+    assert!(app.state.active_task_metrics().is_none());
+}
+
+#[tokio::test]
+async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
+    let temp = tempfile::tempdir().expect("tempdir should open");
+    let session_id = "live-status-projection";
+    let mut app = App::new_with_session_config(
+        EventHandler::new_for_test(),
+        SessionConfig::with_id(temp.path(), session_id),
+    );
+    attach_noop_agent(&mut app);
+    let agent = app.session.agent().expect("agent should be attached");
+    agent.restore_session_messages(&[Message::tool_result_with_details(
+        "status-live",
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_types::ToolResultContent::Text("Status updated".to_string()),
+        false,
+        json!({
+            "tool": cersei_tools::tool_names::UPDATE_STATUS,
+            "items": [{"step": "Preserve live status", "active_form": "Preserving live status", "status": "in_progress", "blocked_by": []}],
+            "completed": 0,
+            "total": 1
+        }),
+    )]);
+    app.memory
+        .checkpoint(session_id, &[Message::user("compacted history")], &[])
+        .await
+        .expect("projection history should checkpoint");
+    let projection = app
+        .memory
+        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+
+    app.handle_agent_event(Some(SessionEvent::Context(
+        cersei_agent::events::ContextEvent::Projection {
+            projection,
+            input_token_estimate: 44_000,
+        },
+    )));
+
+    assert_eq!(agent.status_items()[0].step, "Preserve live status");
+    assert_eq!(app.state.status.items()[0].step, "Preserve live status");
+
+    assert_eq!(app.state.stats.context_input_token_estimate, 44_000);
+}
+
+#[tokio::test]
+async fn ctrl_c_while_streaming_queues_cancel() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Cancel) => {}
+        event => panic!("expected cancel app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_with_prompt_text_clears_before_cancel_or_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    app.state.insert_str("draft follow-up");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.input_is_empty());
+    assert!(!app.quit_armed);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn escape_while_non_agent_streaming_queues_cancel() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Cancel) => {}
+        event => panic!("expected cancel app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn rapid_double_escape_rewinds_after_cancel_barrier() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("cancel me"));
+    wait_for_active_session_entry(&app).await;
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.view.status, "Cancelling");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.view.status, "Rewinding stream");
+    assert!(app.session.is_streaming());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    drain_until_tree_navigation_starts(&mut app).await;
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "cancel me");
+    assert_eq!(app.state.view.status, "Stream rewound");
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(
+        memory.active_leaf_target(&session_id).await.unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+#[tokio::test]
+async fn double_escape_rewinds_stream_to_submitted_prompt() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("rewrite this"));
+    wait_for_active_session_entry(&app).await;
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    });
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    drain_until_tree_navigation_starts(&mut app).await;
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "rewrite this");
+    assert_eq!(app.state.view.status, "Stream rewound");
+    assert!(!app.state.view.is_streaming);
+    assert!(app.state.transcript.turns.is_empty());
+    assert_eq!(
+        memory.active_leaf_target(&session_id).await.unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+#[tokio::test]
+async fn escape_after_cancel_completes_still_rewinds_stream() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("rewrite this"));
+    wait_for_active_session_entry(&app).await;
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    });
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    drain_until_stream_cancelled(&mut app).await;
+    assert_eq!(app.state.view.status, "Operation aborted");
+    assert!(!app.session.is_streaming());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.session.active_stream_kind(),
+        Some(ActiveStreamKind::TreeNavigation)
+    );
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "rewrite this");
+    assert_eq!(
+        memory.active_leaf_target(&session_id).await.unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+#[tokio::test]
+async fn escape_closes_transcript_expansion_without_cancelling_stream() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep control"));
+    wait_for_active_session_entry(&app).await;
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.transcript_expansion_is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(!app.state.transcript_expansion_is_open());
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn escape_during_overlay_routes_to_stream_control() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep overlay"));
+    wait_for_active_session_entry(&app).await;
+    app.open_command_menu();
+    assert!(app.state.view.overlay.is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.overlay.is_open());
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slash_while_streaming_inserts_literal_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "/");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn cancel_app_event_marks_stream_as_cancelling() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(app.state.transcript.turns.is_empty());
+}
+
+#[tokio::test]
+async fn first_cancel_hard_aborts_active_agent_stream() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.submit_prompt(prompt_submission("cancel me"));
+    assert!(app.session.is_streaming());
+
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_string(),
+    })));
+    app.state.view.set_model_retry(1, 3, Duration::from_secs(1));
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
+    assert!(!app.session.is_streaming());
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Operation aborted");
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .expect("partial assistant turn should remain visible")
+            .text_content(),
+        "partial"
+    );
+}
+
+#[tokio::test]
+async fn cancel_flushes_pending_settings_rebuild_state() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    let request_id = app.next_background_request_id();
+    app.pending_agent_rebuild = Some(AgentRebuildState::Scheduled(request_id));
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(app.pending_agent_rebuild.is_none());
+}
+
+#[tokio::test]
+async fn cancel_app_event_clears_active_user_request() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    app.state.insert_str("draft notes");
+
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::UserRequest
+    );
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.view.status, "Cancelling");
+}
+
+#[tokio::test]
+async fn ctrl_c_after_cancelled_user_request_arms_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(
+        cancelled_output(),
+    ))));
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+}
+
+#[tokio::test]
+async fn escape_leaves_user_request_notes_before_cancelling_question() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("ask a question"));
+    wait_for_active_session_entry(&app).await;
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.state.insert_str("draft notes");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let request = app
+        .state
+        .transcript
+        .active_user_request()
+        .expect("question should remain active after leaving notes");
+    assert!(!request.notes_visible());
+    assert_eq!(request.current_freeform_answer(), "draft notes");
+    assert_eq!(app.state.prompt.text(), "draft notes");
+    assert!(app.session.is_streaming());
+    assert!(!app.state.view.is_cancelling_stream());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert!(app.state.prompt.is_empty());
+    assert!(app.state.view.is_cancelling_stream());
+}
+
+#[test]
+fn streaming_tick_requests_redraw_for_working_status() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    app.state.mark_clean();
+
+    app.tick();
+
+    assert!(app.state.view.dirty);
+}

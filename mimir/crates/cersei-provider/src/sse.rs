@@ -77,7 +77,11 @@ impl<S> SseByteStream<S> {
                 return SseRead::Item(segment);
             }
 
-            let chunk = match tokio::time::timeout(self.idle_timeout, self.stream.next()).await {
+            let next = tokio::select! {
+                () = tx.closed() => return SseRead::Failed,
+                next = tokio::time::timeout(self.idle_timeout, self.stream.next()) => next,
+            };
+            let chunk = match next {
                 Ok(Some(chunk)) => chunk,
                 Ok(None) => return SseRead::End,
                 Err(_) => {
@@ -95,9 +99,13 @@ impl<S> SseByteStream<S> {
             };
 
             match chunk {
-                Ok(bytes) => self
-                    .buffer
-                    .push_str(&String::from_utf8_lossy(bytes.as_ref())),
+                Ok(bytes) => {
+                    self.buffer
+                        .push_str(&String::from_utf8_lossy(bytes.as_ref()));
+                    if self.buffer.contains("\r\n") {
+                        self.buffer = self.buffer.replace("\r\n", "\n");
+                    }
+                }
                 Err(error) => {
                     self.send_error(tx, error.to_string()).await;
                     return SseRead::Failed;
@@ -109,5 +117,88 @@ impl<S> SseByteStream<S> {
     async fn send_error(&self, tx: &mpsc::Sender<StreamEvent>, message: String) {
         let failure = ProviderFailure::retryable(message, None);
         let _ = tx.send(StreamEvent::Error { failure }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<StreamEvent>) {
+        mpsc::channel(4)
+    }
+
+    #[tokio::test]
+    async fn split_delimiter_is_reassembled() {
+        let stream =
+            futures::stream::iter([Ok::<_, String>(b"data: one\n".to_vec()), Ok(b"\n".to_vec())]);
+        let (tx, _rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(
+            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: one")
+        );
+    }
+
+    #[tokio::test]
+    async fn crlf_delimiter_split_across_chunks_is_reassembled() {
+        let stream = futures::stream::iter([
+            Ok::<_, String>(b"data: one\r\n\r".to_vec()),
+            Ok(b"\ndata: two\r\n\r\n".to_vec()),
+        ]);
+        let (tx, _rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(
+            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: one")
+        );
+        assert!(
+            matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: two")
+        );
+    }
+    #[tokio::test]
+    async fn multiple_events_are_returned_in_order() {
+        let stream = futures::stream::iter([Ok::<_, String>(b"first\n\nsecond\n\n".to_vec())]);
+        let (tx, _rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "first"));
+        assert!(matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "second"));
+    }
+
+    #[tokio::test]
+    async fn partial_eof_does_not_emit_an_event() {
+        let stream = futures::stream::iter([Ok::<_, String>(b"partial".to_vec())]);
+        let (tx, _rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(matches!(reader.next_event(&tx).await, SseRead::End));
+    }
+
+    #[tokio::test]
+    async fn source_error_is_forwarded() {
+        let stream = futures::stream::iter([Err::<Vec<u8>, _>("source failed")]);
+        let (tx, mut rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(matches!(reader.next_event(&tx).await, SseRead::Failed));
+        assert!(
+            matches!(rx.recv().await, Some(StreamEvent::Error { failure }) if failure.message == "source failed" && failure.is_retryable())
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_is_forwarded_without_real_sleep() {
+        let stream = futures::stream::pending::<std::result::Result<Vec<u8>, String>>();
+        let (tx, mut rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::ZERO, "test");
+        assert!(matches!(reader.next_event(&tx).await, SseRead::Failed));
+        assert!(
+            matches!(rx.recv().await, Some(StreamEvent::Error { failure }) if failure.message == "test stream timed out after 0s without provider data")
+        );
+    }
+
+    #[tokio::test]
+    async fn receiver_closure_stops_pending_source() {
+        let stream = futures::stream::pending::<std::result::Result<Vec<u8>, String>>();
+        let (tx, rx) = channel();
+        drop(rx);
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(60), "test");
+        assert!(matches!(reader.next_event(&tx).await, SseRead::Failed));
     }
 }

@@ -1,0 +1,291 @@
+use cersei_memory::{
+    PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
+    SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
+};
+use cersei_types::{CerseiError, Result, Role, StopReason, TaskIntent};
+use tokio::sync::mpsc;
+
+use crate::{
+    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause, RunInput,
+    events::SessionEvent,
+};
+
+use super::{
+    context_events::{emit_turn_start, record_cancelled_model_turn},
+    history, request,
+};
+pub(super) struct RunLifecycleScope {
+    prompt_command_id: String,
+    run_id: String,
+    prompt: SessionPromptCommand,
+}
+
+impl RunLifecycleScope {
+    pub(super) async fn start(
+        agent: &Agent,
+        input: &RunInput,
+        execution: &ExecutionController,
+    ) -> Result<Self> {
+        let command_id = input.prompt_command_id().map_or_else(
+            || format!("prompt-{}", uuid::Uuid::new_v4()),
+            ToOwned::to_owned,
+        );
+        let run_id = format!("run-{}", uuid::Uuid::new_v4());
+        let prompt = input.prompt_command(command_id.clone(), PromptCommandStatus::Started);
+        append_session_entries(
+            agent,
+            vec![
+                SessionAppendItem::PromptCommand(prompt.clone()),
+                SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                    run_id.clone(),
+                    RunLifecycleStatus::Started,
+                    command_id.clone(),
+                    &execution.finish(ExecutionTerminalCause::Completed),
+                )),
+            ],
+        )
+        .await?;
+        Ok(Self {
+            prompt_command_id: command_id,
+            run_id,
+            prompt,
+        })
+    }
+
+    pub(super) async fn finish(
+        &self,
+        agent: &Agent,
+        result: &Result<AgentOutput>,
+        execution: &ExecutionController,
+    ) -> Result<()> {
+        let status = run_lifecycle_status(result);
+        let mut prompt = self.prompt.clone();
+        prompt.status = prompt_command_terminal_status(result);
+        let summary = result.as_ref().map_or_else(
+            |error| execution.finish(terminal_cause_for_error(error)),
+            |output| output.execution.clone(),
+        );
+        append_session_entries(
+            agent,
+            vec![
+                SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                    self.run_id.clone(),
+                    status,
+                    self.prompt_command_id.clone(),
+                    &summary,
+                )),
+                SessionAppendItem::PromptCommand(prompt),
+            ],
+        )
+        .await?;
+
+        Ok(())
+    }
+}
+
+async fn append_session_entries(
+    agent: &Agent,
+    entries: Vec<SessionAppendItem>,
+) -> Result<SessionAppendOutcome> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(SessionAppendOutcome::default());
+    };
+    let outcome = memory
+        .append_entries(session_id, SessionAppendParent::Active, &entries)
+        .await
+        .map_err(CerseiError::from)?;
+    Ok(outcome)
+}
+
+fn run_lifecycle_record(
+    run_id: String,
+    status: RunLifecycleStatus,
+    prompt_command_id: String,
+    summary: &ExecutionSummary,
+) -> SessionRunLifecycle {
+    let started = status == RunLifecycleStatus::Started;
+    SessionRunLifecycle {
+        run_id,
+        status,
+        prompt_command_id,
+        budget_source: summary.budget_source,
+        budget_limit_ms: summary.budget_limit_ms,
+        started_at: summary.started_at.clone(),
+        deadline_at: summary.deadline_at.clone(),
+        finished_at: (!started).then(utc_now),
+
+        terminal_cause: (!started).then_some(summary.terminal_cause),
+        final_phase: (!started).then_some(summary.final_phase),
+        consumed_ms: if started { 0 } else { summary.consumed_ms },
+        model_calls: if started { 0 } else { summary.model_calls },
+        tool_calls: if started { 0 } else { summary.tool_calls },
+    }
+}
+
+pub(super) async fn reconcile_interrupted_run(agent: &Agent) -> Result<()> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(());
+    };
+    let active_leaf = memory.active_leaf_target(session_id).await?;
+    let projection = memory.project_session(session_id, active_leaf).await?;
+    let Some(mut lifecycle) = projection
+        .run_lifecycle
+        .clone()
+        .filter(|run| run.status == RunLifecycleStatus::Started)
+    else {
+        return Ok(());
+    };
+    lifecycle.status = RunLifecycleStatus::Interrupted;
+
+    lifecycle.finished_at = Some(utc_now());
+    lifecycle.terminal_cause = Some(ExecutionTerminalCause::ParentCancelled);
+    lifecycle.final_phase = Some(lifecycle.final_phase.unwrap_or(
+        if lifecycle.budget_limit_ms.is_some() {
+            crate::ExecutionPhase::Explore
+        } else {
+            crate::ExecutionPhase::Unbounded
+        },
+    ));
+    let mut entries = vec![SessionAppendItem::RunLifecycle(lifecycle.clone())];
+    if let Some(mut command) = projection
+        .prompt_commands
+        .iter()
+        .find(|command| {
+            command.command_id == lifecycle.prompt_command_id
+                && command.status == PromptCommandStatus::Started
+        })
+        .cloned()
+    {
+        command.status = PromptCommandStatus::Cancelled;
+        entries.push(SessionAppendItem::PromptCommand(command));
+    }
+    append_session_entries(agent, entries).await?;
+    Ok(())
+}
+
+pub(super) fn terminal_cause_for_stop_reason(reason: &StopReason) -> ExecutionTerminalCause {
+    match reason {
+        StopReason::Cancelled => ExecutionTerminalCause::UserCancelled,
+        StopReason::Deadline => ExecutionTerminalCause::Deadline,
+        StopReason::Error | StopReason::ContentFilter => ExecutionTerminalCause::ProviderFailure,
+        StopReason::EndTurn
+        | StopReason::MaxTokens
+        | StopReason::ToolUse
+        | StopReason::StopSequence => ExecutionTerminalCause::Completed,
+    }
+}
+
+pub(super) const fn terminal_cause_for_error(error: &CerseiError) -> ExecutionTerminalCause {
+    match error {
+        CerseiError::Cancelled => ExecutionTerminalCause::ParentCancelled,
+        CerseiError::Auth(_)
+        | CerseiError::Http(_)
+        | CerseiError::Provider(_)
+        | CerseiError::ProviderStatus { .. }
+        | CerseiError::ProviderStream { .. }
+        | CerseiError::RateLimit { .. }
+        | CerseiError::ContextOverflow { .. } => ExecutionTerminalCause::ProviderFailure,
+        _ => ExecutionTerminalCause::Error,
+    }
+}
+
+fn utc_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub(super) fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
+    match result {
+        Ok(output) if output.stop_reason == StopReason::Cancelled => RunLifecycleStatus::Cancelled,
+        Ok(output) if output.stop_reason == StopReason::Deadline => RunLifecycleStatus::Deadline,
+        Ok(_) => RunLifecycleStatus::Completed,
+        Err(CerseiError::Cancelled) => RunLifecycleStatus::Interrupted,
+        Err(_) => RunLifecycleStatus::Errored,
+    }
+}
+
+pub(super) fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> PromptCommandStatus {
+    match result {
+        Ok(output) if output.stop_reason == StopReason::Cancelled => PromptCommandStatus::Cancelled,
+        Ok(output) if output.stop_reason == StopReason::Deadline => PromptCommandStatus::Errored,
+        Ok(_) => PromptCommandStatus::Completed,
+        Err(CerseiError::Cancelled) => PromptCommandStatus::Cancelled,
+        Err(_) => PromptCommandStatus::Errored,
+    }
+}
+pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
+    match input.task_intent() {
+        TaskIntent::PlanRefine { artifact } | TaskIntent::PlanImplement { artifact, .. } => {
+            agent
+                .runtime
+                .tool_runtime
+                .set_plan_file(cersei_tools::PlanFileArtifact::new(
+                    artifact.path_in(&agent.runtime.working_dir),
+                    Some(artifact.display_name.clone()),
+                ));
+        }
+        TaskIntent::AutoRoute
+        | TaskIntent::CodeTask
+        | TaskIntent::Mode { .. }
+        | TaskIntent::PlanDraft => {
+            agent.runtime.tool_runtime.clear_plan_file();
+        }
+    }
+}
+
+pub(super) async fn record_cancelled_turn_if_needed(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+) -> Result<()> {
+    if latest_user_has_no_cancelled_assistant_after(agent) {
+        emit_turn_start(agent, event_tx, turn).await;
+        let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+        let response = request::cancelled_response(model);
+        record_cancelled_model_turn(agent, event_tx, turn, &response).await?;
+    }
+    Ok(())
+}
+
+fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
+    let messages = agent.conversation.messages.lock();
+    let Some(user_index) = messages
+        .iter()
+        .rposition(|message| message.role() == Role::User)
+    else {
+        return false;
+    };
+    !messages[user_index.saturating_add(1)..]
+        .iter()
+        .any(|message| {
+            matches!(
+                message,
+                cersei_types::Message::Assistant(assistant)
+                    if assistant.stop_reason == Some(StopReason::Cancelled)
+            )
+        })
+}
+
+pub(super) async fn complete_cancelled_before_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    input: &RunInput,
+    execution: &ExecutionController,
+) -> Result<AgentOutput> {
+    configure_plan_artifact_for_run(agent, input);
+    record_cancelled_turn_if_needed(agent, event_tx, 1).await?;
+    history::emit_session_saved(agent, event_tx);
+    let response =
+        request::cancelled_response(agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"));
+    Ok(AgentOutput {
+        message: response.message,
+        usage: response.usage,
+        stop_reason: StopReason::Cancelled,
+        turns: 1,
+        tool_calls: Vec::new(),
+        execution: execution.finish(ExecutionTerminalCause::UserCancelled),
+    })
+}

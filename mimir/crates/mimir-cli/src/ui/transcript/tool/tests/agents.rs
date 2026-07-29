@@ -1,0 +1,432 @@
+use super::support::*;
+
+#[test]
+fn running_agent_renders_semantic_inline_progress() {
+    let mut tool = ToolCall::running(
+        "agent-call",
+        "agent",
+        &json!({
+            "agent": "explore",
+            "task": "Inspect auth",
+            "description": "Find auth files"
+        }),
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
+            ToolDisplayLabels::new()
+                .success("Agent completed")
+                .error("Agent failed"),
+        ),
+    );
+    tool.set_live_output("↻3≤30 · 2 tool uses · 12.4k token (8%) · 4.1s\n⎿ searching…".to_string());
+
+    let rendered = tool_lines(&tool, 90, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered[0].contains("Explore"));
+    assert!(rendered[0].contains("Find auth files"));
+    assert!(rendered.iter().any(|line| line.contains("↻3≤30")));
+    assert!(rendered.iter().any(|line| line.contains("searching…")));
+}
+#[test]
+fn completed_intermediate_answer_renders_full_semantic_output_without_json() {
+    let answer =
+        "Yes—the plan chooses the policy explicitly.\n\n### Why\nIt keeps the public API stable.";
+    let tool = tool_with_input_presentation(
+        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+        RuntimeToolPresentation::new(ToolDisplayKind::Answer)
+            .with_labels(ToolDisplayLabels::new().success("Answered")),
+        json!({"full_answer": answer}),
+        Some(answer),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered.starts_with("● Answered\n│ └ Yes—the plan"));
+    assert!(rendered.contains("### Why"));
+    assert!(rendered.contains("public API stable"));
+    assert!(!rendered.contains("full_answer"));
+    assert!(!rendered.contains("{\""));
+}
+
+#[test]
+fn running_agent_renders_compact_activity_when_widget_has_details() {
+    let mut tool = ToolCall::running(
+        "agent-call",
+        "agent",
+        &json!({
+            "agent": "explore",
+            "task": "Inspect auth",
+            "description": "Find auth files"
+        }),
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent),
+    );
+    tool.set_live_output("searching…".to_string());
+
+    let rendered = tool_lines(&tool, 40, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered[0].contains("Explore"));
+    assert!(rendered[0].contains("Find auth files"));
+    assert!(rendered.iter().any(|line| line.contains("searching…")));
+    assert!(!rendered.iter().any(|line| line.contains('↻')));
+    assert!(!rendered.iter().any(|line| line.contains("tool use")));
+}
+
+#[test]
+fn background_agent_launch_uses_description_and_hides_control_acknowledgement() {
+    let tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Agent started")
+                    .error("Agent failed to start"),
+            )
+            .with_preview(ToolPreviewPolicy::Compact),
+        json!({
+            "agent": "explore",
+            "task": "Map the runtime contract surface",
+            "description": "Map runtime contracts",
+            "run_in_background": true
+        }),
+        Some(
+            "Background subagent is running with ID agent-2026-opaque. You will be notified when it finishes.",
+        ),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("agent-2026-opaque"))
+    );
+}
+
+#[test]
+fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
+    let mut run = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Running,
+    );
+    run.background = true;
+    run.timeout_ms = 30_000;
+    run.remaining_ms = 12_000;
+    run.phase = "validate".to_string();
+    let tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(run),
+        json!({
+            "agent": "explore",
+            "task": "Map the runtime contract surface",
+            "description": "Map runtime contracts",
+            "run_in_background": true
+        }),
+        Some("Background subagent is running with ID agent-2026-opaque."),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
+    let expanded = tool_lines(&tool, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(expanded, rendered);
+    assert!(!rendered.join("\n").contains("chatgpt/gpt-5.5"));
+    assert!(!rendered.join("\n").contains("agent-2026-opaque"));
+}
+
+#[test]
+fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
+    let mut running = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Running,
+    );
+    running.elapsed_ms = 200;
+    let input = json!({
+        "agent": "explore",
+        "task": "Map the runtime contract surface",
+        "description": "Map runtime contracts",
+        "run_in_background": false
+    });
+    let running_tool = ToolCall::running(
+        "agent-call",
+        "agent",
+        &input,
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(running),
+    );
+    let running_lines = tool_lines(&running_tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let spinner = crate::ui::subagents::spinner_frame(std::time::Duration::from_millis(200));
+    assert!(running_lines[0].starts_with(&format!("{spinner} Explore")));
+
+    let mut completed = SubagentRunPresentation::new(
+        "agent-2026-opaque",
+        "explore",
+        "Map runtime contracts",
+        SubagentRunStatus::Completed,
+    );
+    completed.tool_uses = 61;
+    completed.tokens = 1_400_000;
+    let completed_tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_subagent(completed),
+        input,
+        Some("first finding\nsecond finding\nthird finding\nfourth finding"),
+    );
+    let completed_lines = tool_lines(&completed_tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        completed_lines[0],
+        "● Explore completed: Map runtime contracts"
+    );
+    assert_eq!(
+        completed_lines[1..],
+        [
+            "│ └ first finding",
+            "│   second finding",
+            "│   third finding",
+            "│ └ ctrl+t to see the full output",
+        ]
+    );
+    assert!(!completed_lines[0].contains("token"));
+}
+
+#[test]
+fn agent_result_wait_input_controls_running_heading_without_showing_id() {
+    let presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
+        ToolDisplayLabels::new()
+            .success("Agent result")
+            .error("Agent result failed"),
+    );
+    let waiting = ToolCall::running(
+        "wait-call",
+        "get_subagent_result",
+        &json!({"agent_id": "agent-2026-opaque", "wait": true}),
+        presentation.clone(),
+    );
+    let checking = ToolCall::running(
+        "check-call",
+        "get_subagent_result",
+        &json!({"agent_id": "agent-2026-opaque", "wait": false}),
+        presentation,
+    );
+
+    let waiting = tool_lines(&waiting, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let checking = tool_lines(&checking, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(waiting, ["● Waiting for agent"]);
+    assert_eq!(checking, ["● Checking agent"]);
+    assert!(!waiting[0].contains("agent-2026-opaque"));
+    assert!(!checking[0].contains("agent-2026-opaque"));
+}
+
+#[test]
+fn completed_agent_result_keeps_substantive_output_and_human_summary() {
+    let tool = tool_with_input_presentation(
+        "get_subagent_result",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Agent result")
+                    .error("Agent result failed"),
+            )
+            .with_summary("Map runtime contracts"),
+        json!({"agent_id": "agent-2026-opaque", "wait": true}),
+        Some("Mapped the runtime contracts in crates/cersei-agent/src/contract.rs."),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Agent result: Map runtime contracts");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Mapped the runtime contracts"))
+    );
+    assert!(!rendered[0].contains("agent-2026-opaque"));
+}
+
+#[test]
+fn nonterminal_agent_check_is_compact_but_errors_remain_visible() {
+    let mut running = tool_with_input_presentation(
+        "get_subagent_result",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Checking agent result")
+                    .error("Agent result failed"),
+            )
+            .with_summary("Map runtime contracts")
+            .with_preview(ToolPreviewPolicy::Compact),
+        json!({"agent_id": "agent-2026-opaque"}),
+        Some("Subagent agent-2026-opaque is running: reading (turn 4, 7 tool uses)."),
+    );
+    let running_rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    running.status = ToolStatus::Error;
+    running.presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
+        ToolDisplayLabels::new()
+            .success("Agent result")
+            .error("Agent result failed"),
+    );
+    running.output_full = Some("Unknown subagent ID".to_string());
+    let error_rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        running_rendered,
+        ["● Checking agent result: Map runtime contracts"]
+    );
+    assert_eq!(error_rendered[0], "● Agent result failed");
+    assert!(
+        error_rendered
+            .iter()
+            .any(|line| line.contains("Unknown subagent ID"))
+    );
+}
+
+#[test]
+fn agent_guidance_uses_semantic_headings_and_hides_success_acknowledgement() {
+    let presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+        .with_labels(
+            ToolDisplayLabels::new()
+                .success("Sent agent guidance")
+                .error("Agent guidance failed"),
+        )
+        .with_preview(ToolPreviewPolicy::Compact);
+    let input = json!({
+        "agent_id": "agent-2026-opaque",
+        "message": "Keep the public API unchanged and run the integration test."
+    });
+    let running = ToolCall::running(
+        "message-call",
+        "send_subagent_message",
+        &input,
+        presentation.clone(),
+    );
+    let done = tool_with_input_presentation(
+        "send_subagent_message",
+        presentation.clone(),
+        input.clone(),
+        Some("Guidance queued for subagent agent-2026-opaque."),
+    );
+    let mut error = tool_with_input_presentation(
+        "send_subagent_message",
+        presentation,
+        input,
+        Some("The subagent is no longer running."),
+    );
+    error.status = ToolStatus::Error;
+
+    let running = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let done = tool_lines(&done, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let error = tool_lines(&error, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(running, ["● Steering agent"]);
+    assert_eq!(done, ["● Sent agent guidance"]);
+    assert_eq!(error[0], "● Agent guidance failed");
+    assert!(error.iter().any(|line| line.contains("no longer running")));
+    assert!(
+        running
+            .iter()
+            .chain(done.iter())
+            .chain(error.iter().take(1))
+            .all(|line| !line.contains("agent-2026-opaque")
+                && !line.contains("public API unchanged"))
+    );
+}
+
+#[test]
+fn full_output_gets_clipped_footer_at_guardrail() {
+    let tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "",
+        Some(&"x".repeat(FULL_MAX_CHARS + 1)),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("output clipped for terminal"))
+    );
+}
+
+#[test]
+fn clipped_full_output_shows_verified_raw_artifact_path() {
+    let artifact_path = "/tmp/mimir/raw-output.txt";
+    let mut tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "",
+        Some(&"x".repeat(FULL_MAX_CHARS + 1)),
+    );
+    tool.restored_artifact_path = Some(artifact_path.into());
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line.contains("full raw output")));
+    assert!(rendered.iter().any(|line| line.contains(artifact_path)));
+}

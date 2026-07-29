@@ -161,7 +161,7 @@ struct RuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     artifact_filesystem: Option<ArtifactFilesystem>,
     #[cfg(test)]
-    artifact_delete_fail_once: std::sync::atomic::AtomicBool,
+    artifact_fault_once: std::sync::atomic::AtomicU8,
     tool_runtime: cersei_tools::ToolRuntimeState,
 
     artifact_lifecycle: tokio::sync::Mutex<()>,

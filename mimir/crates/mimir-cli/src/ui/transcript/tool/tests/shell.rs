@@ -1,0 +1,322 @@
+use super::support::*;
+
+#[test]
+fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
+    let tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "printf",
+        Some("+ not a diff"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+
+    assert_eq!(lines[1].spans[1].style.fg, theme::muted_style().fg);
+}
+
+#[test]
+fn shell_exploration_done_shows_activity_without_body() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "ls crates",
+        Some("cersei\nmimir-cli"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(
+        lines[1].spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+
+    let grouped = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(grouped, rendered);
+}
+
+#[test]
+fn shell_exploration_summaries_cover_commands_and_states() {
+    for (command, output, status, expected) in [
+        (
+            "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
+            Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
+            ToolStatus::Done,
+            vec!["● Explored", "│ └ List cersei"],
+        ),
+        (
+            "rg ToolInput crates/mimir-cli/src",
+            None,
+            ToolStatus::Running,
+            vec![
+                "● Exploring",
+                "│ └ Search ToolInput in crates/mimir-cli/src",
+            ],
+        ),
+        (
+            "rg missing src",
+            Some("command failed"),
+            ToolStatus::Error,
+            vec!["● Exploration failed", "│ └ Search missing in src"],
+        ),
+    ] {
+        let mut tool = tool_with_kind(
+            cersei_tools::tool_names::SHELL,
+            ToolDisplayKind::Shell,
+            command,
+            output,
+        );
+        tool.status = status;
+        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        assert_eq!(rendered, expected, "command: {command}");
+        if status == ToolStatus::Error {
+            assert_eq!(span_fg(&lines[1], "Search"), theme::error_style().fg);
+            assert!(!rendered.iter().any(|line| line.contains("command failed")));
+        }
+    }
+}
+
+#[test]
+fn shell_exploration_full_mode_adds_detail() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "cat Cargo.toml",
+        Some("[workspace]\nmembers = []"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[1], "│ └ Read Cargo.toml");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Ran: cat Cargo.toml")
+    );
+    assert!(rendered.iter().any(|line| line == "│ └ [workspace]"));
+    assert!(rendered.iter().any(|line| line == "│   members = []"));
+}
+
+#[test]
+fn non_exploring_shell_preserves_command_output_and_styles() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "cargo test",
+        Some("stdout line\nstderr line"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran cargo test");
+    assert_eq!(rendered[1], "│ └ stdout line");
+    assert_eq!(rendered[2], "│   stderr line");
+    for (index, text) in [(1, "stdout line"), (2, "stderr line")] {
+        assert_eq!(span_fg(&lines[index], text), theme::shell_output_style().fg);
+    }
+}
+
+#[test]
+fn empty_plan_resubmission_uses_canonical_name_without_raw_arguments() {
+    let mut tool = tool_with_input_presentation(
+        cersei_tools::tool_names::SUBMIT,
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+            ToolDisplayLabels::new()
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        ),
+        json!({}),
+        None,
+    );
+    tool.input.plan_name = Some("apodex-research-backend".to_string());
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered[0],
+        "● Submitted updated plan: apodex-research-backend"
+    );
+    assert!(!rendered.iter().any(|line| line.contains("{}")));
+}
+
+#[test]
+fn empty_plan_resubmission_without_name_has_human_readable_fallback() {
+    let tool = tool_with_input_kind(
+        cersei_tools::tool_names::SUBMIT,
+        ToolDisplayKind::Plan,
+        json!({}),
+        None,
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Submitted updated plan");
+}
+
+#[test]
+fn non_exploring_shell_wraps_long_command_under_header() {
+    let command = "if [ -f .firecrawl/agents-md-guidelines.json ]; then rm .firecrawl/agents-md-guidelines.json; fi";
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        command,
+        Some("-- final status --\nM AGENTS.md"),
+    );
+
+    let rendered = tool_lines(&tool, 54, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered[0].starts_with("● Ran if [ -f"));
+    assert!(rendered[0].contains(".firecrawl"));
+    assert!(rendered.iter().any(|line| {
+        line.starts_with("│ ") && line.contains("rm .firecrawl/agents-md-guidelines.json")
+    }));
+    assert!(rendered.iter().any(|line| line == "│ └ -- final status --"));
+    assert!(rendered.iter().any(|line| line == "│   M AGENTS.md"));
+}
+
+#[test]
+fn non_exploring_shell_preserves_multiline_command() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "printf one\nprintf two",
+        Some("done"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran printf one");
+    assert!(rendered.iter().any(|line| line == "│ printf two"));
+    assert!(rendered.iter().any(|line| line == "│ └ done"));
+}
+
+#[test]
+fn non_exploring_shell_highlights_multiline_command() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "if [ -f Cargo.toml ]; then\nprintf two",
+        Some("done"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let second_command = lines
+        .iter()
+        .find(|line| line_text(line).contains("printf two"))
+        .expect("multiline command should render continuation line");
+
+    assert_eq!(
+        span_fg(&lines[0], "if"),
+        highlighted_span_fg("if [ -f Cargo.toml ]; then", "bash", "if")
+    );
+    assert_eq!(
+        span_fg(second_command, "printf"),
+        highlighted_span_fg("printf two", "bash", "printf")
+    );
+}
+
+#[test]
+fn powershell_style_command_uses_generic_shell_rendering() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "Get-ChildItem crates",
+        Some("listing"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran Get-ChildItem crates");
+    assert_eq!(rendered[1], "│ └ listing");
+}
+
+#[test]
+fn generic_unified_diff_text_stays_plain_without_file_change_kind() {
+    let tool = tool_with_kind(
+        "Synthetic",
+        ToolDisplayKind::Generic,
+        "diff-shaped text",
+        Some("--- old\n+++ new\n@@ -1 +1 @@\n-old\n+new"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "│   -old"));
+    assert!(!rendered.iter().any(|line| line.contains("old - old")));
+    assert!(!rendered.iter().any(|line| line.contains("new + new")));
+}
+
+#[test]
+fn shell_preview_caps_lines_while_full_output_does_not() {
+    let output = (0..30)
+        .map(|index| format!("line-{index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "cargo build",
+        Some(&output),
+    );
+
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(preview.iter().any(|line| line == "│ └ line-0"));
+    assert!(preview.iter().any(|line| line == "│   line-1"));
+    assert!(
+        preview
+            .iter()
+            .any(|line| line == "│   ... +26 lines (ctrl + t to view transcript)")
+    );
+    assert!(preview.iter().any(|line| line == "│   line-29"));
+    assert!(!preview.iter().any(|line| line == "│   line-15"));
+    assert!(
+        !preview
+            .iter()
+            .any(|line| line.contains("ctrl+t to see the full output"))
+    );
+
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(full.iter().any(|line| line == "│   line-15"));
+    assert!(full.iter().any(|line| line == "│   line-29"));
+    assert!(
+        !full
+            .iter()
+            .any(|line| line.contains("output clipped for terminal"))
+    );
+}

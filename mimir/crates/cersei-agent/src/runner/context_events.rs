@@ -4,9 +4,9 @@ use cersei_provider::{CompletionRequest, CompletionResponse};
 use cersei_types::{CerseiError, Message, Result, StopReason, ToolResultContent, Usage};
 use tokio::sync::mpsc::{self, error::SendTimeoutError};
 
-use super::history;
+use super::{history, tool_hooks};
 use crate::{
-    Agent,
+    Agent, SessionMode,
     context_analyzer::ContextAnalysis,
     events::{
         ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolResultStats, TurnEvent,
@@ -276,4 +276,96 @@ pub(super) async fn record_model_response_as_distinct_turn(
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
     emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
     Ok(cumulative)
+}
+pub(super) async fn record_completed_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+    session_mode: SessionMode,
+) -> Result<Usage> {
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let cumulative = if session_mode == SessionMode::Plan {
+        // Plan submissions and intermediate answers should remain visible as separate
+        // assistant turns in the transcript.
+        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?
+    } else {
+        record_model_response(agent, event_tx, model, response).await?
+    };
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    tool_hooks::run_turn_complete_hooks(
+        agent,
+        turn,
+        model,
+        current_message_count(agent),
+        current_cumulative_cost_usd(agent),
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    Ok(cumulative)
+}
+
+pub(super) async fn record_cancelled_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Result<Usage> {
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let cumulative =
+        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?;
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    tool_hooks::run_turn_complete_hooks(
+        agent,
+        turn,
+        model,
+        current_message_count(agent),
+        current_cumulative_cost_usd(agent),
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    Ok(cumulative)
+}
+
+pub(super) async fn record_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+    session_mode: SessionMode,
+) -> Result<Usage> {
+    if response.stop_reason == StopReason::Cancelled {
+        return record_cancelled_model_turn(agent, event_tx, turn, response).await;
+    }
+
+    record_completed_model_turn(agent, event_tx, turn, response, session_mode).await
+}
+
+pub(super) fn current_message_count(agent: &Agent) -> usize {
+    agent.conversation.messages.lock().len()
+}
+
+pub(super) fn current_cumulative_cost_usd(agent: &Agent) -> f64 {
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .cost_usd
+        .unwrap_or(0.0)
 }

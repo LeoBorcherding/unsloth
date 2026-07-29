@@ -463,6 +463,11 @@ impl ToolRuntimeState {
         self.active_shell_processes.lock().push(process);
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_shell_processes_snapshot(&self) -> Vec<ActiveShellProcess> {
+        self.active_shell_processes.lock().clone()
+    }
+
     /// Stops tracking a foreground shell process after normal completion.
     pub fn untrack_active_shell_process(&self, pid: u32) {
         let mut processes = self.active_shell_processes.lock();

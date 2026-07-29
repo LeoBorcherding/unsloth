@@ -25,7 +25,14 @@ mod trust;
 mod ui;
 
 #[tokio::main]
-async fn main() -> color_eyre::Result<()> {
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> color_eyre::Result<()> {
     match headless::parse_env()? {
         headless::Command::Tui {
             project_trust_override,
@@ -37,7 +44,6 @@ async fn main() -> color_eyre::Result<()> {
             print!("{}", headless::usage());
             Ok(())
         }
-
         headless::Command::Version => {
             println!("{}", headless::version());
             Ok(())

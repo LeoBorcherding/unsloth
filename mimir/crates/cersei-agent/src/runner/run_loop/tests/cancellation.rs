@@ -1,0 +1,794 @@
+#[tokio::test]
+async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(cersei_memory::JsonlSessionStore::temporary())
+        .model("model")
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+
+    let graceful = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &run_cancel,
+        &graceful_cancel,
+        &ExecutionController::new(None),
+        "test graceful cancellation",
+    )
+    .await
+    .expect("graceful cancellation should not be an error");
+    assert!(graceful.is_none());
+
+    let hard_cancel = CancellationToken::new();
+    let no_graceful_cancel = CancellationToken::new();
+    hard_cancel.cancel();
+    let hard = process_active_checkpoint(
+        &agent,
+        &event_tx,
+        &hard_cancel,
+        &no_graceful_cancel,
+        &ExecutionController::new(None),
+        "test hard cancellation",
+    )
+    .await;
+    assert!(matches!(hard, Err(CerseiError::Cancelled)));
+}
+
+#[tokio::test]
+async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = RetryableStreamErrorProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory.clone())
+            .session_id("stream-cancel-retry-wait")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel during retry"));
+
+    wait_for_stream_event(&mut stream, "model retry status", |event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
+                if retry.attempt == 1 && retry.removed_from_active_context
+        )
+    })
+    .await;
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    assert_eq!(captured.requests().len(), 1);
+    let stored = memory
+        .load("stream-cancel-retry-wait")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel during retry");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn graceful_cancellation_precedes_post_response_deadline() {
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(100),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    tokio::time::advance(Duration::from_secs(101)).await;
+    let response = request::cancelled_response("model");
+
+    assert!(!should_mark_response_deadline(
+        &response,
+        &execution.snapshot()
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_during_slow_tool_returns_promptly() {
+    let cancel_token = tokio_util::sync::CancellationToken::new();
+    let agent = Agent::builder()
+        .provider(SlowToolOnceProvider::default())
+        .tool(SlowTool)
+        .cancel_token(cancel_token.clone())
+        .build()
+        .expect("agent should build");
+
+    let run = tokio::spawn(async move { run_agent(&agent, RunInput::new("use slow tool")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    cancel_token.cancel();
+
+    let joined = tokio::time::timeout(Duration::from_secs(1), run)
+        .await
+        .expect("run should return after cancellation")
+        .expect("runner task should not panic");
+
+    assert!(matches!(joined, Err(CerseiError::Cancelled)));
+}
+
+#[tokio::test]
+async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("plan-session")
+            .build()
+            .expect("agent should build"),
+    );
+    let running_agent = Arc::clone(&agent);
+    let run = tokio::spawn(async move {
+        run_agent(
+            &running_agent,
+            RunInput::accepted_plan_artifact(
+                "# Requirements\nImplement it",
+                crate::AcceptedPlanContext::CurrentSession,
+                cersei_types::PlanArtifactIdentity::new(
+                    "accepted-plan",
+                    "accepted-plan",
+                    "accepted plan",
+                ),
+            ),
+        )
+        .await
+    });
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    agent.cancel();
+    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+        .await
+        .expect("active cancel should unblock run")
+        .expect("runner task should not panic");
+    assert!(matches!(joined, Err(CerseiError::Cancelled)));
+
+    let stored = memory
+        .load("plan-session")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].role(), Role::User);
+    assert_eq!(
+        stored[0].display_text(),
+        RunInput::ACCEPTED_PLAN_VISIBLE_TEXT
+    );
+}
+
+#[tokio::test]
+async fn cancellation_after_tool_result_preserves_completed_tool_history() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = FastToolThenPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(FastTool)
+            .memory(memory.clone())
+            .session_id("tool-session")
+            .build()
+            .expect("agent should build"),
+    );
+    let running_agent = Arc::clone(&agent);
+    let run =
+        tokio::spawn(
+            async move { run_agent(&running_agent, RunInput::new("use the fast tool")).await },
+        );
+
+    for _ in 0..50 {
+        if provider.calls() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    agent.cancel();
+    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+        .await
+        .expect("active cancel should unblock run")
+        .expect("runner task should not panic");
+    assert!(matches!(joined, Err(CerseiError::Cancelled)));
+
+    let stored = memory
+        .load("tool-session")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored[0].display_text(), "use the fast tool");
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "FastTool" && result.model_content_text() == "fast tool complete"
+        })
+    }));
+}
+
+#[tokio::test]
+async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let router_provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .mode_router(
+                router_provider.clone(),
+                "router-model",
+                cersei_provider::ProviderOptions::default(),
+            )
+            .memory(memory.clone())
+            .session_id("stream-cancel-router")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel while routing"));
+
+    for _ in 0..20 {
+        if router_provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(router_provider.calls(), 1);
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let stored = memory
+        .load("stream-cancel-router")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel while routing");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test]
+async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("stream-cancel-empty")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel before token"));
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let stored = memory
+        .load("stream-cancel-empty")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel before token");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test]
+async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = OpenPendingStreamProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .model("test-model")
+            .memory(memory.clone())
+            .session_id("stream-cancel-open-pending")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel after stream opens"));
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), 1);
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = memory
+        .load("stream-cancel-open-pending")
+        .await
+        .expect("history should load after cancel");
+    let Message::Assistant(assistant) = &stored[1] else {
+        panic!("expected assistant cancel marker");
+    };
+    assert_eq!(assistant.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(assistant.model.as_deref(), Some("test-model"));
+}
+
+#[tokio::test]
+async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = PartialPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory.clone())
+            .session_id("stream-cancel-partial")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel mid text"));
+
+    wait_for_stream_event(&mut stream, "text delta", |event| {
+        matches!(
+            event,
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta { .. })
+        )
+    })
+    .await;
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    assert_eq!(output.text(), "partial answer");
+    let stored = memory
+        .load("stream-cancel-partial")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel mid text");
+    assert_cancelled_assistant(&stored[1], "partial answer");
+}
+
+#[tokio::test]
+async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let tool = ControlledTool::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(ControlledToolThenPendingProvider::default())
+            .tool(tool)
+            .memory(memory.clone())
+            .session_id("stream-cancel-tool-before-next-turn")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+
+    wait_for_stream_event(&mut stream, "tool start", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+    })
+    .await;
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = memory
+        .load("stream-cancel-tool-before-next-turn")
+        .await
+        .expect("history should load after cancel");
+
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "ControlledTool"
+                && result.is_error
+                && result.display_content_text() == "Tool execution cancelled"
+        })
+    }));
+    assert_cancelled_assistant(
+        stored.last().expect("cancel marker should be persisted"),
+        "",
+    );
+}
+
+#[tokio::test]
+async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let tool = ControlledTool::default();
+    let provider = ControlledToolThenCaptureProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(tool.clone())
+            .memory(memory.clone())
+            .session_id("stream-steering-boundary")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+
+    wait_for_stream_event(&mut stream, "tool start", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+    })
+    .await;
+    assert!(stream.steer("focus the final answer on boundary safety"));
+    tool.release.notify_one();
+
+    let output = wait_for_stream_completion(&mut stream, "steered completion").await;
+    assert_eq!(output.text(), "followed guidance");
+    assert_eq!(output.turns, 2);
+
+    let requests = provider
+        .requests
+        .lock()
+        .expect("request capture mutex should not be poisoned")
+        .clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().any(|message| {
+        message.role() == Role::User
+            && message
+                .display_text()
+                .contains("focus the final answer on boundary safety")
+    }));
+
+    assert!(requests[1].messages.iter().any(|message| {
+        message.role() == Role::User && message.model_text().contains("<real_time_follow_up>")
+    }));
+
+    let stored = memory
+        .load("stream-steering-boundary")
+        .await
+        .expect("history should load after steering");
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "ControlledTool"
+                && !result.is_error
+                && result.display_content_text() == "controlled tool complete"
+        })
+    }));
+    assert!(!stored.iter().any(|message| {
+        matches!(
+            message,
+            Message::Assistant(assistant)
+                if assistant.stop_reason == Some(StopReason::Cancelled)
+        )
+    }));
+}
+
+#[tokio::test]
+async fn cancelled_marker_after_assistant_appends_distinct_turn() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(Message::user("continue after max tokens"));
+        messages.push(Message::assistant_with_metadata(
+            MessageContent::Text("partial answer".to_string()),
+            MessageMetadata {
+                stop_reason: Some(StopReason::MaxTokens),
+                ..Default::default()
+            },
+        ));
+    }
+    let (event_tx, _event_rx) = mpsc::channel(8);
+
+    record_cancelled_turn_if_needed(&agent, &event_tx, 2)
+        .await
+        .expect("cancelled marker should persist");
+
+    let messages = agent.conversation.messages.lock();
+    assert_eq!(messages.len(), 3);
+    let Message::Assistant(previous) = &messages[1] else {
+        panic!("expected prior assistant turn");
+    };
+    assert_eq!(previous.stop_reason, Some(StopReason::MaxTokens));
+    assert_eq!(messages[1].display_text(), "partial answer");
+
+    let Message::Assistant(cancelled) = &messages[2] else {
+        panic!("expected distinct cancelled assistant turn");
+    };
+    assert_eq!(cancelled.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(messages[2].display_text(), "");
+}
+
+#[tokio::test]
+async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(Message::user("continue after max tokens"));
+        messages.push(Message::assistant_with_metadata(
+            MessageContent::Text("partial answer".to_string()),
+            MessageMetadata {
+                stop_reason: Some(StopReason::MaxTokens),
+                ..Default::default()
+            },
+        ));
+    }
+    let (event_tx, _event_rx) = mpsc::channel(8);
+    let response = request::cancelled_response("test-model");
+
+    record_model_turn(&agent, &event_tx, 2, &response, SessionMode::Build)
+        .await
+        .expect("cancelled response should record");
+
+    let messages = agent.conversation.messages.lock();
+    assert_eq!(messages.len(), 3);
+    let Message::Assistant(previous) = &messages[1] else {
+        panic!("expected prior assistant turn");
+    };
+    assert_eq!(previous.stop_reason, Some(StopReason::MaxTokens));
+    assert_eq!(messages[1].display_text(), "partial answer");
+
+    let Message::Assistant(cancelled) = &messages[2] else {
+        panic!("expected distinct cancelled assistant turn");
+    };
+    assert_eq!(cancelled.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(messages[2].display_text(), "");
+}
+
+#[tokio::test]
+async fn stream_cancel_after_tool_result_preserves_tool_history() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let provider = FastToolThenPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .tool(FastTool)
+            .memory(memory.clone())
+            .session_id("stream-cancel-tool")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the fast tool"));
+
+    wait_for_stream_event(&mut stream, "tool finish", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Finished(_)))
+    })
+    .await;
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = memory
+        .load("stream-cancel-tool")
+        .await
+        .expect("history should load after cancel");
+
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "FastTool" && result.model_content_text() == "fast tool complete"
+        })
+    }));
+    assert_cancelled_assistant(
+        stored.last().expect("cancel marker should be persisted"),
+        "",
+    );
+}
+
+#[tokio::test]
+async fn idle_agent_cancel_does_not_cancel_future_run() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+
+    agent.cancel();
+    let output = run_agent(&agent, RunInput::new("hello"))
+        .await
+        .expect("idle cancel must not poison the next run");
+
+    assert_eq!(output.text(), "answer");
+}
+
+#[tokio::test]
+async fn concurrent_runs_return_already_running() {
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .build()
+            .expect("agent should build"),
+    );
+    let running_agent = Arc::clone(&agent);
+    let first_run =
+        tokio::spawn(async move { run_agent(&running_agent, RunInput::new("first")).await });
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let second_run = run_agent(&agent, RunInput::new("second"))
+        .await
+        .expect_err("second run should fail while the first run is active");
+    assert!(matches!(second_run, CerseiError::AlreadyRunning));
+
+    agent.cancel();
+    let first_result = tokio::time::timeout(Duration::from_millis(200), first_run)
+        .await
+        .expect("active cancel should unblock first run")
+        .expect("first run task should not panic");
+    assert!(matches!(first_result, Err(CerseiError::Cancelled)));
+}
+
+#[test]
+fn hard_cancel_takes_priority_over_graceful_cancel() {
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    assert_eq!(
+        cancel::poll_cancellation(&mut control_rx, &run_cancel, &graceful_cancel),
+        Some(cancel::CancellationKind::Hard)
+    );
+}
+
+#[tokio::test]
+async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
+    let provider = PendingProvider::default();
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    let execution = ExecutionController::new(None);
+
+    let result = request::open_stream(
+        &agent,
+        empty_completion_request(),
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        None,
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
+    assert_eq!(execution.snapshot().model_calls, 0);
+}
+
+#[tokio::test]
+async fn closed_control_channel_cancels_provider_setup() {
+    let provider = PendingProvider::default();
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .build()
+        .expect("agent should build");
+    let (control_tx, mut control_rx) = mpsc::channel(1);
+    drop(control_tx);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    let execution = ExecutionController::new(None);
+
+    let result = tokio::time::timeout(
+        Duration::from_millis(200),
+        request::open_stream(
+            &agent,
+            empty_completion_request(),
+            &mut control_rx,
+            &run_cancel,
+            &graceful_cancel,
+            &execution,
+            None,
+        ),
+    )
+    .await
+    .expect("closed control channel should not hang");
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
+    assert!(run_cancel.is_cancelled());
+    assert!(
+        provider.calls() <= 1,
+        "provider setup should not hot-loop after control channel closes"
+    );
+}
+
+#[tokio::test]
+async fn closed_control_channel_cancels_stream_collection() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (_stream_tx, stream_rx) = mpsc::channel(1);
+    let (control_tx, mut control_rx) = mpsc::channel(1);
+    drop(control_tx);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    let result = tokio::time::timeout(
+        Duration::from_millis(200),
+        request::collect_stream_response(
+            &agent,
+            CompletionStream::new(stream_rx),
+            StreamAccumulator::new(),
+            request::StreamRequestContext {
+                grant: None,
+                event_tx: &event_tx,
+                control_rx: &mut control_rx,
+                turn: 1,
+                run_cancel: &run_cancel,
+                graceful_cancel: &graceful_cancel,
+                model: "test-model",
+            },
+        ),
+    )
+    .await
+    .expect("closed control channel should not hang");
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
+    assert!(run_cancel.is_cancelled());
+}
+
+#[tokio::test]
+async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (_stream_tx, stream_rx) = mpsc::channel(1);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 1,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Cancelled { graceful: false })
+    ));
+}

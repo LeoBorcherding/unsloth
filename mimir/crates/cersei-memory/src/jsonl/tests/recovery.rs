@@ -1,0 +1,624 @@
+use super::super::*;
+use super::support::*;
+use serde_json::json;
+
+use tokio::io::AsyncWriteExt;
+
+#[tokio::test]
+async fn cached_append_rejects_corrupted_durable_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+    write_test_message_entry(&memory, "session-a", Message::user("first"), None)
+        .await
+        .unwrap();
+    memory
+        .tree_snapshot("session-a", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+
+    let path = temp.path().join("session-a.jsonl");
+    let before = tokio::fs::read(&path).await.unwrap();
+    let mut file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .await
+        .unwrap();
+    file.write_all(b"{not valid json\n").await.unwrap();
+
+    let error = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::assistant("must not append"),
+        None,
+    )
+    .await
+    .expect_err("cached appends must validate the durable JSONL after locking");
+    assert!(error.to_string().contains("not valid JSON"));
+    let after = tokio::fs::read(&path).await.unwrap();
+    assert_eq!(&after[..before.len()], before);
+    assert!(
+        !String::from_utf8(after)
+            .unwrap()
+            .contains("must not append")
+    );
+}
+#[tokio::test]
+async fn invalid_session_id_is_rejected_before_disk_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+    let error = write_test_message_entry(&memory, "../outside", Message::user("bad"), None)
+        .await
+        .expect_err("path-like session id should be rejected");
+
+    assert!(error.to_string().contains("Invalid session id"));
+    assert!(!temp.path().join("..").join("outside.jsonl").exists());
+}
+#[tokio::test]
+async fn missing_active_leaf_returns_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+    write_test_message_entry(&memory, "session-a", Message::user("root"), None)
+        .await
+        .unwrap();
+
+    let error = memory
+        .set_active_leaf_target(
+            "session-a",
+            SessionLeafTarget::Entry("missing-leaf".to_string()),
+        )
+        .await
+        .expect_err("missing leaf should not silently produce an empty branch");
+
+    assert!(error.to_string().contains("missing-leaf"));
+}
+#[tokio::test]
+async fn parent_cycle_returns_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session-a.jsonl");
+    let content = [
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "session-a",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        }),
+        json!({
+            "type": "message",
+            "id": "a",
+            "parentId": "b",
+            "timestamp": "2026-06-02T08:23:49.000Z",
+            "payload": Message::user("a")
+        }),
+        json!({
+            "type": "message",
+            "id": "b",
+            "parentId": "a",
+            "timestamp": "2026-06-02T08:23:50.000Z",
+            "payload": Message::assistant("b")
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    tokio::fs::write(&path, format!("{content}\n"))
+        .await
+        .unwrap();
+
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let error = memory
+        .set_active_leaf_target("session-a", SessionLeafTarget::Entry("a".to_string()))
+        .await
+        .expect_err("parent cycles should be rejected");
+
+    assert!(error.to_string().contains("parentId"));
+}
+#[tokio::test]
+async fn active_leaf_finalize_failure_keeps_the_durable_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
+        .await
+        .unwrap();
+    let current =
+        write_test_message_entry(&memory, "session-a", Message::assistant("current"), None)
+            .await
+            .unwrap();
+    let path = memory.session_path("session-a");
+    let bytes = tokio::fs::read(&path).await.unwrap();
+    let revision = memory.session_revision("session-a").await.unwrap();
+
+    memory.inject_mutation_fault(TestMutationFault::Finalize);
+    let error = memory
+        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(root))
+        .await
+        .expect_err("failed finalization should roll back the leaf selection");
+
+    assert_eq!(tokio::fs::read(path).await.unwrap(), bytes);
+    assert_eq!(
+        memory.session_revision("session-a").await.unwrap(),
+        revision
+    );
+    assert!(error.to_string().contains(INJECTED_FINALIZE_ERROR));
+    let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    assert_eq!(
+        reloaded.active_leaf_target("session-a").await.unwrap(),
+        SessionLeafTarget::Entry(current)
+    );
+}
+#[tokio::test]
+async fn untyped_jsonl_returns_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session-a.jsonl");
+    tokio::fs::write(
+        &path,
+        format!("{}\n", json!({ "role": "user", "content": "untyped" })),
+    )
+    .await
+    .unwrap();
+
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let error = memory
+        .load("session-a")
+        .await
+        .expect_err("untyped JSONL should not be accepted");
+
+    assert!(error.to_string().contains("typed entry kind"));
+}
+#[tokio::test]
+async fn untyped_jsonl_append_rejects_without_rewriting() {
+    append_message_rejects_without_rewriting(
+        format!("{}\n", json!({ "role": "user", "content": "untyped" })),
+        "typed entry kind",
+    )
+    .await;
+}
+#[tokio::test]
+async fn header_id_mismatch_append_rejects_without_rewriting() {
+    let raw = jsonl_lines([
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "other-session",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        }),
+        canonical_message("root", None, "root"),
+    ]);
+
+    append_message_rejects_without_rewriting(raw, "does not match session id").await;
+}
+#[tokio::test]
+async fn header_id_mismatch_branch_rejects_without_creating_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("source.jsonl");
+    let raw = jsonl_lines([
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "other-session",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        }),
+        canonical_message("root", None, "root"),
+    ]);
+    tokio::fs::write(&path, &raw).await.unwrap();
+
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let error = memory
+        .fork("source", "root", "target", SessionLeafTarget::Default)
+        .await
+        .expect_err("branching should reject header/session mismatch");
+
+    assert!(error.to_string().contains("does not match session id"));
+    assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    assert!(!temp.path().join("target.jsonl").exists());
+}
+#[tokio::test]
+async fn empty_existing_jsonl_append_rejects_without_rewriting() {
+    append_message_rejects_without_rewriting(String::new(), "empty").await;
+}
+#[tokio::test]
+async fn header_after_entry_append_rejects_without_rewriting() {
+    append_message_rejects_without_rewriting(
+        jsonl_lines([canonical_message("root", None, "root"), canonical_header()]),
+        "before the session header",
+    )
+    .await;
+}
+#[tokio::test]
+async fn duplicate_header_append_rejects_without_rewriting() {
+    append_message_rejects_without_rewriting(
+        jsonl_lines([canonical_header(), canonical_header()]),
+        "duplicate session header",
+    )
+    .await;
+}
+#[tokio::test]
+async fn empty_entry_id_append_rejects_without_rewriting() {
+    append_message_rejects_without_rewriting(
+        jsonl_lines([canonical_header(), canonical_message("", None, "root")]),
+        "empty id",
+    )
+    .await;
+}
+#[tokio::test]
+async fn sessions_counts_message_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+
+    memory
+        .checkpoint(
+            "session-a",
+            &[Message::user("hello"), Message::assistant("hi")],
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let sessions = memory.sessions().await.unwrap().sessions;
+
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "session-a");
+    assert_eq!(sessions[0].title, "hello");
+    assert_eq!(sessions[0].message_count, 2);
+    assert_eq!(
+        sessions[0].cwd.as_deref(),
+        Some(Path::new("/workspace/app"))
+    );
+    assert_eq!(
+        sessions[0].path.as_ref().unwrap(),
+        &temp.path().join("session-a.jsonl")
+    );
+}
+#[tokio::test]
+async fn sessions_use_persisted_active_leaf_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session-a.jsonl");
+    let content = [
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "session-a",
+            "timestamp": "2026-06-02T08:23:48.000Z",
+            "cwd": "/workspace/app"
+        }),
+        json!({
+            "type": "message",
+            "id": "root",
+            "parentId": null,
+            "timestamp": "2026-06-02T08:23:49.000Z",
+            "payload": Message::user("selected title")
+        }),
+        json!({
+            "type": "message",
+            "id": "selected-leaf",
+            "parentId": "root",
+            "timestamp": "2026-06-02T08:23:50.000Z",
+            "payload": Message::assistant("selected answer")
+        }),
+        json!({
+            "type": "active_leaf",
+            "id": "active",
+            "parentId": null,
+            "timestamp": "2026-06-02T08:23:51.000Z",
+            "payload": "selected-leaf"
+        }),
+        json!({
+            "type": "message",
+            "id": "other-leaf",
+            "parentId": "root",
+            "timestamp": "2026-06-02T08:23:52.000Z",
+            "payload": Message::user("wrong branch")
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    tokio::fs::write(&path, format!("{content}\n"))
+        .await
+        .unwrap();
+
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let sessions = memory.sessions().await.unwrap().sessions;
+
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].message_count, 2);
+    assert_eq!(sessions[0].title, "selected title");
+}
+#[tokio::test]
+async fn sessions_isolate_malformed_files_with_diagnostics() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    memory
+        .checkpoint("valid", &[Message::user("valid session")], &[])
+        .await
+        .unwrap();
+    tokio::fs::write(temp.path().join("broken.jsonl"), "{not-json\n")
+        .await
+        .unwrap();
+
+    let listing = memory.sessions().await.unwrap();
+
+    assert_eq!(listing.sessions.len(), 1);
+    assert_eq!(listing.sessions[0].id, "valid");
+    assert_eq!(listing.diagnostics.len(), 1);
+    assert_eq!(
+        listing.diagnostics[0]
+            .path
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some("broken.jsonl")
+    );
+    assert!(!listing.diagnostics[0].message.trim().is_empty());
+}
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table-driven test keeps listing invariants together"
+)]
+async fn session_listing_has_canonical_schema_and_invariant_parity() {
+    let cases = [
+        (
+            "missing-source",
+            json!({
+                "type": "branch_summary",
+                "id": "summary",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "payload": {
+                    "summary": "summary",
+                    "targetLeafId": "root",
+                    "messageCount": 1
+                }
+            }),
+        ),
+        (
+            "invalid-target",
+            json!({
+                "type": "branch_summary",
+                "id": "summary",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "payload": {
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "",
+                    "messageCount": 1
+                }
+            }),
+        ),
+        (
+            "missing-count",
+            json!({
+                "type": "branch_summary",
+                "id": "summary",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "payload": {
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "root"
+                }
+            }),
+        ),
+        (
+            "unknown-field",
+            json!({
+                "type": "branch_summary",
+                "id": "summary",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "payload": {
+                    "summary": "summary",
+                    "sourceLeafId": "root",
+                    "targetLeafId": "root",
+                    "messageCount": 1,
+                    "unexpected": true
+                }
+            }),
+        ),
+        (
+            "unknown-active-leaf",
+            json!({
+                "type": "active_leaf",
+                "id": "selection",
+                "parentId": null,
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "payload": "missing"
+            }),
+        ),
+    ];
+
+    for (session_id, malformed_entry) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let raw = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": session_id,
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "root"),
+            malformed_entry,
+        ]);
+        let canonical_error = parse_tree(&raw)
+            .expect_err("canonical loading should reject malformed entry")
+            .to_string();
+        tokio::fs::write(temp.path().join(format!("{session_id}.jsonl")), raw)
+            .await
+            .unwrap();
+
+        let listing = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .sessions()
+            .await
+            .unwrap();
+
+        assert!(listing.sessions.is_empty(), "{session_id}");
+        assert_eq!(listing.diagnostics.len(), 1, "{session_id}");
+        assert_eq!(
+            listing.diagnostics[0].message, canonical_error,
+            "listing and canonical load diverged for {session_id}"
+        );
+    }
+}
+#[tokio::test]
+async fn rejects_previous_mimir_version_explicitly() {
+    let temp = tempfile::tempdir().unwrap();
+    let content = jsonl_lines([
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION - 1,
+            "id": "old",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        }),
+        canonical_message("root", None, "old"),
+    ]);
+    tokio::fs::write(temp.path().join("old.jsonl"), content)
+        .await
+        .unwrap();
+
+    let error = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .load_transcript("old")
+        .await
+        .expect_err("previous Mimir version must be rejected");
+
+    assert!(error.to_string().contains("version 6 is not supported"));
+    assert!(error.to_string().contains("expected Mimir version 7"));
+}
+#[tokio::test]
+async fn session_write_lock_releases_and_recovers_across_stores() {
+    let temp = tempfile::tempdir().unwrap();
+    let holder = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let waiter = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let guard = holder.lock_session_write("session-a").await.unwrap();
+    let append = tokio::spawn(async move {
+        waiter
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("after release"))],
+            )
+            .await
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!append.is_finished());
+    drop(guard);
+    tokio::time::timeout(std::time::Duration::from_secs(2), append)
+        .await
+        .expect("released advisory lock should unblock another store")
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        holder
+            .session_write_lock_path("session-a")
+            .unwrap()
+            .exists()
+    );
+    assert_eq!(
+        JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+            .load_transcript("session-a")
+            .await
+            .unwrap()
+            .entries
+            .len(),
+        1
+    );
+}
+#[tokio::test]
+async fn dot_header_transcript_is_neither_listed_nor_resumable() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    memory
+        .append_entries(
+            "valid",
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(Message::user("malicious"))],
+        )
+        .await
+        .unwrap();
+    let valid_path = memory.session_path("valid");
+    let malicious_path = temp.path().join("..jsonl");
+    let content = tokio::fs::read_to_string(&valid_path)
+        .await
+        .unwrap()
+        .replace("\"id\":\"valid\"", "\"id\":\".\"");
+    tokio::fs::write(&malicious_path, content).await.unwrap();
+    tokio::fs::remove_file(valid_path).await.unwrap();
+
+    let listing = memory.sessions().await.unwrap();
+    assert!(listing.sessions.is_empty());
+    assert!(listing.diagnostics.is_empty());
+    let error = memory
+        .load_transcript(".")
+        .await
+        .expect_err("dot session id must be rejected before path access");
+    assert!(error.to_string().contains("Invalid session id"));
+    assert!(malicious_path.is_file());
+}
+#[tokio::test]
+async fn hard_linked_jsonl_and_lock_targets_are_never_used_or_mutated() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(root.path(), "/workspace/app");
+    memory
+        .append_entries(
+            "session-a",
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(Message::user("initial"))],
+        )
+        .await
+        .unwrap();
+    let external_jsonl = external.path().join("external.jsonl");
+    std::fs::hard_link(memory.session_path("session-a"), &external_jsonl).unwrap();
+    let original_jsonl = std::fs::read(&external_jsonl).unwrap();
+
+    let jsonl_error = memory
+        .append_entries(
+            "session-a",
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(Message::user("do not append"))],
+        )
+        .await
+        .expect_err("multiply-linked JSONL must be rejected");
+    assert!(
+        jsonl_error
+            .source
+            .to_string()
+            .contains("multiple hard links")
+    );
+    assert_eq!(std::fs::read(&external_jsonl).unwrap(), original_jsonl);
+
+    let external_lock = external.path().join("external.lock");
+    std::fs::write(&external_lock, b"external-lock").unwrap();
+    std::fs::hard_link(
+        &external_lock,
+        memory.session_write_lock_path("session-b").unwrap(),
+    )
+    .unwrap();
+    let lock_error = memory
+        .append_entries(
+            "session-b",
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(Message::user("do not lock"))],
+        )
+        .await
+        .expect_err("multiply-linked lock must be rejected");
+    assert!(
+        lock_error
+            .source
+            .to_string()
+            .contains("multiple hard links")
+    );
+    assert_eq!(std::fs::read(&external_lock).unwrap(), b"external-lock");
+    assert!(!memory.session_path("session-b").exists());
+}

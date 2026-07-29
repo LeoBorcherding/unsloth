@@ -386,7 +386,7 @@ impl AgentBuilder {
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
                 artifact_filesystem,
                 #[cfg(test)]
-                artifact_delete_fail_once: std::sync::atomic::AtomicBool::new(false),
+                artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
 
                 artifact_lifecycle: tokio::sync::Mutex::new(()),

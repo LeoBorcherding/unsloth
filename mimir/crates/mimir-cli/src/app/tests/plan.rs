@@ -1,0 +1,1938 @@
+use super::super::*;
+
+use super::support::*;
+
+#[tokio::test]
+async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft prompt");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.prompt.text(), "draft prompt");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "draft prompt");
+    assert_eq!(app.state.view.status, "No submitted plan yet");
+}
+
+#[tokio::test]
+async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Plan review");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Plan review");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Plan review");
+}
+
+#[tokio::test]
+async fn ctrl_p_without_plan_reports_no_plan() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(!app.state.plan.is_view_open());
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.view.status, "No submitted plan yet");
+}
+
+#[tokio::test]
+async fn shift_tab_toggles_chat_and_plan_modes() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(!app.state.plan.is_view_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(!app.state.plan.review_is_pending());
+}
+
+#[test]
+fn slash_plan_toggles_plan_mode() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/plan"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "Ready");
+}
+
+#[test]
+fn plan_progress_update_does_not_open_actions_or_save_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.transcript.turns.push(crate::state::Turn {
+        role: crate::state::TurnRole::Assistant,
+        parts: vec![crate::state::TurnPart::Text(
+            "I am still investigating the codebase.".to_string(),
+        )],
+    });
+
+    app.handle_assistant_completion();
+
+    assert!(app.state.plan.document().is_none());
+    assert!(!app.state.plan.is_view_open());
+    assert!(!app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
+    assert!(!tmp.path().join(".mimir/plans/progress.md").exists());
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Integration-style regression covers plan persistence and inline review state in one flow."
+)]
+async fn plan_submitted_event_saves_and_shows_inline_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state
+        .set_status_items(vec![in_progress_status("Draft plan")]);
+
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+        index: 0,
+        text: "draft text that stays transcript text".to_string(),
+    })));
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "read_file".to_string(),
+        id: "tool-1".to_string(),
+        input: json!({ "path": "crates/mimir-cli/src/app/plan_flow.rs" }),
+        presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
+    })));
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
+        crate::state::finished_tool_for_test(
+            "tool-1",
+            "read_file",
+            "plan flow contents",
+            false,
+            ToolOutputProfile::default(),
+            ToolPresentation::new(ToolDisplayKind::FileRead),
+            Some(Duration::from_millis(12)),
+        ),
+    ))));
+    assert!(app.state.view.is_streaming);
+    assert!(app.state.transcript.progressing_parts().iter().any(
+        |part| matches!(part, crate::state::TurnPart::Text(text) if text.contains("draft text"))
+    ));
+
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("submitted plan should save immediately");
+    assert_eq!(document.slug, "session-a-structured-plan");
+    assert_eq!(
+        document.proposal.as_ref(),
+        Some(&submitted_plan("Structured plan"))
+    );
+    assert_eq!(document.sections[3].title, "Delivery Plan");
+    assert!(document.sections[3].body.contains("1. Tool metadata"));
+    assert!(document.markdown.contains("# Delivery Plan"));
+    assert!(!app.state.plan.is_view_open());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(app.state.plan.review_finalization_pending());
+    assert!(
+        app.state.status.is_empty(),
+        "submitted plan should clear the visible work-status list"
+    );
+    assert!(app.state.view.is_streaming);
+    app.state.insert_str("keep this draft");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "keep this draft");
+    assert_eq!(
+        app.state.view.status,
+        "Plan finalization is finishing; draft retained"
+    );
+    let transcript_parts = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .chain(
+            app.state
+                .transcript
+                .turns
+                .iter()
+                .flat_map(|turn| turn.parts.iter()),
+        )
+        .collect::<Vec<_>>();
+    let preview = transcript_parts
+        .iter()
+        .copied()
+        .find_map(|part| match part {
+            crate::state::TurnPart::PlanReady(preview) => Some(preview),
+            crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::SubagentCompletion(_)
+            | crate::state::TurnPart::Thinking(_)
+            | crate::state::TurnPart::Tool(_)
+            | crate::state::TurnPart::WorkDuration(_)
+            | crate::state::TurnPart::Shell(_)
+            | crate::state::TurnPart::Checkpoint(_)
+            | crate::state::TurnPart::BranchSummary(_) => None,
+        })
+        .expect("plan-ready preview should be shown inline");
+    assert_eq!(preview.name, "Structured plan");
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert!(preview.section.body.contains("Tool metadata"));
+    assert!(!preview.section.body.contains("Ship the structured plan"));
+    assert!(transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text)
+            if text.contains("draft text that stays transcript text")
+    )));
+    assert!(transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool)
+            if tool.id == "tool-1"
+                && tool.name == "read_file"
+                && tool.status == crate::state::ToolStatus::Done
+    )));
+    assert!(!transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text)
+            if text.contains("draft text that should be discarded")
+    )));
+    assert!(!transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool)
+            if tool.name == "plan_ready"
+    )));
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
+
+    complete_agent_turn(&mut app);
+    assert!(!app.state.view.is_streaming);
+    assert!(app.state.plan.review_is_pending());
+    assert!(matches!(
+        app.state.transcript.turns.last().map(|turn| turn.parts.as_slice()),
+        Some([.., crate::state::TurnPart::PlanReady(preview)])
+            if preview.section.title == "Delivery Plan"
+                && preview.section.body.contains("Tool metadata")
+    ));
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: false,
+            focus: crate::state::PlanControlFocus::Actions
+        }
+    );
+
+    app.state.plan.close_view();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.is_view_open());
+}
+
+#[tokio::test]
+async fn plan_submitted_event_commits_work_duration_footer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "draft plan text".to_string(),
+    });
+    app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+    complete_agent_turn(&mut app);
+
+    let parts = app
+        .state
+        .transcript
+        .turns
+        .last()
+        .expect("assistant turn should be committed")
+        .parts
+        .as_slice();
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::WorkDuration(duration) if duration.as_secs() > 60
+    )));
+}
+
+#[tokio::test]
+async fn resumed_submitted_plan_replays_inline_delivery_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig {
+        id: "session-a".to_string(),
+        dir: tmp.path().join("sessions"),
+        cwd: tmp.path().join("workspace"),
+        thinking_effort: crate::session::ThinkingEffort::default(),
+        classifier: None,
+
+        summary_model: None,
+        brainstorm_mode_enabled: true,
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        subagents: crate::config::SubagentSettings::default(),
+
+        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
+        trace: crate::observability::AgentTraceSettings::disabled(),
+    };
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let document = crate::plan::PlanStore::for_cwd(&session_config.cwd)
+        .save_submitted("session-a", &submitted_plan("Structured plan"))
+        .expect("submitted plan should save");
+
+    memory
+        .checkpoint("session-a", &[Message::user("make a plan")], &[])
+        .await
+        .expect("session should checkpoint");
+    memory
+        .append_entries(
+            "session-a",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::PlanLifecycle(
+                document.lifecycle(
+                    cersei_memory::PlanLifecycleStatus::ReviewPending,
+                    Some("plan-1".to_string()),
+                ),
+            )],
+        )
+        .await
+        .expect("plan lifecycle should store");
+
+    let projection = memory
+        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.apply_session_projection(&projection);
+
+    let preview = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .flat_map(|turn| turn.parts.iter())
+        .find_map(|part| match part {
+            crate::state::TurnPart::PlanReady(preview) => Some(preview),
+            crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::SubagentCompletion(_)
+            | crate::state::TurnPart::Thinking(_)
+            | crate::state::TurnPart::Tool(_)
+            | crate::state::TurnPart::WorkDuration(_)
+            | crate::state::TurnPart::Shell(_)
+            | crate::state::TurnPart::Checkpoint(_)
+            | crate::state::TurnPart::BranchSummary(_) => None,
+        })
+        .expect("submitted plan preview should replay inline");
+
+    assert_eq!(preview.name, "Structured plan");
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert!(preview.section.body.contains("Tool metadata"));
+}
+
+#[tokio::test]
+async fn plan_submitted_event_registers_runtime_plan_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Structured plan"),
+        })),
+    )
+    .await;
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("submitted plan should save");
+    assert_registered_plan_artifact(&app, document, "Structured plan");
+}
+
+#[test]
+fn plan_updated_replaces_content_without_moving_current_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Original plan"),
+    })));
+    complete_agent_turn(&mut app);
+    app.state.plan.mark_submit_pending();
+    app.state.begin_stream();
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Updated {
+        id: "plan-2".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Replacement plan"),
+    })));
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.plan.review_is_pending());
+    complete_agent_turn(&mut app);
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("replacement plan should be current");
+
+    assert_eq!(document.slug, "session-a-original-plan");
+    assert_eq!(
+        document.proposal.as_ref().map(|plan| plan.name.as_str()),
+        Some("Replacement plan")
+    );
+    assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-original-plan.md")
+            .exists()
+    );
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-replacement-plan.md")
+            .exists()
+    );
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions
+        }
+    );
+}
+
+#[test]
+fn plan_submitted_event_is_ignored_outside_plan_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+
+    assert!(app.state.plan.document().is_none());
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "Plan ignored · not in Plan Mode");
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn plan_submitted_event_for_other_session_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-b".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+
+    assert!(app.state.plan.document().is_none());
+    assert_eq!(app.state.view.status, "Plan ignored · session mismatch");
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    let old = app
+        .plan_store
+        .save_submitted("session-a", &submitted_plan("Old plan"))
+        .expect("old plan should save");
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-z-restored-plan",
+            "# Requirements\nSaved\n# Testing\nRun tests.",
+        )
+        .expect("saved plan should save");
+
+    restore_plan_for_document(
+        &mut app,
+        &old,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    )
+    .expect("lifecycle plan should restore");
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("lifecycle plan should restore");
+    assert_eq!(document.slug, "session-a-old-plan");
+    assert!(document.markdown.contains("Ship the structured plan."));
+    assert_registered_plan_artifact(&app, document, "old-plan");
+    assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+}
+
+#[test]
+fn session_reload_surfaces_missing_plan_artifact() {
+    let tmp = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let document = PlanDocument::new(
+        "session-a".to_string(),
+        "missing-plan".to_string(),
+        tmp.path().join("missing-plan.md"),
+        None,
+        "# Plan\nMissing".to_string(),
+    );
+    let transcript = transcript_with_plan_lifecycle(
+        &document,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    );
+
+    app.state
+        .replace_history_transcript(&transcript)
+        .expect("session transcript should project");
+    let lifecycle = transcript
+        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))
+        .expect("plan lifecycle should project");
+    app.restore_plan_for_session(lifecycle);
+
+    assert!(app.state.plan.document().is_none());
+    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.role == crate::state::TurnRole::System
+            && turn.text_content().contains("Plan unavailable")
+            && turn.text_content().contains("file is missing")
+    }));
+}
+
+#[tokio::test]
+async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-accepted-plan",
+            "# Requirements\nSaved\n# Testing\nRun tests.",
+        )
+        .expect("saved plan should save");
+    let accepted = document;
+    let messages = vec![
+        Message::user(cersei_agent::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
+        Message::assistant("Implementation work after accepting the plan."),
+    ];
+
+    app.state.replace_history(&messages);
+    restore_plan_for_document(
+        &mut app,
+        &accepted,
+        cersei_memory::PlanLifecycleStatus::Implementing,
+    )
+    .expect("accepted plan should restore as implementing state");
+
+    assert!(app.session.plan_artifact().is_none());
+    assert!(!app.state.plan.is_view_open());
+    assert!(!app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("Implementation work after accepting the plan.".to_string())
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "Plan view");
+}
+
+#[tokio::test]
+async fn ctrl_p_reloads_current_plan_from_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nOriginal",
+        )
+        .expect("plan should save");
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    )
+    .expect("saved plan should restore");
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nEdited on disk",
+        )
+        .expect("edited plan should save");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan should remain loaded");
+    assert!(app.state.plan.is_view_open());
+    assert!(document.markdown.contains("# Requirements\nEdited on disk"));
+}
+
+#[test]
+fn saved_stopped_plan_reload_preserves_refinement_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nOriginal",
+        )
+        .expect("plan should save");
+    let path = document.path.clone();
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        cersei_memory::PlanLifecycleStatus::SavedStopped,
+    )
+    .expect("saved plan should restore");
+    let stale_document = PlanDocument::new(
+        "session-a".to_string(),
+        "session-a-restored-plan".to_string(),
+        path.clone(),
+        Some(std::time::SystemTime::UNIX_EPOCH),
+        document.markdown,
+    );
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nEdited on disk",
+        )
+        .expect("edited plan should save");
+    app.state.plan.set_document(stale_document);
+
+    let generation = app.plan_watcher.generation();
+    app.handle_plan_artifact_changed(generation, &path);
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan should remain loaded");
+    assert!(document.markdown.contains("# Requirements\nEdited on disk"));
+    assert_eq!(
+        app.state.plan.lifecycle().map(|lifecycle| lifecycle.status),
+        Some(cersei_memory::PlanLifecycleStatus::SavedStopped)
+    );
+    assert_registered_plan_artifact(&app, document, &document.display_name());
+    assert!(app.state.view.dirty);
+}
+
+#[test]
+fn plan_artifact_change_clears_missing_current_plan_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nOriginal",
+        )
+        .expect("plan should save");
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    )
+    .expect("saved plan should restore");
+    let generation = app.plan_watcher.generation();
+    let path = document.path.clone();
+    std::fs::remove_file(&path).expect("plan artifact should be removable");
+
+    app.handle_plan_artifact_changed(generation, &path);
+
+    assert!(app.state.plan.document().is_none());
+    assert!(app.state.plan.tracked_artifact().is_none());
+    assert!(app.session.plan_artifact().is_none());
+    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
+}
+
+#[test]
+fn stale_plan_artifact_change_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nOriginal",
+        )
+        .expect("plan should save");
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+    )
+    .expect("saved plan should restore");
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nEdited on disk",
+        )
+        .expect("edited plan should save");
+
+    let stale_generation = app.plan_watcher.generation().saturating_sub(1);
+    app.handle_plan_artifact_changed(stale_generation, &document.path);
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan should remain loaded");
+    assert!(document.markdown.contains("# Requirements\nOriginal"));
+}
+
+#[tokio::test]
+async fn inline_plan_review_tab_cycles_actions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab(), 0);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        1
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab(), 0);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab(), 1);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn plan_review_down_from_last_action_focuses_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    for _ in 0..PlanActionChooser::actions().len().saturating_sub(1) {
+        app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .map(PlanActionChooser::selected_index),
+        Some(PlanActionChooser::actions().len().saturating_sub(1))
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Actions
+    );
+}
+
+#[tokio::test]
+async fn plan_review_escape_focuses_prompt_without_closing_actions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+}
+
+#[tokio::test]
+async fn plan_review_number_selects_action_without_typing() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .map(PlanActionChooser::selected_index),
+        Some(1)
+    );
+    assert_eq!(app.state.prompt.text(), "");
+}
+
+#[tokio::test]
+async fn streaming_plan_view_keeps_tab_navigation_enabled() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+    app.state.view.is_streaming = true;
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab(), 1);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        0
+    );
+
+    app.state.plan.update_scroll_dimensions(20, 5);
+    app.state.plan.scroll_to_top();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.scroll_offset(), 1);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        0
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.is_view_open());
+}
+
+#[tokio::test]
+async fn plan_review_allows_prompt_editing() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "x");
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+}
+
+#[tokio::test]
+async fn non_empty_plan_review_enter_submits_refinement_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+    app.state.insert_str("tighten the testing plan");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.prompt.text(), "");
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => {
+            assert_eq!(prompt.text(), "tighten the testing plan");
+        }
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn plan_review_feedback_builds_existing_artifact_refinement_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let recorded = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&recorded));
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        })),
+    )
+    .await;
+    complete_agent_turn(&mut app);
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan event should save document")
+        .clone();
+    let reloaded_markdown = document
+        .markdown
+        .replace("Ship the structured plan.", "Reloaded plan body from disk.");
+    std::fs::write(&document.path, reloaded_markdown)
+        .expect("test should update saved plan artifact");
+    app.state.insert_str("tighten the saved plan");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let prompt = match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => prompt,
+        event => panic!("expected submit app event, got {event:?}"),
+    };
+    app.submit_prompt(prompt);
+    assert!(
+        app.session.is_streaming(),
+        "refinement stream should start; status was {}",
+        app.state.view.status
+    );
+    drain_until_idle(&mut app).await;
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Error");
+
+    let recorded = recorded
+        .lock()
+        .expect("recorded request mutex should not be poisoned")
+        .take()
+        .unwrap_or_else(|| {
+            panic!(
+                "provider should capture request; status was {}; transcript={:?}",
+                app.state.view.status, app.state.transcript.turns
+            )
+        });
+    assert!(recorded.system.contains("## SAVED-PLAN REFINEMENT"));
+    assert!(recorded.system.contains("Reloaded plan body from disk."));
+    assert!(
+        recorded
+            .system
+            .contains("feedback on the current saved plan")
+    );
+    assert!(recorded.system.contains("include_anchors=true"));
+    assert!(
+        recorded
+            .system
+            .contains(&document.path.display().to_string())
+    );
+    let model_text = recorded
+        .messages
+        .iter()
+        .map(Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(model_text.contains("<issue_update>\ntighten the saved plan\n</issue_update>"));
+    assert!(!model_text.contains("<real_time_follow_up>"));
+    assert!(
+        recorded
+            .tool_names
+            .iter()
+            .any(|name| name == cersei_tools::tool_names::EDIT_FILE)
+    );
+    assert_eq!(
+        recorded.submit_schema,
+        Some(cersei_tools::submit::existing_plan_submit_schema())
+    );
+}
+
+#[test]
+fn no_new_plan_completion_restores_existing_review_chooser() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state
+        .plan
+        .review_action_mut()
+        .expect("review action should exist")
+        .select_index(1);
+    app.state.plan.mark_submit_pending();
+
+    app.handle_assistant_completion();
+
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::SaveAndStop)
+    );
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+        }
+    );
+    assert_eq!(app.state.view.status, "Plan review");
+}
+
+#[tokio::test]
+async fn slash_plan_feedback_preserves_review_refinement_state() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let recorded = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&recorded));
+    open_plan_review(&mut app);
+    app.state
+        .plan
+        .review_action_mut()
+        .expect("review action should exist")
+        .select_index(1);
+
+    app.submit_prompt(prompt_submission("/plan tighten the saved plan"));
+    assert!(
+        app.session.is_streaming(),
+        "slash refinement stream should start"
+    );
+    drain_until_idle(&mut app).await;
+
+    assert!(
+        recorded
+            .lock()
+            .expect("recorded request mutex should not be poisoned")
+            .is_some()
+    );
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::SaveAndStop)
+    );
+    assert_eq!(app.state.view.status, "Error");
+}
+
+#[tokio::test]
+async fn empty_plan_review_prompt_enter_activates_selected_action() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+    complete_agent_turn(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+    assert_eq!(app.state.prompt.text(), "");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(!app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-ship-feature.md")
+            .exists()
+    );
+    assert!(app.state.view.status.starts_with("Plan saved · "));
+}
+
+#[tokio::test]
+async fn full_plan_review_typing_focuses_and_edits_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.prompt.text(), "bxc");
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+}
+
+#[tokio::test]
+async fn bare_enter_without_agent_keeps_plan_review_pending() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(app.state.plan.review_is_pending());
+    assert!(app.state.plan.document().is_some());
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[tokio::test]
+async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let session_id = app.session_config.id.clone();
+    app.state.plan.start_session(&session_id);
+    assert!(app.state.plan.set_document(PlanDocument::new(
+        session_id,
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
+    )));
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
+    app.set_input_mode(crate::state::InputMode::Chat);
+
+    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"));
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::OptimisticUserTurn::text_content),
+        Some("tighten scope".to_string())
+    );
+    assert!(app.state.transcript.turns.is_empty());
+    assert!(app.state.view.dirty);
+
+    let follow_up = app
+        .session
+        .pending_follow_up()
+        .expect("follow-up should be queued");
+    assert_eq!(follow_up.input().visible_text(), "tighten scope");
+    assert_eq!(
+        follow_up.input().prompt_intent(),
+        cersei_agent::PromptIntent::RealtimeFollowUp
+    );
+    match follow_up.input().task_intent() {
+        cersei_agent::TaskIntent::PlanImplement { artifact, context } => {
+            assert_eq!(artifact.slug, "ship-feature");
+            assert_eq!(context, &cersei_agent::AcceptedPlanContext::CurrentSession);
+        }
+        other => panic!("expected plan implementation intent, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn plan_review_persists_subagent_completions_without_starting_another_turn() {
+    for completion_before_run_complete in [true, false] {
+        let temp = tempfile::tempdir().expect("temporary project should open");
+        let session_id = if completion_before_run_complete {
+            "plan-completion-before"
+        } else {
+            "plan-completion-after"
+        };
+        let memory = cersei_memory::JsonlSessionStore::temporary();
+        let mut app = App::new_with_session_config(
+            EventHandler::new_for_test(),
+            SessionConfig::with_id(temp.path(), session_id),
+        );
+        attach_noop_agent_with_memory(&mut app, memory.clone());
+        app.state.set_input_mode(crate::state::InputMode::Plan);
+        app.state.begin_stream();
+        app.handle_agent_event_for_stream(
+            Some(ActiveStreamKind::AgentTurn),
+            Some(SessionEvent::Plan(PlanEvent::Submitted {
+                id: "plan-1".to_string(),
+                session_id: session_id.to_string(),
+                plan: submitted_plan("Completion barrier"),
+            })),
+        )
+        .await;
+
+        let run_id = format!("agent-{session_id}");
+        let record_completion = |app: &mut App| {
+            app.subagents
+                .insert_snapshot_for_test(completed_subagent_snapshot(
+                    &run_id,
+                    "Inspect Plan completion",
+                ));
+            app.handle_subagent_completed(session_id, &run_id);
+        };
+        if completion_before_run_complete {
+            record_completion(&mut app);
+        }
+        complete_agent_turn(&mut app);
+        if !completion_before_run_complete {
+            record_completion(&mut app);
+        }
+
+        app.start_next_follow_up_if_idle();
+
+        assert!(!app.session.is_streaming());
+        assert!(app.pending_subagent_completions.is_empty());
+        assert!(
+            app.subagents
+                .outcome(&run_id)
+                .expect("subagent should remain addressable")
+                .is_some()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let projection = loop {
+            assert!(
+                Instant::now() < deadline,
+                "completion notice should reach session persistence"
+            );
+            let projection = memory
+                .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+                .await
+                .expect("session should project");
+            if projection.prompt_commands.iter().any(|command| {
+                command.status == cersei_memory::PromptCommandStatus::Started
+                    && command
+                        .subagent_completions
+                        .iter()
+                        .any(|completion| completion.agent_id() == run_id)
+            }) {
+                break projection;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(projection.display_items.iter().any(|item| {
+            matches!(
+                item,
+                cersei_memory::SessionDisplayItem::SubagentCompletions(completions)
+                    if completions.iter().any(|completion| completion.agent_id() == run_id)
+            )
+        }));
+    }
+}
+
+#[tokio::test]
+async fn completed_plan_implementation_clears_active_plan_lifecycle() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+    app.state.plan.start_session(&session_id);
+    assert!(app.state.plan.set_document(PlanDocument::new(
+        session_id.clone(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
+    )));
+    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
+    app.state.begin_stream();
+
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+            empty_agent_output(),
+        )))),
+    )
+    .await;
+
+    let transcript = memory
+        .load_transcript(&session_id)
+        .await
+        .expect("transcript should load");
+    assert!(
+        transcript
+            .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Default)
+            .expect("active plan lookup should succeed")
+            .is_none()
+    );
+    assert!(app.state.plan.is_idle());
+    assert!(app.state.plan.document().is_none());
+    assert!(app.session.plan_artifact().is_none());
+}
+
+#[tokio::test]
+async fn saved_stopped_plan_refinement_reuses_active_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+    let original = app
+        .plan_store
+        .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
+        .expect("saved plan should write");
+    app.state.plan.start_session("session-a");
+    assert!(app.state.plan.set_document(original.clone()));
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.begin_planning();
+
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-2".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Renamed plan"),
+        })),
+    )
+    .await;
+
+    let updated = app
+        .state
+        .plan
+        .document()
+        .expect("refined plan should remain active");
+    assert_eq!(updated.path, original.path);
+    assert_eq!(updated.slug, original.slug);
+    assert!(updated.markdown.contains("Ship the structured plan."));
+}
+
+#[tokio::test]
+async fn save_plan_and_stop_saves_without_implementing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+    complete_agent_turn(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.plan.is_view_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(!app.state.plan.is_view_open());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(app.state.plan.is_idle());
+    assert!(app.state.plan.document().is_some());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-ship-feature.md")
+            .exists()
+    );
+    assert!(app.state.view.status.starts_with("Plan saved · "));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.plan.is_view_open());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanView {
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+            controls_visible: true,
+        }
+    );
+    assert!(!app.state.plan.review_is_pending());
+
+    let resumed_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut resumed = App::new_with_session_config(EventHandler::new_for_test(), resumed_config);
+    let saved = app
+        .state
+        .plan
+        .document()
+        .expect("saved plan should remain in source app")
+        .clone();
+    restore_plan_for_document(
+        &mut resumed,
+        &saved,
+        cersei_memory::PlanLifecycleStatus::SavedStopped,
+    )
+    .expect("fresh session should restore saved plan artifact");
+    assert!(!resumed.state.plan.is_view_open());
+    assert!(!resumed.state.plan.review_is_pending());
+    assert_eq!(
+        resumed.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+
+    resumed
+        .handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    let document = resumed
+        .state
+        .plan
+        .document()
+        .expect("saved plan should stay loaded after Ctrl-P");
+    assert_eq!(document.slug, "session-a-ship-feature");
+    assert!(resumed.state.plan.is_view_open());
+    assert_eq!(
+        resumed.state.input_surface(),
+        crate::state::InputSurface::PlanView {
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+            controls_visible: true,
+        }
+    );
+}
+
+#[tokio::test]
+async fn ordinary_requests_see_submitted_saved_stopped_and_restored_plan_context() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let session_config = SessionConfig::with_id(temp.path(), "session-a");
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_recording_agent_with_memory(&mut app, Arc::clone(&captured), memory.clone());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.begin_stream();
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        })),
+    )
+    .await;
+    complete_agent_turn(&mut app);
+    let plan_path = temp
+        .path()
+        .join(".mimir/plans/session-a-ship-feature.md")
+        .display()
+        .to_string();
+
+    app.set_input_mode(crate::state::InputMode::Chat);
+    app.start_agent_input(cersei_agent::RunInput::new("Where is the submitted plan?"));
+    drain_until_idle(&mut app).await;
+    let submitted = captured
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("ordinary request should be captured");
+    assert!(submitted.system.contains(&format!("Artifact: {plan_path}")));
+    assert!(submitted.system.contains("Name: Ship feature"));
+    assert!(submitted.system.contains("Status: review_pending"));
+
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .expect("plan view should open");
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .await
+        .expect("save-and-stop should select");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .expect("save-and-stop should apply");
+
+    app.start_agent_input(cersei_agent::RunInput::new("What status is the plan?"));
+    drain_until_idle(&mut app).await;
+    let saved = captured
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("saved-stop request should be captured");
+    assert!(saved.system.contains(&format!("Artifact: {plan_path}")));
+    assert!(saved.system.contains("Status: saved_stopped"));
+
+    let projection = memory
+        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+    assert_eq!(
+        projection
+            .latest_plan_lifecycle
+            .as_ref()
+            .expect("latest plan lifecycle should project")
+            .status,
+        cersei_memory::PlanLifecycleStatus::SavedStopped
+    );
+    assert!(projection.model_messages.iter().all(|message| {
+        !message.display_text().contains("saved_stopped")
+            && !message.display_text().contains(&plan_path)
+    }));
+
+    let restored_capture = Arc::new(std::sync::Mutex::new(None));
+    let restored_config = SessionConfig::with_id(temp.path(), "session-a");
+    let mut restored = App::new_with_session_config(EventHandler::new_for_test(), restored_config);
+    attach_recording_agent_with_memory(&mut restored, Arc::clone(&restored_capture), memory);
+    restored.apply_session_projection(&projection);
+    restored.start_agent_input(cersei_agent::RunInput::new("Find the restored plan."));
+    drain_until_idle(&mut restored).await;
+    let restored_request = restored_capture
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("restored ordinary request should be captured");
+    assert!(
+        restored_request
+            .system
+            .contains(&format!("Artifact: {plan_path}"))
+    );
+    assert!(restored_request.system.contains("Status: saved_stopped"));
+}
+
+#[test]
+fn mouse_click_selects_visible_plan_tab() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.plan.start_session("session-a");
+    app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.toggle_view();
+    app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
+
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 16,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert_eq!(app.state.plan.selected_tab(), 1);
+}
+
+#[test]
+fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/plan add shell context"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(app.state.plan.tracked_artifact().is_none());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .as_deref(),
+        Some("add shell context")
+    );
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[test]
+fn slash_init_exits_plan_mode_without_clearing_plan_document() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nShip it".to_string(),
+    ));
+
+    app.submit_prompt(prompt_submission("/init"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(app.state.plan.is_idle());
+    assert!(app.state.plan.has_document());
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .is_some_and(|text| text.contains("## [INIT] Project Guidelines"))
+    );
+}
+
+#[test]
+fn plan_prompt_without_agent_does_not_mark_submit_pending() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/plan"));
+    app.submit_prompt(prompt_submission("add typed plan review"));
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[tokio::test]
+async fn fork_tree_session_reowns_the_active_plan_artifact() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    memory
+        .checkpoint(
+            &session_config.id,
+            &[
+                Message::user("root prompt"),
+                Message::assistant("root answer"),
+            ],
+            &[],
+        )
+        .await
+        .expect("source session should checkpoint");
+    let store = crate::plan::PlanStore::for_cwd(&session_config.cwd);
+    let source_document = store
+        .save_submitted(&session_config.id, &submitted_plan("Forked Plan"))
+        .expect("source plan should save");
+    let source_lifecycle = source_document.lifecycle(
+        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        Some("submit-plan".to_string()),
+    );
+    memory
+        .append_entries(
+            &session_config.id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::PlanLifecycle(source_lifecycle.clone()),
+                cersei_memory::SessionAppendItem::Message(Message::user("refine this plan")),
+            ],
+        )
+        .await
+        .expect("source plan lifecycle should persist");
+    let transcript = memory
+        .load_transcript(&session_config.id)
+        .await
+        .expect("source transcript should load");
+    let selected_entry_id = transcript
+        .default_leaf_id()
+        .expect("source session should have an active leaf")
+        .clone();
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
+        .await
+        .expect("fork should preserve the active plan");
+
+    let target_session_id = app.session_config.id.clone();
+    let projection = memory
+        .project_session(
+            &target_session_id,
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("forked projection should load");
+    let target_lifecycle = projection
+        .plan_lifecycle
+        .as_ref()
+        .expect("fork should retain an active plan lifecycle");
+    assert_eq!(target_lifecycle.status, source_lifecycle.status);
+    assert_eq!(
+        target_lifecycle.artifact.display_name,
+        source_lifecycle.artifact.display_name
+    );
+    assert_ne!(
+        target_lifecycle.artifact.slug,
+        source_lifecycle.artifact.slug
+    );
+
+    let target_snapshot = store.artifact_snapshot(&target_session_id, &target_lifecycle.artifact);
+    let target_document = crate::plan::PlanStore::load_artifact(&target_snapshot)
+        .expect("target plan should be readable")
+        .expect("target plan should exist");
+    assert_eq!(target_document.session_id, target_session_id);
+    assert_eq!(target_document.sections, source_document.sections);
+    assert_eq!(
+        app.state
+            .plan
+            .document()
+            .expect("forked plan should be restored")
+            .session_id,
+        app.session_config.id
+    );
+    let source_snapshot = store.artifact_snapshot("source-session", &source_lifecycle.artifact);
+    assert!(
+        crate::plan::PlanStore::load_artifact(&source_snapshot)
+            .expect("source plan should remain readable")
+            .is_some()
+    );
+}
+
+#[test]
+fn restore_accepted_lifecycle_returns_to_actionable_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-accepted-plan",
+            "# Requirements\nSaved\n# Testing\nRun tests.",
+        )
+        .expect("saved plan should save");
+    let accepted = document;
+
+    restore_plan_for_document(
+        &mut app,
+        &accepted,
+        cersei_memory::PlanLifecycleStatus::Accepted,
+    )
+    .expect("accepted lifecycle should restore");
+
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::Implement)
+    );
+}
+
+#[test]
+fn restore_without_lifecycle_ignores_untagged_markdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let messages = vec![
+        Message::user("Add configurable formatting"),
+        Message::assistant("# Requirements\nPlain markdown plan"),
+    ];
+
+    app.state.replace_history(&messages);
+    restore_without_plan_lifecycle(&mut app);
+
+    assert!(app.state.plan.document().is_none());
+    assert!(!app.state.plan.is_view_open());
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/add-configurable-formatting.md")
+            .exists()
+    );
+}

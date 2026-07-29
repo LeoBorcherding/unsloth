@@ -1,0 +1,1794 @@
+//! JSONL session store.
+
+mod append;
+mod checkpoint;
+mod fork;
+mod mutation;
+
+#[cfg(test)]
+mod tests;
+
+use crate::session_tree::{
+    CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
+    SessionEntry, SessionEntryPayload, SessionFileContextRecord, SessionForkOrigin, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot,
+    SessionRevision, SessionSelection, SessionTranscript, SessionTreeSnapshot,
+    TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
+    parse_entry_line as parse_session_entry_line, parse_tree,
+    summary::parse_header_line as parse_session_header_line,
+};
+use crate::{
+    SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
+    SessionRevisionAppendOutcome,
+    append::{SessionAppendContext, append_error, build_append_entries},
+    contained_fs::ContainedDir,
+    is_valid_session_id,
+};
+use cersei_types::{CerseiError, Message, Result, Role, SessionInfo};
+use parking_lot::Mutex;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::fmt::{Display, Formatter};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::Mutex as AsyncMutex,
+};
+
+/// Valid session summaries plus per-file parse diagnostics.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionListing {
+    pub sessions: Vec<SessionInfo>,
+    pub diagnostics: Vec<SessionFileDiagnostic>,
+}
+
+/// Concise diagnostic for one valid-named malformed session file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFileDiagnostic {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+pub type SessionCheckpointResult =
+    std::result::Result<SessionCheckpointOutcome, SessionCheckpointError>;
+
+/// Counts persisted by a session checkpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionCheckpointOutcome {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+}
+
+/// Error returned when a session checkpoint partially fails.
+#[derive(Debug)]
+pub struct SessionCheckpointError {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+    pub source: CerseiError,
+}
+
+impl Display for SessionCheckpointError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "session checkpoint failed after appending {} messages and {} file contexts: {}",
+            self.appended_messages, self.appended_file_contexts, self.source
+        )
+    }
+}
+
+impl std::error::Error for SessionCheckpointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl From<SessionCheckpointError> for CerseiError {
+    fn from(error: SessionCheckpointError) -> Self {
+        error.source
+    }
+}
+
+/// File-based session store using tree-shaped JSONL.
+///
+/// Each session is stored as a `.jsonl` file with a session header followed by
+/// append-only typed entries linked through `parentId`.
+#[derive(Clone)]
+pub struct JsonlSessionStore {
+    dir: PathBuf,
+    temporary_root: Option<Arc<tempfile::TempDir>>,
+    root: Arc<Mutex<Option<ContainedDir>>>,
+    cwd: String,
+    cached: Arc<Mutex<HashMap<String, CachedSession>>>,
+    session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    #[cfg(test)]
+    mutation_faults: Arc<Mutex<Vec<TestMutationFault>>>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TestMutationFault {
+    Write,
+    Finalize,
+    RollbackSync,
+}
+
+#[cfg(test)]
+const INJECTED_WRITE_ERROR: &str = "injected session mutation write failure";
+#[cfg(test)]
+const INJECTED_FINALIZE_ERROR: &str = "injected session mutation finalize failure";
+#[cfg(test)]
+const INJECTED_ROLLBACK_SYNC_ERROR: &str = "injected session mutation rollback sync failure";
+
+impl std::fmt::Debug for JsonlSessionStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("JsonlSessionStore")
+            .field("dir", &self.dir)
+            .field("cwd", &self.cwd)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JsonlSessionStore {
+    /// Creates a JSONL session store rooted at `dir`.
+    ///
+    /// The current process directory is recorded in new session headers.
+    #[must_use]
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let cwd = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .display()
+            .to_string();
+        Self {
+            dir: dir.into(),
+            temporary_root: None,
+            root: Arc::new(Mutex::new(None)),
+            cwd,
+            cached: Arc::new(Mutex::new(HashMap::new())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            mutation_faults: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Creates a JSONL session store rooted at `dir` for `cwd`.
+    ///
+    /// New session headers record `cwd`, while session files are still stored
+    /// directly in `dir`.
+    #[must_use]
+    pub fn with_cwd(dir: impl Into<PathBuf>, cwd: impl AsRef<Path>) -> Self {
+        Self {
+            dir: dir.into(),
+            temporary_root: None,
+            root: Arc::new(Mutex::new(None)),
+            cwd: cwd.as_ref().display().to_string(),
+            cached: Arc::new(Mutex::new(HashMap::new())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            mutation_faults: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Creates a temporary JSONL store that lives for as long as its clones.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn temporary() -> Self {
+        let root = Arc::new(tempfile::tempdir().expect("temporary session root should be created"));
+        let mut store = Self::new(root.path());
+        store.temporary_root = Some(root);
+        store
+    }
+
+    /// Returns the JSONL path for a session.
+    #[must_use]
+    pub fn session_path(&self, session_id: &str) -> PathBuf {
+        self.dir.join(format!("{session_id}.jsonl"))
+    }
+
+    fn session_file_name(session_id: &str) -> Result<String> {
+        crate::validate_session_id(session_id)?;
+        Ok(format!("{session_id}.jsonl"))
+    }
+
+    fn session_write_lock_name(session_id: &str) -> Result<String> {
+        crate::validate_session_id(session_id)?;
+        Ok(format!("{session_id}.jsonl.lock"))
+    }
+
+    #[cfg(test)]
+    fn session_write_lock_path(&self, session_id: &str) -> Result<PathBuf> {
+        Ok(self.dir.join(Self::session_write_lock_name(session_id)?))
+    }
+
+    fn root(&self, create: bool) -> Result<Option<ContainedDir>> {
+        if let Some(root) = self.root.lock().as_ref() {
+            root.ensure_still_named()?;
+            return Ok(Some(root.clone()));
+        }
+        let opened = ContainedDir::open(&self.dir, create)?;
+        if let Some(root) = opened.as_ref() {
+            root.ensure_still_named()?;
+            *self.root.lock() = Some(root.clone());
+        }
+        Ok(opened)
+    }
+
+    fn checked_session_path(&self, session_id: &str) -> Result<PathBuf> {
+        Self::session_file_name(session_id)?;
+        Ok(self.session_path(session_id))
+    }
+
+    async fn lock_session_write(&self, session_id: &str) -> Result<SessionWriteGuard> {
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = Self::session_write_lock_name(session_id)?;
+        tokio::task::spawn_blocking(move || {
+            let file = root.open_lock(name)?;
+            fs2::FileExt::lock_exclusive(&file)?;
+            Ok(SessionWriteGuard { file })
+        })
+        .await
+        .map_err(|error| CerseiError::Config(format!("Session write lock task failed: {error}")))?
+    }
+
+    fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
+        self.session_locks
+            .lock()
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    async fn open_session_read(&self, session_id: &str) -> Result<Option<tokio::fs::File>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(None);
+        };
+        let name = Self::session_file_name(session_id)?;
+        let file = tokio::task::spawn_blocking(move || root.open_read(name))
+            .await
+            .map_err(|error| CerseiError::Config(format!("Session read task failed: {error}")))?;
+        match file {
+            Ok(file) => Ok(Some(tokio::fs::File::from_std(file))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn session_metadata(&self, session_id: &str) -> Result<Option<std::fs::Metadata>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(None);
+        };
+        let name = Self::session_file_name(session_id)?;
+        let metadata = tokio::task::spawn_blocking(move || root.open_read(name)?.metadata())
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session metadata task failed: {error}"))
+            })?;
+        match metadata {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn read_session_summary(&self, session_id: &str) -> Result<SessionSummary> {
+        let file = self
+            .open_session_read(session_id)
+            .await?
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' does not exist")))?;
+        read_session_summary_file(file).await
+    }
+
+    async fn durable_file_stamp(&self, session_id: &str) -> Result<Option<DurableFileStamp>> {
+        Ok(self
+            .session_metadata(session_id)
+            .await?
+            .map(|metadata| DurableFileStamp {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+            }))
+    }
+
+    async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
+        let path = self.checked_session_path(session_id)?;
+        let Some(mut file) = self.open_session_read(session_id).await? else {
+            return Ok(SessionTranscript::default());
+        };
+        let mut content = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut file, &mut content).await?;
+        let mut transcript = parse_tree(&content)?;
+        validate_header_session_id(&transcript, session_id)?;
+        transcript.path = Some(path);
+        Ok(transcript)
+    }
+
+    async fn ensure_cached(&self, session_id: &str) -> Result<()> {
+        if self.cached.lock().contains_key(session_id) {
+            return Ok(());
+        }
+
+        let durable_stamp = self.durable_file_stamp(session_id).await?;
+        let transcript = self.load_tree(session_id).await?;
+        let generation = u64::try_from(transcript.entries.len()).unwrap_or(u64::MAX);
+        let active_leaf = transcript.active_leaf_target();
+        self.cached.lock().insert(
+            session_id.to_string(),
+            CachedSession::from_transcript(transcript, active_leaf, generation, durable_stamp)?,
+        );
+        Ok(())
+    }
+
+    async fn refresh_cached_from_durable(&self, session_id: &str) -> Result<()> {
+        let cached_stamp = self
+            .cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.durable_stamp.clone());
+        let Some(cached_stamp) = cached_stamp else {
+            return Ok(());
+        };
+
+        let durable_stamp = self.durable_file_stamp(session_id).await?;
+        if cached_stamp == durable_stamp {
+            return Ok(());
+        }
+        let Some(durable_stamp) = durable_stamp else {
+            self.cached.lock().remove(session_id);
+            return Ok(());
+        };
+
+        let transcript = self.load_tree(session_id).await?;
+        let generation = u64::try_from(transcript.entries.len()).unwrap_or(u64::MAX);
+        let active_leaf = transcript.active_leaf_target();
+        self.cached.lock().insert(
+            session_id.to_string(),
+            CachedSession::from_transcript(
+                transcript,
+                active_leaf,
+                generation,
+                Some(durable_stamp),
+            )?,
+        );
+        Ok(())
+    }
+
+    async fn lock_session_read(&self, session_id: &str) -> Result<SessionWriteGuard> {
+        let guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
+        Ok(guard)
+    }
+
+    fn cached_active_leaf(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        self.cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))
+    }
+
+    fn cache_header(&self, session_id: &str, header: SessionHeader) {
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.set_header(header, self.session_path(session_id));
+        }
+    }
+
+    fn cache_entry(&self, session_id: &str, entry: SessionEntry) {
+        let active_leaf = entry
+            .active_leaf_target()
+            .unwrap_or_else(|| SessionLeafTarget::Entry(entry.id().to_string()));
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.push_entry(entry, active_leaf);
+        }
+    }
+
+    fn cache_active_leaf(&self, session_id: &str, active_leaf: SessionLeafTarget) {
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.active_leaf = active_leaf;
+        }
+    }
+
+    fn cached_projection(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        session.projection(session_id, active_leaf)
+    }
+
+    fn normalize_cached_target(
+        &self,
+        session_id: &str,
+        target: &SessionLeafTarget,
+    ) -> Result<SessionLeafTarget> {
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        session.normalize_target(target)
+    }
+
+    fn new_header(&self, session_id: &str, origin: Option<SessionForkOrigin>) -> SessionHeader {
+        SessionHeader {
+            entry_type: "session".to_string(),
+            version: TREE_SESSION_VERSION,
+            id: session_id.to_string(),
+            timestamp: timestamp(),
+            cwd: self.cwd.clone(),
+            origin,
+        }
+    }
+
+    /// Loads the full tree-shaped transcript for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the session file cannot be read or parsed.
+    pub async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        if let Some(transcript) = self
+            .cached
+            .lock()
+            .get(session_id)
+            .map(CachedSession::to_transcript)
+        {
+            return Ok(transcript);
+        }
+        self.load_tree(session_id).await
+    }
+
+    /// Loads only the active root-to-leaf path for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or the active path is invalid.
+    pub async fn load_active_path(&self, session_id: &str) -> Result<Vec<Message>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.load_active_path_locked(session_id).await
+    }
+
+    async fn load_active_path_locked(&self, session_id: &str) -> Result<Vec<Message>> {
+        if !self.cached.lock().contains_key(session_id) {
+            if self.session_metadata(session_id).await?.is_none() {
+                return Ok(Vec::new());
+            }
+            let summary = self.read_session_summary(session_id).await?;
+            validate_summary_header_session_id(&summary.header, session_id)?;
+            let active_leaf =
+                active_summary_target(&summary.entries, summary.active_leaf.as_ref())?;
+            let hydration_file = self.open_session_read(session_id).await?.ok_or_else(|| {
+                CerseiError::Config(format!(
+                    "Session '{session_id}' disappeared during projection"
+                ))
+            })?;
+            return project_session_from_summary_file(
+                session_id,
+                hydration_file,
+                active_leaf,
+                summary,
+            )
+            .await
+            .map(|projection| projection.model_messages.clone());
+        }
+        self.ensure_cached(session_id).await?;
+        let mut cached = self.cached.lock();
+        let session = cached
+            .get_mut(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        let active_leaf = session.active_leaf.clone();
+        let (messages, active_leaf) = if matches!(active_leaf, SessionLeafTarget::Root) {
+            (Vec::new(), SessionLeafTarget::Root)
+        } else {
+            let active_leaf = session.normalize_target(&active_leaf)?;
+            let messages = session
+                .active_projection(&active_leaf)?
+                .into_iter()
+                .map(|projected| projected.message)
+                .collect();
+            (messages, active_leaf)
+        };
+        session.active_leaf = active_leaf;
+        Ok(messages)
+    }
+
+    /// Returns the active leaf target for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or parsed.
+    pub async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.active_leaf_target_locked(session_id).await
+    }
+
+    async fn active_leaf_target_locked(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        if let Some(active_leaf) = self
+            .cached
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+        {
+            return Ok(active_leaf);
+        }
+        if self.session_metadata(session_id).await?.is_none() {
+            return Ok(SessionLeafTarget::Root);
+        }
+        let summary = self.read_session_summary(session_id).await?;
+        validate_summary_header_session_id(&summary.header, session_id)?;
+        active_summary_target(&summary.entries, summary.active_leaf.as_ref())
+    }
+
+    /// Sets the in-memory active leaf target for future active-path loads/stores.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or the target is invalid.
+    pub async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _write_guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
+        self.set_active_leaf_target_locked(session_id, target).await
+    }
+
+    async fn set_active_leaf_target_locked(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()> {
+        self.ensure_cached(session_id).await?;
+        let (active_leaf, current_leaf, parent_id, header_present) = {
+            let cached = self.cached.lock();
+            let session = cached.get(session_id).ok_or_else(|| {
+                CerseiError::Config(format!("Session '{session_id}' is not loaded"))
+            })?;
+            let active_path = session.active_path_entries(&target)?;
+            let active_leaf =
+                SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id()));
+            (
+                active_leaf.clone(),
+                session.active_leaf.clone(),
+                session.resolved_entry_id(&active_leaf),
+                session.header.is_some(),
+            )
+        };
+        if current_leaf == active_leaf {
+            return Ok(());
+        }
+        if !header_present {
+            let header = self.new_header(session_id, None);
+            self.append_entry(session_id, &header).await?;
+            self.cache_header(session_id, header);
+        }
+        let entry = self
+            .append_stored_active_leaf(session_id, parent_id)
+            .await?;
+        self.cache_entry(session_id, entry);
+        self.cache_active_leaf(session_id, active_leaf);
+        Ok(())
+    }
+
+    /// Builds indexed tree rows for a live session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or the active target is invalid.
+    pub async fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        let active_leaf = session.normalize_target(&active_leaf)?;
+        session.tree_snapshot(session_id, active_leaf)
+    }
+
+    /// Builds the model-visible active projection for a live session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or projected.
+    pub async fn project_session(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        if self.cached.lock().contains_key(session_id) {
+            let active_leaf = self.normalize_cached_target(session_id, &active_leaf)?;
+            return self.cached_projection(session_id, active_leaf);
+        }
+        if self.session_metadata(session_id).await?.is_none() {
+            return Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
+                session_id.to_string(),
+                0,
+                SessionLeafTarget::Root,
+                &[],
+            )));
+        }
+        let summary = self.read_session_summary(session_id).await?;
+        validate_summary_header_session_id(&summary.header, session_id)?;
+        let hydration_file = self.open_session_read(session_id).await?.ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Session '{session_id}' disappeared during projection"
+            ))
+        })?;
+        project_session_from_summary_file(session_id, hydration_file, active_leaf, summary).await
+    }
+
+    /// Moves the active leaf and returns the resulting live projection.
+    ///
+    /// # Errors
+    /// Returns an error if the target is invalid or persistence fails.
+    pub async fn move_active_leaf(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _write_guard = self.lock_session_write(session_id).await?;
+        self.refresh_cached_from_durable(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        self.move_active_leaf_locked(session_id, new_leaf, summary)
+            .await
+    }
+
+    async fn move_active_leaf_locked(
+        &self,
+        session_id: &str,
+        new_leaf: SessionLeafTarget,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<SessionMoveOutcome> {
+        let (active_leaf, current_leaf, header_present, parent_id) = {
+            let cached = self.cached.lock();
+            let session = cached.get(session_id).ok_or_else(|| {
+                CerseiError::Config(format!("Session '{session_id}' is not loaded"))
+            })?;
+            let active_leaf = session.normalize_target(&new_leaf)?;
+            (
+                active_leaf.clone(),
+                session.active_leaf.clone(),
+                session.header.is_some(),
+                session.resolved_entry_id(&active_leaf),
+            )
+        };
+        let summary = summary.filter(|summary| !summary.summary.trim().is_empty());
+        let changed = current_leaf != active_leaf || summary.is_some();
+        if changed {
+            if !header_present {
+                let header = self.new_header(session_id, None);
+                self.append_entry(session_id, &header).await?;
+                self.cache_header(session_id, header);
+            }
+            let active_entry = self
+                .append_stored_active_leaf(session_id, parent_id.clone())
+                .await?;
+            self.cache_entry(session_id, active_entry);
+            self.cache_active_leaf(session_id, active_leaf.clone());
+
+            if let Some(summary) = summary {
+                let id = uuid::Uuid::new_v4().to_string();
+                let entry = SessionEntry::new_branch_summary(id, parent_id, timestamp(), summary);
+                self.append_entry(session_id, &entry).await?;
+                self.cache_entry(session_id, entry);
+            }
+        }
+        let active_leaf = self.cached_active_leaf(session_id)?;
+        let projection = self.cached_projection(session_id, active_leaf)?;
+        Ok(SessionMoveOutcome {
+            changed,
+            projection,
+        })
+    }
+
+    /// Resolve a tree entry selection for navigation or fork.
+    ///
+    /// # Errors
+    /// Returns an error if the selected entry is missing.
+    pub async fn resolve_session_selection(
+        &self,
+        session_id: &str,
+        selected_entry_id: &str,
+    ) -> Result<SessionSelection> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        session.resolve_selection(selected_entry_id)
+    }
+
+    /// Return abandoned branch messages for optional branch summarization.
+    ///
+    /// # Errors
+    /// Returns an error if either branch target is invalid.
+    pub async fn abandoned_branch_messages(
+        &self,
+        session_id: &str,
+        from_leaf_id: &str,
+        to_target: SessionLeafTarget,
+    ) -> Result<Vec<Message>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        session.abandoned_branch_messages(from_leaf_id, &to_target)
+    }
+}
+
+impl JsonlSessionStore {
+    /// Loads the model-visible messages on the active session branch.
+    ///
+    /// # Errors
+    /// Returns an error when the session cannot be read or validated.
+    pub async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.load_active_path(session_id).await
+    }
+
+    /// Loads every persisted entry in a session tree.
+    ///
+    /// # Errors
+    /// Returns an error when the session cannot be read or validated.
+    pub async fn session_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>> {
+        Ok(self.load_transcript(session_id).await?.entries)
+    }
+
+    /// Deletes a persisted session.
+    ///
+    /// # Errors
+    /// Returns an error when the session cannot be validated or removed.
+    pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _write_guard = self.lock_session_write(session_id).await?;
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = Self::session_file_name(session_id)?;
+        let removal = tokio::task::spawn_blocking(move || root.remove_file(name))
+            .await
+            .map_err(|error| CerseiError::Config(format!("Session delete task failed: {error}")))?;
+        match removal {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.cached.lock().remove(session_id);
+        Ok(())
+    }
+
+    /// Lists valid persisted sessions and isolated file diagnostics.
+    ///
+    /// # Errors
+    /// Returns an error when the session root cannot be inspected.
+    pub async fn sessions(&self) -> Result<SessionListing> {
+        let mut listing = SessionListing::default();
+        let Some(root) = self.root(false)? else {
+            return Ok(listing);
+        };
+        let names = tokio::task::spawn_blocking(move || root.entry_names(""))
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session listing task failed: {error}"))
+            })??;
+        for name in names {
+            let path = PathBuf::from(&name);
+            if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("")
+                .to_string();
+            if !is_valid_session_id(&id) {
+                continue;
+            }
+            let diagnostic_path = self.dir.join(&name);
+            let session_lock = self.session_lock(&id);
+            let _guard = session_lock.lock().await;
+            let _read_guard = self.lock_session_read(&id).await?;
+            let result = async {
+                let metadata = self.session_metadata(&id).await?.ok_or_else(|| {
+                    CerseiError::Config(format!("Session '{id}' disappeared during listing"))
+                })?;
+                let created_at = metadata.created().ok().and_then(system_time_to_utc);
+                let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
+                let file = self.open_session_read(&id).await?.ok_or_else(|| {
+                    CerseiError::Config(format!("Session '{id}' disappeared during listing"))
+                })?;
+                session_info_from_jsonl_file(&id, &diagnostic_path, file, created_at, modified_at)
+                    .await
+            }
+            .await;
+            match result {
+                Ok(session) => listing.sessions.push(session),
+                Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
+                    path: diagnostic_path,
+                    message: error.to_string(),
+                }),
+            }
+            tokio::task::yield_now().await;
+        }
+        listing
+            .sessions
+            .sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        Ok(listing)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DurableFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[derive(Debug)]
+struct SessionWriteGuard {
+    file: std::fs::File,
+}
+
+impl Drop for SessionWriteGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedSession {
+    header: Option<SessionHeader>,
+    entries: Vec<SessionEntry>,
+    path: Option<PathBuf>,
+    path_index: SessionPathIndex,
+    active_leaf: SessionLeafTarget,
+    generation: u64,
+    durable_stamp: Option<DurableFileStamp>,
+}
+
+impl CachedSession {
+    fn new(
+        header: Option<SessionHeader>,
+        entries: Vec<SessionEntry>,
+        path: Option<PathBuf>,
+        active_leaf: SessionLeafTarget,
+        generation: u64,
+        durable_stamp: Option<DurableFileStamp>,
+    ) -> Result<Self> {
+        let path_index = SessionPathIndex::new(&entries)?;
+        Ok(Self {
+            header,
+            entries,
+            path,
+            path_index,
+            active_leaf,
+            generation,
+            durable_stamp,
+        })
+    }
+
+    fn from_transcript(
+        transcript: SessionTranscript,
+        active_leaf: SessionLeafTarget,
+        generation: u64,
+        durable_stamp: Option<DurableFileStamp>,
+    ) -> Result<Self> {
+        Self::new(
+            transcript.header,
+            transcript.entries,
+            transcript.path,
+            active_leaf,
+            generation,
+            durable_stamp,
+        )
+    }
+
+    fn to_transcript(&self) -> SessionTranscript {
+        SessionTranscript {
+            header: self.header.clone(),
+            entries: self.entries.clone(),
+            path: self.path.clone(),
+        }
+    }
+
+    fn set_header(&mut self, header: SessionHeader, path: PathBuf) {
+        self.header = Some(header);
+        if self.path.is_none() {
+            self.path = Some(path);
+        }
+    }
+
+    fn push_entry(&mut self, entry: SessionEntry, active_leaf: SessionLeafTarget) {
+        self.path_index.insert(&entry, self.entries.len());
+        self.entries.push(entry);
+        self.active_leaf = active_leaf;
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    fn default_leaf_id(&self) -> Option<String> {
+        SessionPathIndex::resolved_entry_id(&self.entries, &SessionLeafTarget::Default)
+    }
+
+    fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
+        SessionPathIndex::resolved_entry_id(&self.entries, target)
+    }
+
+    fn active_path_entries(&self, target: &SessionLeafTarget) -> Result<Vec<&SessionEntry>> {
+        self.path_index.active_path_entries(&self.entries, target)
+    }
+
+    fn normalize_target(&self, target: &SessionLeafTarget) -> Result<SessionLeafTarget> {
+        self.path_index.normalize_target(&self.entries, target)
+    }
+
+    fn tree_snapshot(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionTreeSnapshot>> {
+        let active_path = self.active_path_entries(&active_leaf)?;
+        Ok(Arc::new(SessionTreeSnapshot::from_active_path(
+            session_id.to_string(),
+            self.generation,
+            &self.entries,
+            active_leaf,
+            &active_path,
+        )))
+    }
+
+    fn projection(
+        &self,
+        session_id: &str,
+        active_leaf: SessionLeafTarget,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        let active_path = self.active_path_entries(&active_leaf)?;
+        Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
+            session_id.to_string(),
+            self.generation,
+            active_leaf,
+            &active_path,
+        )))
+    }
+
+    fn active_projection(&self, target: &SessionLeafTarget) -> Result<Vec<ProjectedMessage>> {
+        let active_path = self.active_path_entries(target)?;
+        Ok(crate::session_tree::project_entries(&active_path)
+            .into_iter()
+            .map(|entry| ProjectedMessage {
+                entry_id: entry.entry_id().to_string(),
+                message: entry.message(),
+            })
+            .collect())
+    }
+
+    fn resolve_selection(&self, selected_entry_id: &str) -> Result<SessionSelection> {
+        let entry = self.entry(selected_entry_id).ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Session tree selection references missing entry '{selected_entry_id}'"
+            ))
+        })?;
+        if let Some(editor_text) = entry.user_prompt_text() {
+            return Ok(SessionSelection {
+                target_leaf: SessionLeafTarget::from_entry_id(
+                    entry.parent_id().map(ToString::to_string),
+                ),
+                editor_text: Some(editor_text),
+            });
+        }
+        if let Some(selection) = self.prompt_command_ancestor_selection(entry) {
+            return Ok(selection);
+        }
+
+        Ok(SessionSelection {
+            target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
+            editor_text: None,
+        })
+    }
+
+    fn prompt_command_ancestor_selection(&self, entry: &SessionEntry) -> Option<SessionSelection> {
+        let mut current = Some(entry);
+        while let Some(entry) = current {
+            if let Some(command) = entry.prompt_command()
+                && matches!(
+                    command.status,
+                    PromptCommandStatus::Queued | PromptCommandStatus::Started
+                )
+            {
+                let target_parent_id = entry.parent_id().and_then(|parent_id| {
+                    let parent = self.entry(parent_id)?;
+                    if parent.user_prompt_text().is_some() {
+                        parent.parent_id()
+                    } else {
+                        Some(parent_id)
+                    }
+                });
+
+                return Some(SessionSelection {
+                    target_leaf: SessionLeafTarget::from_entry_id(
+                        target_parent_id.map(ToString::to_string),
+                    ),
+                    editor_text: Some(command.text.clone()),
+                });
+            }
+            current = entry
+                .parent_id()
+                .and_then(|parent_id| self.entry(parent_id));
+        }
+        None
+    }
+
+    fn abandoned_branch_messages(
+        &self,
+        from_leaf_id: &str,
+        to_target: &SessionLeafTarget,
+    ) -> Result<Vec<Message>> {
+        let from_path =
+            self.active_path_entries(&SessionLeafTarget::Entry(from_leaf_id.to_string()))?;
+        let to_path = self.active_path_entries(to_target)?;
+        Ok(branch_messages_after_common_ancestor(&from_path, &to_path))
+    }
+
+    fn entry(&self, id: &str) -> Option<&SessionEntry> {
+        self.path_index.entry(&self.entries, id)
+    }
+}
+
+impl SessionAppendContext for CachedSession {
+    fn default_leaf_id(&self) -> Option<String> {
+        Self::default_leaf_id(self)
+    }
+
+    fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
+        Self::resolved_entry_id(self, target)
+    }
+
+    fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(Self::active_path_entries(self, target)?
+            .into_iter()
+            .filter(|entry| entry.can_start_compaction_boundary())
+            .map(|entry| entry.id().to_string())
+            .collect())
+    }
+
+    fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
+        Self::active_path_entries(self, target).map(|_| ())
+    }
+}
+
+fn common_prefix_len(existing: &[ProjectedMessage], messages: &[Message]) -> usize {
+    existing
+        .iter()
+        .zip(messages.iter())
+        .take_while(|(entry, message)| messages_match(&entry.message, message))
+        .count()
+}
+
+fn messages_match(left: &Message, right: &Message) -> bool {
+    left == right
+}
+
+fn timestamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn parse_timestamp(timestamp: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|value| value.with_timezone(&chrono::Utc))
+}
+
+fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<chrono::Utc>> {
+    let duration = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    chrono::DateTime::from_timestamp(i64::try_from(duration.as_secs()).ok()?, 0)
+}
+
+struct SessionSummary {
+    header: SessionHeader,
+    entries: Vec<SessionSummaryEntry>,
+    active_leaf: Option<SessionSummaryActiveLeaf>,
+    generation: u64,
+}
+
+async fn session_info_from_jsonl_file(
+    id: &str,
+    path: &Path,
+    file: tokio::fs::File,
+    file_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<SessionInfo> {
+    let summary = read_session_summary_file(file).await?;
+    session_info_from_summary(
+        id,
+        path,
+        &summary.header,
+        &summary.entries,
+        summary.active_leaf.as_ref(),
+        file_created_at,
+        file_updated_at,
+    )
+}
+
+async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
+    let mut lines = BufReader::new(file).lines();
+    let mut parser = SessionSummaryParser::default();
+    let mut line_number = 0usize;
+
+    while let Some(line) = lines.next_line().await? {
+        line_number = line_number.saturating_add(1);
+        parser.push_line(line_number, &line)?;
+    }
+
+    let (header, entries, active_leaf, generation) = parser.finish()?;
+    Ok(SessionSummary {
+        header,
+        entries,
+        active_leaf,
+        generation,
+    })
+}
+
+#[derive(Debug)]
+struct SessionSummaryEntry {
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    kind: SessionSummaryEntryKind,
+    projection: Option<SessionSummaryProjection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionSummaryEntryKind {
+    Message,
+    Compaction,
+    BranchSummary,
+    FileContext,
+    SelectedMode,
+    PromptCommand,
+    RunLifecycle,
+    PlanLifecycle,
+}
+
+#[derive(Debug)]
+struct SessionSummaryActiveLeaf {
+    entry_count: usize,
+    target: SessionLeafTarget,
+}
+
+#[derive(Debug)]
+enum SessionSummaryProjection {
+    Message(SessionSummaryMessage),
+    UserSummary,
+    Compaction,
+}
+
+#[derive(Debug)]
+struct SessionSummaryMessage {
+    role: Role,
+    title: Option<String>,
+    model: Option<String>,
+}
+
+fn session_info_from_summary(
+    id: &str,
+    path: &Path,
+    header: &SessionHeader,
+    entries: &[SessionSummaryEntry],
+    active_leaf: Option<&SessionSummaryActiveLeaf>,
+    file_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<SessionInfo> {
+    if header.id != id {
+        return Err(CerseiError::Config(format!(
+            "Session transcript header id '{}' does not match session id '{id}'",
+            header.id
+        )));
+    }
+
+    let active_path = active_summary_path(entries, active_leaf)?;
+    let projected = projected_summary_entries(&active_path);
+    let header_created_at = parse_timestamp(&header.timestamp);
+    let created_at = header_created_at
+        .or(file_created_at)
+        .unwrap_or_else(chrono::Utc::now);
+    let latest_entry_at = active_path
+        .iter()
+        .filter_map(|entry| parse_timestamp(&entry.timestamp))
+        .max();
+    let updated_at = latest_entry_at
+        .or(header_created_at)
+        .or(file_updated_at)
+        .unwrap_or(created_at);
+    let title = projected
+        .iter()
+        .find_map(|projection| projection.user_title())
+        .or_else(|| {
+            active_path
+                .iter()
+                .rev()
+                .filter_map(|entry| entry.projection.as_ref())
+                .find_map(SessionSummaryProjection::user_title)
+        })
+        .unwrap_or_else(|| "Untitled session".to_string());
+    let model = projected
+        .iter()
+        .filter_map(|projection| projection.model())
+        .next_back();
+    let cwd = (!header.cwd.trim().is_empty()).then(|| PathBuf::from(header.cwd.trim()));
+
+    Ok(SessionInfo {
+        id: id.to_string(),
+        path: Some(path.to_path_buf()),
+        cwd,
+        created_at,
+        updated_at,
+        title,
+        message_count: projected.len(),
+        model,
+    })
+}
+
+async fn project_session_from_summary_file(
+    session_id: &str,
+    file: tokio::fs::File,
+    requested_leaf: SessionLeafTarget,
+    summary: SessionSummary,
+) -> Result<Arc<SessionProjectionSnapshot>> {
+    let active_path = summary_path_for_target(&summary.entries, &requested_leaf)?;
+    let active_leaf =
+        SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id.as_str()));
+    let needed_ids = projection_hydration_ids(&active_path);
+    let hydrated_entries = hydrate_summary_entries(file, &needed_ids).await?;
+    let hydrated_path = hydrated_entries.iter().collect::<Vec<_>>();
+    let generation = summary.generation;
+    Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
+        session_id.to_string(),
+        generation,
+        active_leaf,
+        &hydrated_path,
+    )))
+}
+
+#[derive(Default)]
+struct SessionSummaryParser {
+    header: Option<SessionHeader>,
+    entries: Vec<SessionSummaryEntry>,
+    active_leaf: Option<SessionSummaryActiveLeaf>,
+    validator: CanonicalEntryValidator,
+    non_empty_line_count: usize,
+    generation: u64,
+}
+
+impl SessionSummaryParser {
+    fn push_line(&mut self, line_number: usize, line: &str) -> Result<()> {
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        self.non_empty_line_count = self.non_empty_line_count.saturating_add(1);
+        if self.non_empty_line_count == 1 {
+            self.header = Some(parse_session_header_line(line, line_number)?);
+            return Ok(());
+        }
+
+        let entry = parse_session_entry_line(line, line_number)?;
+        self.validator.push(&entry)?;
+        self.generation = self.generation.saturating_add(1);
+        self.push_entry(entry);
+        Ok(())
+    }
+
+    fn push_entry(&mut self, entry: SessionEntry) {
+        let (id, parent_id, timestamp, payload) = entry.into_parts();
+        match payload {
+            SessionEntryPayload::ActiveLeaf(target_leaf_id) => {
+                self.push_active_leaf(target_leaf_id);
+            }
+            SessionEntryPayload::Message(message) => {
+                self.push_message(id, parent_id, timestamp, &message);
+            }
+            SessionEntryPayload::Compaction(_) => self.entries.push(SessionSummaryEntry {
+                id,
+                parent_id,
+                timestamp,
+                kind: SessionSummaryEntryKind::Compaction,
+                projection: Some(SessionSummaryProjection::Compaction),
+            }),
+            SessionEntryPayload::BranchSummary(_) => self.entries.push(SessionSummaryEntry {
+                id,
+                parent_id,
+                timestamp,
+                kind: SessionSummaryEntryKind::BranchSummary,
+                projection: Some(SessionSummaryProjection::UserSummary),
+            }),
+            SessionEntryPayload::PromptCommand(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::PromptCommand,
+            ),
+            SessionEntryPayload::FileContext(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::FileContext,
+            ),
+            SessionEntryPayload::SelectedMode(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::SelectedMode,
+            ),
+            SessionEntryPayload::RunLifecycle(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::RunLifecycle,
+            ),
+            SessionEntryPayload::PlanLifecycle(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::PlanLifecycle,
+            ),
+        }
+    }
+    fn push_active_leaf(&mut self, target_leaf_id: Option<String>) {
+        self.active_leaf = Some(SessionSummaryActiveLeaf {
+            entry_count: self.entries.len(),
+            target: SessionLeafTarget::from_owned(target_leaf_id),
+        });
+    }
+
+    fn push_message(
+        &mut self,
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        message: &Message,
+    ) {
+        let role = message.role();
+        let title = (role == Role::User)
+            .then(|| {
+                let title = message
+                    .display_text()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!title.is_empty()).then_some(title)
+            })
+            .flatten();
+        let model = (role == Role::Assistant)
+            .then(|| message.metadata().and_then(|metadata| metadata.model))
+            .flatten()
+            .and_then(|model| summary_optional_string(Some(&model)));
+        self.entries.push(SessionSummaryEntry {
+            id,
+            parent_id,
+            timestamp,
+            kind: SessionSummaryEntryKind::Message,
+            projection: Some(SessionSummaryProjection::Message(SessionSummaryMessage {
+                role,
+                title,
+                model,
+            })),
+        });
+    }
+
+    fn push_non_projected(
+        &mut self,
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        kind: SessionSummaryEntryKind,
+    ) {
+        self.entries.push(SessionSummaryEntry {
+            id,
+            parent_id,
+            timestamp,
+            kind,
+            projection: None,
+        });
+    }
+
+    fn finish(
+        self,
+    ) -> Result<(
+        SessionHeader,
+        Vec<SessionSummaryEntry>,
+        Option<SessionSummaryActiveLeaf>,
+        u64,
+    )> {
+        if self.non_empty_line_count == 0 {
+            return Err(CerseiError::Config(
+                "Session transcript is empty".to_string(),
+            ));
+        }
+        let header = self.header.ok_or_else(|| {
+            CerseiError::Config("Session transcript entries require a session header".to_string())
+        })?;
+        Ok((header, self.entries, self.active_leaf, self.generation))
+    }
+}
+
+fn summary_optional_string(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+fn active_summary_path<'a>(
+    entries: &'a [SessionSummaryEntry],
+    active_leaf: Option<&SessionSummaryActiveLeaf>,
+) -> Result<Vec<&'a SessionSummaryEntry>> {
+    summary_path_to_leaf(entries, active_summary_leaf_id(entries, active_leaf)?)
+}
+
+fn active_summary_target(
+    entries: &[SessionSummaryEntry],
+    active_leaf: Option<&SessionSummaryActiveLeaf>,
+) -> Result<SessionLeafTarget> {
+    Ok(SessionLeafTarget::from_owned(active_summary_leaf_id(
+        entries,
+        active_leaf,
+    )?))
+}
+
+fn summary_path_for_target<'a>(
+    entries: &'a [SessionSummaryEntry],
+    target: &SessionLeafTarget,
+) -> Result<Vec<&'a SessionSummaryEntry>> {
+    summary_path_to_leaf(entries, summary_target_leaf_id(entries, target)?)
+}
+
+fn summary_target_leaf_id(
+    entries: &[SessionSummaryEntry],
+    target: &SessionLeafTarget,
+) -> Result<Option<String>> {
+    let leaf_id = match target {
+        SessionLeafTarget::Default => entries.last().map(|entry| entry.id.clone()),
+        SessionLeafTarget::Root => None,
+        SessionLeafTarget::Entry(id) => {
+            let id = id.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        }
+    };
+    if let Some(id) = &leaf_id
+        && !entries.iter().any(|entry| entry.id == *id)
+    {
+        return Err(CerseiError::Config(format!(
+            "Session branch references missing entry '{id}'"
+        )));
+    }
+    Ok(leaf_id)
+}
+
+fn summary_path_to_leaf(
+    entries: &[SessionSummaryEntry],
+    leaf_id: Option<String>,
+) -> Result<Vec<&SessionSummaryEntry>> {
+    let Some(leaf_id) = leaf_id else {
+        return Ok(Vec::new());
+    };
+    let mut by_id = HashMap::new();
+    for entry in entries {
+        if by_id.insert(entry.id.as_str(), entry).is_some() {
+            return Err(CerseiError::Config(format!(
+                "Session transcript contains duplicate entry id '{}'",
+                entry.id
+            )));
+        }
+    }
+
+    let mut path = Vec::new();
+    let mut current_id = Some(leaf_id.as_str());
+    let mut seen = HashSet::new();
+    while let Some(id) = current_id {
+        if !seen.insert(id.to_string()) {
+            return Err(CerseiError::Config(format!(
+                "Session branch contains a parent cycle at '{id}'"
+            )));
+        }
+        let entry = by_id.get(id).copied().ok_or_else(|| {
+            CerseiError::Config(format!("Session branch references missing entry '{id}'"))
+        })?;
+        path.push(entry);
+        current_id = entry.parent_id.as_deref();
+    }
+    path.reverse();
+    Ok(path)
+}
+
+struct SessionSummaryAppendContext<'a> {
+    entries: &'a [SessionSummaryEntry],
+}
+
+impl SessionAppendContext for SessionSummaryAppendContext<'_> {
+    fn default_leaf_id(&self) -> Option<String> {
+        self.entries.last().map(|entry| entry.id.clone())
+    }
+
+    fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
+        match target {
+            SessionLeafTarget::Default => self.default_leaf_id(),
+            SessionLeafTarget::Root => None,
+            SessionLeafTarget::Entry(id) => {
+                let id = id.trim();
+                (!id.is_empty()).then(|| id.to_string())
+            }
+        }
+    }
+
+    fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(summary_path_for_target(self.entries, target)?
+            .into_iter()
+            .filter(|entry| summary_entry_can_start_compaction_boundary(entry))
+            .map(|entry| entry.id.clone())
+            .collect())
+    }
+
+    fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
+        summary_path_for_target(self.entries, target).map(|_| ())
+    }
+}
+
+fn summary_entry_can_start_compaction_boundary(entry: &SessionSummaryEntry) -> bool {
+    matches!(
+        entry.kind,
+        SessionSummaryEntryKind::Message | SessionSummaryEntryKind::BranchSummary
+    )
+}
+
+fn active_summary_leaf_id(
+    entries: &[SessionSummaryEntry],
+    active_leaf: Option<&SessionSummaryActiveLeaf>,
+) -> Result<Option<String>> {
+    let Some(active_leaf) = active_leaf else {
+        return Ok(entries.last().map(|entry| entry.id.clone()));
+    };
+    let selected_leaf_id = match &active_leaf.target {
+        SessionLeafTarget::Default => entries
+            .get(..active_leaf.entry_count)
+            .and_then(|entries| entries.last())
+            .map(|entry| entry.id.clone()),
+        SessionLeafTarget::Root => None,
+        SessionLeafTarget::Entry(id) => {
+            let id = id.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        }
+    };
+    if let Some(id) = &selected_leaf_id
+        && !entries
+            .get(..active_leaf.entry_count)
+            .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
+    {
+        return Err(CerseiError::Config(format!(
+            "Active leaf references unknown or later targetLeafId '{id}'"
+        )));
+    }
+
+    let mut active_ids = selected_leaf_id
+        .iter()
+        .cloned()
+        .collect::<HashSet<String>>();
+    let mut latest = None;
+    for entry in entries.iter().skip(active_leaf.entry_count) {
+        let extends_active_branch = match entry.parent_id.as_deref() {
+            Some(parent_id) => active_ids.contains(parent_id),
+            None => selected_leaf_id.is_none(),
+        };
+        if extends_active_branch {
+            active_ids.insert(entry.id.clone());
+            latest = Some(entry.id.clone());
+        }
+    }
+
+    Ok(latest.or(selected_leaf_id))
+}
+
+fn projection_hydration_ids(path: &[&SessionSummaryEntry]) -> HashSet<String> {
+    path.iter().map(|entry| entry.id.clone()).collect()
+}
+
+fn projected_summary_entries<'a>(
+    path: &'a [&'a SessionSummaryEntry],
+) -> Vec<&'a SessionSummaryProjection> {
+    let Some((compaction_index, compaction)) =
+        path.iter().enumerate().rev().find_map(|(index, entry)| {
+            match entry.projection.as_ref()? {
+                projection @ SessionSummaryProjection::Compaction => Some((index, projection)),
+                SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary => {
+                    None
+                }
+            }
+        })
+    else {
+        return path
+            .iter()
+            .filter_map(|entry| entry.projection.as_ref())
+            .collect();
+    };
+
+    let mut projected = vec![compaction];
+    projected.extend(
+        path[compaction_index.saturating_add(1)..]
+            .iter()
+            .filter_map(|entry| entry.projection.as_ref())
+            .filter(|projection| !matches!(projection, SessionSummaryProjection::Compaction)),
+    );
+    projected
+}
+
+impl SessionSummaryProjection {
+    fn user_title(&self) -> Option<String> {
+        match self {
+            Self::Message(message) => (message.role == Role::User)
+                .then(|| message.title.clone())
+                .flatten(),
+            Self::UserSummary | Self::Compaction { .. } => None,
+        }
+    }
+
+    fn model(&self) -> Option<String> {
+        match self {
+            Self::Message(message) => message.model.clone(),
+            Self::UserSummary | Self::Compaction { .. } => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SessionEntryEnvelope<'a> {
+    #[serde(rename = "type", borrow)]
+    entry_type: &'a str,
+    #[serde(default, borrow)]
+    id: Option<&'a str>,
+}
+
+async fn hydrate_summary_entries(
+    file: tokio::fs::File,
+    needed_ids: &HashSet<String>,
+) -> Result<Vec<SessionEntry>> {
+    if needed_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut lines = BufReader::new(file).lines();
+    let mut line_number = 0usize;
+    let mut entries = Vec::with_capacity(needed_ids.len());
+    let mut seen = HashSet::with_capacity(needed_ids.len());
+    while let Some(line) = lines.next_line().await? {
+        line_number = line_number.saturating_add(1);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let envelope: SessionEntryEnvelope<'_> = serde_json::from_str(&line).map_err(|source| {
+            CerseiError::Config(format!(
+                "Session transcript line {line_number} has an invalid entry envelope: {source}"
+            ))
+        })?;
+        if envelope.entry_type == "session" {
+            continue;
+        }
+        let Some(id) = envelope.id else {
+            continue;
+        };
+        if !needed_ids.contains(id) {
+            continue;
+        }
+        entries.push(parse_session_entry_line(&line, line_number)?);
+        seen.insert(id.to_string());
+    }
+
+    if seen.len() != needed_ids.len() {
+        let missing = needed_ids
+            .iter()
+            .find(|id| !seen.contains(*id))
+            .map_or("<unknown>", String::as_str);
+        return Err(CerseiError::Config(format!(
+            "Session projection references missing entry '{missing}'"
+        )));
+    }
+    Ok(entries)
+}
+
+fn validate_summary_header_session_id(header: &SessionHeader, session_id: &str) -> Result<()> {
+    if header.id == session_id {
+        return Ok(());
+    }
+
+    Err(CerseiError::Config(format!(
+        "Session transcript header id '{}' does not match session id '{session_id}'",
+        header.id
+    )))
+}
+
+fn validate_header_session_id(transcript: &SessionTranscript, session_id: &str) -> Result<()> {
+    let Some(header) = transcript.header.as_ref() else {
+        return Ok(());
+    };
+    if header.id == session_id {
+        return Ok(());
+    }
+
+    Err(CerseiError::Config(format!(
+        "Session transcript header id '{}' does not match session id '{session_id}'",
+        header.id
+    )))
+}
+
+fn checkpoint_error(
+    appended_messages: usize,
+    appended_file_contexts: usize,
+    source: CerseiError,
+) -> SessionCheckpointError {
+    SessionCheckpointError {
+        appended_messages,
+        appended_file_contexts,
+        source,
+    }
+}
+
+fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()> {
+    if context.path.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context path cannot be empty".to_string(),
+        ));
+    }
+    if context.content_fingerprint.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context content fingerprint cannot be empty".to_string(),
+        ));
+    }
+    if context.observed_at.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context observed timestamp cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}

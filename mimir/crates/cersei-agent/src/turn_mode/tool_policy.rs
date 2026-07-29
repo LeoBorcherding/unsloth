@@ -59,6 +59,7 @@ mod tests {
         name: &'static str,
         available: bool,
         scope: ToolUseScope,
+        permission: PermissionLevel,
     }
 
     #[async_trait]
@@ -73,7 +74,7 @@ mod tests {
             serde_json::json!({"type": "object"})
         }
         fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::Write
+            self.permission
         }
         fn use_scope(&self) -> ToolUseScope {
             self.scope
@@ -87,278 +88,125 @@ mod tests {
     }
 
     #[test]
-    fn every_build_workflow_exposes_the_same_build_scoped_tools() {
-        let build_tools = [
-            NamedTool {
-                name: tool_names::EDIT_FILE,
-                available: true,
-                scope: ToolUseScope::AllModes,
-            },
-            NamedTool {
-                name: tool_names::SHELL,
-                available: true,
-                scope: ToolUseScope::AllModes,
-            },
-            NamedTool {
-                name: tool_names::WEB_FETCH,
-                available: true,
-                scope: ToolUseScope::AllModes,
-            },
-            NamedTool {
-                name: "agent",
-                available: true,
-                scope: ToolUseScope::AllModes,
-            },
-            NamedTool {
-                name: tool_names::UPDATE_STATUS,
-                available: true,
-                scope: ToolUseScope::AllModes,
-            },
+    fn visibility_matrix_covers_modes_availability_scope_and_request_kind() {
+        let modes = [
+            TurnMode::Build(BuildSubmode::Chat),
+            TurnMode::Build(BuildSubmode::Investigate),
+            TurnMode::Build(BuildSubmode::Brainstorm),
+            TurnMode::Build(BuildSubmode::RunVerify),
+            TurnMode::Build(BuildSubmode::Code),
+            TurnMode::Plan,
         ];
-        for submode in [
-            BuildSubmode::Chat,
-            BuildSubmode::Investigate,
-            BuildSubmode::Brainstorm,
-            BuildSubmode::RunVerify,
-            BuildSubmode::Code,
-        ] {
-            let selection = selected(TurnMode::Build(submode));
-            for tool in &build_tools {
-                assert!(model_visible_tool(
-                    &selection,
-                    tool,
-                    false,
-                    ModelRequestKind::Ordinary
-                ));
+        let scopes = [ToolUseScope::AllModes, ToolUseScope::PlanOnly];
+        let request_kinds = [ModelRequestKind::Ordinary, ModelRequestKind::Finalization];
+
+        for mode in modes {
+            for available in [false, true] {
+                for scope in scopes {
+                    for request_kind in request_kinds {
+                        let tool = NamedTool {
+                            name: match request_kind {
+                                ModelRequestKind::Ordinary => tool_names::READ_FILE,
+                                ModelRequestKind::Finalization => tool_names::SUBMIT,
+                            },
+
+                            permission: PermissionLevel::ReadOnly,
+                            available,
+                            scope,
+                        };
+                        let expected = available
+                            && match (mode, request_kind) {
+                                (TurnMode::Build(_), ModelRequestKind::Ordinary) => {
+                                    scope == ToolUseScope::AllModes
+                                }
+                                (TurnMode::Build(_), ModelRequestKind::Finalization) => false,
+                                (TurnMode::Plan, _) => true,
+                            };
+
+                        assert_eq!(
+                            model_visible_tool(&selected(mode), &tool, false, request_kind,),
+                            expected,
+                            "mode={mode:?}, available={available}, scope={scope:?}, request_kind={request_kind:?}"
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn build_visibility_preserves_availability_scope_and_plan_finalization() {
-        let selection = selected(TurnMode::Build(BuildSubmode::Investigate));
-        let unavailable = NamedTool {
-            name: tool_names::SHELL,
-            available: false,
-            scope: ToolUseScope::AllModes,
-        };
-        let plan_only = NamedTool {
-            name: tool_names::SUBMIT,
-            available: true,
-            scope: ToolUseScope::PlanOnly,
-        };
-        assert!(!model_visible_tool(
-            &selection,
-            &unavailable,
-            false,
-            ModelRequestKind::Ordinary
-        ));
-        assert!(!model_visible_tool(
-            &selection,
-            &plan_only,
-            false,
-            ModelRequestKind::Ordinary
-        ));
-        assert!(!model_visible_tool(
-            &selection,
-            &plan_only,
-            false,
-            ModelRequestKind::Finalization
-        ));
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    struct RequiredTool {
-        category: &'static str,
-        name: &'static str,
-    }
-
-    #[test]
-    fn when2tool_coding_fixtures_prioritize_success_and_blocked_actions() {
-        struct Fixture {
-            difficulty: &'static str,
-            required: &'static [RequiredTool],
-            available: &'static [&'static str],
-            expected_unnecessary: usize,
-        }
-
-        const EASY_REQUIRED: &[RequiredTool] = &[
-            RequiredTool {
-                category: "retrieval",
-                name: tool_names::READ_FILE,
-            },
-            RequiredTool {
-                category: "mutation",
-                name: tool_names::EDIT_FILE,
-            },
-        ];
-        const MEDIUM_REQUIRED: &[RequiredTool] = &[
-            RequiredTool {
-                category: "retrieval",
-                name: tool_names::GREP,
-            },
-            RequiredTool {
-                category: "mutation",
-                name: tool_names::EDIT_FILE,
-            },
-            RequiredTool {
-                category: "execution",
-                name: tool_names::SHELL,
-            },
-            RequiredTool {
-                category: "coordination",
-                name: tool_names::UPDATE_STATUS,
-            },
-        ];
-        const HARD_REQUIRED: &[RequiredTool] = &[
-            RequiredTool {
-                category: "retrieval",
-                name: tool_names::READ_FILE,
-            },
-            RequiredTool {
-                category: "retrieval",
-                name: tool_names::GREP,
-            },
-            RequiredTool {
-                category: "instructions",
-                name: tool_names::SKILL,
-            },
-            RequiredTool {
-                category: "mutation",
-                name: tool_names::EDIT_FILE,
-            },
-            RequiredTool {
-                category: "execution",
-                name: tool_names::SHELL,
-            },
-            RequiredTool {
-                category: "delegation",
-                name: "agent",
-            },
-            RequiredTool {
-                category: "coordination",
-                name: tool_names::UPDATE_STATUS,
-            },
-            RequiredTool {
-                category: "visual evidence",
-                name: tool_names::VIEW_IMAGE,
-            },
-        ];
-        const ALL_BUILD_TOOLS: &[&str] = &[
-            tool_names::READ_FILE,
-            tool_names::EDIT_FILE,
-            tool_names::GREP,
-            tool_names::SKILL,
-            tool_names::SHELL,
-            tool_names::WEB_FETCH,
-            tool_names::UPDATE_STATUS,
-            tool_names::VIEW_IMAGE,
-            "agent",
-        ];
-        let fixtures = [
-            Fixture {
-                difficulty: "easy",
-                required: EASY_REQUIRED,
-                available: &[
-                    tool_names::READ_FILE,
-                    tool_names::EDIT_FILE,
-                    tool_names::GREP,
-                ],
-                expected_unnecessary: 1,
-            },
-            Fixture {
-                difficulty: "medium",
-                required: MEDIUM_REQUIRED,
-                available: &[
-                    tool_names::GREP,
-                    tool_names::EDIT_FILE,
-                    tool_names::SHELL,
-                    tool_names::UPDATE_STATUS,
-                    tool_names::WEB_FETCH,
-                ],
-                expected_unnecessary: 1,
-            },
-            Fixture {
-                difficulty: "hard",
-                required: HARD_REQUIRED,
-                available: ALL_BUILD_TOOLS,
-                expected_unnecessary: 1,
-            },
+    fn finalization_names_and_existing_plan_are_independent_policy_dimensions() {
+        let cases = [
+            (
+                TurnMode::Plan,
+                tool_names::SUBMIT,
+                PermissionLevel::ReadOnly,
+                false,
+                ModelRequestKind::Finalization,
+                true,
+            ),
+            (
+                TurnMode::Plan,
+                tool_names::SUBMIT,
+                PermissionLevel::ReadOnly,
+                true,
+                ModelRequestKind::Finalization,
+                true,
+            ),
+            (
+                TurnMode::Plan,
+                tool_names::INTERMEDIATE_ANSWER,
+                PermissionLevel::ReadOnly,
+                true,
+                ModelRequestKind::Finalization,
+                true,
+            ),
+            (
+                TurnMode::Plan,
+                tool_names::READ_FILE,
+                PermissionLevel::ReadOnly,
+                true,
+                ModelRequestKind::Finalization,
+                false,
+            ),
+            (
+                TurnMode::Build(BuildSubmode::Code),
+                tool_names::SUBMIT,
+                PermissionLevel::ReadOnly,
+                false,
+                ModelRequestKind::Finalization,
+                false,
+            ),
+            (
+                TurnMode::Plan,
+                tool_names::EDIT_FILE,
+                PermissionLevel::Write,
+                false,
+                ModelRequestKind::Ordinary,
+                false,
+            ),
+            (
+                TurnMode::Plan,
+                tool_names::EDIT_FILE,
+                PermissionLevel::Write,
+                true,
+                ModelRequestKind::Ordinary,
+                true,
+            ),
         ];
 
-        for fixture in fixtures {
-            assert!(
-                fixture
-                    .required
-                    .iter()
-                    .all(|tool| !tool.category.is_empty())
-            );
-            let tools = ALL_BUILD_TOOLS
-                .iter()
-                .map(|name| NamedTool {
-                    name,
-                    available: fixture.available.contains(name),
-                    scope: ToolUseScope::AllModes,
-                })
-                .collect::<Vec<_>>();
-            let unavailable = NamedTool {
-                name: tool_names::CREATE,
-                available: false,
-                scope: ToolUseScope::AllModes,
-            };
-            let plan_only = NamedTool {
-                name: tool_names::SUBMIT,
+        for (mode, name, permission, has_existing_plan, request_kind, expected) in cases {
+            let tool = NamedTool {
+                name,
                 available: true,
                 scope: ToolUseScope::PlanOnly,
+                permission,
             };
-            for submode in [
-                BuildSubmode::Chat,
-                BuildSubmode::Investigate,
-                BuildSubmode::Brainstorm,
-                BuildSubmode::RunVerify,
-                BuildSubmode::Code,
-            ] {
-                let selection = selected(TurnMode::Build(submode));
-                let visible = tools
-                    .iter()
-                    .filter(|tool| {
-                        model_visible_tool(&selection, *tool, false, ModelRequestKind::Ordinary)
-                    })
-                    .map(|tool| tool.name)
-                    .collect::<Vec<_>>();
-                let blocked = fixture
-                    .required
-                    .iter()
-                    .filter(|required| !visible.contains(&required.name))
-                    .collect::<Vec<_>>();
-
-                assert!(
-                    blocked.is_empty(),
-                    "task success proxy failed for {} / {submode:?}; blocked necessary actions: {blocked:?}",
-                    fixture.difficulty
-                );
-                let unnecessary = visible
-                    .iter()
-                    .filter(|name| !fixture.required.iter().any(|tool| tool.name == **name))
-                    .count();
-                assert_eq!(
-                    unnecessary, fixture.expected_unnecessary,
-                    "secondary unnecessary availability count for {} / {submode:?}",
-                    fixture.difficulty
-                );
-                assert!(!model_visible_tool(
-                    &selection,
-                    &unavailable,
-                    false,
-                    ModelRequestKind::Ordinary
-                ));
-                assert!(!model_visible_tool(
-                    &selection,
-                    &plan_only,
-                    false,
-                    ModelRequestKind::Ordinary
-                ));
-            }
+            assert_eq!(
+                model_visible_tool(&selected(mode), &tool, has_existing_plan, request_kind),
+                expected,
+                "mode={mode:?}, name={name}, has_existing_plan={has_existing_plan}, request_kind={request_kind:?}"
+            );
         }
     }
 }

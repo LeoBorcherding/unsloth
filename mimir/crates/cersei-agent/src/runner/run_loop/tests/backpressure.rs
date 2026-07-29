@@ -1,0 +1,570 @@
+#[tokio::test(start_paused = true)]
+async fn provider_setup_stall_stops_at_work_cutoff() {
+    let agent = Agent::builder()
+        .provider(PendingProvider::default())
+        .build()
+        .expect("agent should build");
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+    let execution = ExecutionController::new(Some(&window));
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    let result = request::open_stream(
+        &agent,
+        empty_completion_request(),
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        execution.provider_grant(false),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Boundary {
+            boundary: crate::execution::ExecutionBoundary::WorkCutoff,
+            response: None,
+        })
+    ));
+
+    assert_eq!(execution.snapshot().model_calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_provider_setup_stall_is_terminal() {
+    let agent = Agent::builder()
+        .provider(PendingProvider::default())
+        .build()
+        .expect("agent should build");
+    let execution = ExecutionController::new(None);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let result = request::open_stream(
+        &agent,
+        empty_completion_request(),
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+        &execution,
+        None,
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
+        panic!("provider setup should stop after the progress timeout");
+    };
+    assert!(!semantic_output);
+    assert!(
+        error
+            .to_string()
+            .contains("provider setup made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+    assert_eq!(execution.snapshot().model_calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_pings_do_not_extend_model_progress_timeout() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(4);
+    let (stream_tx, stream_rx) = mpsc::channel(4);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let ping_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_mins(1)).await;
+            stream_tx
+                .send(StreamEvent::Ping)
+                .await
+                .expect("stream remains open before timeout");
+        }
+        pending::<()>().await;
+    });
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 7,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    ping_task.abort();
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
+        panic!("provider pings must not count as model progress");
+    };
+    assert!(!semantic_output);
+    assert!(
+        error
+            .to_string()
+            .contains("response stream made no progress")
+    );
+    assert!(
+        event_rx.try_recv().is_err(),
+        "pings must not announce a model response"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (stream_tx, stream_rx) = mpsc::channel(4);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let frame_task = tokio::spawn(async move {
+        stream_tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "test-model".to_string(),
+            })
+            .await
+            .expect("stream remains open before timeout");
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_mins(4)).await;
+            stream_tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: None,
+                    usage: Some(Usage::default()),
+                })
+                .await
+                .expect("stream remains open before timeout");
+        }
+        pending::<()>().await;
+    });
+    let started = tokio::time::Instant::now();
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 7,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    frame_task.abort();
+    let Err(request::ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    }) = result
+    else {
+        panic!("non-output frames must not count as model progress");
+    };
+    assert!(!semantic_output);
+    assert!(
+        error
+            .to_string()
+            .contains("response stream made no progress")
+    );
+    assert_eq!(started.elapsed(), request::MODEL_PROGRESS_TIMEOUT);
+}
+
+#[tokio::test]
+async fn non_streaming_run_drains_large_event_burst() {
+    let agent = Agent::builder()
+        .provider(BurstStreamProvider)
+        .build()
+        .expect("agent should build");
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_agent(&agent, RunInput::new("stream many deltas")),
+    )
+    .await
+    .expect("non-streaming event delivery must not fill its internal channel")
+    .expect("burst response should complete");
+
+    assert_eq!(output.text().len(), 600);
+}
+
+#[tokio::test(start_paused = true)]
+async fn streaming_backpressure_still_delivers_terminal_error() {
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(BurstStreamProvider)
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("stream without a reader"));
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+
+    tokio::time::advance(context_events::EVENT_DELIVERY_TIMEOUT).await;
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut terminal_error = None;
+    for _ in 0..520 {
+        let event = next_stream_event(&mut stream, "backpressure terminal event").await;
+        if let SessionEvent::Run(RunEvent::Error(error)) = event {
+            terminal_error = Some(error);
+            break;
+        }
+    }
+    assert!(
+        terminal_error
+            .as_deref()
+            .is_some_and(|error| error.contains("event delivery made no progress")),
+        "backpressure must end with the reserved terminal event"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn required_event_backpressure_fails_before_reserved_terminal_delivery() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(2);
+    let terminal = event_tx
+        .clone()
+        .reserve_owned()
+        .await
+        .expect("terminal capacity should be reserved");
+    event_tx
+        .send(SessionEvent::Run(RunEvent::Status("queued".to_string())))
+        .await
+        .expect("remaining event capacity should fill");
+    let started = tokio::time::Instant::now();
+
+    let error = context_events::emit_required_agent_event(
+        &agent,
+        &event_tx,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-1".to_string(),
+            plan: expected_plan_proposal(),
+        }),
+    )
+    .await
+    .expect_err("required event delivery must not be silently dropped");
+    assert!(
+        error
+            .to_string()
+            .contains("event delivery made no progress")
+    );
+    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
+
+    terminal.send(SessionEvent::Run(RunEvent::Error(error.to_string())));
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SessionEvent::Run(RunEvent::Status(status))) if status == "queued"
+    ));
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SessionEvent::Run(RunEvent::Error(error)))
+            if error.contains("event delivery made no progress")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_event_delivery_stall_is_terminal() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    event_tx
+        .send(SessionEvent::Stream(
+            crate::events::StreamEvent::ContentBlockStop { index: 99 },
+        ))
+        .await
+        .expect("event channel should accept its first event");
+    let (stream_tx, stream_rx) = mpsc::channel(1);
+    stream_tx
+        .send(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+        .await
+        .expect("provider event should send");
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 1,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::EventDelivery(error)) = result else {
+        panic!("blocked event delivery should stop after the progress timeout");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("event delivery made no progress")
+    );
+    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    event_tx
+        .send(SessionEvent::Stream(
+            crate::events::StreamEvent::ContentBlockStop { index: 99 },
+        ))
+        .await
+        .expect("event channel should accept its first event");
+    let (stream_tx, stream_rx) = mpsc::channel(2);
+    stream_tx
+        .send(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        })
+        .await
+        .expect("provider event should send");
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let grant = crate::execution::RunnerGrant {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        boundary: crate::execution::ExecutionBoundary::HardDeadline,
+    };
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: Some(grant),
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 1,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    assert_eq!(tokio::time::Instant::now(), grant.deadline);
+    assert!(matches!(
+        result,
+        Err(request::ModelAttemptError::Boundary {
+            boundary: crate::execution::ExecutionBoundary::HardDeadline,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn stream_collection_forwards_block_events_in_order() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let (stream_tx, stream_rx) = mpsc::channel(16);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+
+    for event in [
+        StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "test-model".to_string(),
+        },
+        StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: "hello".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "thinking".to_string(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking: "reason".to_string(),
+            kind: ThinkingKind::Hidden,
+        },
+        StreamEvent::ContentBlockStop { index: 1 },
+        StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type: "tool_use".to_string(),
+            id: Some("tool-call-1".to_string()),
+            name: Some("lookup".to_string()),
+            provider_data: serde_json::Value::Null,
+        },
+        StreamEvent::InputJsonDelta {
+            index: 2,
+            partial_json: "{\"query\":\"value\"}".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 2 },
+        StreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: None,
+        },
+        StreamEvent::MessageStop,
+    ] {
+        stream_tx
+            .send(event)
+            .await
+            .expect("provider event should send");
+    }
+    drop(stream_tx);
+
+    request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 9,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await
+    .expect("stream should collect");
+
+    let mut response_starts = Vec::new();
+    let mut forwarded = Vec::new();
+    while let Ok(event) = event_rx.try_recv() {
+        match event {
+            SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => {
+                response_starts.push((turn, model));
+            }
+            SessionEvent::Stream(event) => forwarded.push(event),
+            _ => {}
+        }
+    }
+
+    assert_eq!(response_starts, vec![(9, "test-model".to_string())]);
+    assert_eq!(forwarded.len(), 9);
+    assert!(matches!(
+        &forwarded[0],
+        crate::events::StreamEvent::ContentBlockStart { index: 0, block_type, .. }
+            if block_type == "text"
+    ));
+    assert!(matches!(
+        &forwarded[1],
+        crate::events::StreamEvent::TextDelta { index: 0, text } if text == "hello"
+    ));
+    assert!(matches!(
+        &forwarded[2],
+        crate::events::StreamEvent::ContentBlockStop { index: 0 }
+    ));
+    assert!(matches!(
+        &forwarded[3],
+        crate::events::StreamEvent::ContentBlockStart { index: 1, block_type, .. }
+            if block_type == "thinking"
+    ));
+    assert!(matches!(
+        &forwarded[4],
+        crate::events::StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking,
+            kind: ThinkingKind::Hidden,
+        } if thinking == "reason"
+    ));
+    assert!(matches!(
+        &forwarded[5],
+        crate::events::StreamEvent::ContentBlockStop { index: 1 }
+    ));
+    assert!(matches!(
+        &forwarded[6],
+        crate::events::StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type,
+            id: Some(id),
+            name: Some(name),
+            presentation: Some(presentation),
+            ..
+        } if block_type == "tool_use"
+            && id == "tool-call-1"
+            && name == "lookup"
+            && presentation.display_kind == cersei_tools::ToolDisplayKind::Generic
+    ));
+    assert!(matches!(
+        &forwarded[7],
+        crate::events::StreamEvent::InputJsonDelta {
+            index: 2,
+            partial_json,
+        } if partial_json == "{\"query\":\"value\"}"
+    ));
+    assert!(matches!(
+        &forwarded[8],
+        crate::events::StreamEvent::ContentBlockStop { index: 2 }
+    ));
+}

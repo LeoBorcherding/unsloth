@@ -84,6 +84,23 @@ fn trim_tool_outcome_guidance(mut guidance: String) -> String {
     trimmed.push_str("...");
     trimmed
 }
+pub(super) fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<String> {
+    let mut names = request_guidance
+        .iter()
+        .map(RequestGuidance::trace_name)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    for guidance in request_guidance {
+        if let RequestGuidance::AcceptancePacks { identifiers, .. } = guidance {
+            names.extend(
+                identifiers
+                    .iter()
+                    .map(|identifier| format!("acceptance_pack:{identifier}")),
+            );
+        }
+    }
+    names
+}
 
 #[cfg(test)]
 mod tests {
