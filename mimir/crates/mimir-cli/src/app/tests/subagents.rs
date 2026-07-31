@@ -614,7 +614,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         .await
         .expect("persisted follow-up should project");
     let tree = memory
-        .tree_snapshot(&session_id, active_leaf)
+        .tree_snapshot(&session_id)
         .await
         .expect("persisted follow-up should produce a tree");
 

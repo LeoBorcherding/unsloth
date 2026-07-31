@@ -2,6 +2,62 @@ use super::super::*;
 
 use super::support::*;
 
+async fn append_started_run(
+    memory: &cersei_memory::JsonlSessionStore,
+    session_id: &str,
+    command_id: &str,
+    prompt: &str,
+    outputs: &[Message],
+) -> Vec<String> {
+    let command = cersei_memory::SessionPromptCommand {
+        command_id: command_id.to_string(),
+        status: cersei_memory::PromptCommandStatus::Started,
+        text: prompt.to_string(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: Vec::new(),
+        images: Vec::new(),
+        prompt_intent: cersei_types::PromptIntent::Fresh,
+        task_intent: cersei_types::TaskIntent::AutoRoute,
+    };
+    let run = cersei_memory::SessionRunLifecycle {
+        run_id: format!("run-{command_id}"),
+        status: cersei_memory::RunLifecycleStatus::Started,
+        prompt_command_id: command_id.to_string(),
+        budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
+        budget_limit_ms: None,
+        started_at: "2026-06-26T00:00:00.000Z".to_string(),
+        deadline_at: None,
+        finished_at: None,
+        terminal_cause: None,
+        final_phase: None,
+        consumed_ms: 0,
+        model_calls: 0,
+        tool_calls: 0,
+    };
+    let mut items = vec![
+        cersei_memory::SessionAppendItem::Message(Message::user(prompt)),
+        cersei_memory::SessionAppendItem::PromptCommand(command),
+        cersei_memory::SessionAppendItem::RunLifecycle(run),
+    ];
+    items.extend(
+        outputs
+            .iter()
+            .cloned()
+            .map(cersei_memory::SessionAppendItem::Message),
+    );
+    memory
+        .append_entries(
+            session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &items,
+        )
+        .await
+        .expect("production-shaped run should append")
+        .entry_ids
+}
+
 #[test]
 fn execution_started_refreshes_status_from_the_session_agent() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -293,9 +349,93 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         .map(crate::state::Turn::text_content)
         .collect::<Vec<_>>();
     assert_eq!(contents, ["root prompt", "old answer"]);
+}
+
+#[tokio::test]
+async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "tree-session");
+    let memory =
+        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let initial = memory
+        .append_entries(
+            &session_config.id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user("root prompt")),
+                cersei_memory::SessionAppendItem::Message(Message::assistant("selected answer")),
+            ],
+        )
+        .await
+        .expect("initial branch should append");
+    let selected_entry_id = initial.entry_ids[1].clone();
+    let stale_projection = memory
+        .project_session(
+            &session_config.id,
+            cersei_memory::SessionLeafTarget::Entry(selected_entry_id.clone()),
+        )
+        .await
+        .expect("stale UI projection should load");
+
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_recording_agent_with_memory(&mut app, Arc::clone(&captured), memory.clone());
+    app.apply_session_projection(&stale_projection);
     assert_eq!(
-        app.session_active_leaf,
-        cersei_memory::SessionLeafTarget::Entry(old_leaf)
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .map(crate::state::Turn::text_content)
+            .collect::<Vec<_>>(),
+        ["root prompt", "selected answer"]
+    );
+
+    let durable_tail = memory
+        .append_entries(
+            &app.session_config.id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::user(
+                    "durable descendant prompt",
+                )),
+                cersei_memory::SessionAppendItem::Message(Message::assistant(
+                    "durable descendant answer",
+                )),
+            ],
+        )
+        .await
+        .expect("durable descendant should append");
+    let durable_leaf_id = durable_tail.entry_ids[1].clone();
+
+    app.start_tree_navigation(crate::state::TreeNavigationSelection {
+        selected_entry_id,
+        summary: cersei_agent::TreeSummaryMode::Summarize {
+            custom_instructions: None,
+        },
+    });
+    drain_until_idle(&mut app).await;
+
+    let request = captured
+        .lock()
+        .expect("request mutex should not be poisoned")
+        .take()
+        .expect("durable abandoned branch should be sent for summarization");
+    let summary_input = request
+        .messages
+        .iter()
+        .map(Message::display_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(summary_input.contains("durable descendant prompt"));
+    assert!(summary_input.contains("durable descendant answer"));
+    assert_eq!(
+        memory
+            .active_leaf_target(&app.session_config.id)
+            .await
+            .unwrap(),
+        cersei_memory::SessionLeafTarget::Entry(durable_leaf_id),
+        "failed summarization must not move the durable leaf"
     );
 }
 
@@ -305,26 +445,31 @@ async fn fork_tree_session_retains_selected_assistant() {
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
         cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    memory
-        .checkpoint(
-            &session_config.id,
-            &[
-                Message::user("earlier prompt"),
-                Message::assistant("earlier answer"),
-                Message::user("root prompt\nwith details"),
-                Message::assistant("root answer"),
-                Message::user("later prompt"),
-                Message::assistant("later answer"),
-            ],
-            &[],
-        )
-        .await
-        .expect("source session should checkpoint");
-    let transcript = memory
-        .load_transcript(&session_config.id)
-        .await
-        .expect("source transcript should load");
-    let selected_entry_id = transcript.entries[3].id().to_string();
+    append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-earlier",
+        "earlier prompt",
+        &[Message::assistant("earlier answer")],
+    )
+    .await;
+    let selected_run = append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-selected",
+        "root prompt\nwith details",
+        &[Message::assistant("root answer")],
+    )
+    .await;
+    let selected_entry_id = selected_run[3].clone();
+    append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-later",
+        "later prompt",
+        &[Message::assistant("later answer")],
+    )
+    .await;
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
@@ -362,24 +507,23 @@ async fn fork_tree_session_rewinds_selected_user_and_preserves_exact_text() {
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
         cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    memory
-        .checkpoint(
-            &session_config.id,
-            &[
-                Message::user("earlier prompt"),
-                Message::assistant("earlier answer"),
-                Message::user("root prompt\n\nwith details"),
-                Message::assistant("root answer"),
-            ],
-            &[],
-        )
-        .await
-        .expect("source session should checkpoint");
-    let transcript = memory
-        .load_transcript(&session_config.id)
-        .await
-        .expect("source transcript should load");
-    let selected_entry_id = transcript.entries[2].id().to_string();
+    append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-earlier-user-fork",
+        "earlier prompt",
+        &[Message::assistant("earlier answer")],
+    )
+    .await;
+    let selected_run = append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-selected-user-fork",
+        "root prompt\n\nwith details",
+        &[Message::assistant("root answer")],
+    )
+    .await;
+    let selected_entry_id = selected_run[0].clone();
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
@@ -403,25 +547,26 @@ async fn fork_tree_session_retains_selected_tool_result() {
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
         cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    memory
-        .checkpoint(
-            &session_config.id,
-            &[
-                Message::user("run the checks"),
-                Message::assistant("running them now"),
-                Message::tool_result("call-1", "shell", "all tests passed", false),
-                Message::user("later prompt"),
-                Message::assistant("later answer"),
-            ],
-            &[],
-        )
-        .await
-        .expect("source session should checkpoint");
-    let transcript = memory
-        .load_transcript(&session_config.id)
-        .await
-        .expect("source transcript should load");
-    let selected_entry_id = transcript.entries[2].id().to_string();
+    let tool_run = append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-tool-fork",
+        "run the checks",
+        &[
+            Message::assistant("running them now"),
+            Message::tool_result("call-1", "shell", "all tests passed", false),
+        ],
+    )
+    .await;
+    let selected_entry_id = tool_run[4].clone();
+    append_started_run(
+        &memory,
+        &session_config.id,
+        "prompt-later-tool-fork",
+        "later prompt",
+        &[Message::assistant("later answer")],
+    )
+    .await;
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })

@@ -12,7 +12,7 @@ use crate::session_tree::{
     CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
     SessionEntry, SessionEntryPayload, SessionFileContextRecord, SessionForkOrigin, SessionHeader,
     SessionLeafTarget, SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot,
-    SessionRevision, SessionSelection, SessionTranscript, SessionTreeSnapshot,
+    SessionRevision, SessionSelection, SessionTranscript, SessionTreeRowKind, SessionTreeSnapshot,
     TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
     parse_entry_line as parse_session_entry_line, parse_tree,
     summary::parse_header_line as parse_session_header_line,
@@ -384,10 +384,47 @@ impl JsonlSessionStore {
         }
     }
 
-    fn cache_active_leaf(&self, session_id: &str, active_leaf: SessionLeafTarget) {
-        if let Some(session) = self.cached.lock().get_mut(session_id) {
-            session.active_leaf = active_leaf;
+    async fn append_leaf_move(
+        &self,
+        session_id: &str,
+        header_present: bool,
+        parent_id: Option<String>,
+        summary: Option<SessionBranchSummary>,
+    ) -> Result<()> {
+        let header = (!header_present).then(|| self.new_header(session_id, None));
+        let active_entry = SessionEntry::new_active_leaf(
+            uuid::Uuid::new_v4().to_string(),
+            timestamp(),
+            parent_id.clone(),
+        );
+        let summary_entry = summary.map(|summary| {
+            SessionEntry::new_branch_summary(
+                uuid::Uuid::new_v4().to_string(),
+                parent_id,
+                timestamp(),
+                summary,
+            )
+        });
+        let mut values = Vec::with_capacity(
+            1 + usize::from(header.is_some()) + usize::from(summary_entry.is_some()),
+        );
+        if let Some(header) = &header {
+            values.push(serde_json::to_value(header)?);
         }
+        values.push(serde_json::to_value(&active_entry)?);
+        if let Some(summary_entry) = &summary_entry {
+            values.push(serde_json::to_value(summary_entry)?);
+        }
+        self.append_json_values(session_id, &values).await?;
+
+        if let Some(header) = header {
+            self.cache_header(session_id, header);
+        }
+        self.cache_entry(session_id, active_entry);
+        if let Some(summary_entry) = summary_entry {
+            self.cache_entry(session_id, summary_entry);
+        }
+        Ok(())
     }
 
     fn cached_projection(
@@ -575,28 +612,15 @@ impl JsonlSessionStore {
         if current_leaf == active_leaf {
             return Ok(());
         }
-        if !header_present {
-            let header = self.new_header(session_id, None);
-            self.append_entry(session_id, &header).await?;
-            self.cache_header(session_id, header);
-        }
-        let entry = self
-            .append_stored_active_leaf(session_id, parent_id)
-            .await?;
-        self.cache_entry(session_id, entry);
-        self.cache_active_leaf(session_id, active_leaf);
-        Ok(())
+        self.append_leaf_move(session_id, header_present, parent_id, None)
+            .await
     }
 
     /// Builds indexed tree rows for a live session.
     ///
     /// # Errors
     /// Returns an error if the transcript cannot be read or the active target is invalid.
-    pub async fn tree_snapshot(
-        &self,
-        session_id: &str,
-        active_leaf: SessionLeafTarget,
-    ) -> Result<Arc<SessionTreeSnapshot>> {
+    pub async fn tree_snapshot(&self, session_id: &str) -> Result<Arc<SessionTreeSnapshot>> {
         crate::validate_session_id(session_id)?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
@@ -607,7 +631,7 @@ impl JsonlSessionStore {
         let session = cached
             .get(session_id)
             .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
-        let active_leaf = session.normalize_target(&active_leaf)?;
+        let active_leaf = session.normalize_target(&session.active_leaf)?;
         session.tree_snapshot(session_id, active_leaf)
     }
 
@@ -690,23 +714,8 @@ impl JsonlSessionStore {
         let summary = summary.filter(|summary| !summary.summary.trim().is_empty());
         let changed = current_leaf != active_leaf || summary.is_some();
         if changed {
-            if !header_present {
-                let header = self.new_header(session_id, None);
-                self.append_entry(session_id, &header).await?;
-                self.cache_header(session_id, header);
-            }
-            let active_entry = self
-                .append_stored_active_leaf(session_id, parent_id.clone())
+            self.append_leaf_move(session_id, header_present, parent_id, summary)
                 .await?;
-            self.cache_entry(session_id, active_entry);
-            self.cache_active_leaf(session_id, active_leaf.clone());
-
-            if let Some(summary) = summary {
-                let id = uuid::Uuid::new_v4().to_string();
-                let entry = SessionEntry::new_branch_summary(id, parent_id, timestamp(), summary);
-                self.append_entry(session_id, &entry).await?;
-                self.cache_entry(session_id, entry);
-            }
         }
         let active_leaf = self.cached_active_leaf(session_id)?;
         let projection = self.cached_projection(session_id, active_leaf)?;
@@ -714,6 +723,31 @@ impl JsonlSessionStore {
             changed,
             projection,
         })
+    }
+
+    /// Resolve the prompt/run anchor for an interrupted active stream.
+    ///
+    /// Unlike manual tree selection, this rewinds through already-persisted assistant and tool
+    /// entries to the prompt command that started the run.
+    ///
+    /// # Errors
+    /// Returns an error if the active entry is missing.
+    pub async fn resolve_stream_rewind_selection(
+        &self,
+        session_id: &str,
+        active_entry_id: &str,
+    ) -> Result<SessionSelection> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' is not loaded")))?;
+        session.resolve_stream_rewind(active_entry_id)
     }
 
     /// Resolve a tree entry selection for navigation or fork.
@@ -975,7 +1009,6 @@ impl CachedSession {
         let active_path = self.active_path_entries(&active_leaf)?;
         Ok(Arc::new(SessionTreeSnapshot::from_active_path(
             session_id.to_string(),
-            self.generation,
             &self.entries,
             active_leaf,
             &active_path,
@@ -1013,26 +1046,47 @@ impl CachedSession {
                 "Session tree selection references missing entry '{selected_entry_id}'"
             ))
         })?;
-        if let Some(editor_text) = entry.user_prompt_text() {
+        if SessionTreeRowKind::from_entry(entry).is_some() {
+            let editor_text = entry.user_prompt_text();
+            let target_leaf = editor_text.as_ref().map_or_else(
+                || SessionLeafTarget::Entry(entry.id().to_string()),
+                |_| SessionLeafTarget::from_entry_id(entry.parent_id().map(ToString::to_string)),
+            );
             return Ok(SessionSelection {
-                target_leaf: SessionLeafTarget::from_entry_id(
-                    entry.parent_id().map(ToString::to_string),
-                ),
-                editor_text: Some(editor_text),
+                selected_entry_id: entry.id().to_string(),
+                target_leaf,
+                editor_text,
             });
         }
-        if let Some(selection) = self.prompt_command_ancestor_selection(entry) {
+        if (entry.prompt_command().is_some() || entry.run_lifecycle().is_some())
+            && let Some(selection) = self.prompt_command_ancestor_selection(entry)
+        {
             return Ok(selection);
         }
 
         Ok(SessionSelection {
+            selected_entry_id: entry.id().to_string(),
             target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
             editor_text: None,
         })
     }
 
-    fn prompt_command_ancestor_selection(&self, entry: &SessionEntry) -> Option<SessionSelection> {
-        let mut current = Some(entry);
+    fn resolve_stream_rewind(&self, active_entry_id: &str) -> Result<SessionSelection> {
+        let entry = self.entry(active_entry_id).ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Stream rewind references missing active entry '{active_entry_id}'"
+            ))
+        })?;
+        Ok(self
+            .prompt_command_ancestor_selection(entry)
+            .unwrap_or(self.resolve_selection(active_entry_id)?))
+    }
+
+    fn prompt_command_ancestor_selection(
+        &self,
+        selected_entry: &SessionEntry,
+    ) -> Option<SessionSelection> {
+        let mut current = Some(selected_entry);
         while let Some(entry) = current {
             if let Some(command) = entry.prompt_command()
                 && matches!(
@@ -1050,6 +1104,7 @@ impl CachedSession {
                 });
 
                 return Some(SessionSelection {
+                    selected_entry_id: selected_entry.id().to_string(),
                     target_leaf: SessionLeafTarget::from_entry_id(
                         target_parent_id.map(ToString::to_string),
                     ),

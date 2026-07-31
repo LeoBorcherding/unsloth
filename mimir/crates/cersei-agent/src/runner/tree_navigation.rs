@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, TreeNavigationRequest, TreeSummaryMode, branch_summary,
+    Agent, TreeNavigationRequest, TreeNavigationTarget, TreeSummaryMode, branch_summary,
     events::{AgentControl, RunEvent, SessionEvent, TreeNavigationOutcome},
 };
 
@@ -75,7 +75,16 @@ pub(crate) async fn navigate_tree_streaming(
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
     let selection = tokio::select! {
-        result = memory.resolve_session_selection(session_id, &request.selected_entry_id) => result?,
+        result = async {
+            match &request.target {
+                TreeNavigationTarget::Selection(entry_id) => {
+                    memory.resolve_session_selection(session_id, entry_id).await
+                }
+                TreeNavigationTarget::ActiveRun(entry_id) => {
+                    memory.resolve_stream_rewind_selection(session_id, entry_id).await
+                }
+            }
+        } => result?,
         () = graceful_cancel.cancelled() => {
             if cancel::hard_cancelled(agent, &run_cancel) {
                 return Err(CerseiError::Cancelled);
@@ -85,6 +94,7 @@ pub(crate) async fn navigate_tree_streaming(
         () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
         () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
+    let summary_boundary = SessionLeafTarget::Entry(selection.selected_entry_id);
     let target = selection.target_leaf;
     let editor_text = selection.editor_text;
     match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
@@ -130,6 +140,7 @@ pub(crate) async fn navigate_tree_streaming(
                 graceful_cancel: &graceful_cancel,
                 session_id,
                 target,
+                summary_boundary,
                 from_leaf_id,
                 custom_instructions,
             })
@@ -161,8 +172,16 @@ struct SummaryNavigation<'a> {
     graceful_cancel: &'a CancellationToken,
     session_id: &'a str,
     target: SessionLeafTarget,
+    summary_boundary: SessionLeafTarget,
     from_leaf_id: Option<String>,
     custom_instructions: Option<String>,
+}
+
+fn concrete_entry_id(target: &SessionLeafTarget) -> Option<&str> {
+    match target {
+        SessionLeafTarget::Entry(id) => Some(id),
+        SessionLeafTarget::Default | SessionLeafTarget::Root => None,
+    }
 }
 
 async fn navigate_with_summary(
@@ -176,6 +195,7 @@ async fn navigate_with_summary(
         graceful_cancel,
         session_id,
         target,
+        summary_boundary,
         from_leaf_id,
         custom_instructions,
     } = input;
@@ -191,11 +211,8 @@ async fn navigate_with_summary(
         )
         .await;
     };
-    let target_leaf_id = match &target {
-        SessionLeafTarget::Entry(id) => Some(id.clone()),
-        SessionLeafTarget::Default | SessionLeafTarget::Root => None,
-    };
-    if Some(from_leaf_id) == target_leaf_id.as_deref() {
+    let target_leaf_id = concrete_entry_id(&target).map(ToString::to_string);
+    if concrete_entry_id(&summary_boundary) == Some(from_leaf_id) {
         return set_projection_without_summary(
             agent,
             session_id,
@@ -207,7 +224,7 @@ async fn navigate_with_summary(
     }
 
     let abandoned = memory
-        .abandoned_branch_messages(session_id, from_leaf_id, target.clone())
+        .abandoned_branch_messages(session_id, from_leaf_id, summary_boundary)
         .await?;
     if abandoned.is_empty() {
         return set_projection_without_summary(
@@ -256,16 +273,12 @@ async fn navigate_with_summary(
         message_count: result.message_count,
         custom_prompt: custom_instructions,
     };
-    let projection = tokio::select! {
-        result = memory.move_active_leaf(
-            session_id,
-            target,
-            Some(branch_summary),
-        ) => result?.projection,
-        () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    };
+    // Persistence is a short rollback-protected commit. Once it starts, let it finish so a
+    // cancellation cannot report failure after durable state has moved.
+    let projection = memory
+        .move_active_leaf(session_id, target, Some(branch_summary))
+        .await?
+        .projection;
     replace_agent_projection(agent, &projection).await?;
     emit_status(event_tx, "Tree branch selected");
     Ok(projection)
@@ -286,12 +299,11 @@ async fn set_projection_without_summary(
     if cancel::hard_cancelled(agent, run_cancel) || graceful_cancel.is_cancelled() {
         return Err(CerseiError::Cancelled);
     }
-    let projection = tokio::select! {
-        result = memory.move_active_leaf(session_id, target.clone(), None) => result?.projection,
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-        () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    };
+    // Do not drop the durable move after its commit has started.
+    let projection = memory
+        .move_active_leaf(session_id, target.clone(), None)
+        .await?
+        .projection;
     replace_agent_projection(agent, &projection).await?;
     Ok(projection)
 }
@@ -347,9 +359,15 @@ fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str) {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_memory::{JsonlSessionStore, SessionLeafTarget};
+    use cersei_memory::{
+        JsonlSessionStore, PromptCommandStatus, RunLifecycleStatus, SessionAppendItem,
+        SessionAppendParent, SessionLeafTarget, SessionPromptCommand, SessionRunLifecycle,
+    };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_types::{Message, StopReason, StreamEvent as ProviderStreamEvent, Usage};
+    use cersei_types::{
+        ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PromptIntent,
+        StopReason, StreamEvent as ProviderStreamEvent, TaskIntent, Usage,
+    };
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
 
@@ -571,7 +589,7 @@ mod tests {
             control_rx,
             graceful_cancel,
             TreeNavigationRequest {
-                selected_entry_id: "ignored".to_string(),
+                target: TreeNavigationTarget::Selection("ignored".to_string()),
                 from: None,
                 summary: TreeSummaryMode::None,
             },
@@ -582,24 +600,109 @@ mod tests {
         assert!(matches!(outcome, TreeNavigationOutcome::Cancelled));
     }
 
-    async fn checkpoint_linear_session(memory: &JsonlSessionStore) -> (String, String, String) {
+    fn test_prompt_command(
+        command_id: &str,
+        text: &str,
+        status: PromptCommandStatus,
+    ) -> SessionPromptCommand {
+        SessionPromptCommand {
+            command_id: command_id.to_string(),
+            status,
+            text: text.to_string(),
+            references: Vec::new(),
+            skills: Vec::new(),
+            subagents: Vec::new(),
+            subagent_completions: Vec::new(),
+            images: Vec::new(),
+            prompt_intent: PromptIntent::Fresh,
+            task_intent: TaskIntent::AutoRoute,
+        }
+    }
+
+    fn test_run_lifecycle(
+        run_id: &str,
+        command_id: &str,
+        status: RunLifecycleStatus,
+    ) -> SessionRunLifecycle {
+        let terminal = status != RunLifecycleStatus::Started;
+        SessionRunLifecycle {
+            run_id: run_id.to_string(),
+            status,
+            prompt_command_id: command_id.to_string(),
+            budget_source: ExecutionBudgetSource::InteractiveUnbounded,
+            budget_limit_ms: None,
+            started_at: "2026-06-26T00:00:00.000Z".to_string(),
+            deadline_at: None,
+            finished_at: terminal.then(|| "2026-06-26T00:00:01.000Z".to_string()),
+            terminal_cause: terminal.then_some(ExecutionTerminalCause::Completed),
+            final_phase: terminal.then_some(ExecutionPhase::Unbounded),
+            consumed_ms: u64::from(terminal) * 1_000,
+            model_calls: u32::from(terminal),
+            tool_calls: 0,
+        }
+    }
+
+    async fn append_test_run(
+        memory: &JsonlSessionStore,
+        command_id: &str,
+        run_id: &str,
+        prompt: &str,
+        outputs: &[Message],
+    ) -> Vec<String> {
+        let mut items = vec![
+            SessionAppendItem::Message(Message::user(prompt)),
+            SessionAppendItem::PromptCommand(test_prompt_command(
+                command_id,
+                prompt,
+                PromptCommandStatus::Started,
+            )),
+            SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                run_id,
+                command_id,
+                RunLifecycleStatus::Started,
+            )),
+        ];
+        items.extend(outputs.iter().cloned().map(SessionAppendItem::Message));
+        items.extend([
+            SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                run_id,
+                command_id,
+                RunLifecycleStatus::Completed,
+            )),
+            SessionAppendItem::PromptCommand(test_prompt_command(
+                command_id,
+                prompt,
+                PromptCommandStatus::Completed,
+            )),
+        ]);
         memory
-            .checkpoint(
-                "tree-session",
-                &[
-                    Message::user("root prompt"),
-                    Message::assistant("root answer"),
-                    Message::user("branch prompt"),
-                    Message::assistant("branch answer"),
-                ],
-                &[],
-            )
+            .append_entries("tree-session", SessionAppendParent::Active, &items)
             .await
-            .unwrap();
+            .expect("production-shaped run should append")
+            .entry_ids
+    }
+
+    async fn checkpoint_linear_session(memory: &JsonlSessionStore) -> (String, String, String) {
+        let root_run = append_test_run(
+            memory,
+            "prompt-root",
+            "run-root",
+            "root prompt",
+            &[Message::assistant("root answer")],
+        )
+        .await;
+        append_test_run(
+            memory,
+            "prompt-branch",
+            "run-branch",
+            "branch prompt",
+            &[Message::assistant("branch answer")],
+        )
+        .await;
         let transcript = memory.load_transcript("tree-session").await.unwrap();
         (
-            transcript.entries[0].id().to_string(),
-            transcript.entries[1].id().to_string(),
+            root_run[0].clone(),
+            root_run[3].clone(),
             transcript.default_leaf_id().unwrap(),
         )
     }
@@ -622,7 +725,7 @@ mod tests {
             }]);
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: root_user_id.clone(),
+            target: TreeNavigationTarget::Selection(root_user_id.clone()),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::None,
         }))
@@ -658,7 +761,7 @@ mod tests {
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: root_assistant_id.clone(),
+            target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::None,
         }))
@@ -690,27 +793,32 @@ mod tests {
     #[tokio::test]
     async fn tool_result_selection_moves_to_the_result_without_editor_text() {
         let memory = JsonlSessionStore::temporary();
-        memory
-            .checkpoint(
-                "tree-session",
-                &[
-                    Message::user("run the checks"),
-                    Message::assistant("running them now"),
-                    Message::tool_result("call-1", "shell", "all tests passed", false),
-                    Message::user("later prompt"),
-                    Message::assistant("later answer"),
-                ],
-                &[],
-            )
-            .await
-            .unwrap();
+        let tool_run = append_test_run(
+            &memory,
+            "prompt-tool",
+            "run-tool",
+            "run the checks",
+            &[
+                Message::assistant("running them now"),
+                Message::tool_result("call-1", "shell", "all tests passed", false),
+            ],
+        )
+        .await;
+        let tool_result_id = tool_run[4].clone();
+        append_test_run(
+            &memory,
+            "prompt-later",
+            "run-later",
+            "later prompt",
+            &[Message::assistant("later answer")],
+        )
+        .await;
         let transcript = memory.load_transcript("tree-session").await.unwrap();
-        let tool_result_id = transcript.entries[2].id().to_string();
         let source_leaf_id = transcript.default_leaf_id().unwrap();
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: tool_result_id.clone(),
+            target: TreeNavigationTarget::Selection(tool_result_id.clone()),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::None,
         }))
@@ -740,6 +848,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selecting_the_authoritative_leaf_is_generation_stable() {
+        let memory = JsonlSessionStore::temporary();
+        let (_root_user_id, root_assistant_id, _source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
+        memory
+            .set_active_leaf_target(
+                "tree-session",
+                SessionLeafTarget::Entry(root_assistant_id.clone()),
+            )
+            .await
+            .expect("fixture leaf should move");
+        let before_revision = memory.session_revision("tree-session").await.unwrap();
+        let before_len = memory
+            .load_transcript("tree-session")
+            .await
+            .unwrap()
+            .entries
+            .len();
+        let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
+
+        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
+            target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
+            from: None,
+            summary: TreeSummaryMode::None,
+        }))
+        .await;
+
+        assert!(complete_succeeded(&events));
+        assert_eq!(
+            memory.session_revision("tree-session").await.unwrap(),
+            before_revision
+        );
+        assert_eq!(
+            memory
+                .load_transcript("tree-session")
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            before_len
+        );
+        assert_eq!(
+            agent
+                .messages()
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["root prompt", "root answer"]
+        );
+    }
+
+    #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
         let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
@@ -749,7 +909,7 @@ mod tests {
         let agent = build_agent_with_summary(memory.clone(), main.clone(), provider.clone());
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: root_assistant_id.clone(),
+            target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
             from: Some(SessionLeafTarget::Entry(source_leaf_id.clone())),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: Some("focus on file changes".to_string()),
@@ -795,6 +955,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_summary_excludes_the_editable_prompt_from_abandoned_messages() {
+        let memory = JsonlSessionStore::temporary();
+        let (_root_user_id, _root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
+        let transcript = memory
+            .load_transcript("tree-session")
+            .await
+            .expect("fixture transcript should load");
+        let selected_user = transcript
+            .entries
+            .iter()
+            .find(|entry| entry.user_prompt_text().as_deref() == Some("branch prompt"))
+            .expect("branch user entry should exist");
+        let selected_user_id = selected_user.id().to_string();
+        let continuation_id = selected_user
+            .parent_id()
+            .expect("branch prompt should have a persisted parent")
+            .to_string();
+        let provider = SummaryProvider::new("only the answer was abandoned");
+        let agent = build_agent(memory.clone(), provider.clone());
+
+        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
+            target: TreeNavigationTarget::Selection(selected_user_id.clone()),
+            from: Some(SessionLeafTarget::Entry(source_leaf_id.clone())),
+            summary: TreeSummaryMode::Summarize {
+                custom_instructions: None,
+            },
+        }))
+        .await;
+
+        assert!(complete_succeeded(&events));
+        let editor_text = events.iter().find_map(|event| match event {
+            SessionEvent::Tree(crate::TreeEvent::NavigationFinished(
+                TreeNavigationOutcome::Succeeded { editor_text, .. },
+            )) => editor_text.as_deref(),
+            _ => None,
+        });
+        assert_eq!(editor_text, Some("branch prompt"));
+
+        let transcript = memory
+            .load_transcript("tree-session")
+            .await
+            .expect("summarized transcript should load");
+        let summary_entry = transcript
+            .entries
+            .iter()
+            .find(|entry| entry.branch_summary().is_some())
+            .expect("branch summary should append");
+        let summary = summary_entry.branch_summary().unwrap();
+        assert_eq!(summary_entry.parent_id(), Some(continuation_id.as_str()));
+        assert_eq!(summary.source_leaf_id, source_leaf_id);
+        assert_eq!(summary.target_leaf_id, Some(continuation_id.as_str()));
+        assert_eq!(summary.message_count, 1);
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("branch answer"));
+        assert!(!requests[0].contains("branch prompt"));
+        assert_eq!(
+            memory.active_leaf_target("tree-session").await.unwrap(),
+            SessionLeafTarget::Entry(summary_entry.id().to_string())
+        );
+    }
+
+    #[tokio::test]
     async fn cancelled_summary_navigation_leaves_transcript_unchanged() {
         let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
@@ -806,7 +1031,7 @@ mod tests {
             SummaryProvider::delayed("late summary", Arc::clone(&release)),
         );
         let mut stream = agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: root_assistant_id,
+            target: TreeNavigationTarget::Selection(root_assistant_id),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: None,
@@ -849,7 +1074,7 @@ mod tests {
             SummaryProvider::delayed("late summary", Arc::clone(&release)),
         );
         let mut stream = agent.navigate_tree_stream(TreeNavigationRequest {
-            selected_entry_id: root_assistant_id,
+            target: TreeNavigationTarget::Selection(root_assistant_id),
             from: Some(SessionLeafTarget::Entry(source_leaf_id)),
             summary: TreeSummaryMode::Summarize {
                 custom_instructions: None,

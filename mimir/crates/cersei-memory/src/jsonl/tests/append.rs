@@ -155,10 +155,7 @@ async fn live_projection_keeps_full_display_while_model_and_tree_stay_bounded() 
                 .unwrap();
     }
 
-    memory
-        .tree_snapshot("session-a", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    memory.tree_snapshot("session-a").await.unwrap();
 
     let active_leaf = memory.active_leaf_target("session-a").await.unwrap();
     let projection = memory
@@ -166,7 +163,7 @@ async fn live_projection_keeps_full_display_while_model_and_tree_stay_bounded() 
         .await
         .expect("live projection should use the indexed cache");
     let tree = memory
-        .tree_snapshot("session-a", active_leaf)
+        .tree_snapshot("session-a")
         .await
         .expect("tree snapshot should use the indexed cache");
     let selection = memory
@@ -616,10 +613,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
         .await
         .unwrap();
 
-    let snapshot = memory
-        .tree_snapshot("live", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    let snapshot = memory.tree_snapshot("live").await.unwrap();
     let rows = snapshot
         .rows
         .iter()
@@ -695,9 +689,7 @@ async fn conditional_append_matches_uncached_and_cached_revisions() {
     let after_uncached = cold.session_revision("session-a").await.unwrap();
     assert_eq!(after_uncached.generation, cold_revision.generation + 1);
 
-    cold.tree_snapshot("session-a", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    cold.tree_snapshot("session-a").await.unwrap();
     assert!(cold.cached.lock().contains_key("session-a"));
     assert_eq!(
         cold.session_revision("session-a").await.unwrap(),
@@ -944,10 +936,7 @@ async fn cached_and_cold_stores_observe_the_same_durable_revision() {
     write_test_message_entry(&cached, "session-a", Message::user("root"), None)
         .await
         .unwrap();
-    cached
-        .tree_snapshot("session-a", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    cached.tree_snapshot("session-a").await.unwrap();
     assert!(cached.cached.lock().contains_key("session-a"));
 
     let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
@@ -982,10 +971,7 @@ async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
     write_test_message_entry(&cached, "session-a", Message::user("root"), None)
         .await
         .unwrap();
-    cached
-        .tree_snapshot("session-a", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    cached.tree_snapshot("session-a").await.unwrap();
 
     let external = writer
         .append_entries(
@@ -1016,11 +1002,7 @@ async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
         .set_active_leaf_target("session-a", external_target.clone())
         .await
         .unwrap();
-    let tree = cached
-        .tree_snapshot("session-a", external_target)
-        .await
-        .unwrap();
-    assert_eq!(tree.generation, 4);
+    let tree = cached.tree_snapshot("session-a").await.unwrap();
     assert_eq!(tree.active_leaf, SessionLeafTarget::Entry(external));
 
     writer
@@ -1106,10 +1088,7 @@ async fn cached_reads_never_observe_partial_concurrent_appends() {
             transcript
                 .active_path_entries(&SessionLeafTarget::Default)
                 .unwrap();
-            read_store
-                .tree_snapshot("session-a", SessionLeafTarget::Default)
-                .await
-                .unwrap();
+            read_store.tree_snapshot("session-a").await.unwrap();
             read_store
                 .project_session("session-a", SessionLeafTarget::Default)
                 .await

@@ -85,10 +85,19 @@ pub use events::{
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 
+/// Semantic target for tree navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeNavigationTarget {
+    /// Navigate to the exact manually selected tree entry.
+    Selection(String),
+    /// Rewind the active run owning this currently durable entry.
+    ActiveRun(String),
+}
+
 /// Tree navigation request for a session transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNavigationRequest {
-    pub selected_entry_id: String,
+    pub target: TreeNavigationTarget,
     pub from: Option<SessionLeafTarget>,
     pub summary: TreeSummaryMode,
 }

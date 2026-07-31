@@ -11,7 +11,6 @@ pub struct TreeOverlay {
     pub error: Option<String>,
     pub loading_request_id: Option<u64>,
     pub session_id: Option<String>,
-    pub generation: Option<u64>,
     folded_entry_ids: HashSet<String>,
     hidden_entry_ids: HashSet<String>,
     visible_rows: Vec<TreeVisibleRow>,
@@ -52,7 +51,6 @@ impl TreeOverlay {
             error: None,
             loading_request_id: Some(request_id),
             session_id: Some(session_id.into()),
-            generation: None,
             folded_entry_ids: HashSet::new(),
             hidden_entry_ids: HashSet::new(),
             visible_rows: Vec::new(),
@@ -77,7 +75,6 @@ impl TreeOverlay {
             error: None,
             loading_request_id: None,
             session_id: Some(snapshot.session_id.clone()),
-            generation: Some(snapshot.generation),
             folded_entry_ids,
             hidden_entry_ids,
             visible_rows: Vec::new(),
@@ -142,7 +139,6 @@ impl TreeOverlay {
             error: Some(error.into()),
             loading_request_id: None,
             session_id: None,
-            generation: None,
             folded_entry_ids: HashSet::new(),
             hidden_entry_ids: HashSet::new(),
             visible_rows: Vec::new(),
@@ -501,9 +497,8 @@ mod tests {
     use super::*;
 
     fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
-        let snapshot =
-            SessionTreeSnapshot::from_transcript("test-session".to_string(), 0, transcript, target)
-                .expect("test transcript should produce tree snapshot");
+        let snapshot = SessionTreeSnapshot::from_transcript("test-session", transcript, target)
+            .expect("test transcript should produce tree snapshot");
         TreeOverlay::from_snapshot(&snapshot)
     }
 

@@ -153,7 +153,6 @@ impl App {
         }
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.handle_assistant_completion();
-        self.session_active_leaf = cersei_memory::SessionLeafTarget::Default;
     }
 
     #[cfg(test)]

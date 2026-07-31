@@ -12,10 +12,7 @@ async fn cached_append_rejects_corrupted_durable_file() {
     write_test_message_entry(&memory, "session-a", Message::user("first"), None)
         .await
         .unwrap();
-    memory
-        .tree_snapshot("session-a", SessionLeafTarget::Default)
-        .await
-        .unwrap();
+    memory.tree_snapshot("session-a").await.unwrap();
     let before_projection = memory
         .project_session("session-a", SessionLeafTarget::Default)
         .await
@@ -187,6 +184,53 @@ async fn active_leaf_finalize_failure_keeps_the_durable_selection() {
     let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     assert_eq!(
         reloaded.active_leaf_target("session-a").await.unwrap(),
+        SessionLeafTarget::Entry(current)
+    );
+}
+
+#[tokio::test]
+async fn summarized_leaf_move_finalize_failure_commits_neither_move_nor_summary() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let root = write_test_message_entry(&memory, "session-a", Message::user("root"), None)
+        .await
+        .unwrap();
+    let current = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::assistant("current"),
+        Some(&root),
+    )
+    .await
+    .unwrap();
+    let path = memory.session_path("session-a");
+    let bytes = tokio::fs::read(&path).await.unwrap();
+    let revision = memory.session_revision("session-a").await.unwrap();
+
+    memory.inject_mutation_fault(TestMutationFault::Finalize);
+    let error = memory
+        .move_active_leaf(
+            "session-a",
+            SessionLeafTarget::Root,
+            Some(SessionBranchSummary {
+                summary: "branch facts".to_string(),
+                source_leaf_id: current.clone(),
+                target_leaf_id: None,
+                message_count: 2,
+                custom_prompt: None,
+            }),
+        )
+        .await
+        .expect_err("failed batch finalization should roll back the move and summary together");
+
+    assert!(error.to_string().contains(INJECTED_FINALIZE_ERROR));
+    assert_eq!(tokio::fs::read(path).await.unwrap(), bytes);
+    assert_eq!(
+        memory.session_revision("session-a").await.unwrap(),
+        revision
+    );
+    assert_eq!(
+        memory.active_leaf_target("session-a").await.unwrap(),
         SessionLeafTarget::Entry(current)
     );
 }

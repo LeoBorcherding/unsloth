@@ -25,7 +25,9 @@ use crate::state::{AppState, Overlay};
 use crate::ui::theme;
 
 use crate::ui::terminal::TerminalHost;
-use cersei_agent::{TreeNavigationRequest, TreeSummaryMode, events::SessionEvent};
+use cersei_agent::{
+    TreeNavigationRequest, TreeNavigationTarget, TreeSummaryMode, events::SessionEvent,
+};
 use cersei_memory::{
     JsonlSessionStore, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
@@ -195,7 +197,6 @@ pub struct App {
     last_git_branch_refresh: Option<Instant>,
     mention_file_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
-    session_active_leaf: SessionLeafTarget,
     active_agent_turn_interruption: AgentTurnInterruption,
     pub(crate) subagents: crate::subagents::runs::SubagentRuns,
     pending_subagent_completions: Vec<String>,
@@ -473,7 +474,6 @@ impl App {
             last_git_branch_refresh: None,
             mention_file_search: None,
             trace_recorder: None,
-            session_active_leaf: SessionLeafTarget::Default,
             active_agent_turn_interruption: AgentTurnInterruption::None,
             subagents,
             pending_subagent_completions: Vec::new(),
@@ -738,7 +738,7 @@ impl App {
                 prompt,
             } => {
                 let request = TreeNavigationRequest {
-                    selected_entry_id: selected_entry_id.clone(),
+                    target: TreeNavigationTarget::ActiveRun(selected_entry_id.clone()),
                     from: Some(from.clone()),
                     summary: TreeSummaryMode::None,
                 };

@@ -20,11 +20,10 @@ use super::{
     tree_rows::tree_rows_from_entries,
 };
 
-/// Cached tree rows for one live session generation.
+/// Cached tree rows for one live session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTreeSnapshot {
     pub session_id: String,
-    pub generation: u64,
     pub active_leaf: SessionLeafTarget,
     pub rows: Vec<SessionTreeRow>,
     pub selected_entry_id: Option<String>,
@@ -83,6 +82,9 @@ pub struct SessionCompactionDisplay {
 /// Resolved tree selection for navigation and fork operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSelection {
+    /// Immutable persisted entry chosen by the caller.
+    pub selected_entry_id: String,
+    /// Effective continuation leaf (the parent for editable user prompts).
     pub target_leaf: SessionLeafTarget,
     pub editor_text: Option<String>,
 }
@@ -109,7 +111,6 @@ impl SessionTreeSnapshot {
     /// Returns an error if the selected active path is invalid.
     pub fn from_transcript(
         session_id: impl Into<String>,
-        generation: u64,
         transcript: &SessionTranscript,
         active_leaf: &SessionLeafTarget,
     ) -> Result<Self> {
@@ -117,7 +118,6 @@ impl SessionTreeSnapshot {
         let active_path = transcript.active_path_entries(&active_leaf)?;
         Ok(Self::from_active_path(
             session_id,
-            generation,
             &transcript.entries,
             active_leaf,
             &active_path,
@@ -128,7 +128,6 @@ impl SessionTreeSnapshot {
     #[must_use]
     pub(crate) fn from_active_path(
         session_id: impl Into<String>,
-        generation: u64,
         entries: &[SessionEntry],
         active_leaf: SessionLeafTarget,
         active_path: &[&SessionEntry],
@@ -140,22 +139,10 @@ impl SessionTreeSnapshot {
             .map(|row| row.entry_id.clone());
         Self {
             session_id: session_id.into(),
-            generation,
             active_leaf,
             rows,
             selected_entry_id,
         }
-    }
-}
-
-impl SessionTreeSnapshot {
-    /// Returns this snapshot's concrete optimistic-concurrency revision.
-    #[must_use]
-    pub fn revision(&self) -> SessionRevision {
-        SessionRevision::new(
-            self.generation,
-            SessionRevisionLeaf::from_normalized_target(self.active_leaf.clone()),
-        )
     }
 }
 

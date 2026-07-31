@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cersei_agent::TreeNavigationRequest;
+use cersei_agent::{TreeNavigationRequest, TreeNavigationTarget};
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
 use cersei_tools::web_search::WebSearchProvider;
 
@@ -534,7 +534,6 @@ impl App {
         self.subagents.reset(self.session_config.id.clone());
         self.pending_subagent_completions.clear();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
-        self.session_active_leaf = SessionLeafTarget::Default;
         self.trace_recorder = None;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
@@ -764,7 +763,6 @@ impl App {
     pub(super) fn open_tree(&mut self) {
         let request_id = self.next_background_request_id();
         let session_id = self.session_config.id.clone();
-        let active_leaf = self.session_active_leaf.clone();
         self.state.view.overlay = Overlay::Tree(Box::new(TreeOverlay::loading(
             request_id,
             session_id.clone(),
@@ -774,7 +772,7 @@ impl App {
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = memory
-                .tree_snapshot(&session_id, active_leaf)
+                .tree_snapshot(&session_id)
                 .await
                 .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
@@ -818,8 +816,8 @@ impl App {
 
         self.clear_stream_control();
         let request = TreeNavigationRequest {
-            selected_entry_id: selection.selected_entry_id,
-            from: Some(self.session_active_leaf.clone()),
+            target: TreeNavigationTarget::Selection(selection.selected_entry_id),
+            from: None,
             summary: selection.summary,
         };
         if let Err(error) = self.session.navigate_tree(request) {
@@ -974,7 +972,6 @@ impl App {
         projection: &SessionProjectionSnapshot,
         restore_agent_messages: bool,
     ) {
-        self.session_active_leaf = projection.active_leaf.clone();
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         let session_mode = projection

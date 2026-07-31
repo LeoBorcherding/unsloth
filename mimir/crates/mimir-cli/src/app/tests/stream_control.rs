@@ -219,6 +219,53 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
 }
 
 #[tokio::test]
+async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.submit_prompt(prompt_submission("rerun the checks"));
+    wait_for_active_session_entry(&app).await;
+    let persisted = memory
+        .append_entries(
+            &session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::Message(Message::assistant("running checks")),
+                cersei_memory::SessionAppendItem::Message(Message::tool_result(
+                    "call-1",
+                    "shell",
+                    "tests passed",
+                    false,
+                )),
+            ],
+        )
+        .await
+        .expect("active tool-loop output should persist");
+    assert_eq!(
+        memory.active_leaf_target(&session_id).await.unwrap(),
+        cersei_memory::SessionLeafTarget::Entry(persisted.entry_ids[1].clone())
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    drain_until_tree_navigation_starts(&mut app).await;
+    drain_until_idle(&mut app).await;
+
+    assert_eq!(app.state.prompt.text(), "rerun the checks");
+    assert!(app.state.transcript.turns.is_empty());
+    assert_eq!(
+        memory.active_leaf_target(&session_id).await.unwrap(),
+        cersei_memory::SessionLeafTarget::Root
+    );
+}
+
+#[tokio::test]
 async fn escape_after_cancel_completes_still_rewinds_stream() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());

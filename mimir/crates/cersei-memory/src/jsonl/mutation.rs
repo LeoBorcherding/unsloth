@@ -4,11 +4,10 @@
 use super::{
     INJECTED_FINALIZE_ERROR, INJECTED_ROLLBACK_SYNC_ERROR, INJECTED_WRITE_ERROR, TestMutationFault,
 };
-use super::{
-    JsonlSessionStore, active_summary_target, timestamp, validate_summary_header_session_id,
-};
-use crate::{SessionEntry, SessionRevision, SessionRevisionLeaf, contained_fs::ContainedDir};
+use super::{JsonlSessionStore, active_summary_target, validate_summary_header_session_id};
+use crate::{SessionRevision, SessionRevisionLeaf, contained_fs::ContainedDir};
 use cersei_types::{CerseiError, Result};
+
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
@@ -160,17 +159,20 @@ impl JsonlSessionStore {
         self.mutation_faults.lock().push(fault);
     }
 
-    pub(super) async fn append_entry<T>(&self, session_id: &str, entry: &T) -> Result<()>
-    where
-        T: Serialize + Sync,
-    {
+    pub(super) async fn append_json_values(
+        &self,
+        session_id: &str,
+        values: &[serde_json::Value],
+    ) -> Result<()> {
         let (path_existed, original_len) = self.append_rollback_point(session_id).await?;
         let result = async {
             let root = self.root(true)?.ok_or_else(|| {
                 CerseiError::Config("Session root could not be created".to_string())
             })?;
             let mut file = self.open_append_file(session_id).await?;
-            Self::write_json_line(&mut file, entry).await?;
+            for value in values {
+                Self::write_json_line(&mut file, value).await?;
+            }
             self.finalize_mutation(&root, file).await
         }
         .await;
@@ -186,16 +188,5 @@ impl JsonlSessionStore {
             return Err(source);
         }
         Ok(())
-    }
-
-    pub(super) async fn append_stored_active_leaf(
-        &self,
-        session_id: &str,
-        target_leaf_id: Option<String>,
-    ) -> Result<SessionEntry> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionEntry::new_active_leaf(id.clone(), timestamp(), target_leaf_id);
-        self.append_entry(session_id, &entry).await?;
-        Ok(entry)
     }
 }

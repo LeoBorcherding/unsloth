@@ -41,7 +41,7 @@ pub enum SessionTreeRowKind {
 }
 
 impl SessionTreeRowKind {
-    fn from_entry(entry: &SessionEntry) -> Option<Self> {
+    pub(crate) fn from_entry(entry: &SessionEntry) -> Option<Self> {
         if let Some(message) = entry.message() {
             return Some(match message.role() {
                 Role::User => Self::User,

@@ -1,8 +1,154 @@
 use super::super::*;
 use super::support::*;
-use crate::{SessionBranchSummary, SessionCompaction, SessionCompactionTrigger};
-use cersei_types::SelectedMode;
+use crate::{
+    RunLifecycleStatus, SessionBranchSummary, SessionCompaction, SessionCompactionTrigger,
+    SessionPromptCommand, SessionRunLifecycle,
+};
+use cersei_types::{
+    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, PromptIntent, SelectedMode,
+    TaskIntent,
+};
 use serde_json::json;
+
+struct LifecycleSelectionFixture {
+    command_text: String,
+    user_id: String,
+    assistant_id: String,
+    tool_result_id: String,
+    system_id: String,
+
+    compaction_id: String,
+    branch_summary_id: String,
+
+    hidden_state_id: String,
+    terminal_run_id: String,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one production-shaped fixture covers the complete selectable-entry matrix"
+)]
+async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSelectionFixture {
+    let command_text = "Investigate the lifecycle-shaped branch".to_string();
+    let command = SessionPromptCommand {
+        command_id: "prompt-selection".to_string(),
+        status: PromptCommandStatus::Started,
+        text: command_text.clone(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: Vec::new(),
+        images: Vec::new(),
+        prompt_intent: PromptIntent::Fresh,
+        task_intent: TaskIntent::AutoRoute,
+    };
+    let started_run = SessionRunLifecycle {
+        run_id: "run-selection".to_string(),
+        status: RunLifecycleStatus::Started,
+        prompt_command_id: command.command_id.clone(),
+        budget_source: ExecutionBudgetSource::InteractiveUnbounded,
+        budget_limit_ms: None,
+        started_at: "2026-06-24T12:00:00.000Z".to_string(),
+        deadline_at: None,
+        finished_at: None,
+        terminal_cause: None,
+        final_phase: None,
+        consumed_ms: 0,
+        model_calls: 0,
+        tool_calls: 0,
+    };
+    let mut completed_run = started_run.clone();
+    completed_run.status = RunLifecycleStatus::Completed;
+    completed_run.finished_at = Some("2026-06-24T12:00:05.000Z".to_string());
+    completed_run.terminal_cause = Some(ExecutionTerminalCause::Completed);
+    completed_run.final_phase = Some(ExecutionPhase::Unbounded);
+    completed_run.consumed_ms = 5_000;
+    completed_run.model_calls = 1;
+    completed_run.tool_calls = 1;
+    let mut completed_command = command.clone();
+    completed_command.status = PromptCommandStatus::Completed;
+
+    let outcome = memory
+        .append_entries(
+            "session-a",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(Message::user(command_text.clone())),
+                SessionAppendItem::PromptCommand(command),
+                SessionAppendItem::RunLifecycle(started_run),
+                SessionAppendItem::Message(Message::assistant("assistant result")),
+                SessionAppendItem::Message(Message::tool_result(
+                    "call-selection",
+                    "shell",
+                    "tool result",
+                    false,
+                )),
+                SessionAppendItem::Message(Message::system("system boundary")),
+                SessionAppendItem::RunLifecycle(completed_run),
+                SessionAppendItem::PromptCommand(completed_command),
+            ],
+        )
+        .await
+        .expect("realistic lifecycle fixture should append");
+    assert_eq!(outcome.entry_ids.len(), 8);
+
+    let revision = memory
+        .session_revision("session-a")
+        .await
+        .expect("fixture revision should load");
+    let compaction_id = write_test_compaction_entry(
+        memory,
+        "session-a",
+        SessionCompaction {
+            trigger: SessionCompactionTrigger::Manual,
+            source_revision: revision,
+            source_boundary: outcome.entry_ids[5].clone(),
+            messages: vec![Message::user("checkpoint context")],
+        },
+        None,
+    )
+    .await
+    .expect("lifecycle-shaped compaction should append");
+    let branch_summary_id = write_test_branch_summary_entry(
+        memory,
+        "session-a",
+        SessionBranchSummary {
+            summary: "abandoned branch facts".to_string(),
+            source_leaf_id: outcome.entry_ids[6].clone(),
+            target_leaf_id: Some(compaction_id.clone()),
+            message_count: 2,
+            custom_prompt: None,
+        },
+        SessionLeafTarget::Entry(compaction_id.clone()),
+    )
+    .await
+    .expect("lifecycle-shaped branch summary should append");
+
+    let hidden_state_id = write_test_selected_mode_entry(
+        memory,
+        "session-a",
+        SelectedMode::new(
+            cersei_types::TurnMode::Plan,
+            cersei_types::ModeSelectionOrigin::Requested,
+        ),
+    )
+    .await
+    .expect("hidden branch state should append");
+
+    LifecycleSelectionFixture {
+        command_text,
+        user_id: outcome.entry_ids[0].clone(),
+        assistant_id: outcome.entry_ids[3].clone(),
+        tool_result_id: outcome.entry_ids[4].clone(),
+        system_id: outcome.entry_ids[5].clone(),
+
+        compaction_id,
+        branch_summary_id,
+
+        hidden_state_id,
+        terminal_run_id: outcome.entry_ids[6].clone(),
+    }
+}
 
 #[tokio::test]
 async fn load_returns_latest_active_path_by_default() {
@@ -145,68 +291,106 @@ async fn user_selection_targets_its_parent_and_preserves_exact_text() {
     assert_eq!(selection.editor_text.as_deref(), Some(request));
 }
 #[tokio::test]
-async fn assistant_selection_targets_the_selected_response_without_editor_text() {
+async fn selectable_non_user_entries_ignore_hidden_lifecycle_ancestors() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let fixture = lifecycle_selection_fixture(&memory).await;
 
-    let user = write_test_message_entry(
-        &memory,
-        "session-a",
-        Message::user("Investigate this bug"),
-        None,
-    )
-    .await
-    .unwrap();
-    let assistant = write_test_message_entry(
-        &memory,
-        "session-a",
-        Message::assistant("Here is the result"),
-        Some(&user),
-    )
-    .await
-    .unwrap();
+    for selected_entry_id in [
+        &fixture.assistant_id,
+        &fixture.tool_result_id,
+        &fixture.system_id,
+        &fixture.compaction_id,
+        &fixture.branch_summary_id,
+    ] {
+        let selection = memory
+            .resolve_session_selection("session-a", selected_entry_id)
+            .await
+            .expect("selectable entry should resolve");
+
+        assert_eq!(selection.selected_entry_id, selected_entry_id.as_str());
+        assert_eq!(
+            selection.target_leaf,
+            SessionLeafTarget::Entry(selected_entry_id.clone()),
+            "the exact highlighted non-user entry must remain the continuation leaf"
+        );
+        assert_eq!(selection.editor_text, None);
+    }
+}
+
+#[tokio::test]
+async fn stream_rewind_crosses_persisted_assistant_and_tool_entries_to_run_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let fixture = lifecycle_selection_fixture(&memory).await;
+
+    for active_entry_id in [&fixture.assistant_id, &fixture.tool_result_id] {
+        let selection = memory
+            .resolve_stream_rewind_selection("session-a", active_entry_id)
+            .await
+            .expect("active run entry should resolve through its prompt command");
+
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Root);
+        assert_eq!(
+            selection.editor_text.as_deref(),
+            Some(fixture.command_text.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn hidden_terminal_lifecycle_selection_restores_its_prompt_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let fixture = lifecycle_selection_fixture(&memory).await;
 
     let selection = memory
-        .resolve_session_selection("session-a", &assistant)
+        .resolve_session_selection("session-a", &fixture.terminal_run_id)
         .await
-        .unwrap();
+        .expect("hidden lifecycle entry should resolve through its prompt command");
 
-    assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(assistant));
+    assert_eq!(selection.target_leaf, SessionLeafTarget::Root);
+    assert_eq!(
+        selection.editor_text.as_deref(),
+        Some(fixture.command_text.as_str())
+    );
+}
+
+#[tokio::test]
+async fn hidden_non_lifecycle_state_does_not_inherit_prompt_rewind_semantics() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let fixture = lifecycle_selection_fixture(&memory).await;
+
+    let selection = memory
+        .resolve_session_selection("session-a", &fixture.hidden_state_id)
+        .await
+        .expect("hidden branch state should remain a valid exact target");
+
+    assert_eq!(selection.selected_entry_id, fixture.hidden_state_id);
+    assert_eq!(
+        selection.target_leaf,
+        SessionLeafTarget::Entry(selection.selected_entry_id.clone())
+    );
     assert_eq!(selection.editor_text, None);
 }
+
 #[tokio::test]
-async fn tool_result_selection_targets_the_result_without_editor_text() {
+async fn root_user_selection_restores_exact_text_over_empty_context() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-
-    let user =
-        write_test_message_entry(&memory, "session-a", Message::user("Run the checks"), None)
-            .await
-            .unwrap();
-    let assistant = write_test_message_entry(
-        &memory,
-        "session-a",
-        Message::assistant("Running them now"),
-        Some(&user),
-    )
-    .await
-    .unwrap();
-    let tool_result = write_test_message_entry(
-        &memory,
-        "session-a",
-        Message::tool_result("call-1", "shell", "all tests passed", false),
-        Some(&assistant),
-    )
-    .await
-    .unwrap();
+    let fixture = lifecycle_selection_fixture(&memory).await;
 
     let selection = memory
-        .resolve_session_selection("session-a", &tool_result)
+        .resolve_session_selection("session-a", &fixture.user_id)
         .await
-        .unwrap();
+        .expect("root user entry should resolve");
 
-    assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(tool_result));
-    assert_eq!(selection.editor_text, None);
+    assert_eq!(selection.target_leaf, SessionLeafTarget::Root);
+    assert_eq!(
+        selection.editor_text.as_deref(),
+        Some(fixture.command_text.as_str())
+    );
 }
 #[tokio::test]
 async fn queued_prompt_command_selection_restores_the_command_text() {

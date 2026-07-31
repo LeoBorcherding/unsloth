@@ -256,9 +256,8 @@ mod tests {
     }
 
     fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
-        let snapshot =
-            SessionTreeSnapshot::from_transcript("test-session".to_string(), 0, transcript, target)
-                .expect("test transcript should produce tree snapshot");
+        let snapshot = SessionTreeSnapshot::from_transcript("test-session", transcript, target)
+            .expect("test transcript should produce tree snapshot");
         TreeOverlay::from_snapshot(&snapshot)
     }
 
