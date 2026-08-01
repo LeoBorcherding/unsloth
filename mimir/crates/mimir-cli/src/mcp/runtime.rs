@@ -319,11 +319,6 @@ impl McpRuntime {
         ))
     }
 
-    pub(super) fn allow_in_plan_mode(&self, name: &str) -> bool {
-        self.server(name)
-            .is_ok_and(|server| server.config.allow_in_plan_mode)
-    }
-
     pub(super) async fn call_tool(
         &self,
         server_name: &str,
@@ -1247,7 +1242,6 @@ mod tests {
                 },
                 connect_timeout: Duration::from_millis(150),
                 request_timeout: Duration::from_secs(1),
-                allow_in_plan_mode: false,
                 serialize_requests: false,
             },
         ));
@@ -1295,7 +1289,6 @@ mod tests {
                 },
                 connect_timeout: Duration::from_secs(1),
                 request_timeout: Duration::from_secs(1),
-                allow_in_plan_mode: false,
                 serialize_requests: false,
             },
         ));
@@ -1336,7 +1329,6 @@ mod tests {
                 },
                 connect_timeout: Duration::from_secs(1),
                 request_timeout: Duration::from_secs(1),
-                allow_in_plan_mode: false,
                 serialize_requests: true,
             },
         ));
@@ -1440,7 +1432,6 @@ mod tests {
                             },
                             connect_timeout: Duration::from_secs(1),
                             request_timeout: Duration::from_secs(1),
-                            allow_in_plan_mode: false,
                             serialize_requests: false,
                         },
                     )),
@@ -1489,7 +1480,6 @@ mod tests {
                 },
                 connect_timeout: Duration::from_secs(1),
                 request_timeout: Duration::from_secs(1),
-                allow_in_plan_mode: false,
                 serialize_requests: false,
             },
         );
@@ -1520,7 +1510,6 @@ mod tests {
                 },
                 connect_timeout: Duration::from_secs(30),
                 request_timeout: Duration::from_secs(1),
-                allow_in_plan_mode: false,
                 serialize_requests: false,
             },
         ));
@@ -1593,7 +1582,6 @@ mod tests {
                     },
                     connect_timeout: Duration::from_secs(1),
                     request_timeout: Duration::from_secs(1),
-                    allow_in_plan_mode: false,
                     serialize_requests: false,
                 },
             ))

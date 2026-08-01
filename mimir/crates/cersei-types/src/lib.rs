@@ -3,8 +3,6 @@
 //! The transcript message model uses role-specific enum variants so tool
 //! results cannot be constructed without their required linkage fields.
 
-mod approval;
-
 mod compaction;
 mod error;
 
@@ -17,9 +15,6 @@ mod session;
 mod stream;
 pub mod text;
 mod usage;
-
-#[doc(inline)]
-pub use approval::{ApprovalDecision, ApprovalRequest};
 
 #[doc(inline)]
 pub use compaction::ContextTokenBreakdown;

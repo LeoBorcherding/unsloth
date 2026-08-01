@@ -1,4 +1,4 @@
-use crate::state::{Overlay, OverlayEffect, OverlayInputAction, SubmittedPrompt};
+use crate::state::{Overlay, OverlayEffect, OverlayInputAction};
 
 use super::super::App;
 
@@ -22,14 +22,9 @@ impl App {
                 self.close_overlay();
             }
             OverlayEffect::OpenCommands => self.open_commands(),
-            OverlayEffect::OpenSessions => {
-                self.open_sessions();
-            }
-            OverlayEffect::OpenTree => self.open_tree(),
             OverlayEffect::OpenModel => self.open_model_settings(),
             OverlayEffect::RefreshProviderModels => self.refresh_custom_provider_models(),
             OverlayEffect::OpenSettings => self.open_settings(),
-            OverlayEffect::OpenAgents => self.open_agents(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
@@ -49,32 +44,16 @@ impl App {
                 self.steer_subagent(&run_id, message);
             }
             OverlayEffect::RefreshSubagents => self.refresh_subagents(),
-            OverlayEffect::SubmitInitPrompt(focus) => {
+            OverlayEffect::ExecuteCommand(command) => {
                 self.state.view.overlay = Overlay::None;
-                self.submit_init_prompt(&focus);
+                self.execute_tui_command(command);
             }
-            OverlayEffect::SubmitModePrompt(prompt) => {
+            OverlayEffect::RejectCommand(message) => {
                 self.state.view.overlay = Overlay::None;
-                self.submit_prompt(SubmittedPrompt::new(
-                    format!("/plan {prompt}"),
-                    Vec::new(),
-                    Vec::new(),
-                ));
+                self.state.push_system(message);
+                self.state.set_status("Command rejected");
             }
 
-            OverlayEffect::SubmitRawPrompt(prompt) => {
-                self.state.view.overlay = Overlay::None;
-                self.submit_prompt(SubmittedPrompt::new(prompt, Vec::new(), Vec::new()));
-            }
-            OverlayEffect::TogglePlanMode => {
-                self.state.view.overlay = Overlay::None;
-                self.toggle_plan_mode();
-            }
-            OverlayEffect::NewSession => self.start_new_session()?,
-            OverlayEffect::Quit => {
-                self.state.view.overlay = Overlay::None;
-                self.events.send(crate::app::events::AppEvent::Quit);
-            }
             OverlayEffect::BeginTreeAction(target) => {
                 self.state.view.overlay = Overlay::None;
                 self.state.start_tree_action(target);

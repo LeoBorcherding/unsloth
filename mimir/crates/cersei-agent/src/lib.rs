@@ -1,7 +1,5 @@
 //! cersei-agent: The high-level agent loop, builder, and streaming runtime.
 
-pub mod approval;
-
 mod branch_summary;
 mod builder;
 
@@ -220,8 +218,6 @@ struct RuntimeSettings {
 }
 
 struct AgentIntegrations {
-    approver: Option<Arc<dyn approval::Approver>>,
-
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,

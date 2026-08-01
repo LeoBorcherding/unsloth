@@ -113,7 +113,6 @@ impl MimirAgentBuilder {
             interactive: request.interactive,
             session_memory: request.session_memory,
             subagents: request.subagents,
-            approver: request.approver,
             tool_policy: None,
             mcp_tool: Some(McpTool::new(self.mcp.clone())),
             role_prompt: None,
@@ -146,7 +145,6 @@ impl MimirAgentBuilder {
             interactive: false,
             session_memory: Arc::new(JsonlSessionStore::temporary()),
             subagents: None,
-            approver: None,
             tool_policy: Some(&policy),
             mcp_tool,
             role_prompt: Some(&role_prompt),
@@ -185,7 +183,6 @@ pub(crate) struct ParentAgentBuild<'a> {
     pub(crate) interactive: bool,
     pub(crate) session_memory: Arc<JsonlSessionStore>,
     pub(crate) subagents: Option<SubagentRuns>,
-    pub(crate) approver: Option<Arc<dyn cersei_agent::approval::Approver>>,
 }
 
 struct AgentBuild<'a> {
@@ -196,7 +193,6 @@ struct AgentBuild<'a> {
     interactive: bool,
     session_memory: Arc<JsonlSessionStore>,
     subagents: Option<SubagentRuns>,
-    approver: Option<Arc<dyn cersei_agent::approval::Approver>>,
     tool_policy: Option<&'a ToolPolicy>,
     mcp_tool: Option<McpTool>,
     role_prompt: Option<&'a str>,
@@ -232,7 +228,6 @@ impl MimirAgentBuilder {
             interactive,
             session_memory,
             subagents,
-            approver,
             tool_policy,
             mcp_tool,
             role_prompt,
@@ -339,10 +334,6 @@ impl MimirAgentBuilder {
             .cache_environment_bit("summary_model", summary_connection.model().to_string())
             .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
             .cache_environment_bit("project_trusted", session.project_trusted.to_string());
-        if let Some(approver) = approver {
-            builder = builder.shared_approver(approver);
-        }
-
         if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
         }

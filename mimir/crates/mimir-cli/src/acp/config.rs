@@ -144,6 +144,11 @@ impl ConfigState {
         state.refresh_maps()
     }
 
+    pub(super) fn with_mode(mut self, mode: SessionMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
     pub(super) fn effective(&self) -> EffectiveConfig {
         EffectiveConfig {
             mode: self.mode,
@@ -199,11 +204,14 @@ impl ConfigState {
             "Mode",
             mode_value,
             vec![
-                SessionConfigSelectOption::new("mode-build", "Build"),
-                SessionConfigSelectOption::new("mode-plan", "Plan"),
+                SessionConfigSelectOption::new("mode-build", "Build")
+                    .description("Implement changes in the project."),
+                SessionConfigSelectOption::new("mode-plan", "Plan")
+                    .description("Plan the task before implementation."),
             ],
         )
-        .category(SessionConfigOptionCategory::Mode);
+        .category(SessionConfigOptionCategory::Mode)
+        .description("Choose whether Mimir plans or modifies the project.");
         let provider_value = self
             .providers
             .iter()
@@ -220,10 +228,12 @@ impl ConfigState {
                 .iter()
                 .map(|choice| {
                     SessionConfigSelectOption::new(choice.value.clone(), choice.name.clone())
+                        .description(format!("Use {} for this session.", choice.name))
                 })
                 .collect::<Vec<_>>(),
         )
-        .category(SessionConfigOptionCategory::ModelConfig);
+        .category(SessionConfigOptionCategory::ModelConfig)
+        .description("Choose the provider for this session.");
         let models = self.current_models();
         let model_value = models
             .iter()
@@ -240,10 +250,12 @@ impl ConfigState {
                 .iter()
                 .map(|choice| {
                     SessionConfigSelectOption::new(choice.value.clone(), choice.name.clone())
+                        .description(format!("Use {} for this session.", choice.name))
                 })
                 .collect::<Vec<_>>(),
         )
-        .category(SessionConfigOptionCategory::Model);
+        .category(SessionConfigOptionCategory::Model)
+        .description("Choose the model for this session.");
         let reasoning = self.current_reasoning();
         let reasoning_value = reasoning
             .iter()
@@ -260,10 +272,12 @@ impl ConfigState {
                 .iter()
                 .map(|(value, effort)| {
                     SessionConfigSelectOption::new(value.clone(), title(effort.as_str()))
+                        .description(reasoning_description(*effort))
                 })
                 .collect::<Vec<_>>(),
         )
-        .category(SessionConfigOptionCategory::ThoughtLevel);
+        .category(SessionConfigOptionCategory::ThoughtLevel)
+        .description("Choose how much reasoning effort the model uses.");
         vec![mode, provider, model, reasoning]
     }
 
@@ -380,6 +394,14 @@ const fn reasoning_rank(effort: ThinkingEffort) -> u8 {
         ThinkingEffort::High => 4,
         ThinkingEffort::XHigh => 5,
         ThinkingEffort::Max => 6,
+    }
+}
+
+fn reasoning_description(effort: ThinkingEffort) -> String {
+    if effort == ThinkingEffort::Off {
+        "Disable additional model reasoning.".to_string()
+    } else {
+        format!("Use {} model reasoning effort.", effort.as_str())
     }
 }
 

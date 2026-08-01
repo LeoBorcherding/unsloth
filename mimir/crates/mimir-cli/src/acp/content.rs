@@ -1,21 +1,23 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use super::error::invalid_params;
+use super::{error::invalid_params, tools};
 use agent_client_protocol::{
     Client, ConnectionTo,
     schema::v1::{
         ContentBlock, ContentChunk, SessionId, SessionNotification, SessionUpdate, TextContent,
-        ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     },
 };
-use cersei_agent::{RunInput, RunReference, RunReferenceKind};
+use cersei_agent::{FinishedTool, RunInput, RunReference, RunReferenceKind};
 use cersei_memory::{
     PlanLifecycleStatus, SessionCompactionTrigger, SessionDisplayItem, SessionPlanLifecycle,
     SessionProjectionSnapshot,
 };
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
+
 use cersei_types::{
     ContentBlock as PersistedContentBlock, Message, MessageContent,
     PromptCommandSubagentCompletion, ToolResultContent, ToolResultMessage,
@@ -26,7 +28,6 @@ use crate::observability::redact_text;
 const MAX_BLOCKS: usize = 256;
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_TEXT_BYTES: usize = 64 * 1024;
-const MAX_REPLAY_TITLE_BYTES: usize = 512;
 pub(crate) fn prompt_input(
     cwd: &Path,
     blocks: &[ContentBlock],
@@ -106,21 +107,25 @@ fn resource_path(cwd: &Path, uri: &str) -> agent_client_protocol::Result<Option<
 pub(crate) fn replay_visible(
     connection: &ConnectionTo<Client>,
     session_id: &SessionId,
+    cwd: &Path,
     projection: &SessionProjectionSnapshot,
 ) -> agent_client_protocol::Result<()> {
-    for update in replay_updates(projection) {
+    for update in replay_updates(cwd, projection) {
         connection.send_notification(SessionNotification::new(session_id.clone(), update))?;
     }
     Ok(())
 }
 
 /// Purely translates durable active-branch display items into stable ACP v1 updates.
-pub(crate) fn replay_updates(projection: &SessionProjectionSnapshot) -> Vec<SessionUpdate> {
-    translate_display_items(&projection.display_items)
+pub(crate) fn replay_updates(
+    cwd: &Path,
+    projection: &SessionProjectionSnapshot,
+) -> Vec<SessionUpdate> {
+    translate_display_items(cwd, &projection.display_items)
 }
 
-fn translate_display_items(items: &[SessionDisplayItem]) -> Vec<SessionUpdate> {
-    let mut translator = ReplayTranslator::default();
+fn translate_display_items(cwd: &Path, items: &[SessionDisplayItem]) -> Vec<SessionUpdate> {
+    let mut translator = ReplayTranslator::new(cwd);
     let mut updates = Vec::new();
     for item in items {
         translator.translate_item(item, &mut updates);
@@ -135,12 +140,28 @@ enum ReplayToolStatus {
     Failed,
 }
 
-#[derive(Default)]
-struct ReplayTranslator {
-    tools: HashMap<String, ReplayToolStatus>,
+#[derive(Debug, Clone)]
+struct ReplayTool {
+    status: ReplayToolStatus,
+    name: String,
+    input: serde_json::Value,
 }
 
-impl ReplayTranslator {
+struct ReplayTranslator<'a> {
+    cwd: &'a Path,
+    tools: HashMap<String, ReplayTool>,
+}
+
+impl<'a> ReplayTranslator<'a> {
+    fn new(cwd: &'a Path) -> Self {
+        Self {
+            cwd,
+            tools: HashMap::new(),
+        }
+    }
+}
+
+impl ReplayTranslator<'_> {
     fn translate_item(&mut self, item: &SessionDisplayItem, updates: &mut Vec<SessionUpdate>) {
         match item {
             SessionDisplayItem::Message(message) => self.translate_message(message, updates),
@@ -230,12 +251,22 @@ impl ReplayTranslator {
                 ),
             );
         } else {
-            self.tools
-                .insert(id.to_string(), ReplayToolStatus::InProgress);
-            updates.push(SessionUpdate::ToolCall(
-                ToolCall::new(id.to_string(), bounded_title(display_tool_name(name)))
-                    .status(ToolCallStatus::InProgress),
-            ));
+            let presentation = tools::inferred_presentation(name);
+            self.tools.insert(
+                id.to_string(),
+                ReplayTool {
+                    status: ReplayToolStatus::InProgress,
+                    name: name.to_string(),
+                    input: arguments.clone(),
+                },
+            );
+            updates.push(SessionUpdate::ToolCall(tools::started_tool(
+                self.cwd,
+                name,
+                id,
+                arguments,
+                &presentation,
+            )));
         }
 
         if name == cersei_tools::tool_names::UPDATE_STATUS
@@ -255,11 +286,11 @@ impl ReplayTranslator {
         } else {
             ReplayToolStatus::Completed
         };
-        if self.tools.get(&result.tool_call_id).is_some_and(|status| {
+        if self.tools.get(&result.tool_call_id).is_some_and(|tool| {
             matches!(
-                status,
+                tool.status,
                 ReplayToolStatus::Completed | ReplayToolStatus::Failed
-            ) && *status != terminal
+            ) && tool.status != terminal
         }) {
             push_agent_text(
                 updates,
@@ -271,23 +302,38 @@ impl ReplayTranslator {
             return;
         }
 
-        let was_known = self.tools.contains_key(&result.tool_call_id);
-        self.tools.insert(result.tool_call_id.clone(), terminal);
-        let mut fields = ToolCallUpdateFields::new().status(match terminal {
-            ReplayToolStatus::Completed => ToolCallStatus::Completed,
-            ReplayToolStatus::Failed => ToolCallStatus::Failed,
-            ReplayToolStatus::InProgress => unreachable!("tool result is terminal"),
-        });
-        if !was_known {
-            fields = fields.title(bounded_title(display_tool_name(&result.tool_name)));
-        }
-        let text = visible_tool_result_text(result);
-        if !text.is_empty() {
-            fields = fields.content(vec![ToolCallContent::from(bounded_replay_text(&text))]);
-        }
-        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+        let saved = self.tools.get(&result.tool_call_id).cloned();
+        let name = saved
+            .as_ref()
+            .map_or(result.tool_name.as_str(), |tool| tool.name.as_str());
+        let input = saved
+            .as_ref()
+            .map_or(serde_json::Value::Null, |tool| tool.input.clone());
+        self.tools.insert(
             result.tool_call_id.clone(),
-            fields,
+            ReplayTool {
+                status: terminal,
+                name: name.to_string(),
+                input: input.clone(),
+            },
+        );
+        let presentation = ToolPresentation::from_details(&result.details)
+            .unwrap_or_else(|| tools::inferred_presentation(name));
+        let output_profile = ToolOutputProfile::from_details(&result.details).unwrap_or_default();
+        let finished = FinishedTool {
+            name: name.to_string(),
+            id: result.tool_call_id.clone(),
+            input,
+            result: visible_tool_result_text(result),
+            model_result: String::new(),
+            is_error: result.is_error,
+            details: result.details.clone(),
+            output_profile,
+            presentation,
+            duration: Duration::ZERO,
+        };
+        updates.push(SessionUpdate::ToolCallUpdate(tools::finished_tool(
+            self.cwd, &finished,
         )));
 
         if !result.is_error
@@ -364,10 +410,6 @@ fn push_agent_text(updates: &mut Vec<SessionUpdate>, text: impl AsRef<str>) {
             bounded_replay_text(&redact_text(text)),
         )));
     }
-}
-
-fn bounded_title(value: &str) -> String {
-    bounded_bytes(value, MAX_REPLAY_TITLE_BYTES)
 }
 
 fn bounded_replay_text(value: &str) -> String {
@@ -488,7 +530,7 @@ mod tests {
             SessionDisplayItem::SubagentCompletions(vec![completion]),
         ];
 
-        let updates = translate_display_items(&items);
+        let updates = translate_display_items(Path::new("/repo"), &items);
 
         assert_eq!(updates.len(), 9);
         assert!(matches!(
@@ -504,7 +546,10 @@ mod tests {
         };
         assert_eq!(started.tool_call_id.to_string(), "submit-1");
         assert_eq!(started.status, ToolCallStatus::InProgress);
-        assert!(started.raw_input.is_none());
+        assert_eq!(
+            started.raw_input,
+            Some(serde_json::json!({"api_key": "[redacted]"}))
+        );
         assert!(matches!(
             &updates[3],
             SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "Waiting for review."
@@ -530,6 +575,39 @@ mod tests {
             &updates[8],
             SessionUpdate::AgentMessageChunk(chunk)
                 if chunk_text(chunk).contains("Explore completed: Trace callers")
+        ));
+    }
+
+    #[test]
+    fn replayed_mcp_operation_keeps_its_semantic_title() {
+        let items = vec![
+            SessionDisplayItem::Message(Message::assistant_blocks(vec![
+                PersistedContentBlock::ToolCall {
+                    id: "mcp-1".to_string(),
+                    name: "mcp".to_string(),
+                    arguments: serde_json::json!({"server": "docs", "action": "list_tools"}),
+                    provider_data: serde_json::Value::Null,
+                    provider_metadata: ProviderMetadata::default(),
+                },
+            ])),
+            SessionDisplayItem::Message(Message::tool_result_with_details(
+                "mcp-1",
+                "mcp",
+                ToolResultContent::Text("listed".to_string()),
+                false,
+                serde_json::Value::Null,
+            )),
+        ];
+
+        let updates = translate_display_items(Path::new("/repo"), &items);
+        assert!(matches!(
+            &updates[0],
+            SessionUpdate::ToolCall(tool) if tool.title == "MCP docs: list_tools"
+        ));
+        assert!(matches!(
+            &updates[1],
+            SessionUpdate::ToolCallUpdate(update)
+                if update.fields.title.as_deref() == Some("MCP docs: list_tools")
         ));
     }
 
@@ -593,7 +671,7 @@ mod tests {
             }),
         ];
 
-        let updates = translate_display_items(&items);
+        let updates = translate_display_items(Path::new("/repo"), &items);
         let serialized = serde_json::to_string(&updates).expect("updates should serialize");
 
         assert!(!serialized.contains("secret"));
@@ -609,7 +687,12 @@ mod tests {
         let SessionUpdate::ToolCall(started) = &updates[1] else {
             panic!("expected sanitized tool start");
         };
-        assert!(started.raw_input.is_none());
+        assert!(started.raw_input.is_some());
+        assert!(
+            !serde_json::to_string(&started.raw_input)
+                .unwrap()
+                .contains("secret")
+        );
     }
 
     fn chunk_text(chunk: &ContentChunk) -> &str {

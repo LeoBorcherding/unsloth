@@ -32,7 +32,6 @@ use super::{
     error::{internal, invalid_params, invalid_request},
     lifecycle::{RegistryState, TransitionError},
     mcp::session_mcp_servers,
-    permissions::AcpApprover,
 };
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(12);
@@ -94,6 +93,8 @@ impl SessionRegistry {
     ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
         let id = session_id.to_string();
         let cwd = validate_cwd(cwd)?;
+
+        let replay_cwd = cwd.clone();
         reject_additional_directories(additional_directories)?;
         let mcp_servers = session_mcp_servers(servers)?;
         self.reserve(&id).await?;
@@ -102,7 +103,7 @@ impl SessionRegistry {
             let activation = async {
                 if replay {
                     let projection = actor.projection().await?;
-                    replay_visible(connection, &session_id, &projection)?;
+                    replay_visible(connection, &session_id, &replay_cwd, &projection)?;
                 }
                 self.activate(id.clone(), Arc::clone(&actor)).await
             }
@@ -185,8 +186,6 @@ impl SessionRegistry {
         }
 
         let prompt_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
-        let approver = Arc::new(AcpApprover::new(id.clone(), Arc::clone(&prompt_cancel)));
-
         let (mut host, host_warnings) = SessionHost::open(
             &store,
             SessionHostOpen {
@@ -194,7 +193,6 @@ impl SessionRegistry {
                 mode: SessionMode::Build,
                 interactive: false,
                 connection: None,
-                approver: Some(approver.clone()),
                 mcp_servers: mcp_servers.clone(),
                 require_trace: false,
             },
@@ -249,7 +247,6 @@ impl SessionRegistry {
         match SessionActor::new(
             host,
             mcp_servers,
-            approver,
             prompt_cancel,
             restored_projection.as_ref(),
         ) {

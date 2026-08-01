@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -29,17 +30,11 @@ pub(crate) fn started_tool(
     input: &serde_json::Value,
     presentation: &ToolPresentation,
 ) -> ToolCall {
-    ToolCall::new(
-        id.to_string(),
-        bounded(
-            &redact_text(&tool_title(name, input, presentation)),
-            MAX_TITLE,
-        ),
-    )
-    .kind(tool_kind(presentation.display_kind))
-    .status(ToolCallStatus::InProgress)
-    .locations(input_locations(cwd, input))
-    .raw_input(external_raw_input(input))
+    ToolCall::new(id.to_string(), semantic_title(name, input, presentation))
+        .kind(tool_kind(presentation.display_kind))
+        .status(ToolCallStatus::InProgress)
+        .locations(input_locations(cwd, input))
+        .raw_input(external_raw_input(input))
 }
 
 pub(crate) fn progress_update(id: &str, text: &str) -> ToolCallUpdate {
@@ -54,48 +49,133 @@ pub(crate) fn progress_update(id: &str, text: &str) -> ToolCallUpdate {
 
 pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
     let mut remaining = MAX_TEXT;
-    let mut content = file_diffs(cwd, &tool.output_profile, &mut remaining);
-    if !tool.result.is_empty() && remaining > 0 {
+    let (mut content, fully_structured_change) =
+        file_diffs(cwd, &tool.output_profile, &mut remaining);
+    let retain_result = !tool.result.is_empty()
+        && remaining > 0
+        && (!fully_structured_change || tool.is_error || has_diagnostic_text(&tool.result));
+    if retain_result {
         let result = bounded(&redact_text(&tool.result), remaining);
         if !result.is_empty() {
             content.push(ToolCallContent::from(result));
         }
     }
-    let locations = output_locations(cwd, &tool.output_profile);
-    let title = tool
-        .presentation
-        .summary
-        .as_deref()
-        .or({
-            if tool.is_error {
-                tool.presentation.labels.error.as_deref()
-            } else {
-                tool.presentation.labels.success.as_deref()
-            }
-        })
-        .unwrap_or(&tool.name);
     ToolCallUpdate::new(
         tool.id.clone(),
         ToolCallUpdateFields::new()
-            .title(bounded(&redact_text(title), MAX_TITLE))
+            .title(semantic_title(&tool.name, &tool.input, &tool.presentation))
             .status(if tool.is_error {
                 ToolCallStatus::Failed
             } else {
                 ToolCallStatus::Completed
             })
             .content(content)
-            .locations(locations),
+            .locations(combined_locations(cwd, &tool.input, &tool.output_profile)),
     )
 }
 
-fn tool_title(name: &str, input: &serde_json::Value, presentation: &ToolPresentation) -> String {
-    presentation.summary.clone().unwrap_or_else(|| {
-        format!(
-            "{}: {}",
-            presentation.display_kind.active_summary(input),
-            name
-        )
-    })
+pub(crate) fn semantic_title(
+    name: &str,
+    input: &serde_json::Value,
+    presentation: &ToolPresentation,
+) -> String {
+    let value = semantic_title_unbounded(name, input, presentation);
+    bounded(&redact_text(&value), MAX_TITLE)
+}
+
+fn semantic_title_unbounded(
+    name: &str,
+    input: &serde_json::Value,
+    presentation: &ToolPresentation,
+) -> String {
+    use cersei_tools::tool_names;
+
+    let string = |key: &str| input.get(key).and_then(serde_json::Value::as_str);
+    let paths = input_paths(input);
+    match name {
+        tool_names::SHELL => string("command").map_or_else(
+            || "Run command".to_string(),
+            |command| format!("Run: {command}"),
+        ),
+        tool_names::READ_FILE => path_title("Read", &paths, "files"),
+        tool_names::GREP => string("pattern").map_or_else(
+            || "Search file contents".to_string(),
+            |pattern| format!("Search contents: {pattern}"),
+        ),
+        tool_names::GLOB => string("pattern").map_or_else(
+            || "Find files".to_string(),
+            |pattern| format!("Find files: {pattern}"),
+        ),
+        tool_names::EDIT_FILE => path_title("Edit", &paths, "files"),
+        tool_names::CREATE => path_title("Create", &paths, "files"),
+        tool_names::WEB_SEARCH => string("query").map_or_else(
+            || "Search web".to_string(),
+            |query| format!("Search web: {query}"),
+        ),
+        tool_names::WEB_FETCH => string("url").map_or_else(
+            || "Fetch URL".to_string(),
+            |url| format!("Fetch URL: {url}"),
+        ),
+        "agent" => {
+            let agent = string("agent")
+                .or_else(|| presentation.subagent.as_ref().map(|run| run.agent.as_str()))
+                .unwrap_or("agent");
+            let description = string("description")
+                .or_else(|| {
+                    presentation
+                        .subagent
+                        .as_ref()
+                        .map(|run| run.description.as_str())
+                })
+                .or(presentation.summary.as_deref());
+            description.map_or_else(
+                || format!("Delegate to {agent}"),
+                |description| format!("{agent}: {description}"),
+            )
+        }
+        _ if presentation.display_kind == ToolDisplayKind::Mcp || name == "mcp" => {
+            match (string("server"), string("tool"), string("action")) {
+                (Some(server), Some(tool), _) => format!("MCP {server}.{tool}"),
+                (Some(server), None, Some(action)) => format!("MCP {server}: {action}"),
+                (None, None, Some(action)) => format!("MCP {action}"),
+                _ => presentation
+                    .summary
+                    .clone()
+                    .map(|summary| format!("MCP {summary}"))
+                    .unwrap_or_else(|| "Call MCP tool".to_string()),
+            }
+        }
+        _ => presentation.summary.clone().unwrap_or_else(|| {
+            format!(
+                "{}: {name}",
+                presentation.display_kind.active_summary(input)
+            )
+        }),
+    }
+}
+
+fn path_title(action: &str, paths: &[&str], plural: &str) -> String {
+    match paths {
+        [] => format!("{action} {plural}"),
+        [path] => format!("{action}: {path}"),
+        _ => format!("{action} {} {plural}", paths.len()),
+    }
+}
+
+pub(crate) fn inferred_presentation(name: &str) -> ToolPresentation {
+    use cersei_tools::tool_names;
+    let kind = match name {
+        tool_names::SHELL => ToolDisplayKind::Shell,
+        tool_names::READ_FILE => ToolDisplayKind::FileRead,
+        tool_names::CREATE | tool_names::EDIT_FILE => ToolDisplayKind::FileChange,
+        tool_names::GREP => ToolDisplayKind::FileContentSearch,
+        tool_names::GLOB => ToolDisplayKind::FilePathSearch,
+        tool_names::WEB_FETCH | tool_names::WEB_SEARCH => ToolDisplayKind::Web,
+        "agent" | "get_subagent_result" | "send_subagent_message" => ToolDisplayKind::Agent,
+        "mcp" => ToolDisplayKind::Mcp,
+        _ => ToolDisplayKind::Generic,
+    };
+    ToolPresentation::new(kind)
 }
 
 fn tool_kind(kind: ToolDisplayKind) -> ToolKind {
@@ -116,58 +196,105 @@ fn tool_kind(kind: ToolDisplayKind) -> ToolKind {
 }
 
 fn input_locations(cwd: &Path, input: &serde_json::Value) -> Vec<ToolCallLocation> {
+    let line = input.get("start_line").and_then(serde_json::Value::as_u64);
+    bounded_locations(
+        input_paths(input)
+            .into_iter()
+            .map(|path| (absolute(cwd, path), line)),
+    )
+}
+
+fn input_paths(input: &serde_json::Value) -> Vec<&str> {
     let mut paths = Vec::new();
     for key in ["path", "file_path"] {
         if let Some(path) = input.get(key).and_then(serde_json::Value::as_str) {
-            paths.push(absolute(cwd, path));
+            paths.push(path);
         }
     }
     if let Some(values) = input.get("paths").and_then(serde_json::Value::as_array) {
+        paths.extend(values.iter().filter_map(serde_json::Value::as_str));
+    }
+    if let Some(files) = input.get("files").and_then(serde_json::Value::as_array) {
         paths.extend(
-            values
+            files
                 .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(|path| absolute(cwd, path)),
+                .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str)),
         );
     }
-    bounded_locations(paths)
+    paths
 }
 
 fn output_locations(cwd: &Path, profile: &ToolOutputProfile) -> Vec<ToolCallLocation> {
-    let paths = match profile {
+    let locations = match profile {
         ToolOutputProfile::FileChange(profile) => profile
             .files
             .iter()
-            .map(|file| file.path.as_str())
+            .map(|file| (absolute(cwd, &file.path), None))
             .collect(),
         ToolOutputProfile::FileRead(profile) => profile
             .files
             .iter()
-            .map(|file| file.path.as_str())
+            .map(|file| (absolute(cwd, &file.path), file.start_line))
             .collect(),
         ToolOutputProfile::Retrieval(profile) => profile
             .anchors
             .iter()
-            .filter_map(|anchor| anchor.read_path.as_deref())
+            .filter_map(|anchor| {
+                anchor
+                    .read_path
+                    .as_deref()
+                    .map(|path| (absolute(cwd, path), anchor.start_line))
+            })
             .collect(),
         ToolOutputProfile::Generic => Vec::new(),
     };
-    bounded_locations(paths.into_iter().map(|path| absolute(cwd, path)))
+    bounded_locations(locations)
 }
 
-fn bounded_locations(paths: impl IntoIterator<Item = PathBuf>) -> Vec<ToolCallLocation> {
-    let mut paths: Vec<_> = paths.into_iter().collect();
-    paths.sort();
-    paths.dedup();
+fn combined_locations(
+    cwd: &Path,
+    input: &serde_json::Value,
+    profile: &ToolOutputProfile,
+) -> Vec<ToolCallLocation> {
+    let locations = input_locations(cwd, input)
+        .into_iter()
+        .chain(output_locations(cwd, profile))
+        .map(|location| {
+            (
+                location.path,
+                location.line.map(|line| u64::from(line).saturating_add(1)),
+            )
+        });
+    bounded_locations(locations)
+}
+
+fn bounded_locations(
+    locations: impl IntoIterator<Item = (PathBuf, Option<u64>)>,
+) -> Vec<ToolCallLocation> {
+    let mut by_path = BTreeMap::<PathBuf, Option<u64>>::new();
+    for (path, line) in locations {
+        by_path
+            .entry(path)
+            .and_modify(|saved| {
+                if saved.is_none() {
+                    *saved = line;
+                }
+            })
+            .or_insert(line);
+    }
+    let locations = by_path.into_iter();
     let mut bytes: usize = 0;
-    paths
+    locations
         .into_iter()
         .take(MAX_LOCATIONS)
-        .take_while(|path| {
+        .take_while(|(path, _)| {
             bytes = bytes.saturating_add(path.to_string_lossy().len());
             bytes <= MAX_LOCATION_BYTES
         })
-        .map(ToolCallLocation::new)
+        .map(|(path, line)| {
+            ToolCallLocation::new(path)
+                .line(line.and_then(|line| u32::try_from(line.saturating_sub(1)).ok()))
+        })
         .collect()
 }
 
@@ -175,13 +302,15 @@ fn file_diffs(
     cwd: &Path,
     profile: &ToolOutputProfile,
     remaining: &mut usize,
-) -> Vec<ToolCallContent> {
+) -> (Vec<ToolCallContent>, bool) {
     let ToolOutputProfile::FileChange(profile) = profile else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let mut content = Vec::new();
+    let mut fully_structured = !profile.files.is_empty();
     for file in &profile.files {
         if *remaining == 0 {
+            fully_structured = false;
             break;
         }
         let path = absolute(cwd, &file.path);
@@ -197,13 +326,21 @@ fn file_diffs(
                 continue;
             }
         }
+        fully_structured = false;
         let patch = bounded(&redact_text(&render_patch_hunks(cwd, file)), *remaining);
         *remaining = remaining.saturating_sub(patch.len());
         if !patch.is_empty() {
             content.push(ToolCallContent::from(patch));
         }
     }
-    content
+    (content, fully_structured)
+}
+
+fn has_diagnostic_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["warning", "error", "failed", "partial", "note:"]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn complete_file_diff(file: &FileChangeFile) -> Option<(Option<String>, String)> {
@@ -271,11 +408,17 @@ fn render_patch_hunks(cwd: &Path, file: &FileChangeFile) -> String {
 
 fn absolute(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
-    if path.is_absolute() {
+    let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
-    }
+    };
+    absolute
+        .components()
+        .fold(PathBuf::new(), |mut redacted, component| {
+            redacted.push(redact_text(&component.as_os_str().to_string_lossy()));
+            redacted
+        })
 }
 
 fn bounded(value: &str, max: usize) -> String {
@@ -481,6 +624,119 @@ mod tests {
             .expect("oversized changes should retain a textual patch");
         assert!(patch.ends_with("…[truncated]"));
         assert!(patch.len() <= MAX_TEXT);
+    }
+
+    #[test]
+    fn semantic_titles_and_locations_are_stable_across_lifecycle() {
+        let cases = [
+            (
+                "shell",
+                serde_json::json!({"command": "cargo test"}),
+                "Run: cargo test",
+            ),
+            (
+                "read_file",
+                serde_json::json!({"paths": ["src/lib.rs"]}),
+                "Read: src/lib.rs",
+            ),
+            (
+                "search_contents_by_grep",
+                serde_json::json!({"pattern": "needle"}),
+                "Search contents: needle",
+            ),
+            (
+                "search_paths_by_glob",
+                serde_json::json!({"pattern": "**/*.rs"}),
+                "Find files: **/*.rs",
+            ),
+            (
+                "fetch_url",
+                serde_json::json!({"url": "https://example.com"}),
+                "Fetch URL: https://example.com",
+            ),
+            (
+                "web_search",
+                serde_json::json!({"query": "rust ACP"}),
+                "Search web: rust ACP",
+            ),
+            (
+                "mcp",
+                serde_json::json!({"server": "docs", "tool": "lookup"}),
+                "MCP docs.lookup",
+            ),
+            (
+                "mcp",
+                serde_json::json!({"server": "docs", "action": "list_tools"}),
+                "MCP docs: list_tools",
+            ),
+            (
+                "agent",
+                serde_json::json!({"agent": "explore", "description": "Trace callers"}),
+                "explore: Trace callers",
+            ),
+        ];
+        for (name, input, expected) in cases {
+            let presentation = inferred_presentation(name);
+            let started = started_tool(Path::new("/repo"), name, "call", &input, &presentation);
+            assert_eq!(started.title, expected);
+            let tool = FinishedTool {
+                name: name.into(),
+                id: "call".into(),
+                input,
+                result: "done".into(),
+                model_result: "done".into(),
+                is_error: false,
+                details: serde_json::Value::Null,
+                output_profile: ToolOutputProfile::Generic,
+                presentation,
+                duration: std::time::Duration::ZERO,
+            };
+            assert_eq!(
+                finished_tool(Path::new("/repo"), &tool)
+                    .fields
+                    .title
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+
+        let edit = started_tool(
+            Path::new("/repo"),
+            "edit_file",
+            "edit",
+            &serde_json::json!({"files": [{"path": "src/lib.rs", "edits": []}, {"path": "src/lib.rs", "edits": []}, {"path": "src/main.rs", "edits": []}]}),
+            &inferred_presentation("edit_file"),
+        );
+        assert_eq!(edit.title, "Edit 3 files");
+        assert_eq!(edit.locations.len(), 2);
+        assert!(
+            edit.locations
+                .iter()
+                .all(|location| location.path.is_absolute())
+        );
+
+        let read = started_tool(
+            Path::new("/repo"),
+            "read_file",
+            "read",
+            &serde_json::json!({"paths": ["src/lib.rs"], "start_line": 10}),
+            &inferred_presentation("read_file"),
+        );
+        assert_eq!(read.locations[0].line, Some(9));
+
+        let secret = started_tool(
+            Path::new("/repo"),
+            "read_file",
+            "secret-read",
+            &serde_json::json!({"paths": ["token=sk-private/file.rs"]}),
+            &inferred_presentation("read_file"),
+        );
+        assert!(secret.locations[0].path.is_absolute());
+        assert_eq!(
+            secret.locations[0].path,
+            Path::new("/repo/[redacted]/file.rs")
+        );
+        assert!(!secret.title.contains("sk-private"));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use crate::commands::{CommandId, CommandPalette, slash_command_tail_for_id};
+use crate::commands::{
+    CommandId, CommandPalette, TuiCommand, command_for_item, parse_inline_command,
+};
 use crate::session::SessionListItem;
 use crate::state::{
     AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
@@ -26,20 +28,17 @@ pub(crate) enum OverlayEffect {
     None,
     Close,
     OpenCommands,
-    OpenSessions,
+
     OpenSettings,
-    OpenTree,
     OpenModel,
     RefreshProviderModels,
     OpenProviderConnector,
-    OpenAgents,
+
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
-    SubmitInitPrompt(String),
-    SubmitModePrompt(String),
 
-    SubmitRawPrompt(String),
-    TogglePlanMode,
+    ExecuteCommand(TuiCommand),
+    RejectCommand(String),
     SetWebSearchProvider(WebSearchProvider),
 
     SetTheme(String),
@@ -53,8 +52,6 @@ pub(crate) enum OverlayEffect {
         message: String,
     },
     RefreshSubagents,
-    NewSession,
-    Quit,
     BeginTreeAction(TreeActionTarget),
 
     StartChatGptBrowserOAuth,
@@ -142,42 +139,34 @@ fn handle_command_menu_key(
 }
 
 fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
-    let text = commands.filter.text();
-    if let Some(prompt) =
-        slash_command_tail_for_id(&text, CommandId::Plan).filter(|prompt| !prompt.is_empty())
-    {
-        return Some(OverlayEffect::SubmitModePrompt(prompt.to_string()));
-    }
-    if slash_command_tail_for_id(&text, CommandId::Compress).is_some() {
-        return Some(OverlayEffect::SubmitRawPrompt(text));
-    }
-    if [CommandId::Mcp, CommandId::Effort]
-        .into_iter()
-        .any(|command| slash_command_tail_for_id(&text, command).is_some())
-    {
-        return Some(OverlayEffect::SubmitRawPrompt(text));
-    }
-    slash_command_tail_for_id(&text, CommandId::Init)
-        .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
+    parse_inline_command(&commands.filter.text()).map(|parsed| match parsed {
+        Ok(command) => OverlayEffect::ExecuteCommand(command),
+        Err(error) => OverlayEffect::RejectCommand(error),
+    })
 }
 
 fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
+    let Some(command) = command else {
+        return OverlayEffect::None;
+    };
+    if let Some(command) = command_for_item(CommandItemForId(command).item()) {
+        return OverlayEffect::ExecuteCommand(command);
+    }
     match command {
-        Some(CommandId::Model) => OverlayEffect::OpenModel,
-        Some(CommandId::Settings) => OverlayEffect::OpenSettings,
-        Some(CommandId::Agents) => OverlayEffect::OpenAgents,
-        Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
-        Some(CommandId::New) => OverlayEffect::NewSession,
-        Some(CommandId::Tree) => OverlayEffect::OpenTree,
-        Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
-        Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
-        Some(CommandId::Compress) => OverlayEffect::SubmitRawPrompt("/compress".to_string()),
+        CommandId::Model => OverlayEffect::OpenModel,
+        CommandId::Settings => OverlayEffect::OpenSettings,
+        CommandId::Help => OverlayEffect::ShowHelp,
+        _ => OverlayEffect::None,
+    }
+}
 
-        Some(CommandId::Mcp) => OverlayEffect::SubmitRawPrompt("/mcp".to_string()),
-        Some(CommandId::Effort) => OverlayEffect::SubmitRawPrompt("/effort".to_string()),
-        Some(CommandId::Quit) => OverlayEffect::Quit,
-        Some(CommandId::Help) => OverlayEffect::ShowHelp,
-        None => OverlayEffect::None,
+struct CommandItemForId(CommandId);
+impl CommandItemForId {
+    fn item(self) -> crate::commands::CommandItem {
+        crate::commands::filtered_commands("")
+            .into_iter()
+            .find(|item| item.id == self.0)
+            .expect("palette command id must have a catalog item")
     }
 }
 
@@ -574,6 +563,8 @@ mod tests {
 
     use super::*;
 
+    use crate::commands::{McpCommand, SessionCommand};
+
     fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
         let snapshot = SessionTreeSnapshot::from_transcript("test-session", transcript, target)
             .expect("test transcript should produce tree snapshot");
@@ -603,7 +594,9 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitModePrompt("refactor input".to_string())
+            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Plan {
+                task: Some("refactor input".to_string()),
+            }))
         );
     }
 
@@ -617,7 +610,9 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitInitPrompt("api docs".to_string())
+            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Init {
+                focus: Some("api docs".to_string()),
+            }))
         );
     }
 
@@ -631,7 +626,9 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitRawPrompt("/compress preserve tool outputs".to_string())
+            OverlayEffect::RejectCommand(
+                "Usage: /compress (this command takes no arguments)".to_string()
+            )
         );
     }
 
@@ -645,7 +642,7 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitRawPrompt("/effort high".to_string())
+            OverlayEffect::ExecuteCommand(TuiCommand::Effort(Some("high".to_string())))
         );
     }
 
@@ -659,7 +656,9 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitRawPrompt("/mcp reconnect github".to_string())
+            OverlayEffect::ExecuteCommand(TuiCommand::Mcp(McpCommand::Reconnect(Some(
+                "github".to_string()
+            ))))
         );
     }
 
@@ -682,7 +681,7 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitRawPrompt("/compress".to_string())
+            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Compress))
         );
     }
 
@@ -694,7 +693,10 @@ mod tests {
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
-        assert_eq!(effect, OverlayEffect::SubmitRawPrompt("/mcp".to_string()));
+        assert_eq!(
+            effect,
+            OverlayEffect::ExecuteCommand(TuiCommand::Mcp(McpCommand::Status))
+        );
     }
 
     #[test]
@@ -705,7 +707,7 @@ mod tests {
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
-        assert_eq!(effect, OverlayEffect::Quit);
+        assert_eq!(effect, OverlayEffect::ExecuteCommand(TuiCommand::Quit));
     }
 
     #[test]

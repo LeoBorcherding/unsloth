@@ -1,5 +1,5 @@
 use crate::{
-    commands::inline_command_id,
+    commands::parse_inline_command,
     file_reference::{FileReferenceSearchSession, MentionSelection, checked_search_root},
     state::{AppState, InputMode, SubmittedPrompt, TextEdit},
     ui::clipboard,
@@ -82,7 +82,7 @@ impl App {
                 .set_status("Image input is not supported for tool responses");
             return false;
         }
-        if inline_command_id(prompt.text()).is_some() {
+        if parse_inline_command(prompt.text()).is_some() {
             self.state
                 .set_status("Image input is not supported with slash commands");
             return false;
@@ -383,7 +383,7 @@ impl App {
             .subagents
             .types()
             .into_iter()
-            .filter(|definition| !plan_mode || definition.plan_safe)
+            .filter(|definition| !plan_mode || definition.plan_eligible)
             .map(|definition| {
                 crate::file_reference::SubagentMention::new(definition.name, definition.description)
             })

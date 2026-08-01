@@ -38,7 +38,6 @@ pub(super) fn parse_server(
             DEFAULT_REQUEST_TIMEOUT,
             MAX_REQUEST_TIMEOUT,
         )?,
-        allow_in_plan_mode: boolean_field(raw, "allowInPlanMode")?,
         serialize_requests: boolean_field(raw, "serializeRequests")?,
     }))
 }
@@ -54,7 +53,6 @@ fn report_unknown_fields(name: &str, raw: &Map<String, Value>, warnings: &mut Ve
         "enabled",
         "connectTimeoutMs",
         "requestTimeoutMs",
-        "allowInPlanMode",
         "serializeRequests",
     ]);
     let unknown = raw

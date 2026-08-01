@@ -117,18 +117,18 @@ fn configure_catalog(
     let (definition_models, definition_warnings, model_warnings) =
         resolve_definition_models(&catalog, &resolver, parent_connection.provider_id());
     warnings.extend(model_warnings);
-    let plan_safety = definition_plan_safety(&catalog, &child_tools, &permission_levels);
+    let plan_eligibility = definition_plan_eligibility(&catalog, &child_tools, &permission_levels);
     runs.set_types(catalog_rows(
         &catalog,
         &child_tools,
         &definition_warnings,
-        &plan_safety,
+        &plan_eligibility,
     ));
     runs.set_catalog_warnings(catalog_warnings);
     let runtime = CatalogRuntime {
         catalog,
         definition_models,
-        plan_safety,
+        plan_eligibility,
         installed_tools: child_tools,
         skill_paths: skills
             .into_iter()
@@ -145,7 +145,7 @@ fn configure_catalog(
 
 type DefinitionModels = HashMap<String, Option<ModelTarget>>;
 type DefinitionWarnings = HashMap<String, String>;
-type PlanSafety = HashMap<String, bool>;
+type PlanEligibility = HashMap<String, bool>;
 
 fn resolve_definition_models(
     catalog: &AgentCatalog,
@@ -167,29 +167,30 @@ fn resolve_definition_models(
     (models, definition_warnings, warnings)
 }
 
-fn definition_plan_safety(
+fn definition_plan_eligibility(
     catalog: &AgentCatalog,
     installed_tools: &[String],
     permission_levels: &HashMap<String, PermissionLevel>,
-) -> PlanSafety {
+) -> PlanEligibility {
     catalog
         .definitions()
         .iter()
         .map(|definition| {
-            let read_only = definition
+            let plan_eligible = definition
                 .tools
                 .effective(installed_tools.iter().map(String::as_str))
                 .iter()
                 .all(|name| {
-                    let read_permission = permission_levels.get(name).is_some_and(|level| {
+                    let permitted_level = permission_levels.get(name).is_some_and(|level| {
                         matches!(level, PermissionLevel::None | PermissionLevel::ReadOnly)
                     });
-                    read_permission
+                    permitted_level
+                        || (!definition.is_builtin() && name == crate::mcp::TOOL_NAME)
                         || (definition.is_builtin()
                             && definition.name == "explore"
                             && name == cersei_tools::tool_names::SHELL)
                 });
-            (definition.name.clone(), read_only)
+            (definition.name.clone(), plan_eligible)
         })
         .collect()
 }
@@ -198,7 +199,7 @@ fn catalog_rows(
     catalog: &AgentCatalog,
     installed_tools: &[String],
     definition_warnings: &DefinitionWarnings,
-    plan_safety: &PlanSafety,
+    plan_eligibility: &PlanEligibility,
 ) -> Vec<SubagentType> {
     catalog
         .definitions()
@@ -206,7 +207,10 @@ fn catalog_rows(
         .map(|definition| SubagentType {
             name: definition.name.clone(),
             description: definition.description.clone(),
-            plan_safe: plan_safety.get(&definition.name).copied().unwrap_or(false),
+            plan_eligible: plan_eligibility
+                .get(&definition.name)
+                .copied()
+                .unwrap_or(false),
             built_in: definition.is_builtin(),
             source: definition
                 .origin
@@ -223,7 +227,7 @@ fn catalog_rows(
 struct CatalogRuntime {
     catalog: AgentCatalog,
     definition_models: DefinitionModels,
-    plan_safety: PlanSafety,
+    plan_eligibility: PlanEligibility,
     installed_tools: Vec<String>,
     skill_paths: HashMap<String, Option<PathBuf>>,
     parent_connection: Connection,
@@ -240,13 +244,13 @@ impl CatalogRuntime {
             .ok_or_else(|| unknown_agent_message(&self.catalog, &request.agent))?;
         if request.plan_mode
             && !self
-                .plan_safety
+                .plan_eligibility
                 .get(&definition.name)
                 .copied()
                 .unwrap_or(false)
         {
             return Err(format!(
-                "Subagent '{}' is not read-only and cannot run in Plan Mode",
+                "Subagent '{}' is not Plan-eligible and cannot run in Plan Mode",
                 definition.name
             ));
         }
@@ -272,7 +276,7 @@ impl CatalogRuntime {
             .tools
             .effective(self.installed_tools.iter().map(String::as_str));
         let mode_selection = child_mode_selection(
-            self.plan_safety
+            self.plan_eligibility
                 .get(&definition.name)
                 .copied()
                 .unwrap_or(false),
@@ -320,8 +324,8 @@ fn trusted_timeout_ceiling(
     )
 }
 
-fn child_mode_selection(read_only: bool) -> ModeCandidates {
-    if read_only {
+fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
+    if plan_eligible {
         ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate))
     } else {
         cersei_agent::turn_mode::code_task_selection()
@@ -406,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_children_use_investigate_and_writers_use_code_task() {
+    fn plan_eligible_children_use_investigate_and_others_use_code_task() {
         assert_eq!(
             child_mode_selection(true).single_mode(),
             Some(TurnMode::Build(BuildSubmode::Investigate))
@@ -442,7 +446,7 @@ mod tests {
         let runtime = CatalogRuntime {
             catalog,
             definition_models: HashMap::from([(name.clone(), None)]),
-            plan_safety: HashMap::from([(name.clone(), true)]),
+            plan_eligibility: HashMap::from([(name.clone(), true)]),
             installed_tools,
             skill_paths: HashMap::new(),
             parent_connection,
@@ -468,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn named_mcp_scope_keeps_custom_agents_out_of_plan_mode() {
+    fn custom_mcp_is_plan_eligible_but_local_mutators_still_block() {
         let temp = tempfile::tempdir().expect("temporary catalog");
         let user_agents_dir = temp.path().join("agents");
         std::fs::create_dir_all(&user_agents_dir).expect("agent directory");
@@ -482,9 +486,15 @@ mod tests {
             "---\ndescription: Reviews local context\ntools: [read_file]\n---\nReview the requested context.\n",
         )
         .expect("agent definition");
+        std::fs::write(
+            user_agents_dir.join("mutating-reviewer.md"),
+            "---\ndescription: Mutates local context\ntools: [read_file, mcp, shell]\nmcpServers: [github]\n---\nReview and mutate context.\n",
+        )
+        .expect("agent definition");
         let installed = vec![
             cersei_tools::tool_names::READ_FILE.to_string(),
             crate::mcp::TOOL_NAME.to_string(),
+            cersei_tools::tool_names::SHELL.to_string(),
         ];
         let catalog = AgentCatalog::from_roots(
             CatalogRoots {
@@ -501,12 +511,49 @@ mod tests {
                 PermissionLevel::ReadOnly,
             ),
             (crate::mcp::TOOL_NAME.to_string(), PermissionLevel::Execute),
+            (
+                cersei_tools::tool_names::SHELL.to_string(),
+                PermissionLevel::Execute,
+            ),
         ]);
 
-        let safety = definition_plan_safety(&catalog, &installed, &permissions);
+        let eligibility = definition_plan_eligibility(&catalog, &installed, &permissions);
 
-        assert_eq!(safety.get("remote-reviewer"), Some(&false));
-        assert_eq!(safety.get("local-reviewer"), Some(&true));
-        assert_eq!(safety.get("explore"), Some(&true));
+        assert_eq!(eligibility.get("remote-reviewer"), Some(&true));
+        assert_eq!(eligibility.get("local-reviewer"), Some(&true));
+        assert_eq!(eligibility.get("mutating-reviewer"), Some(&false));
+        assert_eq!(eligibility.get("explore"), Some(&true));
+
+        let runtime = CatalogRuntime {
+            catalog,
+            definition_models: HashMap::new(),
+            plan_eligibility: eligibility,
+            installed_tools: installed,
+            skill_paths: HashMap::new(),
+            parent_connection: test_connection("chatgpt", "gpt-5.6-luna"),
+            session: SessionConfig::with_id(temp.path(), "plan-eligibility"),
+            credentials: HashMap::new(),
+        };
+        let request = |agent: &str| SubagentRequest {
+            agent: agent.to_string(),
+            task: "Review context".to_string(),
+            description: "Review context".to_string(),
+            run_in_background: false,
+            parent_invocation_deadline: None,
+            parent_tool_call_id: None,
+            plan_mode: true,
+        };
+
+        let launch = runtime
+            .resolve(request("remote-reviewer"))
+            .expect("MCP-backed custom agent should launch from Plan Mode");
+        assert_eq!(
+            launch.mode_selection.single_mode(),
+            Some(TurnMode::Build(BuildSubmode::Investigate))
+        );
+        let error = runtime
+            .resolve(request("mutating-reviewer"))
+            .expect_err("unrelated local mutator should remain blocked");
+        assert!(error.contains("not Plan-eligible"));
     }
 }

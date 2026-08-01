@@ -156,7 +156,7 @@ fn command_row_text(
         CommandRows::Inline => {
             format!(
                 "{}{}",
-                padded_name(command.name, name_width),
+                padded_name(&command.display_name(), name_width),
                 command.description,
             )
         }
@@ -187,7 +187,7 @@ fn padded_name(name: &str, name_width: usize) -> String {
 fn inline_name_width(commands: &[CommandItem]) -> usize {
     commands
         .iter()
-        .map(|command| usize::from(command.name.cell_width()))
+        .map(|command| usize::from(command.display_name().cell_width()))
         .max()
         .unwrap_or_default()
         .saturating_add(COMMAND_DESCRIPTION_GAP)

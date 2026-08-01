@@ -203,23 +203,6 @@ impl McpTool {
         let Some(tool) = input.tool.as_deref().filter(|name| !name.trim().is_empty()) else {
             return contract_error("`tool` is required for call_tool");
         };
-        if ctx.session_mode == cersei_types::SessionMode::Plan {
-            let server_opt_in = self.runtime.allow_in_plan_mode(server);
-            let read_only = if server_opt_in {
-                false
-            } else {
-                let tools = match self.runtime.tools(server, ctx).await {
-                    Ok(tools) => tools,
-                    Err(error) => return runtime_error(error),
-                };
-                advertised_read_only(&tools, tool)
-            };
-            if !plan_mode_call_allowed(server_opt_in, read_only) {
-                return contract_error(format!(
-                    "MCP tool `{server}.{tool}` is not advertised as read-only and cannot run in Plan Mode"
-                ));
-            }
-        }
         let arguments = input.arguments.clone().unwrap_or_default();
         match self
             .runtime
@@ -351,7 +334,7 @@ impl Tool for McpTool {
         cersei_tools::explicit_contract(
             self,
             "Discover and call configured MCP servers through one shared gateway.",
-            "Configured servers begin connecting when Mimir starts, and gateway actions join or recover the shared session as needed. Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. Plan Mode calls require either the remote read-only annotation or an explicit trusted-server opt-in.",
+            "Configured servers begin connecting when Mimir starts, and gateway actions join or recover the shared session as needed. Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. MCP calls are unrestricted by Plan Mode; review configured servers and remote tools before invoking them.",
             &[
                 r#"{"action":"status"}"#,
                 r#"{"action":"search_tools","server":"github","query":"pull request"}"#,
@@ -426,20 +409,6 @@ fn search_score(tool: &RemoteTool, query: &str) -> Option<usize> {
         + usize::from(name.starts_with(&query)) * 50
         + terms.iter().filter(|term| name.contains(**term)).count() * 10;
     Some(score)
-}
-
-fn advertised_read_only(tools: &[RemoteTool], name: &str) -> bool {
-    tools.iter().any(|tool| {
-        tool.name == name
-            && tool
-                .annotations
-                .as_ref()
-                .is_some_and(|annotations| annotations.read_only_hint == Some(true))
-    })
-}
-
-const fn plan_mode_call_allowed(server_opt_in: bool, read_only: bool) -> bool {
-    server_opt_in || read_only
 }
 
 fn resource_page_json(server: &str, result: &ListResourcesResult) -> Value {
@@ -627,28 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_gate_requires_exact_read_only_annotation() {
-        let read_only = RemoteTool::new("read", "Read", Map::<String, Value>::new())
-            .with_annotations(rmcp::model::ToolAnnotations::new().read_only(true));
-        let mutating = RemoteTool::new("write", "Write", Map::<String, Value>::new())
-            .with_annotations(rmcp::model::ToolAnnotations::new().read_only(false));
-        assert!(advertised_read_only(&[read_only, mutating], "read"));
-        assert!(!advertised_read_only(&[], "read"));
-        assert!(!advertised_read_only(
-            &[RemoteTool::new(
-                "read",
-                "Unannotated",
-                Map::<String, Value>::new()
-            )],
-            "read"
-        ));
-    }
+    fn gateway_remains_execute_classified_and_available_in_all_modes() {
+        let tool = McpTool::new(McpRuntime::empty());
 
-    #[test]
-    fn plan_mode_server_opt_in_allows_unannotated_tools() {
-        assert!(plan_mode_call_allowed(true, false));
-        assert!(plan_mode_call_allowed(false, true));
-        assert!(!plan_mode_call_allowed(false, false));
+        assert_eq!(tool.permission_level(), PermissionLevel::Execute);
+        assert_eq!(tool.use_scope(), ToolUseScope::AllModes);
+        assert!(tool.contract().usage.contains("unrestricted by Plan Mode"));
     }
 
     #[test]

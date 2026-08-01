@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{Agent, context_analyzer::ContextAnalysis};
 use cersei_types::{StopReason, Usage};
 
-use super::tool_invocation::{PostHookPath, ToolExecutionResult, ToolRunRequest};
+use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
 
 pub(super) async fn run_turn_start_hooks(
     agent: &Agent,
@@ -202,7 +202,6 @@ pub(super) async fn run_post_tool_hooks(
     request: &ToolRunRequest,
     executed_input: &serde_json::Value,
     result: &ToolResult,
-    post_hook_path: PostHookPath,
 ) -> Vec<String> {
     let mut hook_ctx = HookContext::new(
         HookEvent::PostToolUse,
@@ -218,13 +217,8 @@ pub(super) async fn run_post_tool_hooks(
     hook_ctx.tool_result = Some(result.content.clone());
     hook_ctx.tool_is_error = Some(result.is_error);
 
-    let hook_run = match post_hook_path {
-        PostHookPath::Invocation => run_bounded_tool_hooks(agent, &hook_ctx, request).await,
-        PostHookPath::ApprovalTerminal => {
-            run_terminal_post_hooks(&agent.integrations.hooks, &hook_ctx).await
-        }
-    };
-    let HookRun::Completed(outcome) = hook_run else {
+    let HookRun::Completed(outcome) = run_bounded_tool_hooks(agent, &hook_ctx, request).await
+    else {
         return Vec::new();
     };
     warn_ignored_control("post-tool", HookEvent::PostToolUse, &outcome);
@@ -274,14 +268,7 @@ pub(super) async fn run_post_tool_batch_hooks(
         })
         .collect();
 
-    let hook_run = if results
-        .iter()
-        .any(|result| result.post_hook_path == PostHookPath::ApprovalTerminal)
-    {
-        run_terminal_post_hooks(&agent.integrations.hooks, &hook_ctx).await
-    } else {
-        run_bounded_hooks(&agent.integrations.hooks, &hook_ctx, deadline, cancel).await
-    };
+    let hook_run = run_bounded_hooks(&agent.integrations.hooks, &hook_ctx, deadline, cancel).await;
     let HookRun::Completed(outcome) = hook_run else {
         return Vec::new();
     };
@@ -307,23 +294,6 @@ async fn run_bounded_tool_hooks(
         &request.tool_ctx.cancel_token,
     )
     .await
-}
-
-const TERMINAL_POST_HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
-
-async fn run_terminal_post_hooks(
-    hooks: &[std::sync::Arc<dyn cersei_hooks::Hook>],
-    context: &HookContext,
-) -> HookRun {
-    match tokio::time::timeout(
-        TERMINAL_POST_HOOK_TIMEOUT,
-        cersei_hooks::run_hooks(hooks, context),
-    )
-    .await
-    {
-        Ok(outcome) => HookRun::Completed(outcome),
-        Err(_) => HookRun::Deadline,
-    }
 }
 
 async fn run_bounded_hooks(

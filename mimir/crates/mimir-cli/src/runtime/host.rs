@@ -28,7 +28,6 @@ pub(crate) struct SessionHostOpen {
     pub(crate) mode: SessionMode,
     pub(crate) interactive: bool,
     pub(crate) connection: Option<Connection>,
-    pub(crate) approver: Option<Arc<dyn cersei_agent::approval::Approver>>,
     pub(crate) mcp_servers: Vec<SessionMcpServer>,
     pub(crate) require_trace: bool,
 }
@@ -178,12 +177,11 @@ impl SessionHost {
             interactive: request.interactive,
             session_memory: Arc::clone(&memory),
             subagents: Some(subagents.clone()),
-            approver: request.approver,
         }) {
             Ok(agent) => agent,
             Err(error) => {
                 mcp.shutdown().await;
-                return Err(error.into());
+                return Err(error);
             }
         };
         let mut session = MimirSession::new();

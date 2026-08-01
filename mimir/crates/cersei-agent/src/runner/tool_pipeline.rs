@@ -170,10 +170,9 @@ pub(super) async fn execute_tool_once(
         workspace_state.write_to_details(&mut details);
     }
     projection.write_to_details(&mut details);
-    let presentation = result
-        .presentation
-        .clone()
-        .expect("completed tool results carry presentation metadata");
+
+    let presentation =
+        super::tool_results::write_completed_tool_presentation(&result, &mut details);
     FinishedTool {
         name: tool_name,
         id: tool_id,

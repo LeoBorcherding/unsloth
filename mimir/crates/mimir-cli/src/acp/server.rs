@@ -22,7 +22,7 @@ use agent_client_protocol::{
 
 use crate::headless::AcpArgs;
 
-use super::{error::invalid_request, sessions::SessionRegistry};
+use super::{commands, error::invalid_request, sessions::SessionRegistry};
 
 pub(crate) struct ServerState {
     initialized: AtomicBool,
@@ -110,7 +110,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
         .on_receive_request(
             async move |request: NewSessionRequest,
                         responder: Responder<NewSessionResponse>,
-                        _connection: ConnectionTo<Client>| {
+                        connection: ConnectionTo<Client>| {
                 new_state.require_initialized()?;
                 let response = new_state
                     .sessions
@@ -120,7 +120,9 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         &request.mcp_servers,
                     )
                     .await?;
-                responder.respond(response)
+                let session_id = response.session_id.clone();
+                responder.respond(response)?;
+                commands::advertise(&connection, session_id)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -129,6 +131,8 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         responder: Responder<LoadSessionResponse>,
                         connection: ConnectionTo<Client>| {
                 load_state.require_initialized()?;
+
+                let session_id = request.session_id.clone();
                 let options = load_state
                     .sessions
                     .activate_existing(
@@ -140,7 +144,8 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         &connection,
                     )
                     .await?;
-                responder.respond(LoadSessionResponse::new().config_options(options))
+                responder.respond(LoadSessionResponse::new().config_options(options))?;
+                commands::advertise(&connection, session_id)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -149,6 +154,8 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         responder: Responder<ResumeSessionResponse>,
                         connection: ConnectionTo<Client>| {
                 resume_state.require_initialized()?;
+
+                let session_id = request.session_id.clone();
                 let options = resume_state
                     .sessions
                     .activate_existing(
@@ -160,7 +167,8 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         &connection,
                     )
                     .await?;
-                responder.respond(ResumeSessionResponse::new().config_options(options))
+                responder.respond(ResumeSessionResponse::new().config_options(options))?;
+                commands::advertise(&connection, session_id)
             },
             agent_client_protocol::on_receive_request!(),
         )

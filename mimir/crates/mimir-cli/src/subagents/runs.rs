@@ -223,7 +223,7 @@ pub(crate) struct SubagentCompletion {
 pub(crate) struct SubagentType {
     pub name: String,
     pub description: String,
-    pub plan_safe: bool,
+    pub plan_eligible: bool,
     pub built_in: bool,
     pub source: Option<String>,
     pub effective_tools: Vec<String>,
@@ -994,9 +994,6 @@ impl SubagentRuns {
                     cleanup_failure = Some(format!(
                         "Subagent runtime cleanup failed after attempt {attempt}: {error}"
                     ));
-                    if attempt < 2 {
-                        continue;
-                    }
                 }
             }
         }

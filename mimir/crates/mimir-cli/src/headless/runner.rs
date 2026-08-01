@@ -48,7 +48,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
                 mode: args.mode,
                 interactive: false,
                 connection: None,
-                approver: None,
                 mcp_servers: Vec::new(),
                 require_trace: true,
             },

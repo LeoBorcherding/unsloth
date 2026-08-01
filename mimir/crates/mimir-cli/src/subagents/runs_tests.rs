@@ -821,7 +821,6 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
             interactive: false,
             session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
             subagents: None,
-            approver: None,
         })
         .expect("parent agent should claim its artifact root");
     let parent_root = session
@@ -1200,7 +1199,7 @@ async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
     runs.set_types(vec![SubagentType {
         name: "agent".to_string(),
         description: "Test agent".to_string(),
-        plan_safe: false,
+        plan_eligible: false,
         built_in: true,
         source: None,
         effective_tools: Vec::new(),

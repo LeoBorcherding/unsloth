@@ -212,8 +212,8 @@ fn render_definitions(agents: &AgentsOverlay, area: Rect, buffer: &mut Buffer) {
             } else {
                 "custom"
             };
-            let plan = if definition.plan_safe {
-                " · plan-safe"
+            let plan = if definition.plan_eligible {
+                " · plan-eligible"
             } else {
                 ""
             };
@@ -408,7 +408,7 @@ mod tests {
         SubagentType {
             name: "reviewer".to_string(),
             description: "Reviews focused changes".to_string(),
-            plan_safe: true,
+            plan_eligible: true,
             built_in: false,
             source: Some("/workspace/.mimir/agents/reviewer.md".to_string()),
             effective_tools: vec!["read_file".to_string(), "grep".to_string()],
@@ -436,6 +436,8 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains("reviewer"));
+
+        assert!(text.contains("plan-eligible"));
         assert!(!text.contains("anthropic/claude-sonnet-4"));
         assert!(text.contains("read_file, grep"));
         assert!(text.contains("/workspace/.mimir/agents/reviewer.md"));

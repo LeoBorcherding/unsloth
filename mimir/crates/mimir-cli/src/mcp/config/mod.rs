@@ -20,7 +20,6 @@ pub(super) struct ServerConfig {
     pub(super) transport: TransportConfig,
     pub(super) connect_timeout: Duration,
     pub(super) request_timeout: Duration,
-    pub(super) allow_in_plan_mode: bool,
     pub(super) serialize_requests: bool,
 }
 
@@ -296,32 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_opt_in_is_explicit_and_defaults_off() {
-        let default = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "command": "mcp-server"
-        }))
-        .expect("object");
-        let enabled = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "command": "mcp-server",
-            "allowInPlanMode": true
-        }))
-        .expect("object");
-
-        assert!(
-            !parse_server("default", &default, &mut Vec::new())
-                .expect("valid")
-                .expect("enabled")
-                .allow_in_plan_mode
-        );
-        assert!(
-            parse_server("enabled", &enabled, &mut Vec::new())
-                .expect("valid")
-                .expect("enabled")
-                .allow_in_plan_mode
-        );
-    }
-
-    #[test]
     fn request_serialization_is_explicit_and_defaults_off() {
         let default = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
             "command": "mcp-server"
@@ -409,11 +382,6 @@ mod tests {
                 "request timeout type",
                 serde_json::json!({ "command": "server", "requestTimeoutMs": 1.5 }),
                 "`requestTimeoutMs` must be a positive integer",
-            ),
-            (
-                "plan opt-in type",
-                serde_json::json!({ "command": "server", "allowInPlanMode": "yes" }),
-                "`allowInPlanMode` has the wrong type",
             ),
             (
                 "serialization type",

@@ -15,8 +15,7 @@ Usage:
   mimir acp [--approve|--no-approve]
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
-`--approve` and `--no-approve` override project trust only. ACP tool permissions
-remain client-directed.
+`--approve` and `--no-approve` override project trust only.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

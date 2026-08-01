@@ -73,6 +73,8 @@ pub(super) async fn record_tool_results(
         promote_execution_phase(execution, &tool_name, &tool_input, &result);
         let mut details = result.details();
         projection.write_to_details(&mut details);
+
+        let presentation = write_completed_tool_presentation(&result, &mut details);
         if let Some(workspace_state) = workspace_state {
             workspace_state.write_to_details(&mut details);
         }
@@ -92,7 +94,7 @@ pub(super) async fn record_tool_results(
             is_error: result.is_error,
             details: details.clone(),
             output_profile: result.output_profile.clone(),
-            presentation: completed_tool_presentation(&result),
+            presentation,
             duration,
         };
         emit_completed_tool_event(
@@ -257,11 +259,16 @@ pub(super) fn record_runtime_observation(
     workspace_changed.then(|| agent.runtime.tool_runtime.workspace_runtime_state())
 }
 
-fn completed_tool_presentation(result: &ToolResult) -> ToolPresentation {
-    result
+pub(super) fn write_completed_tool_presentation(
+    result: &ToolResult,
+    details: &mut serde_json::Value,
+) -> ToolPresentation {
+    let presentation = result
         .presentation
         .clone()
-        .expect("completed tool results carry presentation metadata")
+        .expect("completed tool results carry presentation metadata");
+    presentation.write_to_details(details);
+    presentation
 }
 
 #[cfg(test)]
@@ -332,7 +339,6 @@ mod tests {
                 result: ToolResult::success("completed side effect")
                     .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic)),
                 duration: Duration::from_millis(5),
-                post_hook_path: super::super::tool_invocation::PostHookPath::Invocation,
             }],
             &mut guidance,
         )
@@ -390,7 +396,6 @@ mod tests {
                 tool_input: serde_json::Value::Null,
                 result,
                 duration: Duration::from_millis(5),
-                post_hook_path: super::super::tool_invocation::PostHookPath::Invocation,
             }],
             &mut guidance,
         )

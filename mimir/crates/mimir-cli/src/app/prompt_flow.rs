@@ -1,6 +1,6 @@
 use crate::app::events::AppEvent;
 use crate::commands::{
-    CommandId, McpCommand, inline_command_id, parse_mcp_command, slash_command_tail_for_id,
+    McpCommand, SessionCommand, TuiCommand, init_run_input, parse_inline_command,
 };
 use crate::state::{InputMode, SubmittedPrompt};
 use std::fmt::Write as _;
@@ -8,42 +8,6 @@ use std::fmt::Write as _;
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence, ThinkingEffort};
 
 use super::{AgentTurnInterruption, App};
-
-const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
-
-## Objective
-- Create a project-root `AGENTS.md` file that gives future coding agents concise, durable context for working in this repository.
-
-## Preflight
-- Check whether `AGENTS.md` already exists in the current working directory.
-- If it exists, do not modify it. Report that it already exists and stop.
-
-## Repository Investigation
-- Inspect the repository before writing.
-- Use evidence from manifests, README files, source layout, tests, configuration, scripts, and existing conventions.
-- Include concrete commands, paths, and naming patterns only when verified.
-- Omit unknown details instead of guessing.
-
-## Document Requirements
-- Title the document `Repository Guidelines`.
-- Use Markdown headings and short, direct bullets.
-- Aim for 200-500 words unless the repository clearly needs more.
-- Keep guidance durable: avoid current session state, active plans, chat history, and speculation.
-- Modify only the project-root `AGENTS.md`.
-
-## Recommended Sections
-Adapt or omit sections based on what the repository contains:
-- Project Structure & Module Organization
-- Build, Test, and Development Commands
-- Coding Style & Naming Conventions
-- Testing Guidelines
-- Architecture or Implementation Notes
-- Security & Configuration Notes
-- Agent Workflow Notes
-
-## Completion
-- After writing `AGENTS.md`, summarize what was created and mention important unknowns that were intentionally left out.
-"#;
 
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
@@ -644,75 +608,53 @@ impl App {
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {
-        let trimmed = prompt.trim();
-        let Some(command) = inline_command_id(trimmed) else {
+        let Some(command) = parse_inline_command(prompt) else {
             return false;
         };
-
         match command {
-            CommandId::New => self.events.send(AppEvent::NewSession),
-            CommandId::Sessions => self.open_sessions(),
-            CommandId::Agents => self.open_agents(),
-            CommandId::Tree => self.events.send(AppEvent::OpenTree),
-            CommandId::Compress => {
-                let arguments =
-                    slash_command_tail_for_id(trimmed, CommandId::Compress).unwrap_or_default();
-                if arguments.is_empty() {
-                    self.queue_context_compression();
-                } else {
-                    self.state
-                        .push_system("Usage: /compress (this command takes no arguments)");
-                    self.state.set_status("Compression not queued");
-                }
-            }
-            CommandId::Quit => self.events.send(AppEvent::Quit),
-            CommandId::Init => {
-                let focus = slash_command_tail_for_id(trimmed, CommandId::Init).unwrap_or_default();
-                self.submit_init_prompt(focus);
-            }
-            CommandId::Mcp => {
-                let command =
-                    slash_command_tail_for_id(trimmed, CommandId::Mcp).unwrap_or_default();
-                self.handle_mcp_command(command);
-            }
-            CommandId::Plan => {
-                let plan_prompt =
-                    slash_command_tail_for_id(trimmed, CommandId::Plan).unwrap_or_default();
-                if plan_prompt.is_empty() {
-                    self.toggle_plan_mode();
-                } else {
-                    self.set_input_mode(InputMode::Plan);
-                    if !self.state.plan.review_is_pending() {
-                        self.state.plan.begin_planning();
-                    }
-                    self.start_agent_prompt(SubmittedPrompt::new(
-                        plan_prompt.to_string(),
-                        Vec::new(),
-                        Vec::new(),
-                    ));
-                }
-            }
-            CommandId::Effort => {
-                let effort =
-                    slash_command_tail_for_id(trimmed, CommandId::Effort).unwrap_or_default();
-                self.handle_thinking_effort_command(effort);
-            }
-            CommandId::Model | CommandId::Settings | CommandId::Help => {
-                return false;
+            Ok(command) => self.execute_tui_command(command),
+            Err(message) => {
+                self.state.push_system(message);
+                self.state.set_status("Command rejected");
             }
         }
         true
     }
 
-    fn handle_mcp_command(&mut self, command: &str) {
-        let command = match parse_mcp_command(command) {
-            Ok(command) => command,
-            Err(message) => {
-                self.state.push_system(message);
-                self.state.set_status("MCP command rejected");
-                return;
+    pub(super) fn execute_tui_command(&mut self, command: TuiCommand) {
+        match command {
+            TuiCommand::Session(command) => self.execute_session_command(command),
+            TuiCommand::New => self.events.send(AppEvent::NewSession),
+            TuiCommand::Sessions => self.open_sessions(),
+            TuiCommand::Agents => self.open_agents(),
+            TuiCommand::Tree => self.events.send(AppEvent::OpenTree),
+            TuiCommand::Mcp(command) => self.run_mcp_command(command),
+            TuiCommand::Effort(effort) => {
+                self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default())
             }
-        };
+            TuiCommand::Quit => self.events.send(AppEvent::Quit),
+        }
+    }
+
+    fn execute_session_command(&mut self, command: SessionCommand) {
+        match command {
+            SessionCommand::Compress => self.queue_context_compression(),
+            SessionCommand::Init { focus } => {
+                self.submit_init_prompt(focus.as_deref().unwrap_or_default())
+            }
+            SessionCommand::Plan { task } => {
+                self.set_input_mode(InputMode::Plan);
+                if !self.state.plan.review_is_pending() {
+                    self.state.plan.begin_planning();
+                }
+                if let Some(task) = task {
+                    self.start_agent_prompt(SubmittedPrompt::new(task, Vec::new(), Vec::new()));
+                }
+            }
+        }
+    }
+
+    fn run_mcp_command(&mut self, command: McpCommand) {
         let request_id = self.next_background_request_id();
         let session_id = self.session_config.id.clone();
         self.pending_mcp_command = Some(super::PendingMcpCommand {
@@ -841,12 +783,9 @@ impl App {
     }
 
     pub(super) fn submit_init_prompt(&mut self, focus: &str) {
-        if self.state.is_plan_mode() {
-            self.toggle_plan_mode();
-        } else if self.state.is_shell_mode() {
-            self.set_input_mode(InputMode::Chat);
-        }
-        self.start_agent_input(init_run_input(focus));
+        self.set_input_mode(InputMode::Chat);
+        self.state.plan.finish_planning();
+        self.start_agent_input(init_run_input((!focus.trim().is_empty()).then_some(focus)));
     }
 
     pub(super) fn toggle_plan_mode(&mut self) {
@@ -932,16 +871,11 @@ async fn persist_follow_up_status_with_store(
     Ok(())
 }
 
+#[cfg(test)]
 fn init_prompt_text(focus: &str) -> String {
-    let focus = focus.trim();
-    if focus.is_empty() {
-        return INIT_PROMPT.trim_end().to_string();
-    }
-    format!("{}\n\n## User Focus\n{focus}", INIT_PROMPT.trim_end())
-}
-
-fn init_run_input(focus: &str) -> cersei_agent::RunInput {
-    cersei_agent::RunInput::code_task(init_prompt_text(focus))
+    init_run_input((!focus.trim().is_empty()).then_some(focus))
+        .visible_text()
+        .to_string()
 }
 
 fn thinking_effort_command_message(requested: ThinkingEffort, effective: ThinkingEffort) -> String {

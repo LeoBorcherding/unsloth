@@ -2,6 +2,8 @@
 
 mod actor;
 
+mod commands;
+
 mod config;
 
 mod content;
@@ -12,7 +14,6 @@ mod plans;
 
 mod lifecycle;
 
-mod permissions;
 mod server;
 mod sessions;
 mod tools;

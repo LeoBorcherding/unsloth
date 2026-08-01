@@ -26,9 +26,8 @@ use crate::{
 use super::{
     config::ConfigState,
     content::{prompt_input, send_agent_text},
-    error::{internal, invalid_request},
+    error::{internal, invalid_params, invalid_request},
     events::EventTranslator,
-    permissions::AcpApprover,
 };
 
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,8 +83,6 @@ pub(super) struct SessionActor {
     lifecycle: StdMutex<ActorLifecycle>,
     host_operation: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
-    approver: Arc<AcpApprover>,
-
     config: StdMutex<ConfigState>,
     config_pending: StdMutex<Option<ConfigState>>,
     superseded_hosts: Mutex<Vec<SessionHost>>,
@@ -100,7 +97,6 @@ impl SessionActor {
     pub(super) fn new(
         host: SessionHost,
         mcp_servers: Vec<SessionMcpServer>,
-        approver: Arc<AcpApprover>,
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
         restored_projection: Option<&cersei_memory::SessionProjectionSnapshot>,
     ) -> Result<Self, (agent_client_protocol::Error, SessionHost)> {
@@ -119,7 +115,6 @@ impl SessionActor {
             lifecycle: StdMutex::new(ActorLifecycle::default()),
             host_operation: Mutex::new(()),
             prompt_cancel,
-            approver,
             config_pending: StdMutex::new(restored_projection.is_some().then(|| config.clone())),
             config: StdMutex::new(config),
             superseded_hosts: Mutex::new(Vec::new()),
@@ -210,7 +205,6 @@ impl SessionActor {
                 mode: effective.mode,
                 interactive: false,
                 connection: None,
-                approver: Some(self.approver.clone()),
                 mcp_servers: self.session_mcp.clone(),
                 require_trace: false,
             },
@@ -357,7 +351,6 @@ impl SessionActor {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
 
-        self.approver.set_connection(connection.clone());
         let pending = self
             .config_pending
             .lock()
@@ -375,6 +368,71 @@ impl SessionActor {
                 .lock()
                 .expect("ACP pending config mutex poisoned") = None;
         }
+        let input = {
+            let locked = self.host.lock().await;
+            let host = locked
+                .as_ref()
+                .ok_or_else(|| invalid_request("session is closed"))?;
+            prompt_input(&host.config().cwd, &request.prompt)?
+        };
+        let mut input = input;
+        let mut command_mode = None;
+        if let Some(command) = crate::commands::parse_session_command(input.visible_text()) {
+            let command = command.map_err(|error| invalid_params(error.to_string()))?;
+            match command {
+                crate::commands::SessionCommand::Compress => {
+                    let locked = self.host.lock().await;
+                    let host = locked
+                        .as_ref()
+                        .ok_or_else(|| invalid_request("session is closed"))?;
+                    let result = host.session().compress_context(token).await;
+                    return if token.is_cancelled() {
+                        Ok(PromptResponse::new(StopReason::Cancelled))
+                    } else {
+                        result
+                            .map_err(|error| {
+                                internal(format!("failed to compress context: {error}"))
+                            })
+                            .and_then(|outcome| {
+                                send_agent_text(
+                                    &connection,
+                                    &request.session_id,
+                                    compression_message(&outcome),
+                                )?;
+                                Ok(PromptResponse::new(StopReason::EndTurn))
+                            })
+                    };
+                }
+                crate::commands::SessionCommand::Plan { task } => {
+                    command_mode = Some(SessionMode::Plan);
+                    let Some(task) = task else {
+                        let selected = self
+                            .config
+                            .lock()
+                            .expect("ACP config mutex poisoned")
+                            .clone()
+                            .with_mode(SessionMode::Plan);
+                        self.rebuild_host(&selected, true, Some(token)).await?;
+                        send_agent_text(&connection, &request.session_id, "Plan mode enabled.")?;
+                        return Ok(PromptResponse::new(StopReason::EndTurn));
+                    };
+                    input = RunInput::new(task);
+                }
+                crate::commands::SessionCommand::Init { focus } => {
+                    command_mode = Some(SessionMode::Build);
+                    input = crate::commands::init_run_input(focus.as_deref());
+                }
+            }
+        }
+        if let Some(mode) = command_mode {
+            let selected = self
+                .config
+                .lock()
+                .expect("ACP config mutex poisoned")
+                .clone()
+                .with_mode(mode);
+            self.rebuild_host(&selected, true, Some(token)).await?;
+        }
         let prompt_mode = self
             .config
             .lock()
@@ -386,8 +444,6 @@ impl SessionActor {
         let host = locked
             .as_mut()
             .ok_or_else(|| invalid_request("session is closed"))?;
-
-        let input = prompt_input(&host.config().cwd, &request.prompt)?;
         {
             let lifecycle = self.lifecycle.lock().expect("ACP lifecycle mutex poisoned");
             lifecycle.ensure_active()?;
@@ -601,6 +657,36 @@ fn retain_unsettled<T>(outcomes: Vec<(T, bool)>) -> Vec<T> {
         .collect()
 }
 
+fn compression_message(outcome: &cersei_agent::HistoryCompressionOutcome) -> &'static str {
+    match outcome {
+        cersei_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
+        cersei_agent::HistoryCompressionOutcome::NoCompletedHistory => {
+            "There is no completed history to compress."
+        }
+        cersei_agent::HistoryCompressionOutcome::TimeUnavailable => {
+            "Not enough execution time remains to compress context."
+        }
+        cersei_agent::HistoryCompressionOutcome::SessionChanged => {
+            "Session changed while compressing context."
+        }
+    }
+}
+
+fn map_stop_reason(reason: &cersei_types::StopReason) -> agent_client_protocol::Result<StopReason> {
+    match reason {
+        cersei_types::StopReason::EndTurn | cersei_types::StopReason::StopSequence => {
+            Ok(StopReason::EndTurn)
+        }
+        cersei_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
+        cersei_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
+        cersei_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
+        cersei_types::StopReason::Deadline => Ok(StopReason::MaxTurnRequests),
+        cersei_types::StopReason::ToolUse | cersei_types::StopReason::Error => Err(internal(
+            "Mimir ended in an impossible terminal tool/error state",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +725,37 @@ mod tests {
             vec!["retry-a", "retry-b"]
         );
     }
+    #[test]
+    fn compression_outcomes_have_distinct_user_messages() {
+        use cersei_agent::HistoryCompressionOutcome;
+
+        let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+            "session",
+            0,
+            &cersei_memory::SessionTranscript::default(),
+            &cersei_memory::SessionLeafTarget::Default,
+        )
+        .expect("empty projection");
+        assert_eq!(
+            compression_message(&HistoryCompressionOutcome::Applied {
+                projection: projection.into(),
+                input_token_estimate: 1,
+            }),
+            "Context compressed."
+        );
+        assert_eq!(
+            compression_message(&HistoryCompressionOutcome::NoCompletedHistory),
+            "There is no completed history to compress."
+        );
+        assert_eq!(
+            compression_message(&HistoryCompressionOutcome::TimeUnavailable),
+            "Not enough execution time remains to compress context."
+        );
+        assert_eq!(
+            compression_message(&HistoryCompressionOutcome::SessionChanged),
+            "Session changed while compressing context."
+        );
+    }
 
     #[test]
     fn config_persistence_batches_branch_state_and_selected_mode() {
@@ -664,20 +781,5 @@ mod tests {
             selected.origin(),
             cersei_agent::turn_mode::ModeSelectionOrigin::Requested
         );
-    }
-}
-
-fn map_stop_reason(reason: &cersei_types::StopReason) -> agent_client_protocol::Result<StopReason> {
-    match reason {
-        cersei_types::StopReason::EndTurn | cersei_types::StopReason::StopSequence => {
-            Ok(StopReason::EndTurn)
-        }
-        cersei_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
-        cersei_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
-        cersei_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
-        cersei_types::StopReason::Deadline => Ok(StopReason::MaxTurnRequests),
-        cersei_types::StopReason::ToolUse | cersei_types::StopReason::Error => Err(internal(
-            "Mimir ended in an impossible terminal tool/error state",
-        )),
     }
 }

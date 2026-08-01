@@ -99,7 +99,6 @@ impl SessionMcpServer {
                 },
                 connect_timeout: Duration::from_secs(30),
                 request_timeout: Duration::from_mins(5),
-                allow_in_plan_mode: false,
                 serialize_requests: false,
             },
         )
