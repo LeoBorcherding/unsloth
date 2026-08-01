@@ -60,6 +60,7 @@ impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
         if let Some(run_cancel) = self.agent.runtime.active_run_cancel.lock().take() {
             run_cancel.cancel();
+            self.agent.runtime.active_run_idle.notify_waiters();
         }
     }
 }

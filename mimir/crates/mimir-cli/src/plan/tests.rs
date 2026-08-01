@@ -479,3 +479,22 @@ fn load_ignores_slug_with_wrong_session_frontmatter() {
             .contains("invalid session identity metadata")
     );
 }
+#[test]
+fn delete_for_session_removes_only_owned_plan_files() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+    let owned = store
+        .save("session-a", "owned", "# Requirements\nOwned")
+        .expect("owned plan should save");
+    let sibling = store
+        .save("session-b", "sibling", "# Requirements\nSibling")
+        .expect("sibling plan should save");
+
+    assert_eq!(store.delete_for_session("session-a").expect("delete"), 1);
+    assert!(!owned.path.exists());
+    assert!(sibling.path.exists());
+    assert_eq!(
+        store.delete_for_session("session-a").expect("idempotent"),
+        0
+    );
+}

@@ -38,6 +38,7 @@ pub use snapshot::{
 pub use transcript::SessionTranscript;
 pub use tree_rows::{SessionTreeRow, SessionTreeRowKind};
 pub(crate) use validate::{
-    CanonicalEntryValidator, validate_branch_summary, validate_compaction, validate_file_context,
-    validate_plan_lifecycle, validate_prompt_command, validate_run_lifecycle,
+    CanonicalEntryValidator, validate_branch_state, validate_branch_summary, validate_compaction,
+    validate_file_context, validate_plan_lifecycle, validate_prompt_command,
+    validate_run_lifecycle,
 };

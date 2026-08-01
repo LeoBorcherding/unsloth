@@ -40,6 +40,8 @@ struct BuilderRuntimeSettings {
 }
 
 struct BuilderIntegrations {
+    approver: Option<Arc<dyn crate::approval::Approver>>,
+
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,
@@ -83,6 +85,8 @@ impl Default for AgentBuilder {
                 cache_environment: Vec::new(),
             },
             integrations: BuilderIntegrations {
+                approver: None,
+
                 memory: None,
                 hooks: Vec::new(),
                 event_handler: None,
@@ -264,6 +268,20 @@ impl AgentBuilder {
         self
     }
 
+    /// Attaches the host approval port for parent Write and Execute tool calls.
+    #[must_use]
+    pub fn approver(mut self, approver: impl crate::approval::Approver + 'static) -> Self {
+        self.integrations.approver = Some(Arc::new(approver));
+        self
+    }
+
+    /// Attaches an already shared host approval port.
+    #[must_use]
+    pub fn shared_approver(mut self, approver: Arc<dyn crate::approval::Approver>) -> Self {
+        self.integrations.approver = Some(approver);
+        self
+    }
+
     #[must_use]
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.conversation.session_id = Some(id.into());
@@ -397,6 +415,8 @@ impl AgentBuilder {
                 summary,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
+                active_run_idle: tokio::sync::Notify::new(),
+                active_run_tasks: parking_lot::Mutex::new(Vec::new()),
                 selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
@@ -404,6 +424,8 @@ impl AgentBuilder {
                 cache_environment: self.runtime.cache_environment,
             },
             integrations: AgentIntegrations {
+                approver: self.integrations.approver,
+
                 memory: self.integrations.memory,
                 hooks: self.integrations.hooks,
                 event_handler: self.integrations.event_handler,

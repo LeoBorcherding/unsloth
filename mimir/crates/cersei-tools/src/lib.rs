@@ -56,9 +56,10 @@ pub use contract::{
 pub use file_context::{FileContextRecord, FileContextSource};
 #[doc(inline)]
 pub use output::{
-    FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
-    FileChangeStatus, FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile,
-    ShellExecutionMetadata, ToolOutputProfile,
+    FileChangeContents, FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind,
+    FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
+    MAX_FILE_CHANGE_CONTENT_BYTES, RetrievalAnchor, RetrievalProfile, ShellExecutionMetadata,
+    ToolOutputProfile,
 };
 pub use result::{ToolResult, ToolRetryPolicy};
 

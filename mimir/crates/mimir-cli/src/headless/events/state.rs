@@ -1,16 +1,11 @@
 use std::path::PathBuf;
 
 use cersei_agent::{SessionMode, events::SessionEvent};
-use cersei_memory::{
-    JsonlSessionStore, PlanLifecycleStatus, SessionAppendItem, SessionAppendParent,
-};
 use cersei_types::PlanProposal;
-use color_eyre::eyre::Result;
 
 use crate::{
     events::{EventOutcome, EventRunState, EventRunStatsSummary, EventToolSummary, PlanEventState},
-    plan::{PlanDocument, PlanStore},
-    session::SessionConfig,
+    plan::PlanDocument,
 };
 
 #[derive(Debug, Default)]
@@ -27,64 +22,17 @@ impl RunState {
         }
     }
 
-    pub(in crate::headless) async fn record_event(
+    pub(in crate::headless) fn observe_event(
         &mut self,
         event: &SessionEvent,
-        session: &SessionConfig,
-        plan_store: &PlanStore,
-        session_store: &JsonlSessionStore,
         mode: SessionMode,
-    ) -> Result<()> {
-        let outcome = EventOutcome::from_event(event);
-        self.run.record_outcome(outcome, mode);
-        if let EventOutcome::PlanSubmitted(update) | EventOutcome::PlanUpdated(update) = outcome
-            && self.run.mode() == Some(SessionMode::Plan)
-            && update.session_id == session.id
-        {
-            let current_document = self.resolve_plan_document(session, session_store).await?;
-            let document = if let Some(current_document) = current_document.as_ref() {
-                plan_store.save_submitted_document(current_document, update.plan)?
-            } else {
-                plan_store.save_submitted(&session.id, update.plan)?
-            };
-            session_store
-                .append_entries(
-                    &session.id,
-                    SessionAppendParent::Active,
-                    &[SessionAppendItem::PlanLifecycle(document.lifecycle(
-                        PlanLifecycleStatus::ReviewPending,
-                        Some(update.id.to_string()),
-                    ))],
-                )
-                .await?;
+        plan_document: Option<PlanDocument>,
+    ) {
+        self.run
+            .record_outcome(EventOutcome::from_event(event), mode);
+        if let Some(document) = plan_document {
             self.plan.update(document);
         }
-        Ok(())
-    }
-
-    async fn resolve_plan_document(
-        &self,
-        session: &SessionConfig,
-        session_store: &JsonlSessionStore,
-    ) -> Result<Option<PlanDocument>> {
-        if let Some(document) = self
-            .plan
-            .document()
-            .filter(|document| document.session_id == session.id && document.path.exists())
-        {
-            return Ok(Some(document.clone()));
-        }
-
-        let active_leaf = session_store.active_leaf_target(&session.id).await?;
-        let projection = session_store
-            .project_session(&session.id, active_leaf)
-            .await?;
-        let Some(lifecycle) = projection.plan_lifecycle.as_ref() else {
-            return Ok(None);
-        };
-        let artifact =
-            PlanStore::for_cwd(&session.cwd).artifact_snapshot(&session.id, &lifecycle.artifact);
-        PlanStore::load_artifact(&artifact)
     }
 
     pub(in crate::headless) fn pin_primary_result(&mut self) {

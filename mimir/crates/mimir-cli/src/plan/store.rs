@@ -131,6 +131,34 @@ impl PlanStore {
         load_document(session_id, slug, path)
     }
 
+    /// Removes only plan files whose frontmatter belongs to `session_id`.
+    pub fn delete_for_session(&self, session_id: &str) -> color_eyre::Result<usize> {
+        cersei_memory::validate_session_id(session_id)?;
+        let Some(root) = cersei_memory::contained_fs::ContainedDir::open(&self.root, false)? else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for name in root.entry_names(Path::new(""))? {
+            let path = Path::new(&name);
+            if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+                continue;
+            }
+            let markdown = match root.read(path) {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(markdown) => markdown,
+                    Err(_) => continue,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if frontmatter_session_id(&markdown).as_deref() == Some(session_id) {
+                root.remove_file(path)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     pub fn load_artifact(
         artifact: &PlanArtifactSnapshot,
     ) -> color_eyre::Result<Option<PlanDocument>> {

@@ -21,6 +21,18 @@ pub(crate) fn tool_output_artifact_dir(
         .join(session_id))
 }
 
+pub(crate) fn delete_tool_output_artifacts(
+    session_dir: &Path,
+    session_id: &str,
+) -> cersei_types::Result<bool> {
+    let path = tool_output_artifact_dir(session_dir, session_id)?;
+    let Some(root) = cersei_memory::contained_fs::ContainedDir::open(path, false)? else {
+        return Ok(false);
+    };
+    root.remove_self()?;
+    Ok(true)
+}
+
 /// Optional lightweight classifier model settings for mode routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierSettings {
@@ -514,5 +526,21 @@ mod tests {
             map.map(ThinkingEffort::Max.reasoning_effort()).as_deref(),
             Some("max")
         );
+    }
+    #[test]
+    fn artifact_deletion_removes_only_the_exact_session_tree() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session_dir = temp.path().join("sessions");
+        let owned = tool_output_artifact_dir(&session_dir, "session-a").expect("owned path");
+        let sibling = tool_output_artifact_dir(&session_dir, "session-b").expect("sibling path");
+        fs::create_dir_all(&owned).expect("owned tree");
+        fs::create_dir_all(&sibling).expect("sibling tree");
+        fs::write(owned.join("output.txt"), "owned").expect("owned file");
+        fs::write(sibling.join("output.txt"), "sibling").expect("sibling file");
+
+        assert!(delete_tool_output_artifacts(&session_dir, "session-a").expect("delete"));
+        assert!(!owned.exists());
+        assert!(sibling.exists());
+        assert!(!delete_tool_output_artifacts(&session_dir, "session-a").expect("idempotent"));
     }
 }

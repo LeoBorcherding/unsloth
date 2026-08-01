@@ -10,11 +10,16 @@ mod args;
 mod events;
 mod runner;
 
+#[cfg(test)]
+use crate::runtime::{
+    SessionEventPersistence, SessionHost, SessionHostFollowUp, next_subagent_follow_up_for,
+};
 #[allow(unused_imports)]
-pub(crate) use args::{Command, ContractDumpArgs, RunArgs};
+pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, RunArgs};
 use args::{ContractDumpFormat, USAGE};
 #[cfg(test)]
 use args::{OutputFormat, PromptSource, parse_args};
+
 #[cfg(test)]
 use cersei_agent::{
     ExecutionBudgetSource, ExecutionWindow, RunInput,
@@ -25,10 +30,7 @@ use events::RunState;
 pub(crate) use runner::run;
 
 #[cfg(test)]
-use runner::{
-    HeadlessFollowUp, RunOutput, next_subagent_follow_up, queued_subagent_follow_up,
-    start_headless_session, validate_terminal_state,
-};
+use runner::{RunOutput, validate_terminal_state};
 use runner::{mode_name, path_string};
 #[cfg(test)]
 use tokio::sync::mpsc;
@@ -183,8 +185,8 @@ mod tests {
     #[test]
     fn headless_session_start_reports_missing_agent_exactly() {
         let mut session = MimirSession::new();
-        let subagents = crate::subagents::runs::SubagentRuns::new("headless-start", 1, |_| {});
-        let error = start_headless_session(&mut session, RunInput::new("task"), None, &subagents)
+        let error = session
+            .start(RunInput::new("task"))
             .expect_err("session start without an agent should fail");
 
         assert_eq!(error.to_string(), "no Mimir session agent is attached");
@@ -205,18 +207,14 @@ mod tests {
         let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
         let plan_store = PlanStore::for_cwd(temp.path());
         let mut state = RunState::new();
-        state
-            .record_event(
-                &SessionEvent::Run(cersei_agent::events::RunEvent::Error(
-                    "provider failed before completion".to_string(),
-                )),
-                &session,
-                &plan_store,
-                &memory,
-                SessionMode::Build,
-            )
+        let event = SessionEvent::Run(cersei_agent::events::RunEvent::Error(
+            "provider failed before completion".to_string(),
+        ));
+        let plan_document = SessionEventPersistence::default()
+            .apply(&event, SessionMode::Build, &session, &plan_store, &memory)
             .await
-            .expect("run error should record");
+            .expect("run error should persist");
+        state.observe_event(&event, SessionMode::Build, plan_document);
 
         let error = validate_terminal_state(&state).expect_err("recorded run error should fail");
         assert_eq!(error.to_string(), "provider failed before completion");
@@ -279,8 +277,8 @@ mod tests {
             activity: "working".to_string(),
         });
 
-        let HeadlessFollowUp::FollowUp(first_batch) =
-            next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await
+        let SessionHostFollowUp::Ready(first_batch) =
+            next_subagent_follow_up_for(&runs, &mut completion_rx, "headless-session", None).await
         else {
             panic!("ready completions should produce a follow-up");
         };
@@ -304,8 +302,8 @@ mod tests {
         assert_eq!(input.active_subagents().len(), 1);
         assert_eq!(input.active_subagents()[0].agent_id, "agent-still-running");
 
-        let HeadlessFollowUp::FollowUp(second_batch) =
-            next_subagent_follow_up(&runs, &mut completion_rx, "headless-session", None).await
+        let SessionHostFollowUp::Ready(second_batch) =
+            next_subagent_follow_up_for(&runs, &mut completion_rx, "headless-session", None).await
         else {
             panic!("remaining completions should stay queued");
         };
@@ -356,8 +354,9 @@ mod tests {
         );
         tokio::time::advance(Duration::from_secs(81)).await;
 
-        let HeadlessFollowUp::Deferred(completions) =
-            next_subagent_follow_up(&runs, &mut completion_rx, "late-session", Some(&window)).await
+        let SessionHostFollowUp::Deferred(completions) =
+            next_subagent_follow_up_for(&runs, &mut completion_rx, "late-session", Some(&window))
+                .await
         else {
             panic!("ready completion should be deferred");
         };
@@ -371,7 +370,7 @@ mod tests {
                 "late-session",
                 cersei_memory::SessionAppendParent::Active,
                 &[cersei_memory::SessionAppendItem::PromptCommand(
-                    queued_subagent_follow_up(completions),
+                    SessionHost::queued_subagent_follow_up(completions),
                 )],
             )
             .await
@@ -394,6 +393,30 @@ mod tests {
                 project_trust_override: None
             }
         );
+    }
+
+    #[test]
+    fn parse_acp_supports_project_trust_overrides_only() {
+        assert_eq!(
+            parse_args(["mimir", "acp"]).unwrap(),
+            Command::Acp(AcpArgs {
+                project_trust_override: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["mimir", "acp", "--approve"]).unwrap(),
+            Command::Acp(AcpArgs {
+                project_trust_override: Some(true),
+            })
+        );
+        assert_eq!(
+            parse_args(["mimir", "acp", "--no-approve"]).unwrap(),
+            Command::Acp(AcpArgs {
+                project_trust_override: Some(false),
+            })
+        );
+        assert!(parse_args(["mimir", "acp", "--approve", "--no-approve"]).is_err());
+        assert!(parse_args(["mimir", "acp", "unexpected"]).is_err());
     }
 
     #[test]

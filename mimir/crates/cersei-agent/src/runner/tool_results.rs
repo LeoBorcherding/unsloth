@@ -34,7 +34,15 @@ pub(super) async fn record_tool_results(
     let mut result_blocks = Vec::new();
     let mut event_delivery_error = None;
     let transcript_group_id = transcript_group_id(agent);
-    for (tool_id, tool_name, tool_input, mut result, duration) in results {
+    for result in results {
+        let ToolExecutionResult {
+            tool_id,
+            tool_name,
+            tool_input,
+            mut result,
+            duration,
+            ..
+        } = result;
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         if let Some(outcome_guidance) = tool_outcome_guidance(&tool_name, &result) {
             guidance.push_tool_outcome(outcome_guidance);
@@ -317,14 +325,15 @@ mod tests {
             &mut state,
             &event_tx,
             &mut tool_calls,
-            vec![(
-                "tool-1".to_string(),
-                "test_tool".to_string(),
-                serde_json::Value::Null,
-                ToolResult::success("completed side effect")
+            vec![ToolExecutionResult {
+                tool_id: "tool-1".to_string(),
+                tool_name: "test_tool".to_string(),
+                tool_input: serde_json::Value::Null,
+                result: ToolResult::success("completed side effect")
                     .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic)),
-                Duration::from_millis(5),
-            )],
+                duration: Duration::from_millis(5),
+                post_hook_path: super::super::tool_invocation::PostHookPath::Invocation,
+            }],
             &mut guidance,
         )
         .await
@@ -375,13 +384,14 @@ mod tests {
             &mut state,
             &event_tx,
             &mut tool_calls,
-            vec![(
-                "tool-image".to_string(),
-                "image_tool".to_string(),
-                serde_json::Value::Null,
+            vec![ToolExecutionResult {
+                tool_id: "tool-image".to_string(),
+                tool_name: "image_tool".to_string(),
+                tool_input: serde_json::Value::Null,
                 result,
-                Duration::from_millis(5),
-            )],
+                duration: Duration::from_millis(5),
+                post_hook_path: super::super::tool_invocation::PostHookPath::Invocation,
+            }],
             &mut guidance,
         )
         .await
@@ -406,6 +416,8 @@ mod tests {
         let execution = ExecutionController::new(Some(&window));
         let change = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                complete: None,
+
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
                 additions: 1,
@@ -416,6 +428,8 @@ mod tests {
         );
         let failed_change = ToolResult::error("failed").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                complete: None,
+
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
                 additions: 0,
@@ -537,6 +551,8 @@ mod tests {
     fn file_change_observation_uses_typed_profile() {
         let result = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                complete: None,
+
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
                 additions: 2,
@@ -597,6 +613,8 @@ mod tests {
             .expect("agent should build");
         let change = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                complete: None,
+
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
                 additions: 1,

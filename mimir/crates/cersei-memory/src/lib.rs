@@ -16,7 +16,7 @@ pub use append::{
 #[doc(inline)]
 pub use jsonl::{
     JsonlSessionStore, SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,
-    SessionFileDiagnostic, SessionListing,
+    SessionFileDiagnostic, SessionListRequest, SessionListing,
 };
 #[doc(inline)]
 pub use paths::{

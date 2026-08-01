@@ -4,6 +4,8 @@ use cersei_types::{CerseiError, Result};
 use std::collections::{HashMap, HashSet};
 
 use super::leaf::SessionLeafTarget;
+use cersei_types::SessionBranchState;
+
 use super::schema::{
     SessionBranchSummaryRef, SessionCompactionRef, SessionEntry, SessionFileContextRecord,
     SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
@@ -58,6 +60,10 @@ impl CanonicalEntryValidator {
         }
         if let Some(context) = entry.file_context() {
             validate_file_context(id, context)?;
+        }
+
+        if let Some(state) = entry.branch_state() {
+            validate_branch_state(id, state)?;
         }
         if let Some(command) = entry.prompt_command() {
             validate_prompt_command(id, command)?;
@@ -173,6 +179,23 @@ pub(crate) fn validate_file_context(id: &str, context: &SessionFileContextRecord
     if context.observed_at.trim().is_empty() {
         return Err(CerseiError::Config(format!(
             "File context entry '{id}' has an empty observedAt"
+        )));
+    }
+    Ok(())
+}
+pub(crate) fn validate_branch_state(id: &str, state: &SessionBranchState) -> Result<()> {
+    if state.provider.trim().is_empty() || state.model.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Branch state entry '{id}' has an empty provider or model"
+        )));
+    }
+    if state
+        .reasoning
+        .as_ref()
+        .is_some_and(|reasoning| reasoning.trim().is_empty())
+    {
+        return Err(CerseiError::Config(format!(
+            "Branch state entry '{id}' has empty reasoning"
         )));
     }
     Ok(())

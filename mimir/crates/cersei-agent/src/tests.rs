@@ -200,3 +200,107 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
         cersei_memory::PlanLifecycleStatus::Completed
     );
 }
+
+#[tokio::test]
+async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    agent
+        .runtime
+        .tool_runtime
+        .record_runtime_observation(cersei_tools::RuntimeObservation::new(
+            cersei_tools::RuntimeObservationKind::Tool,
+            "test",
+            "must survive timeout",
+        ));
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let task_release = std::sync::Arc::clone(&release);
+    agent
+        .runtime
+        .active_run_tasks
+        .lock()
+        .push(tokio::spawn(async move { task_release.notified().await }));
+
+    let timed_out = agent.shutdown_for_host(std::time::Duration::ZERO).await;
+    assert_eq!(timed_out.cleanup, crate::HostCleanupStatus::TimedOut);
+    assert_eq!(agent.runtime.active_run_tasks.lock().len(), 1);
+    assert_eq!(agent.runtime.tool_runtime.runtime_observations(8).len(), 1);
+
+    release.notify_one();
+    let retried = agent
+        .shutdown_for_host(std::time::Duration::from_secs(1))
+        .await;
+    assert_eq!(retried.cleanup, crate::HostCleanupStatus::Completed);
+    assert!(agent.runtime.active_run_tasks.lock().is_empty());
+    assert!(
+        agent
+            .runtime
+            .tool_runtime
+            .runtime_observations(8)
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failed_tracked_task_is_reported_and_cleanup_remains_retryable() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    agent
+        .runtime
+        .active_run_tasks
+        .lock()
+        .push(tokio::spawn(async { panic!("tracked run failure") }));
+    while !agent.runtime.active_run_tasks.lock()[0].is_finished() {
+        tokio::task::yield_now().await;
+    }
+
+    let failed = agent
+        .shutdown_for_host(std::time::Duration::from_secs(1))
+        .await;
+    assert!(matches!(
+        failed.cleanup,
+        crate::HostCleanupStatus::Failed(_)
+    ));
+    assert!(agent.runtime.active_run_tasks.lock().is_empty());
+
+    let retried = agent
+        .shutdown_for_host(std::time::Duration::from_secs(1))
+        .await;
+    assert_eq!(retried.cleanup, crate::HostCleanupStatus::Completed);
+}
+
+#[tokio::test]
+async fn waiting_for_tracked_task_does_not_hold_tracking_lock() {
+    let agent = std::sync::Arc::new(
+        Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build"),
+    );
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let task_release = std::sync::Arc::clone(&release);
+    agent
+        .runtime
+        .active_run_tasks
+        .lock()
+        .push(tokio::spawn(async move { task_release.notified().await }));
+
+    let shutdown_agent = std::sync::Arc::clone(&agent);
+    let shutdown = tokio::spawn(async move {
+        shutdown_agent
+            .shutdown_for_host(std::time::Duration::from_secs(1))
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    assert!(agent.runtime.active_run_tasks.try_lock().is_some());
+    release.notify_one();
+    assert_eq!(
+        shutdown.await.expect("shutdown task should join").cleanup,
+        crate::HostCleanupStatus::Completed
+    );
+}

@@ -4,6 +4,8 @@ use cersei_types::{Result, SelectedMode};
 use std::collections::HashSet;
 
 use super::leaf::SessionLeafTarget;
+use cersei_types::SessionBranchState;
+
 use super::schema::{
     PromptCommandStatus, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
 };
@@ -18,6 +20,19 @@ impl SessionTranscript {
     /// Returns an error if the active path is invalid.
     pub fn active_selected_mode(&self, target: &SessionLeafTarget) -> Result<Option<SelectedMode>> {
         Ok(active_selected_mode_from_path(
+            &self.active_path_entries(target)?,
+        ))
+    }
+    /// Returns the latest generic provider/model/reasoning state on the active branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path is invalid.
+    pub fn active_branch_state(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<Option<SessionBranchState>> {
+        Ok(active_branch_state_from_path(
             &self.active_path_entries(target)?,
         ))
     }
@@ -77,6 +92,13 @@ impl SessionTranscript {
             &self.active_path_entries(target)?,
         ))
     }
+}
+
+pub(crate) fn active_branch_state_from_path(path: &[&SessionEntry]) -> Option<SessionBranchState> {
+    path.iter()
+        .rev()
+        .find_map(|entry| entry.branch_state())
+        .cloned()
 }
 
 pub(crate) fn active_selected_mode_from_path(path: &[&SessionEntry]) -> Option<SelectedMode> {

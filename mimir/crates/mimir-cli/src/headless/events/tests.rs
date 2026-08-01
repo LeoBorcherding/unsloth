@@ -7,7 +7,9 @@ use cersei_agent::{
         ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
-use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget};
+use cersei_memory::{
+    JsonlSessionStore, PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget,
+};
 use cersei_provider::registry::{
     ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
 };
@@ -15,9 +17,26 @@ use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
 use serde_json::{Value, json};
 
-use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig};
-
 use super::{RunState, event_record, summary_record};
+use crate::{
+    llm::connection::Connection, plan::PlanStore, runtime::SessionEventPersistence,
+    session::SessionConfig,
+};
+
+async fn apply_event(
+    state: &mut RunState,
+    event: &SessionEvent,
+    session: &SessionConfig,
+    plan_store: &PlanStore,
+    session_store: &JsonlSessionStore,
+    mode: SessionMode,
+) {
+    let plan_document = SessionEventPersistence::default()
+        .apply(event, mode, session, plan_store, session_store)
+        .await
+        .expect("event persistence should succeed");
+    state.observe_event(event, mode, plan_document);
+}
 
 fn agent_output(text: &str, turns: u32, total_tokens: u64) -> AgentOutput {
     AgentOutput {
@@ -102,10 +121,15 @@ async fn plan_events_persist_review_pending_lifecycle() {
             })
         };
 
-        state
-            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
-            .await
-            .expect("plan event should record");
+        apply_event(
+            &mut state,
+            &event,
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Plan,
+        )
+        .await;
 
         let restored_memory =
             cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
@@ -180,27 +204,26 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         ("plan-update-1", "First refinement"),
         ("plan-update-2", "Second refinement"),
     ] {
-        state
-            .record_event(
-                &SessionEvent::Plan(PlanEvent::Updated {
-                    id: tool_id.to_string(),
-                    session_id: session_id.to_string(),
-                    plan: PlanProposal {
-                        name: name.to_string(),
-                        tabs: vec![PlanTab {
-                            title: "Requirements".to_string(),
-                            body: format!("Apply {name}"),
-                        }],
-                        delivery_steps: Vec::new(),
-                    },
-                }),
-                &session,
-                &plan_store,
-                &memory,
-                SessionMode::Plan,
-            )
-            .await
-            .expect("plan update should record");
+        apply_event(
+            &mut state,
+            &SessionEvent::Plan(PlanEvent::Updated {
+                id: tool_id.to_string(),
+                session_id: session_id.to_string(),
+                plan: PlanProposal {
+                    name: name.to_string(),
+                    tabs: vec![PlanTab {
+                        title: "Requirements".to_string(),
+                        body: format!("Apply {name}"),
+                    }],
+                    delivery_steps: Vec::new(),
+                },
+            }),
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Plan,
+        )
+        .await;
 
         assert_eq!(state.plan_path(), Some(&original.path));
     }
@@ -327,10 +350,15 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     ];
 
     for event in events {
-        state
-            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
-            .await
-            .expect("event should record");
+        apply_event(
+            &mut state,
+            &event,
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Plan,
+        )
+        .await;
     }
 
     let summary = summary_record(
@@ -380,23 +408,21 @@ async fn run_summary_uses_recorded_final_mode() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
-    state
-        .record_event(
-            &SessionEvent::Turn(TurnEvent::ModeSelected {
-                selected: cersei_agent::turn_mode::SelectedMode::new(
-                    cersei_agent::turn_mode::TurnMode::Plan,
-                    cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
-                ),
-
-                previous_mode: None,
-            }),
-            &session,
-            &plan_store,
-            &memory,
-            SessionMode::Build,
-        )
-        .await
-        .expect("mode selection should record");
+    apply_event(
+        &mut state,
+        &SessionEvent::Turn(TurnEvent::ModeSelected {
+            selected: cersei_agent::turn_mode::SelectedMode::new(
+                cersei_agent::turn_mode::TurnMode::Plan,
+                cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
+            ),
+            previous_mode: None,
+        }),
+        &session,
+        &plan_store,
+        &memory,
+        SessionMode::Build,
+    )
+    .await;
 
     let summary = summary_record(
         &session,
@@ -562,10 +588,15 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             "provider failed before completion".to_string(),
         )),
     ] {
-        state
-            .record_event(&event, &session, &plan_store, &memory, SessionMode::Plan)
-            .await
-            .expect("event should record");
+        apply_event(
+            &mut state,
+            &event,
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Plan,
+        )
+        .await;
     }
 
     let summary = summary_record(
@@ -600,10 +631,15 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
         }),
         SessionEvent::Run(RunEvent::Complete(Box::new(agent_output("primary", 2, 20)))),
     ] {
-        state
-            .record_event(&event, &session, &plan_store, &memory, SessionMode::Build)
-            .await
-            .expect("primary event should record");
+        apply_event(
+            &mut state,
+            &event,
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Build,
+        )
+        .await;
     }
     state.pin_primary_result();
 
@@ -637,10 +673,15 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
             40,
         )))),
     ] {
-        state
-            .record_event(&event, &session, &plan_store, &memory, SessionMode::Build)
-            .await
-            .expect("supplementary event should record");
+        apply_event(
+            &mut state,
+            &event,
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Build,
+        )
+        .await;
     }
 
     assert_eq!(state.final_text(), "primary");
@@ -673,27 +714,25 @@ async fn pinned_primary_success_survives_late_error() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
-    state
-        .record_event(
-            &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output("primary", 1, 10)))),
-            &session,
-            &plan_store,
-            &memory,
-            SessionMode::Build,
-        )
-        .await
-        .expect("primary completion should record");
+    apply_event(
+        &mut state,
+        &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output("primary", 1, 10)))),
+        &session,
+        &plan_store,
+        &memory,
+        SessionMode::Build,
+    )
+    .await;
     state.pin_primary_result();
-    state
-        .record_event(
-            &SessionEvent::Run(RunEvent::Error("late failure".to_string())),
-            &session,
-            &plan_store,
-            &memory,
-            SessionMode::Build,
-        )
-        .await
-        .expect("late error should record");
+    apply_event(
+        &mut state,
+        &SessionEvent::Run(RunEvent::Error("late failure".to_string())),
+        &session,
+        &plan_store,
+        &memory,
+        SessionMode::Build,
+    )
+    .await;
 
     assert_eq!(state.final_text(), "primary");
     assert_eq!(state.error(), None);
@@ -717,16 +756,15 @@ async fn unpinned_state_retains_latest_terminal_behavior() {
     let mut state = RunState::new();
 
     for output in [agent_output("first", 1, 10), agent_output("second", 2, 20)] {
-        state
-            .record_event(
-                &SessionEvent::Run(RunEvent::Complete(Box::new(output))),
-                &session,
-                &plan_store,
-                &memory,
-                SessionMode::Build,
-            )
-            .await
-            .expect("completion should record");
+        apply_event(
+            &mut state,
+            &SessionEvent::Run(RunEvent::Complete(Box::new(output))),
+            &session,
+            &plan_store,
+            &memory,
+            SessionMode::Build,
+        )
+        .await;
     }
 
     assert_eq!(state.final_text(), "second");

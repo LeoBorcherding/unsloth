@@ -4,6 +4,8 @@ use crate::app::App;
 use crate::app::events::EventHandler;
 use crate::ui::terminal::TerminalHost;
 
+mod acp;
+
 mod agent;
 mod app;
 mod commands;
@@ -17,6 +19,7 @@ mod observability;
 
 mod oauth;
 mod plan;
+mod runtime;
 mod session;
 mod skills;
 mod state;
@@ -44,6 +47,7 @@ async fn run() -> color_eyre::Result<()> {
             print!("{}", headless::usage());
             Ok(())
         }
+        headless::Command::Acp(args) => acp::run(args).await,
         headless::Command::Version => {
             println!("{}", headless::version());
             Ok(())

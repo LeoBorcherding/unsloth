@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = { workspace = true }
+
+agent-client-protocol = { workspace = true }
 cersei-agent = { workspace = true }
 
 cersei-hooks = { workspace = true }

@@ -1,11 +1,13 @@
 //! Batched session append operations.
 
+use cersei_types::SessionBranchState;
+
 use crate::session_tree::{
     SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionEntry,
     SessionFileContextRecord, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
-    SessionRevision, SessionRunLifecycle, SessionTranscript, validate_branch_summary,
-    validate_compaction, validate_file_context, validate_plan_lifecycle, validate_prompt_command,
-    validate_run_lifecycle,
+    SessionRevision, SessionRunLifecycle, SessionTranscript, validate_branch_state,
+    validate_branch_summary, validate_compaction, validate_file_context, validate_plan_lifecycle,
+    validate_prompt_command, validate_run_lifecycle,
 };
 use cersei_types::{CerseiError, Message, Result, SelectedMode};
 use std::{
@@ -34,6 +36,8 @@ pub enum SessionAppendItem {
     FileContext(SessionFileContextRecord),
     /// Append a branch summary.
     BranchSummary(SessionBranchSummary),
+    /// Append generic provider/model/reasoning branch state.
+    BranchState(SessionBranchState),
     /// Append a mode selection.
     SelectedMode(SelectedMode),
     /// Append a prompt command lifecycle record.
@@ -198,6 +202,9 @@ fn append_item_entry(
         SessionAppendItem::BranchSummary(summary) => {
             SessionEntry::new_branch_summary(id, parent_id, timestamp, summary.clone())
         }
+        SessionAppendItem::BranchState(state) => {
+            SessionEntry::new_branch_state(id, parent_id, timestamp, state.clone())
+        }
         SessionAppendItem::SelectedMode(selection) => {
             SessionEntry::new_selected_mode(id, parent_id, timestamp, *selection)
         }
@@ -230,6 +237,9 @@ where
     }
     if let Some(summary) = entry.branch_summary() {
         validate_append_branch_summary(session, appended_branch_ids, entry.id(), summary)?;
+    }
+    if let Some(state) = entry.branch_state() {
+        validate_branch_state(entry.id(), state)?;
     }
     if let Some(command) = entry.prompt_command() {
         validate_prompt_command(entry.id(), command)?;

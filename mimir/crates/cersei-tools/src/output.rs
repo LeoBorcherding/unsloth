@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Maximum aggregate bytes retained for complete before/after file contents.
+pub const MAX_FILE_CHANGE_CONTENT_BYTES: usize = 64 * 1024;
+
 // ─── Tool result ─────────────────────────────────────────────────────────────
 
 /// Recoverable anchors preserved in structured retrieval metadata.
@@ -52,12 +55,17 @@ pub struct FileChangeFile {
     pub deletions: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacements: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete: Option<FileChangeContents>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hunks: Vec<FileChangeHunk>,
 }
 
 impl FileChangeFile {
     /// Builds a file-change summary from old and new text.
+    ///
+    /// Complete contents are retained only when their aggregate size is within
+    /// [`MAX_FILE_CHANGE_CONTENT_BYTES`] and they agree with `status`.
     #[must_use]
     pub fn from_text_diff(
         path: impl Into<String>,
@@ -67,6 +75,7 @@ impl FileChangeFile {
         replacements: Option<u64>,
         context_lines: usize,
     ) -> Self {
+        let complete = FileChangeContents::bounded(status, old, new);
         let hunks = crate::tool_primitives::diff::hunked_line_diff(old, new, context_lines)
             .into_iter()
             .map(|lines| FileChangeHunk {
@@ -83,13 +92,13 @@ impl FileChangeFile {
             .flat_map(|hunk| &hunk.lines)
             .filter(|line| line.kind == FileChangeLineKind::Removed)
             .count();
-
         Self {
             path: path.into(),
             status,
             additions: u64::try_from(additions).unwrap_or(u64::MAX),
             deletions: u64::try_from(deletions).unwrap_or(u64::MAX),
             replacements,
+            complete,
             hunks,
         }
     }
@@ -102,6 +111,32 @@ pub enum FileChangeStatus {
     Created,
     Updated,
     Deleted,
+}
+
+/// Bounded complete contents for one file operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChangeContents {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+impl FileChangeContents {
+    fn bounded(status: FileChangeStatus, old: &str, new: &str) -> Option<Self> {
+        if old.len().saturating_add(new.len()) > MAX_FILE_CHANGE_CONTENT_BYTES {
+            return None;
+        }
+        let old_text = match status {
+            FileChangeStatus::Created if old.is_empty() => None,
+            FileChangeStatus::Updated => Some(old.to_string()),
+            FileChangeStatus::Deleted if new.is_empty() => Some(old.to_string()),
+            FileChangeStatus::Created | FileChangeStatus::Deleted => return None,
+        };
+        Some(Self {
+            old_text,
+            new_text: new.to_string(),
+        })
+    }
 }
 
 /// Structured hunk in a file change.
@@ -317,5 +352,69 @@ impl ToolOutputProfile {
             Self::FileChange(_) => "file_change",
             Self::Retrieval(_) => "retrieval",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_file_contents_cover_operations_and_round_trip() {
+        let cases = [
+            (FileChangeStatus::Created, "", "created\n", None),
+            (FileChangeStatus::Updated, "old\n", "new\n", Some("old\n")),
+            (
+                FileChangeStatus::Deleted,
+                "deleted\n",
+                "",
+                Some("deleted\n"),
+            ),
+        ];
+
+        for (status, old, new, expected_old) in cases {
+            let profile = ToolOutputProfile::FileChange(FileChangeProfile::single(
+                FileChangeFile::from_text_diff("file.txt", status, old, new, None, 1),
+            ));
+            let mut details = Value::Null;
+            profile.write_to_details(&mut details);
+            let restored = ToolOutputProfile::from_details(&details)
+                .expect("serialized profile should deserialize");
+            let ToolOutputProfile::FileChange(restored) = restored else {
+                panic!("restored profile should remain a file change");
+            };
+            let contents = restored.files[0]
+                .complete
+                .as_ref()
+                .expect("bounded complete contents should survive persistence");
+            assert_eq!(contents.old_text.as_deref(), expected_old);
+            assert_eq!(contents.new_text, new);
+        }
+    }
+    #[test]
+    fn complete_contents_live_on_file_without_synthetic_hunks() {
+        let file =
+            FileChangeFile::from_text_diff("empty.txt", FileChangeStatus::Created, "", "", None, 1);
+
+        assert!(file.complete.is_some());
+        assert!(file.hunks.is_empty());
+        let serialized = serde_json::to_value(&file).expect("file change should serialize");
+        assert!(serialized.get("complete").is_some());
+        assert!(serialized.get("hunks").is_none());
+    }
+
+    #[test]
+    fn oversized_complete_contents_are_not_retained() {
+        let new = "x".repeat(MAX_FILE_CHANGE_CONTENT_BYTES + 1);
+        let file = FileChangeFile::from_text_diff(
+            "large.txt",
+            FileChangeStatus::Created,
+            "",
+            &new,
+            None,
+            1,
+        );
+
+        assert!(file.complete.is_none());
     }
 }

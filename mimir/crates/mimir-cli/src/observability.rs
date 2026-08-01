@@ -15,6 +15,7 @@ use crate::session::SessionConfig;
 mod trace_payload;
 
 use trace_payload::event_payload;
+pub(crate) use trace_payload::{redact_text, redact_value};
 
 const TRACE_ENV: &str = "MIMIR_AGENT_TRACE";
 const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";

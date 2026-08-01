@@ -971,8 +971,36 @@ impl SubagentRuns {
         };
 
         let result = self
-            .drive_agent(generation, &run_id, agent, &launch, &mut commands, &cancel)
+            .drive_agent(generation, &run_id, &agent, &launch, &mut commands, &cancel)
             .await;
+        let mut cleanup_failure = None;
+        for attempt in 1..=2 {
+            let cleanup = agent
+                .shutdown_for_host(std::time::Duration::from_secs(5))
+                .await;
+            match cleanup.cleanup {
+                cersei_agent::HostCleanupStatus::Completed => {
+                    cleanup_failure = None;
+                    break;
+                }
+                cersei_agent::HostCleanupStatus::TimedOut if attempt < 2 => {
+                    tokio::task::yield_now().await;
+                }
+                cersei_agent::HostCleanupStatus::TimedOut => {
+                    cleanup_failure =
+                        Some("Subagent runtime cleanup exceeded two bounded attempts".to_string());
+                }
+                cersei_agent::HostCleanupStatus::Failed(error) => {
+                    cleanup_failure = Some(format!(
+                        "Subagent runtime cleanup failed after attempt {attempt}: {error}"
+                    ));
+                    if attempt < 2 {
+                        continue;
+                    }
+                }
+            }
+        }
+        let result = cleanup_failure.map_or(result, DriveResult::Failed);
         self.finish_run(generation, &run_id, result, &launch, &session_id);
     }
 
@@ -1022,7 +1050,7 @@ impl SubagentRuns {
         &self,
         generation: u64,
         run_id: &str,
-        agent: Arc<Agent>,
+        agent: &Arc<Agent>,
         launch: &SubagentLaunch,
         commands: &mut mpsc::UnboundedReceiver<RunCommand>,
         cancel: &CancellationToken,

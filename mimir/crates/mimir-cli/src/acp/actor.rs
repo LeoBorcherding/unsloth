@@ -1,0 +1,683 @@
+use std::{
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+
+use agent_client_protocol::{
+    Client, ConnectionTo,
+    schema::v1::{
+        PromptRequest, PromptResponse, SessionConfigOption, SessionNotification,
+        SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    },
+};
+use cersei_agent::{
+    RunInput, SessionMode,
+    events::{RunEvent, SessionEvent, StreamEvent},
+};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    config::ConfigStore,
+    mcp::SessionMcpServer,
+    runtime::{SessionHost, SessionHostFollowUp, SessionHostOpen},
+};
+
+use super::{
+    config::ConfigState,
+    content::{prompt_input, send_agent_text},
+    error::{internal, invalid_request},
+    events::EventTranslator,
+    permissions::AcpApprover,
+};
+
+const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+const HOST_CLEANUP_ATTEMPTS: usize = 2;
+
+#[derive(Default)]
+struct ActorLifecycle {
+    retiring: bool,
+    prompt_active: bool,
+}
+
+impl ActorLifecycle {
+    fn begin_prompt(&mut self) -> agent_client_protocol::Result<()> {
+        if self.retiring {
+            return Err(invalid_request("session is retiring"));
+        }
+        if self.prompt_active {
+            return Err(invalid_request(
+                "a prompt is already active for this session",
+            ));
+        }
+        self.prompt_active = true;
+        Ok(())
+    }
+    fn ensure_active(&self) -> agent_client_protocol::Result<()> {
+        if self.retiring {
+            Err(invalid_request("session is retiring"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_config(&self) -> agent_client_protocol::Result<bool> {
+        if self.retiring {
+            Err(invalid_request("session is retiring"))
+        } else {
+            Ok(self.prompt_active)
+        }
+    }
+
+    fn retire(&mut self) {
+        self.retiring = true;
+    }
+
+    fn finish_prompt(&mut self) {
+        self.prompt_active = false;
+    }
+}
+
+pub(super) struct SessionActor {
+    host: Mutex<Option<SessionHost>>,
+    lifecycle: StdMutex<ActorLifecycle>,
+    host_operation: Mutex<()>,
+    prompt_cancel: Arc<StdMutex<CancellationToken>>,
+    approver: Arc<AcpApprover>,
+
+    config: StdMutex<ConfigState>,
+    config_pending: StdMutex<Option<ConfigState>>,
+    superseded_hosts: Mutex<Vec<SessionHost>>,
+    memory: cersei_memory::JsonlSessionStore,
+    session_id: String,
+
+    subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
+    session_mcp: Vec<SessionMcpServer>,
+}
+
+impl SessionActor {
+    pub(super) fn new(
+        host: SessionHost,
+        mcp_servers: Vec<SessionMcpServer>,
+        approver: Arc<AcpApprover>,
+        prompt_cancel: Arc<StdMutex<CancellationToken>>,
+        restored_projection: Option<&cersei_memory::SessionProjectionSnapshot>,
+    ) -> Result<Self, (agent_client_protocol::Error, SessionHost)> {
+        let mut config = ConfigState::from_host(&host, SessionMode::Build);
+        if let Some(projection) = restored_projection
+            && let Err(error) = config.restore_projection(projection)
+        {
+            return Err((error, host));
+        }
+
+        let subagents = host.subagents().clone();
+        let memory = host.memory().clone();
+        let session_id = host.config().id.clone();
+        Ok(Self {
+            host: Mutex::new(Some(host)),
+            lifecycle: StdMutex::new(ActorLifecycle::default()),
+            host_operation: Mutex::new(()),
+            prompt_cancel,
+            approver,
+            config_pending: StdMutex::new(restored_projection.is_some().then(|| config.clone())),
+            config: StdMutex::new(config),
+            superseded_hosts: Mutex::new(Vec::new()),
+            memory,
+            session_id,
+            subagents: StdMutex::new(subagents),
+            session_mcp: mcp_servers,
+        })
+    }
+
+    pub(super) fn config_options(&self) -> Vec<SessionConfigOption> {
+        self.config
+            .lock()
+            .expect("ACP config mutex poisoned")
+            .options()
+    }
+
+    pub(super) async fn set_config_option(
+        &self,
+        request: &SetSessionConfigOptionRequest,
+    ) -> agent_client_protocol::Result<SetSessionConfigOptionResponse> {
+        let _serialized = self.host_operation.lock().await;
+        let prompt_active = self
+            .lifecycle
+            .lock()
+            .expect("ACP lifecycle mutex poisoned")
+            .check_config()?;
+        let mut next = self
+            .config_pending
+            .lock()
+            .expect("ACP pending config mutex poisoned")
+            .clone()
+            .unwrap_or_else(|| {
+                self.config
+                    .lock()
+                    .expect("ACP config mutex poisoned")
+                    .clone()
+            });
+        let response = next.set(request)?;
+        if prompt_active {
+            let entries = next.effective().persistence_entries();
+            self.memory
+                .append_entries(
+                    &self.session_id,
+                    cersei_memory::SessionAppendParent::Active,
+                    &entries,
+                )
+                .await
+                .map_err(|error| {
+                    internal(format!("failed to persist pending ACP config: {error}"))
+                })?;
+            *self
+                .config_pending
+                .lock()
+                .expect("ACP pending config mutex poisoned") = Some(next);
+            return Ok(response);
+        }
+        self.rebuild_host(&next, true, None).await?;
+        *self
+            .config_pending
+            .lock()
+            .expect("ACP pending config mutex poisoned") = None;
+        Ok(response)
+    }
+
+    async fn rebuild_host(
+        &self,
+        selected: &ConfigState,
+        persist: bool,
+        prompt_cancel: Option<&CancellationToken>,
+    ) -> agent_client_protocol::Result<()> {
+        self.ensure_rebuild_allowed(prompt_cancel)?;
+
+        let effective = selected.effective();
+        let mut locked = self.host.lock().await;
+        let old = locked
+            .as_ref()
+            .ok_or_else(|| invalid_request("session is closed"))?;
+        let session_id = old.config().id.clone();
+        let mut next_config = old.config().clone();
+        next_config.default_provider = Some(effective.provider.clone());
+        next_config.default_model = Some(effective.model.clone());
+        next_config.thinking_effort = effective.reasoning;
+        let (mut rebuilt, warnings) = SessionHost::open(
+            &ConfigStore::from_env(),
+            SessionHostOpen {
+                session_config: next_config,
+                mode: effective.mode,
+                interactive: false,
+                connection: None,
+                approver: Some(self.approver.clone()),
+                mcp_servers: self.session_mcp.clone(),
+                require_trace: false,
+            },
+        )
+        .await
+        .map_err(|error| invalid_request(format!("selected ACP config is unavailable: {error}")))?;
+        if rebuilt.connection().provider_id() != effective.provider
+            || rebuilt.connection().model() != effective.model
+        {
+            settle_host(&mut rebuilt).await;
+            return Err(invalid_request(
+                "selected ACP provider/model did not resolve exactly",
+            ));
+        }
+        if let Err(error) = rebuilt
+            .restore(cersei_memory::SessionLeafTarget::Default)
+            .await
+        {
+            settle_host(&mut rebuilt).await;
+            return Err(internal(format!(
+                "failed to restore rebuilt ACP session: {error}"
+            )));
+        }
+        if let Err(error) = self.ensure_rebuild_allowed(prompt_cancel) {
+            settle_host(&mut rebuilt).await;
+            return Err(error);
+        }
+
+        if persist {
+            let entries = effective.persistence_entries();
+            if let Err(error) = rebuilt
+                .memory()
+                .append_entries(
+                    &session_id,
+                    cersei_memory::SessionAppendParent::Active,
+                    &entries,
+                )
+                .await
+            {
+                settle_host(&mut rebuilt).await;
+                return Err(internal(format!("failed to persist ACP config: {error}")));
+            }
+        }
+        for warning in warnings {
+            eprintln!("ACP config rebuild warning: {warning}");
+        }
+
+        let subagents = rebuilt.subagents().clone();
+        let old = locked
+            .replace(rebuilt)
+            .ok_or_else(|| invalid_request("session is closed"))?;
+        *self.config.lock().expect("ACP config mutex poisoned") = selected.clone();
+        *self.subagents.lock().expect("ACP subagent mutex poisoned") = subagents;
+        drop(locked);
+
+        self.superseded_hosts.lock().await.push(old);
+        self.cleanup_superseded_hosts().await;
+        Ok(())
+    }
+
+    fn ensure_rebuild_allowed(
+        &self,
+        prompt_cancel: Option<&CancellationToken>,
+    ) -> agent_client_protocol::Result<()> {
+        self.lifecycle
+            .lock()
+            .expect("ACP lifecycle mutex poisoned")
+            .ensure_active()?;
+        if prompt_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(invalid_request(
+                "prompt was cancelled before configuration applied",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn cleanup_superseded_hosts(&self) {
+        let mut hosts = {
+            let mut locked = self.superseded_hosts.lock().await;
+            std::mem::take(&mut *locked)
+        };
+        let mut outcomes = Vec::new();
+        for mut host in hosts.drain(..) {
+            let settled = settle_host(&mut host).await;
+            outcomes.push((host, settled));
+        }
+        let retry = retain_unsettled(outcomes);
+        if !retry.is_empty() {
+            eprintln!(
+                "ACP cleanup warning: {} superseded session host(s) remain for retry",
+                retry.len()
+            );
+            self.superseded_hosts.lock().await.extend(retry);
+        }
+    }
+
+    async fn recover_after_hard_cancel(&self) -> agent_client_protocol::Result<()> {
+        let _host_operation = self.host_operation.lock().await;
+        let pending = self
+            .config_pending
+            .lock()
+            .expect("ACP pending config mutex poisoned")
+            .clone();
+        let selected = pending.clone().unwrap_or_else(|| {
+            self.config
+                .lock()
+                .expect("ACP config mutex poisoned")
+                .clone()
+        });
+        self.rebuild_host(&selected, false, None).await?;
+        if pending.is_some() {
+            *self
+                .config_pending
+                .lock()
+                .expect("ACP pending config mutex poisoned") = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn acquire_prompt(self: &Arc<Self>) -> agent_client_protocol::Result<PromptLease> {
+        let token = CancellationToken::new();
+        self.lifecycle
+            .lock()
+            .expect("ACP lifecycle mutex poisoned")
+            .begin_prompt()?;
+        *self
+            .prompt_cancel
+            .lock()
+            .expect("prompt cancellation mutex poisoned") = token.clone();
+        Ok(PromptLease {
+            actor: Arc::clone(self),
+            token,
+        })
+    }
+
+    async fn run_prompt(
+        &self,
+        request: PromptRequest,
+        connection: ConnectionTo<Client>,
+        token: &CancellationToken,
+    ) -> agent_client_protocol::Result<PromptResponse> {
+        let host_boundary = self.host_operation.lock().await;
+        if token.is_cancelled() {
+            return Ok(PromptResponse::new(StopReason::Cancelled));
+        }
+
+        self.approver.set_connection(connection.clone());
+        let pending = self
+            .config_pending
+            .lock()
+            .expect("ACP pending config mutex poisoned")
+            .clone();
+        if let Some(selected) = pending {
+            if let Err(error) = self.rebuild_host(&selected, false, Some(token)).await {
+                if token.is_cancelled() {
+                    return Ok(PromptResponse::new(StopReason::Cancelled));
+                }
+                return Err(error);
+            }
+            *self
+                .config_pending
+                .lock()
+                .expect("ACP pending config mutex poisoned") = None;
+        }
+        let prompt_mode = self
+            .config
+            .lock()
+            .expect("ACP config mutex poisoned")
+            .effective()
+            .mode;
+        drop(host_boundary);
+        let mut locked = self.host.lock().await;
+        let host = locked
+            .as_mut()
+            .ok_or_else(|| invalid_request("session is closed"))?;
+
+        let input = prompt_input(&host.config().cwd, &request.prompt)?;
+        {
+            let lifecycle = self.lifecycle.lock().expect("ACP lifecycle mutex poisoned");
+            lifecycle.ensure_active()?;
+            if token.is_cancelled() {
+                return Ok(PromptResponse::new(StopReason::Cancelled));
+            }
+            host.start(input, None)
+                .map_err(|error| invalid_request(format!("prompt could not start: {error}")))?;
+        }
+
+        let mut translator = EventTranslator::new(
+            host.config().cwd.clone(),
+            host.connection().context_window(),
+        );
+        let mut cancel_deadline = None;
+        let mut streamed = false;
+        loop {
+            let event = if let Some(deadline) = cancel_deadline {
+                match tokio::time::timeout_at(deadline, host.next_event()).await {
+                    Ok(event) => event,
+                    Err(_) => {
+                        host.session_mut().hard_cancel();
+                        drop(locked);
+                        self.recover_after_hard_cancel().await?;
+                        return Ok(PromptResponse::new(StopReason::Cancelled));
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => {
+                        host.session_mut().cancel();
+                        cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
+                        continue;
+                    }
+                    event = host.next_event() => event,
+                }
+            };
+            let Some(event) = event else {
+                return if cancel_deadline.is_some() {
+                    Ok(PromptResponse::new(StopReason::Cancelled))
+                } else {
+                    Err(internal("Mimir event stream ended without completion"))
+                };
+            };
+            host.record_event(&event)
+                .await
+                .map_err(|error| internal(format!("failed to persist session event: {error}")))?;
+            if matches!(event, SessionEvent::Stream(StreamEvent::TextDelta { .. })) {
+                streamed = true;
+            }
+            for update in translator.translate(&event) {
+                connection.send_notification(SessionNotification::new(
+                    request.session_id.clone(),
+                    update,
+                ))?;
+            }
+
+            match event {
+                SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
+                SessionEvent::Run(RunEvent::Complete(output)) => {
+                    if !streamed && !output.text().is_empty() {
+                        send_agent_text(&connection, &request.session_id, output.text())?;
+                    }
+                    if cancel_deadline.is_some() {
+                        return Ok(PromptResponse::new(StopReason::Cancelled));
+                    }
+                    let stop_reason = map_stop_reason(&output.stop_reason)?;
+
+                    if prompt_mode == SessionMode::Plan {
+                        host.finish_plan_turn().await.map_err(|error| {
+                            internal(format!("failed to finish ACP plan turn: {error}"))
+                        })?;
+                        return Ok(PromptResponse::new(stop_reason));
+                    }
+                    let follow_up = tokio::select! {
+                        biased;
+                        () = token.cancelled() => {
+                            host.session_mut().cancel();
+                            return Ok(PromptResponse::new(StopReason::Cancelled));
+                        }
+                        follow_up = host.next_subagent_follow_up(None) => follow_up,
+                    };
+                    match follow_up {
+                        SessionHostFollowUp::Ready(completions) if !completions.is_empty() => {
+                            host.start(RunInput::subagent_completion_follow_up(completions), None)
+                                .map_err(|error| {
+                                    internal(format!(
+                                        "failed to integrate subagent completion: {error}"
+                                    ))
+                                })?;
+                            streamed = false;
+                        }
+                        SessionHostFollowUp::Ready(_)
+                        | SessionHostFollowUp::Deferred(_)
+                        | SessionHostFollowUp::Finished => {
+                            return Ok(PromptResponse::new(stop_reason));
+                        }
+                    }
+                }
+                SessionEvent::Run(RunEvent::Error(error)) => {
+                    return if cancel_deadline.is_some() {
+                        Ok(PromptResponse::new(StopReason::Cancelled))
+                    } else {
+                        Err(internal(format!("Mimir prompt failed: {error}")))
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn retire(&self) {
+        self.lifecycle
+            .lock()
+            .expect("ACP lifecycle mutex poisoned")
+            .retire();
+        self.cancel();
+    }
+
+    pub(super) fn cancel(&self) {
+        let subagents = self.subagents.lock().expect("ACP subagent mutex poisoned");
+        for snapshot in subagents.snapshots() {
+            let _ = subagents.stop(&snapshot.id);
+        }
+        self.prompt_cancel
+            .lock()
+            .expect("prompt cancellation mutex poisoned")
+            .cancel();
+    }
+
+    pub(super) async fn projection(
+        &self,
+    ) -> agent_client_protocol::Result<cersei_memory::SessionProjectionSnapshot> {
+        let locked = self.host.lock().await;
+        let host = locked
+            .as_ref()
+            .ok_or_else(|| invalid_request("session is closed"))?;
+        host.restore(cersei_memory::SessionLeafTarget::Default)
+            .await
+            .map_err(|error| internal(format!("failed to project session replay: {error}")))
+    }
+
+    pub(super) async fn rollback_persisted_creation(&self) -> agent_client_protocol::Result<()> {
+        self.memory
+            .delete_session(&self.session_id)
+            .await
+            .map_err(|error| internal(format!("failed to roll back unactivated session: {error}")))
+    }
+
+    pub(super) async fn shutdown(&self) -> agent_client_protocol::Result<()> {
+        // Serialize with host rebuilds so their displaced-host cleanup cannot be
+        // temporarily invisible while retirement decides cleanup has settled.
+        let _host_operation = self.host_operation.lock().await;
+        let active_completed = {
+            let mut locked = self.host.lock().await;
+            match locked.as_mut() {
+                Some(host) => settle_host(host).await,
+                None => true,
+            }
+        };
+        self.cleanup_superseded_hosts().await;
+        let superseded_completed = self.superseded_hosts.lock().await.is_empty();
+        if !active_completed || !superseded_completed {
+            return Err(internal("session cleanup did not settle"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct PromptLease {
+    actor: Arc<SessionActor>,
+    token: CancellationToken,
+}
+
+impl PromptLease {
+    pub(super) async fn run(
+        self,
+        request: PromptRequest,
+        connection: ConnectionTo<Client>,
+    ) -> agent_client_protocol::Result<PromptResponse> {
+        self.actor
+            .run_prompt(request, connection, &self.token)
+            .await
+    }
+}
+
+impl Drop for PromptLease {
+    fn drop(&mut self) {
+        self.actor
+            .lifecycle
+            .lock()
+            .expect("ACP lifecycle mutex poisoned")
+            .finish_prompt();
+    }
+}
+
+async fn settle_host(host: &mut SessionHost) -> bool {
+    for _ in 0..HOST_CLEANUP_ATTEMPTS {
+        if host.shutdown().await.completed() {
+            return true;
+        }
+    }
+    false
+}
+
+fn retain_unsettled<T>(outcomes: Vec<(T, bool)>) -> Vec<T> {
+    outcomes
+        .into_iter()
+        .filter_map(|(value, settled)| (!settled).then_some(value))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_reports_active_prompt_for_pending_config_and_rejects_retirement() {
+        let mut lifecycle = ActorLifecycle::default();
+        lifecycle.begin_prompt().expect("prompt acquisition");
+        assert!(lifecycle.check_config().expect("config acquisition"));
+        lifecycle.retire();
+        assert!(lifecycle.check_config().is_err());
+        lifecycle.finish_prompt();
+        assert!(lifecycle.begin_prompt().is_err());
+
+        for (input, expected) in [
+            (cersei_types::StopReason::EndTurn, StopReason::EndTurn),
+            (cersei_types::StopReason::StopSequence, StopReason::EndTurn),
+            (cersei_types::StopReason::MaxTokens, StopReason::MaxTokens),
+            (cersei_types::StopReason::ContentFilter, StopReason::Refusal),
+            (cersei_types::StopReason::Cancelled, StopReason::Cancelled),
+            (
+                cersei_types::StopReason::Deadline,
+                StopReason::MaxTurnRequests,
+            ),
+        ] {
+            assert_eq!(map_stop_reason(&input).expect("mapped reason"), expected);
+        }
+        assert!(map_stop_reason(&cersei_types::StopReason::ToolUse).is_err());
+        assert!(map_stop_reason(&cersei_types::StopReason::Error).is_err());
+    }
+
+    #[test]
+    fn cleanup_retry_retains_only_unsettled_resources() {
+        assert_eq!(
+            retain_unsettled(vec![("done", true), ("retry-a", false), ("retry-b", false)]),
+            vec!["retry-a", "retry-b"]
+        );
+    }
+
+    #[test]
+    fn config_persistence_batches_branch_state_and_selected_mode() {
+        let effective = super::super::config::EffectiveConfig {
+            mode: SessionMode::Plan,
+            provider: "provider-a".into(),
+            model: "model-a".into(),
+            reasoning: crate::session::ThinkingEffort::Low,
+        };
+        let entries = effective.persistence_entries();
+        assert_eq!(entries.len(), 2);
+        let cersei_memory::SessionAppendItem::BranchState(branch) = &entries[0] else {
+            panic!("first config entry must be branch state");
+        };
+        assert_eq!(branch.provider, "provider-a");
+        assert_eq!(branch.model, "model-a");
+        assert_eq!(branch.reasoning.as_deref(), Some("low"));
+        let cersei_memory::SessionAppendItem::SelectedMode(selected) = &entries[1] else {
+            panic!("second config entry must be selected mode");
+        };
+        assert_eq!(selected.mode(), cersei_agent::turn_mode::TurnMode::Plan);
+        assert_eq!(
+            selected.origin(),
+            cersei_agent::turn_mode::ModeSelectionOrigin::Requested
+        );
+    }
+}
+
+fn map_stop_reason(reason: &cersei_types::StopReason) -> agent_client_protocol::Result<StopReason> {
+    match reason {
+        cersei_types::StopReason::EndTurn | cersei_types::StopReason::StopSequence => {
+            Ok(StopReason::EndTurn)
+        }
+        cersei_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
+        cersei_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
+        cersei_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
+        cersei_types::StopReason::Deadline => Ok(StopReason::MaxTurnRequests),
+        cersei_types::StopReason::ToolUse | cersei_types::StopReason::Error => Err(internal(
+            "Mimir ended in an impossible terminal tool/error state",
+        )),
+    }
+}

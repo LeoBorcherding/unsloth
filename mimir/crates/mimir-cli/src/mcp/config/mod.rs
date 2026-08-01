@@ -7,7 +7,10 @@ use std::{
 use serde_json::{Map, Value};
 
 mod parse;
+mod session;
+
 use parse::parse_server;
+pub(crate) use session::SessionMcpServer;
 
 use crate::trust::ProjectResource;
 const MAX_SERVERS: usize = 100;

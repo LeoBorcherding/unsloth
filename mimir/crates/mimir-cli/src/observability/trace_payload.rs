@@ -637,7 +637,7 @@ fn redact_common_field(field: &str, value: &Value) -> Value {
     }
 }
 
-fn redact_value(value: &Value) -> Value {
+pub(crate) fn redact_value(value: &Value) -> Value {
     match value {
         Value::Object(object) => Value::Object(
             object
@@ -657,10 +657,23 @@ fn redact_value(value: &Value) -> Value {
         other => other.clone(),
     }
 }
+pub(crate) fn redact_text(text: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return serde_json::to_string(&redact_value(&value))
+            .unwrap_or_else(|_| "[redacted]".to_string());
+    }
+    if looks_secret_like(text) {
+        "[redacted]".to_string()
+    } else {
+        text.to_string()
+    }
+}
 
 fn is_sensitive_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    key.contains("api_key")
+    key == "provider_data"
+        || key == "provider_metadata"
+        || key.contains("api_key")
         || key.contains("apikey")
         || key.contains("authorization")
         || key.contains("credential")

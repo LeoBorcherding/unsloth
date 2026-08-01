@@ -12,7 +12,11 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
+  mimir acp [--approve|--no-approve]
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
+
+`--approve` and `--no-approve` override project trust only. ACP tool permissions
+remain client-directed.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +27,8 @@ pub(crate) enum Command {
     Help,
 
     Version,
+
+    Acp(AcpArgs),
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
 }
@@ -35,6 +41,11 @@ pub(crate) struct RunArgs {
     pub(super) output: OutputFormat,
     pub(super) trace_dir: Option<PathBuf>,
     pub(super) run_timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AcpArgs {
+    pub(crate) project_trust_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +107,10 @@ where
                 project_trust_override: Some(command == "--approve"),
             })
         }
+        "acp" => {
+            let args = args.collect::<Vec<_>>();
+            parse_acp_args(&args)
+        }
         "run" => {
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
@@ -106,6 +121,27 @@ where
         }
         _ => Err(eyre!("unknown command: {command}\n\n{USAGE}")),
     }
+}
+pub(super) fn parse_acp_args(args: &[String]) -> Result<Command> {
+    let mut project_trust_override = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--approve" => {
+                set_project_trust_override(&mut project_trust_override, true, "--approve")?
+            }
+            "--no-approve" => {
+                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?
+            }
+            flag if flag.starts_with('-') => {
+                return Err(eyre!("unknown flag: {flag}\n\n{USAGE}"));
+            }
+            extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
+        }
+    }
+    Ok(Command::Acp(AcpArgs {
+        project_trust_override,
+    }))
 }
 
 fn reject_extra_args(

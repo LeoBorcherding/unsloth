@@ -192,6 +192,7 @@ async fn built_mimir_agent_records_tools() {
                 &session.cwd,
             )),
             subagents: None,
+            approver: None,
         })
         .expect("agent should build");
 
@@ -286,6 +287,7 @@ fn build_summary_parent_and_child(
                 &session.cwd,
             )),
             subagents: None,
+            approver: None,
         })
         .expect("parent agent should build");
     let child = builder

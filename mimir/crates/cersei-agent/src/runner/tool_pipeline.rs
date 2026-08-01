@@ -129,7 +129,7 @@ pub(super) async fn execute_tool_once(
     )
     .await;
 
-    let Some((tool_id, tool_name, tool_input, result, duration)) = results.pop() else {
+    let Some(result) = results.pop() else {
         return FinishedTool {
             name: String::new(),
             id: String::new(),
@@ -146,6 +146,14 @@ pub(super) async fn execute_tool_once(
             duration: Duration::default(),
         };
     };
+    let super::tool_invocation::ToolExecutionResult {
+        tool_id,
+        tool_name,
+        tool_input,
+        result,
+        duration,
+        ..
+    } = result;
 
     let projection =
         super::tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)

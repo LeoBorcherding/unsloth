@@ -47,7 +47,7 @@ mod tests {
                 "version": 7,
                 "id": id,
                 "timestamp": timestamp,
-                "cwd": "/tmp",
+                "cwd": std::env::current_dir().expect("current directory should be available"),
             })
             .to_string(),
             json!({
@@ -76,7 +76,8 @@ mod tests {
                     "version": 7,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
-                    "cwd": "/tmp",
+                    "cwd": std::env::current_dir()
+                        .expect("current directory should be available"),
                 })
                 .to_string(),
                 json!({

@@ -196,6 +196,13 @@ mod tests {
         assert_eq!(file.status, FileChangeStatus::Created);
         assert_eq!(file.additions, 1);
         assert_eq!(file.deletions, 0);
+
+        let complete = file
+            .complete
+            .as_ref()
+            .expect("bounded create should retain complete contents");
+        assert_eq!(complete.old_text, None);
+        assert_eq!(complete.new_text, "created\n");
     }
 
     #[tokio::test]

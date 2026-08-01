@@ -1,5 +1,7 @@
 //! cersei-agent: The high-level agent loop, builder, and streaming runtime.
 
+pub mod approval;
+
 mod branch_summary;
 mod builder;
 
@@ -126,6 +128,31 @@ pub fn recover_pending_artifact_deletions(
 
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
+/// Bounded cleanup status returned by [`Agent::shutdown_for_host`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCleanupStatus {
+    Completed,
+    TimedOut,
+    Failed(String),
+}
+
+/// Structured result of host-initiated agent shutdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostShutdownOutcome {
+    /// Whether an active run was present and received a cancellation request.
+    pub active_run_cancel_requested: bool,
+    /// Outcome of shell-process and transient-runtime cleanup.
+    pub cleanup: HostCleanupStatus,
+}
+
+impl HostShutdownOutcome {
+    /// Returns whether all cleanup completed within the requested bound.
+    #[must_use]
+    pub const fn cleanup_completed(&self) -> bool {
+        matches!(self.cleanup, HostCleanupStatus::Completed)
+    }
+}
+
 pub struct Agent {
     provider: Arc<dyn Provider>,
     router: Option<turn_mode::router::ModeRouter>,
@@ -182,6 +209,8 @@ struct RuntimeSettings {
     summary: Arc<summary_runtime::SummaryRuntime>,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    active_run_idle: tokio::sync::Notify,
+    active_run_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
@@ -191,6 +220,8 @@ struct RuntimeSettings {
 }
 
 struct AgentIntegrations {
+    approver: Option<Arc<dyn approval::Approver>>,
+
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,
@@ -336,7 +367,7 @@ impl Agent {
         let agent = Arc::clone(self);
         let runner_cancel = graceful_cancel.clone();
 
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             // Keep terminal state deliverable even when stream deltas fill the queue.
             let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::run_agent_streaming(
@@ -350,12 +381,15 @@ impl Agent {
             .await;
             let event = match result {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
-                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
+                Err(error) => SessionEvent::Run(events::RunEvent::Error(error.to_string())),
             };
             if let Some(terminal) = terminal {
                 terminal.send(event);
             }
         });
+        let mut tasks = self.runtime.active_run_tasks.lock();
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
 
         AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
     }
@@ -383,7 +417,7 @@ impl Agent {
         let agent = Arc::clone(self);
         let runner_cancel = graceful_cancel.clone();
 
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::navigate_tree_streaming(
                 &agent,
@@ -395,14 +429,17 @@ impl Agent {
             .await;
             let event = match result {
                 Ok(outcome) => SessionEvent::Tree(events::TreeEvent::NavigationFinished(outcome)),
-                Err(e) => SessionEvent::Tree(events::TreeEvent::NavigationFinished(
-                    events::TreeNavigationOutcome::Failed(e.to_string()),
+                Err(error) => SessionEvent::Tree(events::TreeEvent::NavigationFinished(
+                    events::TreeNavigationOutcome::Failed(error.to_string()),
                 )),
             };
             if let Some(terminal) = terminal {
                 terminal.send(event);
             }
         });
+        let mut tasks = self.runtime.active_run_tasks.lock();
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
 
         AgentStream::new(event_rx, control_tx, None, graceful_cancel)
     }
@@ -611,6 +648,73 @@ impl Agent {
     #[must_use]
     pub fn usage(&self) -> Usage {
         self.conversation.cumulative_usage.lock().clone()
+    }
+
+    /// Cancel active work and clean up host-owned transient runtime state within `timeout`.
+    ///
+    /// Timed-out cleanup remains retryable: tracked run tasks stay registered and
+    /// no shell state is cleared until all active runs have quiesced.
+    pub async fn shutdown_for_host(&self, timeout: std::time::Duration) -> HostShutdownOutcome {
+        let active_run_cancel_requested = self
+            .runtime
+            .active_run_cancel
+            .lock()
+            .as_ref()
+            .is_some_and(|token| {
+                token.cancel();
+                true
+            });
+        let cleanup = async {
+            let run_result = self.wait_for_active_run_tasks().await;
+            self.wait_for_active_run_idle().await;
+            self.runtime.tool_runtime.terminate_shell_processes().await;
+            self.runtime.tool_runtime.clear_shell_state();
+            self.runtime.tool_runtime.clear_runtime_observations();
+            run_result
+        };
+        let cleanup = match tokio::time::timeout(timeout, cleanup).await {
+            Ok(Ok(())) => HostCleanupStatus::Completed,
+            Ok(Err(error)) => HostCleanupStatus::Failed(error),
+            Err(_) => HostCleanupStatus::TimedOut,
+        };
+        HostShutdownOutcome {
+            active_run_cancel_requested,
+            cleanup,
+        }
+    }
+
+    async fn wait_for_active_run_tasks(&self) -> Result<(), String> {
+        let mut failure = None;
+        loop {
+            let tasks = {
+                let mut tracked = self.runtime.active_run_tasks.lock();
+                if tracked.is_empty() {
+                    return failure.map_or(Ok(()), Err);
+                }
+                (!tracked.iter().any(|task| !task.is_finished()))
+                    .then(|| std::mem::take(&mut *tracked))
+            };
+            let Some(tasks) = tasks else {
+                tokio::task::yield_now().await;
+                continue;
+            };
+            for task in tasks {
+                if let Err(error) = task.await
+                    && failure.is_none()
+                {
+                    failure = Some(error.to_string());
+                }
+            }
+        }
+    }
+    async fn wait_for_active_run_idle(&self) {
+        loop {
+            let idle = self.runtime.active_run_idle.notified();
+            if self.runtime.active_run_cancel.lock().is_none() {
+                return;
+            }
+            idle.await;
+        }
     }
 
     /// Cancel a running agent.

@@ -34,6 +34,12 @@ pub(crate) fn validate_header(header: &SessionHeader, line_number: usize) -> Res
             "Session transcript header timestamp is empty".to_string(),
         ));
     }
+
+    if header.cwd.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Session transcript header cwd is empty".to_string(),
+        ));
+    }
     if let Some(origin) = &header.origin
         && (origin.session_id.trim().is_empty() || origin.entry_id.trim().is_empty())
     {

@@ -178,6 +178,8 @@ fn grep_message(tool_call_id: &str, path: &str, content: String) -> Message {
 fn file_change_message(tool_call_id: &str, path: &str, content: String) -> Message {
     let mut details = serde_json::Value::Null;
     ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+        complete: None,
+
         path: path.to_string(),
         status: FileChangeStatus::Updated,
         additions: 1,
@@ -228,6 +230,8 @@ fn file_change_results_persist_visible_anchor_spans() {
     let mut details = serde_json::Value::Null;
     ToolOutputProfile::FileChange(FileChangeProfile {
         files: vec![FileChangeFile {
+            complete: None,
+
             path: "src/lib.rs".to_string(),
             status: FileChangeStatus::Updated,
             additions: 1,
@@ -255,6 +259,8 @@ fn compacted_file_change_results_persist_hidden_context_visibility() {
     let mut details = serde_json::Value::Null;
     ToolOutputProfile::FileChange(FileChangeProfile {
         files: vec![FileChangeFile {
+            complete: None,
+
             path: "src/lib.rs".to_string(),
             status: FileChangeStatus::Updated,
             additions: 1,

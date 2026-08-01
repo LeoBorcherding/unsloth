@@ -5,8 +5,10 @@ use futures::FutureExt;
 
 use crate::{
     Agent,
+    approval::{ApprovalOutcome, request_approval},
     turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
 };
+use cersei_types::ApprovalRequest;
 
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
@@ -14,7 +16,21 @@ use super::{
 };
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
-pub(super) type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
+
+pub(super) struct ToolExecutionResult {
+    pub(super) tool_id: String,
+    pub(super) tool_name: String,
+    pub(super) tool_input: serde_json::Value,
+    pub(super) result: ToolResult,
+    pub(super) duration: Duration,
+    pub(super) post_hook_path: PostHookPath,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PostHookPath {
+    Invocation,
+    ApprovalTerminal,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolBatchMetadata {
@@ -149,17 +165,14 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     };
     executed_input = pre_hook_outcome.tool_input.clone();
 
-    if let Some(result) = invocation_preflight_error(
-        &request.tool_ctx,
-        "Tool execution stopped at its run deadline before invocation",
-    ) {
-        return finish_tool_execution(request, executed_input, result, start);
-    }
-    let mut result = invoke_tool(&request, tool, pre_hook_outcome.tool_input).await;
+    let (mut result, post_hook_path) =
+        invoke_tool(agent, &request, tool, pre_hook_outcome.tool_input).await;
     let mut hook_context = pre_hook_outcome.context;
-    hook_context.extend(run_post_tool_hooks(agent, &request, &executed_input, &result).await);
+    hook_context.extend(
+        run_post_tool_hooks(agent, &request, &executed_input, &result, post_hook_path).await,
+    );
     result = with_hook_context(result, hook_context);
-    finish_tool_execution(request, executed_input, result, start)
+    finish_tool_execution_with_path(request, executed_input, result, start, post_hook_path)
 }
 
 fn invocation_preflight_error(
@@ -198,10 +211,11 @@ pub(super) fn tool_presentation(
 }
 
 async fn invoke_tool(
+    agent: &Agent,
     request: &ToolRunRequest,
     tool: &dyn cersei_tools::Tool,
     final_input: serde_json::Value,
-) -> ToolResult {
+) -> (ToolResult, PostHookPath) {
     if let Some(reason) = tool_policy::model_execution_denial(
         request.mode_selection,
         tool,
@@ -210,11 +224,62 @@ async fn invoke_tool(
         &final_input,
         request.request_kind,
     ) {
-        return ToolResult::error(format!("Permission denied: {reason}"))
-            .with_retry_policy(ToolRetryPolicy::PolicyDenied);
+        return (
+            ToolResult::error(format!("Permission denied: {reason}"))
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            PostHookPath::Invocation,
+        );
     }
 
-    execute_with_cancel(tool, final_input, &request.tool_ctx).await
+    if request.origin == ToolInvocationOrigin::Model
+        && matches!(
+            tool.permission_level(),
+            cersei_tools::PermissionLevel::Write | cersei_tools::PermissionLevel::Execute
+        )
+    {
+        let approval = request_approval(
+            agent.integrations.approver.as_deref(),
+            ApprovalRequest {
+                session_id: request.tool_ctx.session_id.clone(),
+                tool_call_id: request.tool_id.clone(),
+                tool_name: request.tool_name.clone(),
+                tool_input: final_input.clone(),
+            },
+            request.tool_ctx.invocation_deadline,
+            &request.tool_ctx.cancel_token,
+        )
+        .await;
+        let denial = match approval {
+            ApprovalOutcome::Allowed => None,
+            ApprovalOutcome::Denied(reason) if reason.trim().is_empty() => {
+                Some("Approval rejected".to_string())
+            }
+            ApprovalOutcome::Denied(reason) => {
+                Some(format!("Approval rejected: {}", reason.trim()))
+            }
+            ApprovalOutcome::Cancelled => Some("Approval cancelled".to_string()),
+            ApprovalOutcome::Deadline => Some("Approval deadline reached".to_string()),
+        };
+        if let Some(reason) = denial {
+            return (
+                ToolResult::error(format!("Permission denied: {reason}"))
+                    .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+                PostHookPath::ApprovalTerminal,
+            );
+        }
+    }
+
+    if let Some(result) = invocation_preflight_error(
+        &request.tool_ctx,
+        "Tool execution stopped at its run deadline before invocation",
+    ) {
+        return (result, PostHookPath::Invocation);
+    }
+
+    (
+        execute_with_cancel(tool, final_input, &request.tool_ctx).await,
+        PostHookPath::Invocation,
+    )
 }
 
 fn finish_tool_execution(
@@ -223,14 +288,31 @@ fn finish_tool_execution(
     result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
-    let result = result.with_default_presentation(request.presentation);
-    (
-        request.tool_id,
-        request.tool_name,
+    finish_tool_execution_with_path(
+        request,
         executed_input,
         result,
-        start.elapsed(),
+        start,
+        PostHookPath::Invocation,
     )
+}
+
+fn finish_tool_execution_with_path(
+    request: ToolRunRequest,
+    executed_input: serde_json::Value,
+    result: ToolResult,
+    start: Instant,
+    post_hook_path: PostHookPath,
+) -> ToolExecutionResult {
+    let result = result.with_default_presentation(request.presentation);
+    ToolExecutionResult {
+        tool_id: request.tool_id,
+        tool_name: request.tool_name,
+        tool_input: executed_input,
+        result,
+        duration: start.elapsed(),
+        post_hook_path,
+    }
 }
 
 async fn execute_with_cancel(

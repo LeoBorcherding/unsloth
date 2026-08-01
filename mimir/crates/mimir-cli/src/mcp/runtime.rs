@@ -26,7 +26,7 @@ use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::config::{self, ConfigSource, ServerConfig, TransportConfig};
+use super::config::{self, ConfigSource, ServerConfig, SessionMcpServer, TransportConfig};
 
 const FAILURE_COOLDOWN: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -110,6 +110,7 @@ impl McpRuntime {
         }
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     #[must_use]
     pub(crate) fn load(
         agent_dir: impl Into<std::path::PathBuf>,
@@ -122,21 +123,71 @@ impl McpRuntime {
             project_trusted,
         };
         let loaded = config::load(&source);
-        let servers = loaded
-            .servers
+        (Self::from_servers(source, loaded.servers), loaded.warnings)
+    }
+
+    pub(crate) fn load_for_session(
+        agent_dir: impl Into<std::path::PathBuf>,
+        cwd: impl Into<std::path::PathBuf>,
+        project_trusted: bool,
+        session_servers: Vec<SessionMcpServer>,
+    ) -> Result<(Self, Vec<String>, Vec<String>), String> {
+        let source = ConfigSource {
+            agent_dir: agent_dir.into(),
+            cwd: cwd.into(),
+            project_trusted,
+        };
+        let loaded = config::load(&source);
+        let mut servers = loaded.servers;
+        let mut session_names = Vec::with_capacity(session_servers.len());
+        for descriptor in session_servers {
+            let name = descriptor.name().to_string();
+            if servers.contains_key(&name) {
+                return Err(format!(
+                    "Client MCP server `{name}` collides with configured Mimir MCP"
+                ));
+            }
+            let (name, config) = descriptor.into_config();
+            session_names.push(name.clone());
+            servers.insert(name, config);
+        }
+        Ok((
+            Self::from_servers(source, servers),
+            loaded.warnings,
+            session_names,
+        ))
+    }
+
+    fn from_servers(source: ConfigSource, servers: BTreeMap<String, ServerConfig>) -> Self {
+        let servers = servers
             .into_iter()
             .map(|(name, config)| (name.clone(), Arc::new(ServerState::new(name, config))))
             .collect();
-        (
-            Self {
-                inner: Arc::new(RuntimeInner {
-                    source: Some(source),
-                    servers: RwLock::new(servers),
-                    startup: Mutex::new(None),
-                }),
-            },
-            loaded.warnings,
-        )
+        Self {
+            inner: Arc::new(RuntimeInner {
+                source: Some(source),
+                servers: RwLock::new(servers),
+                startup: Mutex::new(None),
+            }),
+        }
+    }
+
+    pub(crate) async fn connect_required(&self, names: &[String]) -> Result<(), String> {
+        let servers = names
+            .iter()
+            .map(|name| self.server(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let attempts = servers.into_iter().map(|server| async move {
+            let cancel = CancellationToken::new();
+            server
+                .connect_with_deadline(&cancel, None, true)
+                .await
+                .map(|_| ())
+        });
+        for attempt in attempts {
+            attempt.await?;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -200,9 +251,13 @@ impl McpRuntime {
             removed.extend(current.values().cloned());
             *current = next;
         }
-        retire_all(removed).await;
+        let retired = retire_all(removed).await;
         self.start_connecting();
-        loaded.warnings
+        let mut warnings = loaded.warnings;
+        if !retired {
+            warnings.push("MCP reload cleanup did not settle before its deadline".to_string());
+        }
+        warnings
     }
 
     pub(crate) async fn reconnect(
@@ -220,7 +275,7 @@ impl McpRuntime {
         Ok(servers.into_iter().map(|server| server.status()).collect())
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) -> bool {
         let servers = read_lock(&self.inner.servers)
             .values()
             .cloned()
@@ -229,7 +284,7 @@ impl McpRuntime {
             server.retired.store(true, Ordering::Release);
         }
         self.stop_connecting().await;
-        retire_all(servers).await;
+        retire_all(servers).await
     }
 
     async fn stop_connecting(&self) {
@@ -507,7 +562,7 @@ impl ServerState {
         };
         let client = Arc::new(Connected::new(running, progress));
         if self.retired.load(Ordering::Acquire) {
-            client.close().await;
+            let _ = client.close().await;
             return Err(format!(
                 "MCP server `{}` is no longer configured",
                 self.name
@@ -533,8 +588,14 @@ impl ServerState {
                 self.name
             ));
         }
-        if let Some(client) = self.connection.lock().await.take() {
-            client.close().await;
+        if let Some(client) = self.connection.lock().await.take()
+            && !client.close().await
+        {
+            *self.connection.lock().await = Some(client);
+            return Err(format!(
+                "MCP server `{}` reconnect cleanup exceeded its deadline",
+                self.name
+            ));
         }
         *lock(&self.tools) = None;
         self.clear_failure();
@@ -597,13 +658,23 @@ impl ServerState {
         connection.clone()
     }
 
-    async fn disconnect(&self) {
+    async fn disconnect(&self) -> bool {
         let _connect = self.connect_lock.lock().await;
         let client = self.connection.lock().await.take();
-        if let Some(client) = client {
-            client.close().await;
+        let settled = if let Some(client) = client {
+            if client.close().await {
+                true
+            } else {
+                *self.connection.lock().await = Some(client);
+                false
+            }
+        } else {
+            true
+        };
+        if settled {
+            *lock(&self.tools) = None;
         }
-        *lock(&self.tools) = None;
+        settled
     }
 
     async fn evict_if_closed(&self, client: &Arc<Connected>) {
@@ -626,7 +697,7 @@ impl ServerState {
             }
         };
         if let Some(client) = removed {
-            client.close().await;
+            let _ = client.close().await;
         }
     }
 
@@ -774,9 +845,16 @@ impl Connected {
         }
     }
 
-    async fn close(&self) {
-        if let Some(mut running) = self.running.lock().await.take() {
-            let _ = running.close_with_timeout(SHUTDOWN_TIMEOUT).await;
+    async fn close(&self) -> bool {
+        let mut slot = self.running.lock().await;
+        let Some(mut running) = slot.take() else {
+            return true;
+        };
+        if running.close_with_timeout(SHUTDOWN_TIMEOUT).await.is_ok() {
+            true
+        } else {
+            *slot = Some(running);
+            false
         }
     }
 }
@@ -1052,17 +1130,26 @@ fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-async fn retire_all(servers: Vec<Arc<ServerState>>) {
+async fn retire_all(servers: Vec<Arc<ServerState>>) -> bool {
     for server in &servers {
         server.retired.store(true, Ordering::Release);
     }
-    let _ = tokio::time::timeout(
+    let settled = Arc::new(AtomicBool::new(true));
+    let cleanup_settled = Arc::clone(&settled);
+    let completed = tokio::time::timeout(
         SHUTDOWN_ALL_TIMEOUT,
-        run_lifecycle_tasks(servers, |server| async move {
-            server.disconnect().await;
+        run_lifecycle_tasks(servers, move |server| {
+            let cleanup_settled = Arc::clone(&cleanup_settled);
+            async move {
+                if !server.disconnect().await {
+                    cleanup_settled.store(false, Ordering::Release);
+                }
+            }
         }),
     )
-    .await;
+    .await
+    .is_ok();
+    completed && settled.load(Ordering::Acquire)
 }
 
 async fn connect_all(servers: Vec<Arc<ServerState>>, cancel: CancellationToken) {
@@ -1450,9 +1537,10 @@ mod tests {
             .await
             .expect("server was contacted")
             .expect("connection signal was sent");
-        tokio::time::timeout(Duration::from_secs(1), runtime.shutdown())
+        let settled = tokio::time::timeout(Duration::from_secs(1), runtime.shutdown())
             .await
             .expect("shutdown should cancel startup initialization");
+        assert!(settled);
 
         assert!(server.retired.load(Ordering::Acquire));
         assert!(server.connection.lock().await.is_none());

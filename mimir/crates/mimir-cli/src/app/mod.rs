@@ -611,6 +611,7 @@ impl App {
             interactive: true,
             session_memory: Arc::new(self.memory.clone()),
             subagents: Some(self.subagents.clone()),
+            approver: None,
         })
     }
 

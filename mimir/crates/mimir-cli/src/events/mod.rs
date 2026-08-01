@@ -772,11 +772,6 @@ impl PlanEventState {
         self.document.as_ref().map(|document| &document.path)
     }
 
-    #[must_use]
-    pub(crate) const fn document(&self) -> Option<&PlanDocument> {
-        self.document.as_ref()
-    }
-
     pub(crate) fn update(&mut self, document: PlanDocument) {
         self.document = Some(document);
     }

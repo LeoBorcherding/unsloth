@@ -369,6 +369,7 @@ impl App {
                     interactive: true,
                     session_memory: Arc::new(memory),
                     subagents: Some(subagents),
+                    approver: None,
                 })
                 .map(|agent| RebuiltAgent {
                     agent: Arc::new(agent),

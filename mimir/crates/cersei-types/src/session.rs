@@ -17,3 +17,13 @@ pub struct SessionInfo {
     pub message_count: usize,
     pub model: Option<String>,
 }
+
+/// Persisted provider/model/reasoning selection for one session branch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBranchState {
+    pub provider: String,
+    pub model: String,
+    pub reasoning: Option<String>,
+}

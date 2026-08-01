@@ -171,10 +171,11 @@ fn new_session_invalidates_pending_clipboard_completion() {
 #[tokio::test]
 async fn enter_on_session_resumes_active_branch_projection() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = std::env::current_dir().expect("current directory should be available");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
-        cwd: PathBuf::from("/workspace/app"),
+        cwd: cwd.clone(),
         thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
 
@@ -198,7 +199,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
             "version": 7,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
-            "cwd": "/workspace/app"
+            "cwd": cwd
         }),
         json!({
             "type": "message",
@@ -262,10 +263,11 @@ async fn enter_on_session_resumes_active_branch_projection() {
 #[tokio::test]
 async fn enter_on_session_resumes_persisted_active_leaf() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = std::env::current_dir().expect("current directory should be available");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
-        cwd: PathBuf::from("/workspace/app"),
+        cwd,
         thinking_effort: crate::session::ThinkingEffort::default(),
         classifier: None,
 

@@ -2172,6 +2172,8 @@ mod tests {
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
+
+            branch_state: None,
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
@@ -2250,6 +2252,8 @@ mod tests {
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
+
+            branch_state: None,
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
@@ -3119,6 +3123,8 @@ mod tests {
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
+
+            branch_state: None,
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
@@ -3532,6 +3538,8 @@ mod tests {
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
+
+            branch_state: None,
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),

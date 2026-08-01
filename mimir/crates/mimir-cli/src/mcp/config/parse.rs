@@ -127,7 +127,7 @@ fn boolean_field(raw: &Map<String, Value>, field: &str) -> Result<bool, String> 
     Ok(raw.get(field).and_then(Value::as_bool).unwrap_or(false))
 }
 
-fn validate_server_name(name: &str) -> Result<(), String> {
+pub(super) fn validate_server_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 64
         || !name

@@ -821,6 +821,7 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
             interactive: false,
             session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
             subagents: None,
+            approver: None,
         })
         .expect("parent agent should claim its artifact root");
     let parent_root = session

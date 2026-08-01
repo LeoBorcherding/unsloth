@@ -6,7 +6,11 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
+  mimir acp [--approve|--no-approve]
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
+
+`--approve` and `--no-approve` override project trust only. ACP tool permissions
+remain client-directed.
 ";
 
 fn run_mimir(args: &[&str], stdin: Option<&str>) -> Output {

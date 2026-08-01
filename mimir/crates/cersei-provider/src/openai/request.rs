@@ -720,12 +720,12 @@ mod tests {
             (
                 "tool_call_replay_normalizes_null_arguments",
                 serde_json::Value::Null,
-                "{}",
+                serde_json::json!({}),
             ),
             (
                 "tool_call_replay_preserves_object_arguments",
                 serde_json::json!({ "file_path": "vm.js", "content": "code" }),
-                "{\"content\":\"code\",\"file_path\":\"vm.js\"}",
+                serde_json::json!({ "file_path": "vm.js", "content": "code" }),
             ),
         ];
 
@@ -742,8 +742,12 @@ mod tests {
                 }]));
 
             let body = build_body(&request, "local", false, None, false);
+            let wire_arguments = body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .expect("wire arguments should be JSON text");
             assert_eq!(
-                body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+                serde_json::from_str::<serde_json::Value>(wire_arguments)
+                    .expect("wire arguments should contain valid JSON"),
                 expected_wire_arguments,
                 "{label}"
             );

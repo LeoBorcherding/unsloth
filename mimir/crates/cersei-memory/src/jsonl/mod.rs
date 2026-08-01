@@ -2,6 +2,7 @@
 
 mod append;
 mod checkpoint;
+mod discovery;
 mod fork;
 mod mutation;
 
@@ -41,7 +42,9 @@ use tokio::{
 pub struct SessionListing {
     pub sessions: Vec<SessionInfo>,
     pub diagnostics: Vec<SessionFileDiagnostic>,
+    pub next_cursor: Option<String>,
 }
+pub use discovery::SessionListRequest;
 
 /// Concise diagnostic for one valid-named malformed session file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,7 +282,9 @@ impl JsonlSessionStore {
             .open_session_read(session_id)
             .await?
             .ok_or_else(|| CerseiError::Config(format!("Session '{session_id}' does not exist")))?;
-        read_session_summary_file(file).await
+        let summary = read_session_summary_file(file).await?;
+        validate_header_identity(&summary.header, session_id, &self.cwd)?;
+        Ok(summary)
     }
 
     async fn durable_file_stamp(&self, session_id: &str) -> Result<Option<DurableFileStamp>> {
@@ -300,7 +305,7 @@ impl JsonlSessionStore {
         let mut content = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut file, &mut content).await?;
         let mut transcript = parse_tree(&content)?;
-        validate_header_session_id(&transcript, session_id)?;
+        validate_transcript_header_identity(&transcript, session_id, &self.cwd)?;
         transcript.path = Some(path);
         Ok(transcript)
     }
@@ -460,6 +465,47 @@ impl JsonlSessionStore {
             cwd: self.cwd.clone(),
             origin,
         }
+    }
+
+    /// Durably creates a zero-turn session containing only its canonical header.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid id, an existing session, or a persistence failure.
+    pub async fn create_session(&self, session_id: &str) -> Result<SessionHeader> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _write_guard = self.lock_session_write(session_id).await?;
+        if self.session_metadata(session_id).await?.is_some() {
+            return Err(CerseiError::Config(format!(
+                "Session '{session_id}' already exists"
+            )));
+        }
+        let root = self
+            .root(true)?
+            .ok_or_else(|| CerseiError::Config("Session root could not be created".to_string()))?;
+        let name = Self::session_file_name(session_id)?;
+        let create_root = root.clone();
+        let file = tokio::task::spawn_blocking(move || create_root.create_new(name))
+            .await
+            .map_err(|error| {
+                CerseiError::Config(format!("Session create task failed: {error}"))
+            })??;
+        let mut file = tokio::fs::File::from_std(file);
+        let header = self.new_header(session_id, None);
+        let result = async {
+            Self::write_json_line(&mut file, &header).await?;
+            self.finalize_mutation(&root, file).await
+        }
+        .await;
+        if let Err(source) = result {
+            let name = Self::session_file_name(session_id)?;
+            let rollback_root = root.clone();
+            let _ = tokio::task::spawn_blocking(move || rollback_root.remove_file(name)).await;
+            return Err(source);
+        }
+        self.cached.lock().remove(session_id);
+        Ok(header)
     }
 
     /// Loads the full tree-shaped transcript for a session.
@@ -883,7 +929,13 @@ impl JsonlSessionStore {
             }
             .await;
             match result {
-                Ok(session) => listing.sessions.push(session),
+                Ok(session) => match validate_session_info_cwd(&session, &self.cwd) {
+                    Ok(()) => listing.sessions.push(session),
+                    Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
+                        path: diagnostic_path,
+                        message: error.to_string(),
+                    }),
+                },
                 Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
                     path: diagnostic_path,
                     message: error.to_string(),
@@ -1243,6 +1295,8 @@ enum SessionSummaryEntryKind {
     Compaction,
     BranchSummary,
     FileContext,
+    BranchState,
+
     SelectedMode,
     PromptCommand,
     RunLifecycle,
@@ -1393,6 +1447,13 @@ impl SessionSummaryParser {
                 kind: SessionSummaryEntryKind::Compaction,
                 projection: Some(SessionSummaryProjection::Compaction),
             }),
+            SessionEntryPayload::BranchState(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::BranchState,
+            ),
+
             SessionEntryPayload::BranchSummary(_) => self.entries.push(SessionSummaryEntry {
                 id,
                 parent_id,
@@ -1792,6 +1853,27 @@ async fn hydrate_summary_entries(
     Ok(entries)
 }
 
+fn validate_header_identity(header: &SessionHeader, session_id: &str, cwd: &str) -> Result<()> {
+    validate_summary_header_session_id(header, session_id)?;
+    if Path::new(&header.cwd) != Path::new(cwd) {
+        return Err(CerseiError::Config(format!(
+            "Session '{session_id}' header cwd '{}' does not match requested cwd '{}'",
+            header.cwd, cwd
+        )));
+    }
+    Ok(())
+}
+
+fn validate_session_info_cwd(info: &SessionInfo, cwd: &str) -> Result<()> {
+    if info.cwd.as_deref() == Some(Path::new(cwd)) {
+        return Ok(());
+    }
+    Err(CerseiError::Config(format!(
+        "Session '{}' header cwd does not match requested cwd '{}'",
+        info.id, cwd
+    )))
+}
+
 fn validate_summary_header_session_id(header: &SessionHeader, session_id: &str) -> Result<()> {
     if header.id == session_id {
         return Ok(());
@@ -1803,18 +1885,15 @@ fn validate_summary_header_session_id(header: &SessionHeader, session_id: &str) 
     )))
 }
 
-fn validate_header_session_id(transcript: &SessionTranscript, session_id: &str) -> Result<()> {
+fn validate_transcript_header_identity(
+    transcript: &SessionTranscript,
+    session_id: &str,
+    cwd: &str,
+) -> Result<()> {
     let Some(header) = transcript.header.as_ref() else {
         return Ok(());
     };
-    if header.id == session_id {
-        return Ok(());
-    }
-
-    Err(CerseiError::Config(format!(
-        "Session transcript header id '{}' does not match session id '{session_id}'",
-        header.id
-    )))
+    validate_header_identity(header, session_id, cwd)
 }
 
 fn checkpoint_error(

@@ -1,0 +1,302 @@
+use std::sync::{
+    Arc, Mutex as StdMutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use agent_client_protocol::{
+    Agent, Client, ConnectionTo, Responder, Stdio,
+    schema::{
+        ProtocolVersion,
+        v1::{
+            AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
+            DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+            InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+            LoadSessionResponse, McpCapabilities, NewSessionRequest, NewSessionResponse,
+            PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest,
+            ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
+            SessionDeleteCapabilities, SessionListCapabilities, SetSessionConfigOptionRequest,
+            SetSessionConfigOptionResponse,
+        },
+    },
+};
+
+use crate::headless::AcpArgs;
+
+use super::{error::invalid_request, sessions::SessionRegistry};
+
+pub(crate) struct ServerState {
+    initialized: AtomicBool,
+    sessions: SessionRegistry,
+}
+
+impl ServerState {
+    fn new(args: AcpArgs) -> Self {
+        Self {
+            initialized: AtomicBool::new(false),
+            sessions: SessionRegistry::new(args),
+        }
+    }
+
+    fn initialize(
+        &self,
+        request: InitializeRequest,
+    ) -> agent_client_protocol::Result<InitializeResponse> {
+        if self.initialized.swap(true, Ordering::AcqRel) {
+            return Err(invalid_request(
+                "initialize may only be called once per connection",
+            ));
+        }
+        let negotiated = if request.protocol_version == ProtocolVersion::V1 {
+            request.protocol_version
+        } else {
+            ProtocolVersion::V1
+        };
+        Ok(initialize_response(negotiated))
+    }
+
+    fn require_initialized(&self) -> agent_client_protocol::Result<()> {
+        if self.initialized.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(invalid_request("connection must be initialized first"))
+        }
+    }
+}
+
+pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> InitializeResponse {
+    InitializeResponse::new(protocol_version)
+        .agent_capabilities(
+            AgentCapabilities::new()
+                .load_session(true)
+                .prompt_capabilities(PromptCapabilities::new())
+                .mcp_capabilities(McpCapabilities::new().http(false).sse(false))
+                .session_capabilities(
+                    SessionCapabilities::new()
+                        .resume(agent_client_protocol::schema::v1::SessionResumeCapabilities::new())
+                        .close(SessionCloseCapabilities::new())
+                        .list(SessionListCapabilities::new())
+                        .delete(SessionDeleteCapabilities::new()),
+                ),
+        )
+        .auth_methods(Vec::new())
+        .agent_info(Implementation::new("mimir", env!("CARGO_PKG_VERSION")).title("Mimir"))
+}
+
+pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
+    let state = Arc::new(ServerState::new(args));
+    let initialize_state = Arc::clone(&state);
+    let new_state = Arc::clone(&state);
+    let load_state = Arc::clone(&state);
+    let resume_state = Arc::clone(&state);
+    let close_state = Arc::clone(&state);
+    let list_state = Arc::clone(&state);
+    let delete_state = Arc::clone(&state);
+    let config_state = Arc::clone(&state);
+
+    let prompt_state = Arc::clone(&state);
+    let cancel_state = Arc::clone(&state);
+
+    let server = Agent
+        .builder()
+        .name("mimir-acp-v1")
+        .on_receive_request(
+            async move |request: InitializeRequest,
+                        responder: Responder<InitializeResponse>,
+                        _connection: ConnectionTo<Client>| {
+                responder.respond(initialize_state.initialize(request)?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: NewSessionRequest,
+                        responder: Responder<NewSessionResponse>,
+                        _connection: ConnectionTo<Client>| {
+                new_state.require_initialized()?;
+                let response = new_state
+                    .sessions
+                    .create(
+                        request.cwd,
+                        &request.additional_directories,
+                        &request.mcp_servers,
+                    )
+                    .await?;
+                responder.respond(response)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest,
+                        responder: Responder<LoadSessionResponse>,
+                        connection: ConnectionTo<Client>| {
+                load_state.require_initialized()?;
+                let options = load_state
+                    .sessions
+                    .activate_existing(
+                        request.session_id,
+                        request.cwd,
+                        &request.additional_directories,
+                        &request.mcp_servers,
+                        true,
+                        &connection,
+                    )
+                    .await?;
+                responder.respond(LoadSessionResponse::new().config_options(options))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ResumeSessionRequest,
+                        responder: Responder<ResumeSessionResponse>,
+                        connection: ConnectionTo<Client>| {
+                resume_state.require_initialized()?;
+                let options = resume_state
+                    .sessions
+                    .activate_existing(
+                        request.session_id,
+                        request.cwd,
+                        &request.additional_directories,
+                        &request.mcp_servers,
+                        false,
+                        &connection,
+                    )
+                    .await?;
+                responder.respond(ResumeSessionResponse::new().config_options(options))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: CloseSessionRequest,
+                        responder: Responder<CloseSessionResponse>,
+                        _connection: ConnectionTo<Client>| {
+                close_state.require_initialized()?;
+                responder.respond(close_state.sessions.close(&request.session_id).await?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ListSessionsRequest,
+                        responder: Responder<ListSessionsResponse>,
+                        _connection: ConnectionTo<Client>| {
+                list_state.require_initialized()?;
+                responder.respond(
+                    list_state
+                        .sessions
+                        .list(request.cwd, request.cursor)
+                        .await?,
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: DeleteSessionRequest,
+                        responder: Responder<DeleteSessionResponse>,
+                        _connection: ConnectionTo<Client>| {
+                delete_state.require_initialized()?;
+                responder.respond(delete_state.sessions.delete(&request.session_id).await?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest,
+                        responder: Responder<SetSessionConfigOptionResponse>,
+                        _connection: ConnectionTo<Client>| {
+                config_state.require_initialized()?;
+                responder.respond(config_state.sessions.set_config_option(request).await?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: PromptRequest,
+                        responder: Responder<PromptResponse>,
+                        connection: ConnectionTo<Client>| {
+                prompt_state.require_initialized()?;
+                let prompt = prompt_state
+                    .sessions
+                    .acquire_prompt(&request.session_id)
+                    .await?;
+                let response_slot = Arc::new(StdMutex::new(Some(responder)));
+                let task_response_slot = Arc::clone(&response_slot);
+                let task_connection = connection.clone();
+                let spawned = connection.spawn(async move {
+                    let result = prompt.run(request, task_connection).await;
+                    let responder = task_response_slot
+                        .lock()
+                        .expect("ACP responder mutex poisoned")
+                        .take()
+                        .expect("spawned ACP prompt owns its responder");
+                    responder.respond_with_result(result)
+                });
+                match spawned {
+                    Ok(()) => Ok(()),
+                    Err(error) => response_slot
+                        .lock()
+                        .expect("ACP responder mutex poisoned")
+                        .take()
+                        .expect("failed ACP prompt spawn retains its responder")
+                        .respond_with_error(error),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |notification: CancelNotification, _connection: ConnectionTo<Client>| {
+                cancel_state.require_initialized()?;
+                cancel_state.sessions.cancel(&notification.session_id).await;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        );
+
+    let transport_result = server.connect_to(Stdio::new()).await;
+    state.sessions.shutdown_all().await;
+    transport_result.map_err(|error| color_eyre::eyre::eyre!(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_advertises_only_implemented_stable_capabilities() {
+        let response = initialize_response(ProtocolVersion::V1);
+        assert_eq!(response.protocol_version, ProtocolVersion::V1);
+        assert_eq!(response.auth_methods, Vec::new());
+        assert_eq!(response.agent_info.expect("agent info").name, "mimir");
+        assert!(response.agent_capabilities.load_session);
+        assert!(!response.agent_capabilities.prompt_capabilities.image);
+        assert!(!response.agent_capabilities.prompt_capabilities.audio);
+        assert!(
+            !response
+                .agent_capabilities
+                .prompt_capabilities
+                .embedded_context
+        );
+        assert!(!response.agent_capabilities.mcp_capabilities.http);
+        assert!(!response.agent_capabilities.mcp_capabilities.sse);
+        let sessions = response.agent_capabilities.session_capabilities;
+        assert!(sessions.resume.is_some());
+        assert!(sessions.close.is_some());
+        assert!(sessions.list.is_some());
+        assert!(sessions.delete.is_some());
+        assert!(sessions.additional_directories.is_none());
+    }
+
+    #[test]
+    fn unsupported_client_version_negotiates_latest_stable_v1() {
+        let state = ServerState::new(AcpArgs {
+            project_trust_override: None,
+        });
+        let request: InitializeRequest = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 77,
+            "clientCapabilities": {}
+        }))
+        .expect("future version should parse");
+        assert_eq!(
+            state
+                .initialize(request)
+                .expect("negotiation")
+                .protocol_version,
+            ProtocolVersion::V1
+        );
+    }
+}

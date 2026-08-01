@@ -3,7 +3,7 @@
 use cersei_types::{
     ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
     PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
-    PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, TaskIntent,
+    PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, SessionBranchState, TaskIntent,
     text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,7 @@ pub(crate) enum SessionEntryPayload {
     Compaction(SessionCompaction),
     FileContext(SessionFileContextRecord),
     BranchSummary(SessionBranchSummary),
+    BranchState(SessionBranchState),
     SelectedMode(SelectedMode),
     PromptCommand(SessionPromptCommand),
     RunLifecycle(SessionRunLifecycle),
@@ -61,6 +62,7 @@ enum SessionEntryKind {
     Compaction,
     FileContext,
     BranchSummary,
+    BranchState,
     SelectedMode,
     PromptCommand,
     RunLifecycle,
@@ -108,6 +110,9 @@ impl Serialize for SessionEntry {
             SessionEntryPayload::BranchSummary(value) => {
                 (SessionEntryKind::BranchSummary, serde_json::to_value(value))
             }
+            SessionEntryPayload::BranchState(value) => {
+                (SessionEntryKind::BranchState, serde_json::to_value(value))
+            }
             SessionEntryPayload::SelectedMode(value) => {
                 (SessionEntryKind::SelectedMode, serde_json::to_value(value))
             }
@@ -153,6 +158,9 @@ impl<'de> Deserialize<'de> for SessionEntry {
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::BranchSummary => SessionEntryPayload::BranchSummary(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::BranchState => SessionEntryPayload::BranchState(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::SelectedMode => SessionEntryPayload::SelectedMode(
@@ -257,6 +265,21 @@ impl SessionEntry {
             parent_id,
             timestamp,
             payload: SessionEntryPayload::SelectedMode(selection),
+        }
+    }
+    /// Creates a generic provider/model/reasoning branch-state entry.
+    #[must_use]
+    pub fn new_branch_state(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        state: SessionBranchState,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::BranchState(state),
         }
     }
 
@@ -384,6 +407,15 @@ impl SessionEntry {
         }
     }
 
+    /// Returns this entry's generic provider/model/reasoning branch state when present.
+    #[must_use]
+    pub fn branch_state(&self) -> Option<&SessionBranchState> {
+        match &self.payload {
+            SessionEntryPayload::BranchState(state) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Returns this entry's mode selection when present.
     #[must_use]
     pub fn selected_mode(&self) -> Option<&SelectedMode> {
@@ -446,6 +478,10 @@ impl SessionEntry {
             ),
             SessionEntryPayload::BranchSummary(summary) => summary.summary.clone(),
             SessionEntryPayload::FileContext(context) => format!("file context: {}", context.path),
+            SessionEntryPayload::BranchState(state) => {
+                format!("model: {}/{}", state.provider, state.model)
+            }
+
             SessionEntryPayload::SelectedMode(selection) => {
                 format!("selected mode: {}", selection.label())
             }

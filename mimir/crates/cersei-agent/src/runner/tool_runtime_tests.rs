@@ -12,10 +12,13 @@ use super::{
 
 mod tests {
     use super::*;
+
+    use crate::approval::Approver;
     use async_trait::async_trait;
     use cersei_hooks::{Hook, HookContext, HookEvent, HookOutcome};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
+    use cersei_types::{ApprovalDecision, ApprovalRequest};
     use serde_json::json;
     use std::sync::{
         Arc,
@@ -24,6 +27,31 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     const PRE_TOOL_EVENTS: &[HookEvent] = &[HookEvent::PreToolUse];
+
+    const TERMINAL_POST_EVENTS: &[HookEvent] = &[HookEvent::PostToolUse, HookEvent::PostToolBatch];
+
+    struct ApprovalTool {
+        name: &'static str,
+        permission: PermissionLevel,
+        executions: Arc<AtomicUsize>,
+    }
+
+    #[derive(Clone)]
+    struct RecordingApprover {
+        requests: Arc<parking_lot::Mutex<Vec<ApprovalRequest>>>,
+        decision: ApprovalDecision,
+    }
+
+    struct OverlappingApprover {
+        requests: Arc<parking_lot::Mutex<Vec<ApprovalRequest>>>,
+        barrier: Arc<tokio::sync::Barrier>,
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+    }
+
+    struct PendingApprover {
+        calls: Arc<AtomicUsize>,
+    }
 
     struct NoopProvider;
 
@@ -52,6 +80,9 @@ mod tests {
         events: Vec<HookEvent>,
         calls: Arc<AtomicUsize>,
         batch_items: Arc<AtomicUsize>,
+    }
+    struct PendingPostHook {
+        calls: Arc<AtomicUsize>,
     }
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
@@ -132,6 +163,63 @@ mod tests {
     }
 
     #[async_trait]
+    impl Approver for RecordingApprover {
+        async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision {
+            self.requests.lock().push(request);
+            self.decision.clone()
+        }
+    }
+
+    #[async_trait]
+    impl Approver for OverlappingApprover {
+        async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision {
+            self.requests.lock().push(request);
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            self.barrier.wait().await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            ApprovalDecision::Allow
+        }
+    }
+
+    #[async_trait]
+    impl Approver for PendingApprover {
+        async fn approve(&self, _request: ApprovalRequest) -> ApprovalDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl Tool for ApprovalTool {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            self.permission
+        }
+
+        async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolResult::success(
+                input
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("executed"),
+            )
+        }
+    }
+
+    #[async_trait]
     impl Tool for TestWriteTool {
         fn name(&self) -> &'static str {
             "TestWrite"
@@ -185,6 +273,8 @@ mod tests {
                 }))
                 .with_output_profile(cersei_tools::ToolOutputProfile::FileChange(
                     cersei_tools::FileChangeProfile::single(cersei_tools::FileChangeFile {
+                        complete: None,
+
                         path: "src/lib.rs".to_string(),
                         status: cersei_tools::FileChangeStatus::Updated,
                         additions: 1,
@@ -328,11 +418,9 @@ mod tests {
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
 
         assert_eq!(tokio::time::Instant::now(), deadline.instant());
-        assert!(
-            results
-                .iter()
-                .all(|result| { result.3.is_error && result.3.content.contains("work cutoff") })
-        );
+        assert!(results.iter().all(|result| {
+            result.result.is_error && result.result.content.contains("work cutoff")
+        }));
     }
 
     #[tokio::test(start_paused = true)]
@@ -360,7 +448,7 @@ mod tests {
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
         tokio::task::yield_now().await;
 
-        assert!(results[0].3.content.contains("work cutoff"));
+        assert!(results[0].result.content.contains("work cutoff"));
         assert!(observed.load(Ordering::SeqCst));
     }
 
@@ -385,7 +473,7 @@ mod tests {
         metadata.invocation_deadline = Some(deadline);
 
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
-        let result = &results[0].3;
+        let result = &results[0].result;
         let shell = result.metadata.as_ref().expect("shell metadata");
 
         assert!(result.content.contains("timed out"));
@@ -416,8 +504,8 @@ mod tests {
         )
         .await;
 
-        assert_eq!(results[0].3.content, "call-a");
-        assert_eq!(results[1].3.content, "call-b");
+        assert_eq!(results[0].result.content, "call-a");
+        assert_eq!(results[1].result.content, "call-b");
         assert_eq!(state.tool_ctx.tool_call_id, None);
     }
 
@@ -440,8 +528,8 @@ mod tests {
 
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
 
-        assert!(!results[0].3.is_error);
-        assert!(results[0].3.content.contains("write executed"));
+        assert!(!results[0].result.is_error);
+        assert!(results[0].result.content.contains("write executed"));
     }
     #[tokio::test]
     async fn brainstorm_has_no_runtime_write_guard() {
@@ -474,7 +562,7 @@ mod tests {
         )
         .await;
 
-        assert!(!result[0].3.is_error, "{}", result[0].3.content);
+        assert!(!result[0].result.is_error, "{}", result[0].result.content);
         assert!(temp.path().join("src/lib.rs").exists());
     }
 
@@ -590,6 +678,21 @@ mod tests {
 
         fn name(&self) -> &'static str {
             "recording-hook"
+        }
+    }
+    #[async_trait]
+    impl Hook for PendingPostHook {
+        fn events(&self) -> &[HookEvent] {
+            TERMINAL_POST_EVENTS
+        }
+
+        async fn on_event(&self, _ctx: &HookContext) -> HookOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending().await
+        }
+
+        fn name(&self) -> &'static str {
+            "pending-post-hook"
         }
     }
 
@@ -888,7 +991,7 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        let (_, _, _, result, _) = results.pop().expect("edit result");
+        let result = results.pop().expect("edit result").result;
 
         assert!(
             !result.is_error,
@@ -941,7 +1044,7 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        let (_, _, _, result, _) = results.pop().expect("edit result");
+        let result = results.pop().expect("edit result").result;
 
         assert!(result.is_error);
         assert!(result.content.contains("not found in the file"));
@@ -1007,11 +1110,11 @@ mod tests {
         .await;
         let edit = results
             .iter()
-            .find(|(_, tool_name, _, _, _)| tool_name == cersei_tools::tool_names::EDIT_FILE)
+            .find(|result| result.tool_name == cersei_tools::tool_names::EDIT_FILE)
             .expect("edit result should exist");
 
-        assert!(edit.3.is_error);
-        assert!(edit.3.content.contains("not found in the file"));
+        assert!(edit.result.is_error);
+        assert!(edit.result.content.contains("not found in the file"));
         assert_eq!(
             std::fs::read_to_string(&file).expect("file should remain readable"),
             "old\n"
@@ -1047,7 +1150,10 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        let (tool_id, tool_name, _, result, _) = results.pop().expect("read result");
+        let completed = results.pop().expect("read result");
+        let tool_id = completed.tool_id;
+        let tool_name = completed.tool_name;
+        let result = completed.result;
         assert!(!result.is_error);
         let visible_content = result.content.clone();
         let shown_word = visible_content
@@ -1123,7 +1229,9 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        let (_, tool_name, _, result, _) = results.pop().expect("edit result");
+        let completed = results.pop().expect("edit result");
+        let tool_name = completed.tool_name;
+        let result = completed.result;
         assert!(!result.is_error);
 
         let visible_content = result.content.clone();
@@ -1222,11 +1330,14 @@ mod tests {
         .await;
 
         assert_eq!(results.len(), 2);
-        for (_, tool_name, _, result, _) in &results {
-            assert!(result.is_error);
-            assert_eq!(result.content, format!("Unknown tool: {tool_name}"));
+        for completed in &results {
+            assert!(completed.result.is_error);
+            assert_eq!(
+                completed.result.content,
+                format!("Unknown tool: {}", completed.tool_name)
+            );
             assert!(matches!(
-                result.retry_policy,
+                completed.result.retry_policy,
                 ToolRetryPolicy::ContractRejected
             ));
         }
@@ -1263,8 +1374,13 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(results.len(), 1);
-        assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("not visible in plan mode"));
+        assert!(results[0].result.is_error);
+        assert!(
+            results[0]
+                .result
+                .content
+                .contains("not visible in plan mode")
+        );
     }
     #[tokio::test]
     async fn captured_plan_mode_survives_agent_mode_change_for_tools_events_and_stop() {
@@ -1286,7 +1402,10 @@ mod tests {
             metadata,
         )
         .await;
-        assert!(results[0].3.is_error, "captured Plan mode must deny writes");
+        assert!(
+            results[0].result.is_error,
+            "captured Plan mode must deny writes"
+        );
 
         let details = json!({
             "plan": {
@@ -1349,9 +1468,9 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(results.len(), 1);
-        assert!(!results[0].3.is_error);
-        assert_eq!(results[0].2, json!({ "value": "hooked" }));
-        assert_eq!(results[0].3.content, "hooked");
+        assert!(!results[0].result.is_error);
+        assert_eq!(results[0].tool_input, json!({ "value": "hooked" }));
+        assert_eq!(results[0].result.content, "hooked");
     }
 
     #[tokio::test]
@@ -1384,8 +1503,8 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(results.len(), 1);
-        assert!(!results[0].3.is_error);
-        assert_eq!(results[0].3.content, "allowed");
+        assert!(!results[0].result.is_error);
+        assert_eq!(results[0].result.content, "allowed");
     }
 
     #[tokio::test]
@@ -1444,5 +1563,394 @@ mod tests {
         assert_eq!(post_calls.load(Ordering::SeqCst), 2);
         assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(batch_items.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn approval_futures_overlap_and_see_pre_hook_input_for_write_and_execute() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ApprovalTool {
+                name: "ApprovalWrite",
+                permission: PermissionLevel::Write,
+                executions: Arc::clone(&executions),
+            })
+            .tool(ApprovalTool {
+                name: "ApprovalExecute",
+                permission: PermissionLevel::Execute,
+                executions: Arc::clone(&executions),
+            })
+            .hook(CountingHook {
+                calls: Arc::new(AtomicUsize::new(0)),
+                outcome: HookOutcome::no_op().with_updated_input(json!({ "value": "hooked" })),
+            })
+            .approver(OverlappingApprover {
+                requests: Arc::clone(&requests),
+                barrier: Arc::new(tokio::sync::Barrier::new(2)),
+                active: Arc::clone(&active),
+                max_active: Arc::clone(&max_active),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+
+        let calls = [
+            (
+                "write".to_string(),
+                "ApprovalWrite".to_string(),
+                json!({ "value": "original" }),
+            ),
+            (
+                "execute".to_string(),
+                "ApprovalExecute".to_string(),
+                json!({ "value": "original" }),
+            ),
+        ];
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &calls,
+                tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+            ),
+        )
+        .await
+        .expect("both approval futures must be polled concurrently");
+
+        assert!(results.iter().all(|result| !result.result.is_error));
+        assert!(
+            results
+                .iter()
+                .all(|result| result.result.content == "hooked")
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 2);
+
+        assert_eq!(max_active.load(Ordering::SeqCst), 2);
+        let requests = requests.lock();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.tool_input == json!({ "value": "hooked" }))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.tool_name == "ApprovalWrite")
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.tool_name == "ApprovalExecute")
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_denial_runs_post_tool_and_batch_hooks_without_execution() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let batch_calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ApprovalTool {
+                name: "ApprovalWrite",
+                permission: PermissionLevel::Write,
+                executions: Arc::clone(&executions),
+            })
+            .approver(RecordingApprover {
+                requests: Arc::new(parking_lot::Mutex::new(Vec::new())),
+                decision: ApprovalDecision::deny("host rejected it"),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolUse],
+                calls: Arc::clone(&post_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolBatch],
+                calls: Arc::clone(&batch_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[("write".to_string(), "ApprovalWrite".to_string(), json!({}))],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        run_post_tool_batch_hooks(
+            &agent,
+            &results,
+            1,
+            0.0,
+            1,
+            None,
+            &state.tool_ctx.cancel_token,
+        )
+        .await;
+
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert_eq!(post_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert!(results[0].result.is_error);
+        assert!(
+            results[0]
+                .result
+                .content
+                .contains("Approval rejected: host rejected it")
+        );
+        assert_eq!(
+            results[0].result.retry_policy,
+            ToolRetryPolicy::PolicyDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_cancellation_runs_post_tool_and_batch_hooks_without_execution() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let executions = Arc::new(AtomicUsize::new(0));
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let batch_calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ApprovalTool {
+                name: "ApprovalWrite",
+                permission: PermissionLevel::Write,
+                executions: Arc::clone(&executions),
+            })
+            .approver(PendingApprover {
+                calls: Arc::clone(&calls),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolUse],
+                calls: Arc::clone(&post_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolBatch],
+                calls: Arc::clone(&batch_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let cancel = state.tool_ctx.cancel_token.clone();
+        let cancel_after_request = async {
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel();
+        };
+
+        let calls_to_run = vec![("write".to_string(), "ApprovalWrite".to_string(), json!({}))];
+        let (results, ()) = tokio::join!(
+            run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &calls_to_run,
+                tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+            ),
+            cancel_after_request,
+        );
+        run_post_tool_batch_hooks(
+            &agent,
+            &results,
+            1,
+            0.0,
+            1,
+            None,
+            &state.tool_ctx.cancel_token,
+        )
+        .await;
+
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert_eq!(post_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert!(results[0].result.content.contains("Approval cancelled"));
+        assert_eq!(
+            results[0].result.retry_policy,
+            ToolRetryPolicy::PolicyDenied
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_deadline_runs_post_tool_and_batch_hooks_without_execution() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let batch_calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ApprovalTool {
+                name: "ApprovalWrite",
+                permission: PermissionLevel::Write,
+                executions: Arc::clone(&executions),
+            })
+            .approver(PendingApprover {
+                calls: Arc::new(AtomicUsize::new(0)),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolUse],
+                calls: Arc::clone(&post_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolBatch],
+                calls: Arc::clone(&batch_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let deadline = cersei_tools::InvocationDeadline::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        metadata.invocation_deadline = Some(deadline);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[("write".to_string(), "ApprovalWrite".to_string(), json!({}))],
+            metadata,
+        )
+        .await;
+        run_post_tool_batch_hooks(
+            &agent,
+            &results,
+            1,
+            0.0,
+            1,
+            Some(deadline),
+            &state.tool_ctx.cancel_token,
+        )
+        .await;
+
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert_eq!(post_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            results[0]
+                .result
+                .content
+                .contains("Approval deadline reached")
+        );
+        assert_eq!(
+            results[0].result.retry_policy,
+            ToolRetryPolicy::PolicyDenied
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_terminal_post_hooks_have_a_fresh_finite_budget() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ApprovalTool {
+                name: "ApprovalWrite",
+                permission: PermissionLevel::Write,
+                executions: Arc::clone(&executions),
+            })
+            .approver(RecordingApprover {
+                requests: Arc::new(parking_lot::Mutex::new(Vec::new())),
+                decision: ApprovalDecision::deny("bounded"),
+            })
+            .hook(PendingPostHook {
+                calls: Arc::clone(&hook_calls),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let started = tokio::time::Instant::now();
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[("write".to_string(), "ApprovalWrite".to_string(), json!({}))],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        run_post_tool_batch_hooks(
+            &agent,
+            &results,
+            1,
+            0.0,
+            1,
+            None,
+            &state.tool_ctx.cancel_token,
+        )
+        .await;
+
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bounded_host_shutdown_terminates_tracked_background_processes() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::shell::ShellTool)
+            .build()
+            .expect("agent should build");
+        let result = agent
+            .execute_tool_once(
+                cersei_tools::tool_names::SHELL,
+                json!({ "command": "sleep 30", "background": true }),
+            )
+            .await
+            .expect("background shell should run");
+        assert!(!result.is_error, "{}", result.result);
+        assert_eq!(agent.runtime.tool_runtime.background_processes().len(), 1);
+
+        let outcome = agent
+            .shutdown_for_host(std::time::Duration::from_secs(5))
+            .await;
+        assert!(outcome.cleanup_completed());
+        assert!(!outcome.active_run_cancel_requested);
+        assert!(agent.runtime.tool_runtime.background_processes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn bounded_host_shutdown_cancels_active_tool_work() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(NoopProvider)
+                .tool(PendingDeadlineTool)
+                .build()
+                .expect("agent should build"),
+        );
+        let running_agent = Arc::clone(&agent);
+        let running = tokio::spawn(async move {
+            running_agent
+                .execute_tool_once("PendingDeadline", json!({}))
+                .await
+                .expect("cancelled tool should return a result")
+        });
+        while agent.runtime.active_run_cancel.lock().is_none() {
+            tokio::task::yield_now().await;
+        }
+
+        let outcome = agent
+            .shutdown_for_host(std::time::Duration::from_secs(5))
+            .await;
+        assert!(outcome.cleanup_completed());
+        assert!(agent.runtime.active_run_cancel.lock().is_none());
+        assert!(outcome.active_run_cancel_requested);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), running)
+            .await
+            .expect("active tool should stop")
+            .expect("tool task should join");
+        assert!(result.is_error);
+        assert!(result.result.to_ascii_lowercase().contains("cancel"));
     }
 }
