@@ -1,5 +1,7 @@
 mod agent_event;
 pub mod events;
+
+mod frame_schedule;
 mod input;
 mod model_flow;
 mod plan_flow;
@@ -43,10 +45,8 @@ use tokio_util::sync::CancellationToken;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
-// Streaming redraws are capped by `STREAM_RENDER_INTERVAL`; request one each tick so
-// slow status animations are not starved by unrelated agent-event cadence.
-// Virtualized transcript frames are cheap enough to target a 60 FPS ceiling while streaming.
-const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(16);
+// Streaming redraws are capped at 60 FPS.
+const STREAM_RENDER_INTERVAL: Duration = Duration::from_micros(16_667);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
@@ -200,6 +200,9 @@ pub struct App {
     active_agent_turn_interruption: AgentTurnInterruption,
     pub(crate) subagents: crate::subagents::runs::SubagentRuns,
     pending_subagent_completions: Vec<String>,
+    subagent_animation_active: bool,
+
+    resize_redraw: frame_schedule::ResizeRedraw,
 
     stream_control: StreamControl,
     pub events: EventHandler,
@@ -477,6 +480,9 @@ impl App {
             active_agent_turn_interruption: AgentTurnInterruption::None,
             subagents,
             pending_subagent_completions: Vec::new(),
+            subagent_animation_active: false,
+
+            resize_redraw: frame_schedule::ResizeRedraw::default(),
 
             stream_control: StreamControl::Idle,
             events,
@@ -797,42 +803,92 @@ impl App {
     }
 
     async fn run_loop(&mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
-        let mut render_due = true;
+        let mut schedule = frame_schedule::FrameSchedule::default();
         let mut last_render_at = None;
+        self.refresh_git_branch_if_due();
         while !self.state.view.should_quit {
-            if render_due && self.render_allowed(last_render_at) {
-                terminal.draw(self)?;
-                self.state.mark_clean();
-                last_render_at = Some(Instant::now());
+            let now = Instant::now();
+            if schedule.take_due(now) {
+                self.refresh_scheduled_state();
             }
+            if self.resize_redraw.take_due(now) {
+                self.state.request_redraw();
+            }
+            if self.state.view.dirty && !self.resize_redraw.blocks_draw() {
+                if self.render_allowed(last_render_at) {
+                    terminal.draw(self)?;
+                    self.state.mark_clean();
+                    let rendered_at = Instant::now();
+                    last_render_at = Some(rendered_at);
+                    self.resize_redraw.mark_rendered(rendered_at);
+                } else if let Some(last) = last_render_at {
+                    schedule.request(last + STREAM_RENDER_INTERVAL);
+                }
+            }
+            self.schedule_visual_deadline(&mut schedule);
 
             if self.session.is_streaming() {
-                match self.next_streaming_action().await? {
-                    StreamingAction::Event(event) => {
-                        self.handle_event(*event).await?;
-                    }
-                    StreamingAction::Agent { kind, event } => {
-                        self.handle_agent_event_for_stream(kind, event.map(|event| *event))
-                            .await;
-                        if !self.state.view.is_streaming {
-                            self.flush_pending_agent_rebuild_if_idle()?;
+                match self.next_streaming_action(schedule.deadline()).await? {
+                    StreamingAction::Deadline => continue,
+                    StreamingAction::Event(event) => self.handle_event(*event).await?,
+                    StreamingAction::Agent { kind, events } => {
+                        for event in events {
+                            self.handle_agent_event_for_stream(kind, event.map(|event| *event))
+                                .await;
                         }
-                        if !self.state.view.is_streaming
-                            && !self.stream_control_blocks_idle_work()
-                            && self.pending_agent_rebuild.is_none()
-                        {
-                            self.start_next_follow_up_if_idle();
-                        }
+                        self.finish_stream_action()?;
                     }
                 }
             } else {
-                let event = self.events.next().await?;
-                self.handle_event(event).await?;
+                tokio::select! {
+                    event = self.events.next() => self.handle_event(event?).await?,
+                    () = frame_schedule::wait_until(schedule.deadline()) => {}
+                }
             }
-
-            render_due = self.state.view.dirty;
         }
         Ok(())
+    }
+
+    fn finish_stream_action(&mut self) -> color_eyre::Result<()> {
+        if !self.state.view.is_streaming {
+            self.flush_pending_agent_rebuild_if_idle()?;
+        }
+        if !self.state.view.is_streaming
+            && !self.stream_control_blocks_idle_work()
+            && self.pending_agent_rebuild.is_none()
+        {
+            self.start_next_follow_up_if_idle();
+        }
+        Ok(())
+    }
+
+    fn schedule_visual_deadline(&self, schedule: &mut frame_schedule::FrameSchedule) {
+        let now = Instant::now();
+        if self
+            .state
+            .view
+            .text_selection
+            .autoscroll_direction()
+            .is_some()
+        {
+            schedule.request(now + STREAM_RENDER_INTERVAL);
+        } else if self.state.view.is_streaming
+            || self.is_compressing_context()
+            || self.subagents.has_background_work()
+            || self.subagent_animation_active
+        {
+            schedule.request(now + Duration::from_millis(100));
+        }
+        if let Some(deadline) = self.resize_redraw.deadline() {
+            schedule.request(deadline);
+        }
+
+        if !self.git_branch_refresh_in_flight {
+            schedule.request(
+                self.last_git_branch_refresh
+                    .map_or(now, |last| last + GIT_BRANCH_REFRESH_INTERVAL),
+            );
+        }
     }
 
     fn render_allowed(&self, last_render_at: Option<Instant>) -> bool {
@@ -842,23 +898,43 @@ impl App {
         last_render_at.is_none_or(|last| last.elapsed() >= STREAM_RENDER_INTERVAL)
     }
 
-    async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {
+    async fn next_streaming_action(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> color_eyre::Result<StreamingAction> {
         let stream_kind = self.session.active_stream_kind();
         tokio::select! {
             biased;
             event = self.events.next() => Ok(StreamingAction::Event(Box::new(event?))),
+            () = frame_schedule::wait_until(deadline) => Ok(StreamingAction::Deadline),
             agent_event = self.session.next_event() => {
-                Ok(StreamingAction::Agent {
-                    kind: stream_kind,
-                    event: agent_event.map(Box::new),
-                })
+                let mut events = vec![agent_event.map(Box::new)];
+                if events[0].as_deref().is_some_and(is_coalescible_stream_event) {
+                    let started = Instant::now();
+                    while events.len() < 64 && started.elapsed() < Duration::from_millis(2) {
+                        match self.session.try_next_event() {
+                            Ok(event) if is_coalescible_stream_event(&event) => {
+                                events.push(Some(Box::new(event)));
+                            }
+                            Ok(event) => {
+                                events.push(Some(Box::new(event)));
+                                break;
+                            }
+                            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                                events.push(None);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(StreamingAction::Agent { kind: stream_kind, events })
             },
         }
     }
 
     async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
-            Event::Tick => self.tick(),
             Event::Terminal(event) => match event {
                 ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
                     self.handle_key_events(key_event).await?;
@@ -870,7 +946,9 @@ impl App {
                     self.handle_mouse_event(mouse_event);
                 }
                 ratatui::termina::Event::WindowResized(_) => {
-                    self.state.request_redraw();
+                    if self.resize_redraw.request(Instant::now()) {
+                        self.state.request_redraw();
+                    }
                 }
                 _ => {}
             },
@@ -911,6 +989,17 @@ impl App {
                 self.git_branch_refresh_in_flight = false;
                 if self.git_branch != branch {
                     self.git_branch = branch;
+                    self.state.request_redraw();
+                }
+            }
+
+            AppEvent::MentionSearchUpdated => {
+                if let Some(snapshot) = self
+                    .mention_file_search
+                    .as_ref()
+                    .and_then(FileReferenceSearchSession::drain_latest)
+                {
+                    self.state.mentions.update_snapshot(snapshot);
                     self.state.request_redraw();
                 }
             }
@@ -1114,22 +1203,15 @@ impl App {
         self.state.set_status("Commands");
     }
 
-    pub fn tick(&mut self) {
+    fn refresh_scheduled_state(&mut self) {
         self.refresh_git_branch_if_due();
-        self.refresh_inline_subagents();
+        self.subagent_animation_active = self.refresh_inline_subagents();
         self.refresh_agents_overlay();
         self.tick_streaming_status();
-
         self.tick_selection_autoscroll();
-        if let Some(search) = &self.mention_file_search
-            && let Some(snapshot) = search.drain_latest()
-        {
-            self.state.mentions.update_snapshot(snapshot);
-            self.state.request_redraw();
-        }
     }
 
-    fn refresh_inline_subagents(&mut self) {
+    fn refresh_inline_subagents(&mut self) -> bool {
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
         for snapshot in snapshots
@@ -1148,6 +1230,7 @@ impl App {
         if widget_visibility.animation_active {
             self.state.request_redraw();
         }
+        widget_visibility.animation_active
     }
 
     fn tick_streaming_status(&mut self) {
@@ -1181,6 +1264,16 @@ impl App {
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
+}
+
+fn is_coalescible_stream_event(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Stream(
+            cersei_agent::events::StreamEvent::TextDelta { .. }
+                | cersei_agent::events::StreamEvent::ThinkingDelta { .. }
+        ) | SessionEvent::Tool(cersei_agent::events::ToolEvent::Progress { .. })
+    )
 }
 
 fn should_handle_key_event(key_event: KeyEvent) -> bool {
@@ -1218,9 +1311,10 @@ impl Default for App {
 }
 
 enum StreamingAction {
+    Deadline,
     Event(Box<Event>),
     Agent {
         kind: Option<crate::session::ActiveStreamKind>,
-        event: Option<Box<SessionEvent>>,
+        events: Vec<Option<Box<SessionEvent>>>,
     },
 }

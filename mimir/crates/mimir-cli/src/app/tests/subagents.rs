@@ -270,7 +270,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
         snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
         app.subagents.insert_snapshot_for_test(snapshot);
 
-        app.tick();
+        app.refresh_scheduled_state();
 
         let tool = app
             .state
@@ -1137,9 +1137,35 @@ fn active_agents_widget_ticks_while_parent_is_idle() {
     app.subagents.insert_snapshot_for_test(snapshot);
     app.state.mark_clean();
 
-    app.tick();
+    app.refresh_scheduled_state();
 
     assert!(app.state.view.dirty);
+}
+
+#[test]
+fn terminal_agent_row_keeps_a_deadline_until_it_expires() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
+
+    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::All;
+    app.git_branch_refresh_in_flight = true;
+    let mut snapshot = completed_subagent_snapshot("foreground-agent", "Show completion");
+    snapshot.background = false;
+    app.subagents.insert_snapshot_for_test(snapshot);
+
+    app.refresh_scheduled_state();
+    assert!(app.subagent_animation_active);
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    assert!(schedule.deadline().is_some());
+
+    app.subagents
+        .age_terminal_snapshots_for_test(Duration::from_secs(3));
+    app.refresh_scheduled_state();
+    assert!(!app.subagent_animation_active);
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    assert_eq!(schedule.deadline(), None);
 }
 
 #[tokio::test]

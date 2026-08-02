@@ -11,12 +11,10 @@ use crate::ui::clipboard::ClipboardImage;
 use crate::state::SubmittedPrompt;
 use cersei_provider::registry::ProviderCredential;
 
-const TICK_FPS: f64 = 60.0;
 const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub enum Event {
-    Tick,
     Terminal(TerminalEvent),
     App(AppEvent),
 }
@@ -45,6 +43,8 @@ pub enum AppEvent {
     GitBranchResolved {
         branch: Option<String>,
     },
+
+    MentionSearchUpdated,
     SessionsLoaded {
         request_id: u64,
         result: Result<SessionListResult, String>,
@@ -174,8 +174,15 @@ pub struct EventHandler {
 impl EventHandler {
     pub fn new(reader: EventReader) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
-        let actor = EventTask::new(sender.clone(), reader);
-        tokio::spawn(async move { actor.run().await });
+        let task_sender = sender.clone();
+        tokio::spawn(async move {
+            let reader_sender = task_sender.clone();
+            let reader_handle = tokio::task::spawn_blocking(move || {
+                read_terminal_events(&reader, &reader_sender);
+            });
+            task_sender.closed().await;
+            let _ = reader_handle.await;
+        });
         Self { sender, receiver }
     }
 
@@ -205,36 +212,6 @@ impl EventHandler {
 impl Default for EventHandler {
     fn default() -> Self {
         Self::new_for_test()
-    }
-}
-
-struct EventTask {
-    sender: mpsc::UnboundedSender<Event>,
-    reader: EventReader,
-}
-
-impl EventTask {
-    fn new(sender: mpsc::UnboundedSender<Event>, reader: EventReader) -> Self {
-        Self { sender, reader }
-    }
-
-    async fn run(self) {
-        let Self { sender, reader } = self;
-        let reader_sender = sender.clone();
-        let reader_handle =
-            tokio::task::spawn_blocking(move || read_terminal_events(&reader, &reader_sender));
-        let tick_rate = Duration::from_secs_f64(1.0 / TICK_FPS);
-        let mut tick = tokio::time::interval(tick_rate);
-
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            let tick_delay = tick.tick();
-            tokio::select! {
-              () = sender.closed() => { break; }
-              _ = tick_delay => { let _ = sender.send(Event::Tick); }
-            };
-        }
-        let _ = reader_handle.await;
     }
 }
 

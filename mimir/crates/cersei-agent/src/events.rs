@@ -557,6 +557,11 @@ impl AgentStream {
         self.rx.recv().await
     }
 
+    /// Try to receive the next event without waiting, preserving channel order.
+    pub fn try_next(&mut self) -> Result<SessionEvent, tokio::sync::mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+
     /// Collect all events and return the final output.
     ///
     /// # Errors
@@ -596,6 +601,37 @@ impl AgentStream {
             }
         }
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonblocking_receive_preserves_order_and_reports_empty() {
+        let (event_tx, event_rx) = mpsc::channel(4);
+        let (control_tx, _control_rx) = mpsc::channel(1);
+        let mut stream = AgentStream::new(event_rx, control_tx, None, CancellationToken::new());
+        event_tx
+            .try_send(SessionEvent::Run(RunEvent::Status("first".to_string())))
+            .unwrap();
+        event_tx
+            .try_send(SessionEvent::Run(RunEvent::Status("second".to_string())))
+            .unwrap();
+
+        assert!(matches!(
+            stream.try_next(),
+            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "first"
+        ));
+        assert!(matches!(
+            stream.try_next(),
+            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "second"
+        ));
+        assert!(matches!(
+            stream.try_next(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 }
 

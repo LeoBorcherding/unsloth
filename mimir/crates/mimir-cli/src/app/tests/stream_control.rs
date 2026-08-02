@@ -550,7 +550,55 @@ fn streaming_tick_requests_redraw_for_working_status() {
     app.state.begin_stream();
     app.state.mark_clean();
 
-    app.tick();
+    app.refresh_scheduled_state();
 
     assert!(app.state.view.dirty);
+}
+
+#[test]
+fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
+    let safe = [
+        SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: "a".to_string(),
+        }),
+        SessionEvent::Stream(StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking: "b".to_string(),
+            kind: cersei_types::ThinkingKind::Hidden,
+        }),
+        SessionEvent::Tool(ToolEvent::Progress {
+            id: "tool-1".to_string(),
+            text: "working".to_string(),
+        }),
+    ];
+    assert!(safe.iter().all(is_coalescible_stream_event));
+
+    let boundaries = [
+        SessionEvent::Stream(StreamEvent::InputJsonDelta {
+            index: 2,
+            partial_json: "{}".to_string(),
+        }),
+        SessionEvent::Stream(StreamEvent::ContentBlockStop { index: 2 }),
+        SessionEvent::Run(RunEvent::Status("boundary".to_string())),
+    ];
+    assert!(
+        boundaries
+            .iter()
+            .all(|event| !is_coalescible_stream_event(event))
+    );
+}
+
+#[test]
+fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.git_branch_refresh_in_flight = true;
+    app.open_agents();
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    assert_eq!(schedule.deadline(), None);
+
+    app.state.begin_stream();
+    app.schedule_visual_deadline(&mut schedule);
+    assert!(schedule.deadline().is_some());
 }

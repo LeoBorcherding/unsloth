@@ -53,6 +53,18 @@ impl TranscriptSelectionSegment {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct TranscriptSelectionSection {
+    start: usize,
+    segments: Arc<[TranscriptSelectionSegment]>,
+}
+
+impl TranscriptSelectionSection {
+    pub(crate) const fn new(start: usize, segments: Arc<[TranscriptSelectionSegment]>) -> Self {
+        Self { start, segments }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) enum SelectionSnapshot {
     Buffer(BufferSelectionSnapshot),
     Transcript(TranscriptSelectionSnapshot),
@@ -63,17 +75,17 @@ impl SelectionSnapshot {
         Self::Buffer(BufferSelectionSnapshot::from_buffer(buffer, area))
     }
 
-    pub(crate) fn from_transcript(
+    pub(crate) fn from_transcript_sections(
         area: Rect,
         first_line: usize,
         total_height: usize,
-        segments: Arc<[TranscriptSelectionSegment]>,
+        sections: Arc<[TranscriptSelectionSection]>,
     ) -> Self {
         Self::Transcript(TranscriptSelectionSnapshot {
             area,
             first_line,
             total_height,
-            segments,
+            sections,
         })
     }
 
@@ -239,7 +251,7 @@ pub(crate) struct TranscriptSelectionSnapshot {
     area: Rect,
     first_line: usize,
     total_height: usize,
-    segments: Arc<[TranscriptSelectionSegment]>,
+    sections: Arc<[TranscriptSelectionSection]>,
 }
 
 impl TranscriptSelectionSnapshot {
@@ -347,12 +359,16 @@ impl TranscriptSelectionSnapshot {
     }
 
     fn line_at(&self, line_index: usize) -> Option<&Line<'static>> {
-        let segment_index = self.segments.partition_point(|segment| {
-            segment.start.saturating_add(segment.lines.len()) <= line_index
+        let section_index = self
+            .sections
+            .partition_point(|section| section.start <= line_index);
+        let section = self.sections.get(section_index.checked_sub(1)?)?;
+        let local_line = line_index.checked_sub(section.start)?;
+        let segment_index = section.segments.partition_point(|segment| {
+            segment.start.saturating_add(segment.lines.len()) <= local_line
         });
-        let segment = self.segments.get(segment_index)?;
-        let local_index = line_index.checked_sub(segment.start)?;
-        segment.lines.get(local_index)
+        let segment = section.segments.get(segment_index)?;
+        segment.lines.get(local_line.checked_sub(segment.start)?)
     }
 }
 
@@ -583,17 +599,47 @@ mod tests {
             ]
             .into_boxed_slice(),
         );
-        let snapshot = SelectionSnapshot::from_transcript(
+        let snapshot = SelectionSnapshot::from_transcript_sections(
             area,
             1,
             3,
-            Arc::from(vec![TranscriptSelectionSegment::new(0, lines)].into_boxed_slice()),
+            Arc::from([TranscriptSelectionSection::new(
+                0,
+                Arc::from([TranscriptSelectionSegment::new(0, lines)]),
+            )]),
         );
 
         let text = snapshot
             .selected_transcript_text(TranscriptPoint::new(1, 0), TranscriptPoint::new(2, 2));
 
         assert_eq!(text.as_deref(), Some("ero\none\ntwo"));
+    }
+
+    #[test]
+    fn transcript_selection_copies_across_layout_sections() {
+        let area = Rect::new(0, 10, 8, 2);
+        let first = Arc::from([TranscriptSelectionSegment::new(
+            0,
+            Arc::from([Line::from("zero"), Line::from("one")]),
+        )]);
+        let second = Arc::from([TranscriptSelectionSegment::new(
+            0,
+            Arc::from([Line::from("two"), Line::from("three")]),
+        )]);
+        let snapshot = SelectionSnapshot::from_transcript_sections(
+            area,
+            1,
+            4,
+            Arc::from([
+                TranscriptSelectionSection::new(0, first),
+                TranscriptSelectionSection::new(2, second),
+            ]),
+        );
+
+        let text = snapshot
+            .selected_transcript_text(TranscriptPoint::new(1, 1), TranscriptPoint::new(2, 2));
+
+        assert_eq!(text.as_deref(), Some("ne\ntwo"));
     }
 
     #[test]

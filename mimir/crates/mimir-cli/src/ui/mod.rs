@@ -19,7 +19,7 @@ pub(crate) mod theme;
 mod transcript;
 
 use ratatui::{
-    buffer::{Buffer, CellDiffOption},
+    buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     style::Style,
     widgets::{Paragraph, Widget},
@@ -175,35 +175,6 @@ pub(crate) fn update_selection_snapshot(
         .view
         .text_selection
         .highlight(buffer, text_selection_style());
-}
-
-pub(crate) fn mark_dynamic_areas_for_repaint(
-    app: &App,
-    prepared: &PreparedAppFrame,
-    buffer: &mut Buffer,
-) {
-    mark_area_for_repaint(prepared.areas.header, buffer);
-    if let Some(area) = prepared.areas.composer_panel {
-        mark_area_for_repaint(area, buffer);
-    } else {
-        mark_area_for_repaint(prepared.areas.input, buffer);
-    }
-    if app.state.view.is_streaming {
-        mark_area_for_repaint(prepared.areas.messages, buffer);
-    }
-}
-
-fn mark_area_for_repaint(area: Rect, buffer: &mut Buffer) {
-    let area = area.intersection(buffer.area);
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if let Some(cell) = buffer.cell_mut((x, y))
-                && cell.diff_option == CellDiffOption::None
-            {
-                cell.set_diff_option(CellDiffOption::AlwaysUpdate);
-            }
-        }
-    }
 }
 
 fn render_app(
@@ -591,74 +562,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streaming_marks_dynamic_areas_for_repaint() {
+    async fn consecutive_identical_frames_have_no_changed_cells() {
         let mut app = App::new();
         let mut transcript_cache = TranscriptRenderCache::default();
-        let mut prompt_cache = PromptRenderCache::default();
         let area = Rect::new(0, 0, 80, 24);
-        let mut buffer = Buffer::empty(area);
+        let mut first = Buffer::empty(area);
+        let mut second = Buffer::empty(area);
 
         app.state.begin_stream();
-        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
-        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
-        let forced_width = std::num::NonZeroU16::new(3).expect("forced width is non-zero");
-        let forced_cell = (prepared.areas.messages.x, prepared.areas.messages.y);
-        buffer[forced_cell].set_diff_option(CellDiffOption::ForcedWidth(forced_width));
-        mark_dynamic_areas_for_repaint(&app, &prepared, &mut buffer);
+        render_app_for_test(&mut app, area, &mut first, &mut transcript_cache);
+        render_app_for_test(&mut app, area, &mut second, &mut transcript_cache);
 
-        assert_eq!(
-            buffer[forced_cell].diff_option,
-            CellDiffOption::ForcedWidth(forced_width)
-        );
-
-        for y in prepared.areas.messages.top()..prepared.areas.messages.bottom() {
-            for x in prepared.areas.messages.left()..prepared.areas.messages.right() {
-                if (x, y) != forced_cell {
-                    assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
-                }
-            }
-        }
-        let composer_panel = prepared.areas.composer_panel.expect("composer panel");
-        for y in composer_panel.top()..composer_panel.bottom() {
-            for x in composer_panel.left()..composer_panel.right() {
-                assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
-            }
-        }
-        for area in [prepared.areas.header] {
-            for y in area.top()..area.bottom() {
-                for x in area.left()..area.right() {
-                    assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
-                }
-            }
-        }
+        assert_eq!(first.diff_iter(&second).count(), 0);
+        assert!(second.content().iter().all(|cell| !matches!(
+            cell.diff_option,
+            ratatui::buffer::CellDiffOption::AlwaysUpdate
+        )));
     }
 
     #[tokio::test]
-    async fn completed_shell_frame_still_marks_dynamic_areas_for_repaint() {
+    async fn a_live_delta_does_not_dirty_the_whole_message_viewport() {
         let mut app = App::new();
         let mut transcript_cache = TranscriptRenderCache::default();
-        let mut prompt_cache = PromptRenderCache::default();
         let area = Rect::new(0, 0, 80, 24);
-        let mut buffer = Buffer::empty(area);
+        let mut before = Buffer::empty(area);
+        let mut after = Buffer::empty(area);
 
         app.state.begin_stream();
+        render_app_for_test(&mut app, area, &mut before, &mut transcript_cache);
         app.state
-            .push_shell_transcript("printf done", "done", false, None);
-        app.state.view.finish_stream("Shell completed");
-        let prepared = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
-        render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
-        mark_dynamic_areas_for_repaint(&app, &prepared, &mut buffer);
+            .apply_stream_event(&cersei_agent::events::StreamEvent::TextDelta {
+                index: 0,
+                text: "x".to_string(),
+            });
+        render_app_for_test(&mut app, area, &mut after, &mut transcript_cache);
 
-        assert!(!app.state.view.is_streaming);
-        for y in prepared.areas.input.top()..prepared.areas.input.bottom() {
-            for x in prepared.areas.input.left()..prepared.areas.input.right() {
-                assert_eq!(buffer[(x, y)].diff_option, CellDiffOption::AlwaysUpdate);
-            }
-        }
-        assert_eq!(
-            buffer[(prepared.areas.messages.x, prepared.areas.messages.y)].diff_option,
-            CellDiffOption::None
-        );
+        let changed = before.diff_iter(&after).count();
+        assert!(changed > 0);
+        assert!(changed < usize::from(area.width) * usize::from(area.height) / 2);
     }
 
     #[tokio::test]

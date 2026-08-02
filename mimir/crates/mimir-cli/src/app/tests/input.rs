@@ -20,6 +20,28 @@ async fn resize_event_requests_redraw() {
 }
 
 #[tokio::test]
+async fn resize_burst_defers_repeated_redraws_until_the_rate_limit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let resize = || {
+        Event::Terminal(TerminalEvent::WindowResized(WindowSize {
+            cols: 120,
+            rows: 40,
+            pixel_width: None,
+            pixel_height: None,
+        }))
+    };
+
+    app.handle_event(resize()).await.unwrap();
+    app.state.mark_clean();
+    app.resize_redraw.mark_rendered(Instant::now());
+    app.handle_event(resize()).await.unwrap();
+
+    assert!(!app.state.view.dirty);
+    assert!(app.resize_redraw.blocks_draw());
+    assert!(app.resize_redraw.deadline().is_some());
+}
+
+#[tokio::test]
 async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 

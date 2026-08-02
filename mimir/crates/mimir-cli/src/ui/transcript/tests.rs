@@ -415,6 +415,48 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
     assert!(rendered_text(&lines).contains("ab"));
 }
 
+#[test]
+fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
+    let mut app = App::new();
+    app.state.transcript.turns = (0..10_000)
+        .map(|index| Turn {
+            role: if index % 2 == 0 {
+                TurnRole::User
+            } else {
+                TurnRole::Assistant
+            },
+            parts: vec![TurnPart::Text(format!("turn {index}"))],
+        })
+        .collect();
+    let mut cache = TranscriptRenderCache::default();
+
+    let _ = prepare_transcript_viewport(&app, 80, &mut cache, 9_000, 24);
+    let visited = cache.committed_segment_visits();
+    assert_eq!(visited, 10_000);
+
+    stream_text(&mut app, 0, "live");
+    let viewport = prepare_transcript_viewport(&app, 80, &mut cache, 9_000, 24);
+    assert_eq!(cache.committed_segment_visits(), visited);
+    assert!(viewport.visible_lines.len() <= 26);
+}
+
+#[test]
+fn live_delta_reuses_committed_selection_descriptors() {
+    let mut app = App::new();
+    for index in 0..100 {
+        app.state.push_user(format!("turn {index}"));
+    }
+    let mut cache = TranscriptRenderCache::default();
+    let before =
+        prepare_transcript_viewport(&app, 80, &mut cache, 0, 24).selection_descriptor_ptrs();
+
+    stream_text(&mut app, 0, "live");
+    let after =
+        prepare_transcript_viewport(&app, 80, &mut cache, 0, 24).selection_descriptor_ptrs();
+
+    assert_eq!(before.first(), after.first());
+}
+
 #[tokio::test]
 async fn transcript_cache_does_not_reuse_turn_lines_across_sessions() {
     let mut first = App::new();
@@ -2042,4 +2084,54 @@ async fn full_session_streaming_reuses_committed_full_segments() {
         .position(|line| line.contains("ab"))
         .expect("live assistant text should render in full transcript");
     assert_eq!(rendered[live - 1], "│");
+}
+
+#[test]
+#[ignore = "manual release-profile TUI scaling probe"]
+fn long_session_profile() {
+    for turn_count in [100usize, 1_000, 10_000] {
+        let mut app = App::new();
+        app.state.transcript.turns = (0..turn_count)
+            .map(|index| Turn {
+                role: if index % 2 == 0 {
+                    TurnRole::User
+                } else {
+                    TurnRole::Assistant
+                },
+                parts: vec![TurnPart::Text(format!("turn {index}"))],
+            })
+            .collect();
+        let mut cache = TranscriptRenderCache::default();
+
+        let started = Instant::now();
+        let viewport = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24);
+        let initial = started.elapsed();
+
+        stream_text(&mut app, 0, "live");
+        let started = Instant::now();
+        let live = prepare_transcript_viewport(&app, 80, &mut cache, turn_count, 24);
+        let streaming = started.elapsed();
+
+        let started = Instant::now();
+        let _ = prepare_transcript_viewport(&app, 80, &mut cache, turn_count / 2, 24);
+        let scrolling = started.elapsed();
+
+        let started = Instant::now();
+        let _ = prepare_transcript_viewport(&app, 120, &mut cache, turn_count / 2, 40);
+        let resize = started.elapsed();
+
+        let started = Instant::now();
+        std::hint::black_box(live.selection_snapshot(ratatui::layout::Rect::new(0, 0, 80, 24)));
+        let selection = started.elapsed();
+        std::hint::black_box(viewport);
+
+        eprintln!(
+            "turns={turn_count} initial_us={} stream_us={} scroll_us={} resize_us={} selection_us={}",
+            initial.as_micros(),
+            streaming.as_micros(),
+            scrolling.as_micros(),
+            resize.as_micros(),
+            selection.as_micros(),
+        );
+    }
 }

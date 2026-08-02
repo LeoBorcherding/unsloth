@@ -52,7 +52,7 @@ pub use prompt::PromptComposer;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
 pub(crate) use selection::{
     SelectionPoint, SelectionScrollDirection, SelectionSnapshot, TextSelection, TranscriptPoint,
-    TranscriptSelectionSegment,
+    TranscriptSelectionSection, TranscriptSelectionSegment,
 };
 pub use stats_state::{CumulativeUsage, StatsState};
 pub(crate) use status::ActiveTaskMetrics;

@@ -419,7 +419,11 @@ impl App {
     fn mention_file_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
         if self.mention_file_search.is_none() {
             let root = checked_search_root(&self.session_config.cwd).ok()?;
-            self.mention_file_search = Some(FileReferenceSearchSession::new(root));
+            let sender = self.events.sender();
+            let notify = std::sync::Arc::new(move || {
+                let _ = sender.send(Event::App(AppEvent::MentionSearchUpdated));
+            });
+            self.mention_file_search = Some(FileReferenceSearchSession::new(root, notify));
         }
         self.mention_file_search.as_ref()
     }

@@ -12,7 +12,10 @@ use ratatui::{
 
 use crate::{
     app::App,
-    state::{SelectionSnapshot, TranscriptExpansion, TranscriptSelectionSegment, Turn, TurnRole},
+    state::{
+        SelectionSnapshot, TranscriptExpansion, TranscriptSelectionSection,
+        TranscriptSelectionSegment, Turn, TurnRole,
+    },
     ui::{splash::startup_splash_transcript_lines, theme},
 };
 
@@ -34,6 +37,9 @@ pub(crate) struct TranscriptRenderCache {
     normal_layout: Option<CachedTranscriptLayout>,
     latest_assistant_layout: Option<CachedTranscriptLayout>,
     full_session_layout: Option<CachedTranscriptLayout>,
+
+    normal_committed: Option<CachedTranscriptPart>,
+    full_session_committed: Option<CachedTranscriptPart>,
     segments: HashMap<TranscriptSegmentKey, Arc<[Line<'static>]>>,
     live_preview: LivePartsRenderCache,
     live_full: LivePartsRenderCache,
@@ -45,6 +51,9 @@ pub(crate) struct TranscriptRenderCache {
     committed_preview_render_count: usize,
     #[cfg(test)]
     committed_full_render_count: usize,
+
+    #[cfg(test)]
+    committed_segment_visits: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,17 +70,25 @@ pub(crate) struct PreparedTranscriptViewport {
     pub(crate) total_height: usize,
     pub(crate) first_line: usize,
     pub(crate) visible_lines: Vec<Line<'static>>,
-    layout: Arc<TranscriptLayout>,
+    layout: Arc<ChainedTranscriptLayout>,
 }
 
 impl PreparedTranscriptViewport {
     pub(crate) fn selection_snapshot(&self, area: Rect) -> SelectionSnapshot {
-        SelectionSnapshot::from_transcript(
+        SelectionSnapshot::from_transcript_sections(
             area,
             self.first_line,
             self.total_height,
-            self.layout.selection_segments(),
+            self.layout.selection_sections(),
         )
+    }
+    #[cfg(test)]
+    pub(super) fn selection_descriptor_ptrs(&self) -> Vec<usize> {
+        self.layout
+            .sections
+            .iter()
+            .map(|section| section.layout.selection_segments.as_ptr() as usize)
+            .collect()
     }
 }
 
@@ -95,7 +112,14 @@ struct TranscriptRenderKey {
 #[derive(Debug, Clone)]
 struct CachedTranscriptLayout {
     key: TranscriptLayoutKey,
+    layout: Arc<ChainedTranscriptLayout>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedTranscriptPart {
+    key: TranscriptLayoutKey,
     layout: Arc<TranscriptLayout>,
+    content_present: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,8 +193,22 @@ enum TranscriptSegmentKey {
 }
 
 #[derive(Debug, Clone)]
+struct ChainedTranscriptLayout {
+    sections: Arc<[TranscriptLayoutSection]>,
+    selection_sections: Arc<[TranscriptSelectionSection]>,
+    total_height: usize,
+}
+
+#[derive(Debug, Clone)]
+struct TranscriptLayoutSection {
+    start: usize,
+    layout: Arc<TranscriptLayout>,
+}
+
+#[derive(Debug, Clone)]
 struct TranscriptLayout {
     segments: Arc<[TranscriptLayoutSegment]>,
+    selection_segments: Arc<[TranscriptSelectionSegment]>,
     total_height: usize,
 }
 
@@ -201,7 +239,7 @@ impl TranscriptRenderCache {
         self.layout(app, width).total_height()
     }
 
-    fn layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
+    fn layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         self.sync_epoch(app, width);
         match app.state.transcript_expansion() {
             TranscriptExpansion::None => self.normal_layout(app, width),
@@ -244,6 +282,9 @@ impl TranscriptRenderCache {
         self.normal_layout = None;
         self.latest_assistant_layout = None;
         self.full_session_layout = None;
+
+        self.normal_committed = None;
+        self.full_session_committed = None;
         self.segments.clear();
         self.live_preview = LivePartsRenderCache::default();
         self.live_full = LivePartsRenderCache::default();
@@ -327,17 +368,59 @@ impl TranscriptRenderCache {
         self.normal_layout = None;
         self.latest_assistant_layout = None;
         self.full_session_layout = None;
+
+        self.normal_committed = None;
+        self.full_session_committed = None;
     }
 
-    fn normal_layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
+    fn normal_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::Normal);
         if let Some(cached) = &self.normal_layout
             && cached.key == key
         {
             return cached.layout.clone();
         }
-
-        let layout = Arc::new(self.build_normal_layout(app, width));
+        let committed_key = committed_layout_key(key);
+        if self
+            .normal_committed
+            .as_ref()
+            .is_none_or(|cached| cached.key != committed_key)
+        {
+            #[cfg(test)]
+            self.note_committed_render_key(app, width, ToolOutputMode::Preview);
+            let content = self.committed_turn_segments(app, width, ToolOutputMode::Preview);
+            let content_present = !content.is_empty();
+            let mut segments = vec![self.startup_splash_segment(app, width)];
+            if content_present {
+                segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
+                segments.extend(content);
+            }
+            self.normal_committed = Some(CachedTranscriptPart {
+                key: committed_key,
+                layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
+                content_present,
+            });
+        }
+        let committed = self
+            .normal_committed
+            .as_ref()
+            .expect("committed layout")
+            .clone();
+        let mut tail = Vec::new();
+        self.append_live_tail_segments(
+            &mut tail,
+            app,
+            width,
+            ToolOutputMode::Preview,
+            committed.content_present,
+        );
+        if !tail.is_empty() && !committed.content_present {
+            tail.insert(0, self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
+        }
+        let layout = Arc::new(ChainedTranscriptLayout::new([
+            committed.layout,
+            Arc::new(TranscriptLayout::from_line_segments(tail)),
+        ]));
         self.normal_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
@@ -345,15 +428,35 @@ impl TranscriptRenderCache {
         layout
     }
 
-    fn latest_assistant_layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
+    fn latest_assistant_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::LatestAssistant);
         if let Some(cached) = &self.latest_assistant_layout
             && cached.key == key
         {
             return cached.layout.clone();
         }
-
-        let layout = Arc::new(self.build_latest_assistant_layout(app, width));
+        let mut prefix = self.transcript_mode_header_segment(
+            TranscriptLayoutView::LatestAssistant,
+            "Transcript for the latest response",
+            "Showing latest response • Ctrl+N show more",
+            width,
+        );
+        prefix.push(self.blank_segment(1));
+        let mut tail = Vec::new();
+        if app.state.transcript.has_live_parts() {
+            self.append_live_tail_segments(&mut tail, app, width, ToolOutputMode::Full, false);
+        } else {
+            #[cfg(test)]
+            self.note_committed_render_key(app, width, ToolOutputMode::Full);
+            tail.push(
+                self.latest_response_segment(app, width)
+                    .unwrap_or_else(|| self.no_response_segment(width)),
+            );
+        }
+        let layout = Arc::new(ChainedTranscriptLayout::new([
+            Arc::new(TranscriptLayout::from_line_segments(prefix)),
+            Arc::new(TranscriptLayout::from_line_segments(tail)),
+        ]));
         self.latest_assistant_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
@@ -361,91 +464,59 @@ impl TranscriptRenderCache {
         layout
     }
 
-    fn full_session_layout(&mut self, app: &App, width: u16) -> Arc<TranscriptLayout> {
+    fn full_session_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::FullSession);
         if let Some(cached) = &self.full_session_layout
             && cached.key == key
         {
             return cached.layout.clone();
         }
-
-        let layout = Arc::new(self.build_full_session_layout(app, width));
+        let committed_key = committed_layout_key(key);
+        if self
+            .full_session_committed
+            .as_ref()
+            .is_none_or(|cached| cached.key != committed_key)
+        {
+            #[cfg(test)]
+            self.note_committed_render_key(app, width, ToolOutputMode::Full);
+            let mut segments = self.transcript_mode_header_segment(
+                TranscriptLayoutView::FullSession,
+                "Transcript for the current session",
+                "Showing full transcript",
+                width,
+            );
+            segments.push(self.blank_segment(1));
+            let content = self.committed_turn_segments(app, width, ToolOutputMode::Full);
+            let content_present = !content.is_empty();
+            segments.extend(content);
+            self.full_session_committed = Some(CachedTranscriptPart {
+                key: committed_key,
+                layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
+                content_present,
+            });
+        }
+        let committed = self
+            .full_session_committed
+            .as_ref()
+            .expect("committed layout")
+            .clone();
+        let mut tail = Vec::new();
+        self.append_live_tail_segments(
+            &mut tail,
+            app,
+            width,
+            ToolOutputMode::Full,
+            committed.content_present,
+        );
+        let layout = Arc::new(ChainedTranscriptLayout::new([
+            committed.layout,
+            Arc::new(TranscriptLayout::from_line_segments(tail)),
+        ]));
         self.full_session_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
         });
         layout
-    }
-
-    fn build_normal_layout(&mut self, app: &App, width: u16) -> TranscriptLayout {
-        #[cfg(test)]
-        self.note_committed_render_key(app, width, ToolOutputMode::Preview);
-
-        let mut content_segments =
-            self.committed_turn_segments(app, width, ToolOutputMode::Preview);
-        let committed_has_lines = !content_segments.is_empty();
-        self.append_live_tail_segments(
-            &mut content_segments,
-            app,
-            width,
-            ToolOutputMode::Preview,
-            committed_has_lines,
-        );
-
-        let mut segments = Vec::new();
-        segments.push(self.startup_splash_segment(app, width));
-        if !content_segments.is_empty() {
-            segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
-            segments.extend(content_segments);
-        }
-        TranscriptLayout::from_line_segments(segments)
-    }
-
-    fn build_latest_assistant_layout(&mut self, app: &App, width: u16) -> TranscriptLayout {
-        let mut segments = self.transcript_mode_header_segment(
-            TranscriptLayoutView::LatestAssistant,
-            "Transcript for the latest response",
-            "Showing latest response • Ctrl+N show more",
-            width,
-        );
-        segments.push(self.blank_segment(1));
-
-        if app.state.transcript.has_live_parts() {
-            self.append_live_tail_segments(&mut segments, app, width, ToolOutputMode::Full, false);
-        } else {
-            #[cfg(test)]
-            self.note_committed_render_key(app, width, ToolOutputMode::Full);
-            if let Some(response) = self.latest_response_segment(app, width) {
-                segments.push(response);
-            } else {
-                segments.push(self.no_response_segment(width));
-            }
-        }
-
-        TranscriptLayout::from_line_segments(segments)
-    }
-
-    fn build_full_session_layout(&mut self, app: &App, width: u16) -> TranscriptLayout {
-        #[cfg(test)]
-        self.note_committed_render_key(app, width, ToolOutputMode::Full);
-        let mut segments = self.transcript_mode_header_segment(
-            TranscriptLayoutView::FullSession,
-            "Transcript for the current session",
-            "Showing full transcript",
-            width,
-        );
-        segments.push(self.blank_segment(1));
-        let committed_segments = self.committed_turn_segments(app, width, ToolOutputMode::Full);
-        let committed_has_lines = !committed_segments.is_empty();
-        segments.extend(committed_segments);
-        self.append_live_tail_segments(
-            &mut segments,
-            app,
-            width,
-            ToolOutputMode::Full,
-            committed_has_lines,
-        );
-        TranscriptLayout::from_line_segments(segments)
     }
 
     fn latest_response_segment(&mut self, app: &App, width: u16) -> Option<Arc<[Line<'static>]>> {
@@ -502,6 +573,10 @@ impl TranscriptRenderCache {
         let turns = &app.state.transcript.turns;
         let mut segments = Vec::new();
         for (index, turn) in turns.iter().enumerate() {
+            #[cfg(test)]
+            {
+                self.committed_segment_visits = self.committed_segment_visits.saturating_add(1);
+            }
             let lines = self.turn_segment(app, index, turn, width, output_mode);
             if lines.is_empty() {
                 continue;
@@ -758,8 +833,70 @@ impl TranscriptRenderCache {
     }
 
     #[cfg(test)]
+    pub(super) fn committed_segment_visits(&self) -> usize {
+        self.committed_segment_visits
+    }
+
+    #[cfg(test)]
     pub(super) fn committed_full_render_count(&self) -> usize {
         self.committed_full_render_count
+    }
+}
+
+impl ChainedTranscriptLayout {
+    fn new(layouts: impl IntoIterator<Item = Arc<TranscriptLayout>>) -> Self {
+        let mut total_height = 0usize;
+        let sections = layouts
+            .into_iter()
+            .filter(|layout| layout.total_height() > 0)
+            .map(|layout| {
+                let section = TranscriptLayoutSection {
+                    start: total_height,
+                    layout,
+                };
+                total_height = total_height.saturating_add(section.layout.total_height());
+                section
+            })
+            .collect::<Vec<_>>();
+        let selection_sections = sections
+            .iter()
+            .map(|section| {
+                TranscriptSelectionSection::new(section.start, section.layout.selection_segments())
+            })
+            .collect::<Vec<_>>();
+        Self {
+            sections: Arc::from(sections.into_boxed_slice()),
+            selection_sections: Arc::from(selection_sections.into_boxed_slice()),
+            total_height,
+        }
+    }
+
+    const fn total_height(&self) -> usize {
+        self.total_height
+    }
+
+    fn visible_lines(&self, scroll_offset: usize, viewport_height: u16) -> Vec<Line<'static>> {
+        if viewport_height == 0 || self.total_height == 0 {
+            return Vec::new();
+        }
+        let start = scroll_offset.min(self.total_height);
+        let end = start
+            .saturating_add(usize::from(viewport_height).saturating_add(VISIBLE_OVERSCAN_ROWS))
+            .min(self.total_height);
+        let mut lines = Vec::with_capacity(end.saturating_sub(start));
+        for section in self.sections.iter() {
+            let section_end = section.start.saturating_add(section.layout.total_height());
+            let local_start = start.saturating_sub(section.start);
+            let local_end = end.min(section_end).saturating_sub(section.start);
+            if local_start < local_end {
+                lines.extend(section.layout.line_range(local_start, local_end));
+            }
+        }
+        lines
+    }
+
+    fn selection_sections(&self) -> Arc<[TranscriptSelectionSection]> {
+        self.selection_sections.clone()
     }
 }
 
@@ -778,25 +915,19 @@ impl TranscriptLayout {
                 segment
             })
             .collect::<Vec<_>>();
+        let selection_segments = segments
+            .iter()
+            .map(|segment| TranscriptSelectionSegment::new(segment.start, segment.lines.clone()))
+            .collect::<Vec<_>>();
         Self {
             segments: Arc::from(segments.into_boxed_slice()),
+            selection_segments: Arc::from(selection_segments.into_boxed_slice()),
             total_height,
         }
     }
 
     const fn total_height(&self) -> usize {
         self.total_height
-    }
-
-    fn visible_lines(&self, scroll_offset: usize, viewport_height: u16) -> Vec<Line<'static>> {
-        if viewport_height == 0 || self.total_height == 0 {
-            return Vec::new();
-        }
-
-        let start = scroll_offset.min(self.total_height);
-        let visible_len = usize::from(viewport_height).saturating_add(VISIBLE_OVERSCAN_ROWS);
-        let end = start.saturating_add(visible_len).min(self.total_height);
-        self.line_range(start, end)
     }
 
     fn line_range(&self, start: usize, end: usize) -> Vec<Line<'static>> {
@@ -824,15 +955,7 @@ impl TranscriptLayout {
     }
 
     fn selection_segments(&self) -> Arc<[TranscriptSelectionSegment]> {
-        Arc::from(
-            self.segments
-                .iter()
-                .map(|segment| {
-                    TranscriptSelectionSegment::new(segment.start, segment.lines.clone())
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        )
+        self.selection_segments.clone()
     }
 }
 
@@ -882,6 +1005,12 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
 
         theme_revision: theme::theme_revision(),
     }
+}
+
+fn committed_layout_key(mut key: TranscriptLayoutKey) -> TranscriptLayoutKey {
+    key.progressing_generation = 0;
+    key.has_live_parts = false;
+    key
 }
 
 fn transcript_session_scope(app: &App) -> u64 {

@@ -367,9 +367,34 @@ impl MimirSession {
             Some(stream) => stream.next().await,
             None => return None,
         };
+        self.clear_if_stream_finished(event.as_ref());
+        event
+    }
 
+    pub(crate) fn try_next_event(
+        &mut self,
+    ) -> Result<SessionEvent, tokio::sync::mpsc::error::TryRecvError> {
+        let result = self
+            .stream
+            .as_mut()
+            .ok_or(tokio::sync::mpsc::error::TryRecvError::Disconnected)?
+            .try_next();
+        match result {
+            Ok(event) => {
+                self.clear_if_stream_finished(Some(&event));
+                Ok(event)
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                self.clear_active_stream();
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn clear_if_stream_finished(&mut self, event: Option<&SessionEvent>) {
         let stream_finished = matches!(
-            (self.stream_kind, &event),
+            (self.stream_kind, event),
             (
                 Some(ActiveStreamKind::TreeNavigation),
                 Some(SessionEvent::Tree(TreeEvent::NavigationFinished(_))) | None,
@@ -383,8 +408,6 @@ impl MimirSession {
         if stream_finished {
             self.clear_active_stream();
         }
-
-        event
     }
 
     pub fn cancel(&mut self) {

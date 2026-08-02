@@ -321,16 +321,16 @@ impl fmt::Debug for FileReferenceSearchSession {
 }
 
 impl FileReferenceSearchSession {
-    pub(crate) fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (work_tx, work_rx) = unbounded();
         let (updates_tx, updates) = unbounded();
         let notify_tx = work_tx.clone();
-        let notify = Arc::new(move || {
+        let nucleo_notify = Arc::new(move || {
             let _ = notify_tx.send(WorkSignal::NucleoNotify);
         });
         let nucleo = Nucleo::new(
             Config::DEFAULT.match_paths(),
-            notify,
+            nucleo_notify,
             Some(SEARCH_THREADS),
             1,
         );
@@ -340,6 +340,8 @@ impl FileReferenceSearchSession {
             work_tx,
             updates_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
+
+            notify,
         });
 
         let matcher_inner = Arc::clone(&inner);
@@ -357,7 +359,7 @@ impl FileReferenceSearchSession {
                 .inner
                 .work_tx
                 .send(WorkSignal::DirectoryQuery(query.to_string()));
-            let _ = self.inner.updates_tx.send(snapshot);
+            self.inner.publish_snapshot(snapshot);
             return;
         }
         let _ = self

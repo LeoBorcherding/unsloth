@@ -223,7 +223,10 @@ fn directory_query_lists_root_entries() {
     fs::create_dir(temp.path().join(".git")).expect("create git");
     fs::write(temp.path().join(".gitignore"), "target\n").expect("write gitignore");
     fs::write(temp.path().join("c.sh"), "echo ok").expect("write script");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("");
     let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
@@ -260,7 +263,10 @@ fn slash_query_lists_directory_entries() {
     fs::create_dir_all(temp.path().join("docs/content")).expect("create docs");
     fs::write(temp.path().join("docs/content/readme.md"), "hello").expect("write readme");
     fs::write(temp.path().join("docs/guide.md"), "hello").expect("write guide");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("docs/");
     let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
@@ -292,7 +298,10 @@ fn slash_query_filters_directory_entries_by_prefix() {
     let temp = tempdir().expect("temp dir");
     fs::create_dir_all(temp.path().join("docs/content")).expect("create docs");
     fs::write(temp.path().join("docs/guide.md"), "hello").expect("write guide");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("docs/gui");
     let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
@@ -316,7 +325,10 @@ fn slash_query_filters_directory_entries_by_prefix() {
 fn nucleo_session_finds_files_with_indices() {
     let temp = tempdir().expect("temp dir");
     fs::write(temp.path().join("sample.txt"), "hello").expect("write sample");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("samp");
     let snapshot = wait_for_snapshot(&session, |candidate| {
@@ -339,7 +351,10 @@ fn nucleo_session_empty_query_returns_initial_files() {
     let temp = tempdir().expect("temp dir");
     fs::write(temp.path().join("alpha.txt"), "alpha").expect("write alpha");
     fs::write(temp.path().join("beta.txt"), "beta").expect("write beta");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("");
     let snapshot = wait_for_snapshot(&session, |candidate| {
@@ -361,7 +376,10 @@ fn nucleo_session_empty_query_returns_initial_files() {
 fn nucleo_session_includes_hidden_paths() {
     let temp = tempdir().expect("temp dir");
     fs::write(temp.path().join(".hidden-sample"), "hello").expect("write hidden sample");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("hidden");
     let snapshot = wait_for_snapshot(&session, |candidate| {
@@ -384,7 +402,10 @@ fn nucleo_session_skips_hidden_directories() {
     let temp = tempdir().expect("temp dir");
     fs::create_dir(temp.path().join(".cache")).expect("create hidden dir");
     fs::write(temp.path().join(".cache/hidden-sample"), "hello").expect("write hidden sample");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("hidden");
     let snapshot = wait_for_snapshot(&session, |candidate| candidate.walk_complete);
@@ -403,7 +424,10 @@ fn nucleo_session_respects_repo_gitignore() {
     fs::create_dir(temp.path().join(".git")).expect("create git dir");
     fs::write(temp.path().join(".gitignore"), "ignored.txt\n").expect("write gitignore");
     fs::write(temp.path().join("ignored.txt"), "hidden by gitignore").expect("write ignored");
-    let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
+    );
 
     session.update_query("ignored");
     let snapshot = wait_for_snapshot(&session, |candidate| candidate.walk_complete);
@@ -414,6 +438,27 @@ fn nucleo_session_respects_repo_gitignore() {
             .iter()
             .any(|file_match| file_match.display_path() == "ignored.txt")
     );
+}
+
+#[test]
+fn search_snapshot_notifies_the_ui_without_polling() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = tempdir().expect("temp dir");
+    fs::create_dir(temp.path().join("docs")).expect("create docs");
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&notifications);
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(move || {
+            observed.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+
+    session.update_query("docs/");
+
+    assert!(notifications.load(Ordering::Relaxed) > 0);
+    assert!(session.drain_latest().is_some());
 }
 
 fn wait_for_snapshot(

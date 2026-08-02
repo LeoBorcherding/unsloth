@@ -108,3 +108,6 @@ cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.12" }
 strip = true
 lto = "thin"
 opt-level = "z"
+[profile.performance]
+inherits = "release"
+opt-level = 3

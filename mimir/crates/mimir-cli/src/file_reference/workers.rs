@@ -29,6 +29,16 @@ pub(super) struct SearchInner {
     pub(super) work_tx: Sender<WorkSignal>,
     pub(super) updates_tx: Sender<FileReferenceSnapshot>,
     pub(super) shutdown: Arc<AtomicBool>,
+
+    pub(super) notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl SearchInner {
+    pub(super) fn publish_snapshot(&self, snapshot: FileReferenceSnapshot) {
+        if self.updates_tx.send(snapshot).is_ok() {
+            (self.notify)();
+        }
+    }
 }
 
 pub(super) enum WorkSignal {
@@ -180,7 +190,7 @@ pub(super) fn matcher_worker(
                             })
                         })
                         .collect::<Vec<_>>();
-                    let _ = inner.updates_tx.send(FileReferenceSnapshot {
+                    inner.publish_snapshot(FileReferenceSnapshot {
                         query: last_query.clone(),
                         matches,
                         total_match_count: snapshot.matched_item_count() as usize,
