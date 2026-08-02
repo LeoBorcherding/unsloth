@@ -832,6 +832,65 @@ fn provider_prompt_streams_updates_and_returns_end_turn() {
     assert_prompt_end_turn(&acp.response(3), 3);
     acp.finish();
 }
+
+#[test]
+fn submitted_plan_returns_end_turn_instead_of_terminal_tool_error() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("submitted-plan");
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+
+    send_prompt(&mut acp, 3, &session_id, "/plan");
+    assert_agent_chunk(&acp, &session_id, "Plan mode enabled.");
+    assert_prompt_end_turn(&acp.response(3), 3);
+
+    send_prompt(&mut acp, 4, &session_id, "prepare the implementation plan");
+    provider.request().respond(&tool_completion(
+        "plan-submit",
+        "submit",
+        json!({
+            "name": "fixture-plan",
+            "proposal": [
+                {"name": "Requirements", "content": "Implement the requested ACP behavior."},
+                {"name": "Technical Design", "content": "Update crates/mimir-cli/src/acp/actor.rs."}
+            ],
+            "delivery_plan": [{
+                "name": "Implement and verify",
+                "description": "Map successful terminal Plan tool use to ACP end_turn and run ACP tests."
+            }]
+        }),
+    ));
+
+    let plan_update = acp.matching(|message| {
+        message.get("method").and_then(Value::as_str) == Some("session/update")
+            && message["params"]["sessionId"] == session_id
+            && message["params"]["update"]["sessionUpdate"] == "plan"
+    });
+    assert!(
+        plan_update["params"]["update"]
+            .to_string()
+            .contains("Requirements"),
+        "{plan_update}"
+    );
+
+    let proposal_chunk = acp.matching(|message| {
+        message.get("method").and_then(Value::as_str) == Some("session/update")
+            && message["params"]["sessionId"] == session_id
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+            && message["params"]["update"]["content"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("# fixture-plan"))
+    });
+    assert!(
+        proposal_chunk["params"]["update"]["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("## Delivery")),
+        "{proposal_chunk}"
+    );
+    assert_prompt_end_turn(&acp.response(4), 4);
+    acp.finish();
+}
 #[test]
 fn shared_commands_are_typed_persisted_and_never_sent_literally() {
     let provider = ProviderServer::start();

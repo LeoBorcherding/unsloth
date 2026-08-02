@@ -511,7 +511,7 @@ impl SessionActor {
                     if cancel_deadline.is_some() {
                         return Ok(PromptResponse::new(StopReason::Cancelled));
                     }
-                    let stop_reason = map_stop_reason(&output.stop_reason)?;
+                    let stop_reason = map_stop_reason(&output.stop_reason, prompt_mode)?;
 
                     if prompt_mode == SessionMode::Plan {
                         host.finish_plan_turn().await.map_err(|error| {
@@ -672,11 +672,15 @@ fn compression_message(outcome: &cersei_agent::HistoryCompressionOutcome) -> &'s
     }
 }
 
-fn map_stop_reason(reason: &cersei_types::StopReason) -> agent_client_protocol::Result<StopReason> {
+fn map_stop_reason(
+    reason: &cersei_types::StopReason,
+    mode: SessionMode,
+) -> agent_client_protocol::Result<StopReason> {
     match reason {
         cersei_types::StopReason::EndTurn | cersei_types::StopReason::StopSequence => {
             Ok(StopReason::EndTurn)
         }
+        cersei_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
         cersei_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
         cersei_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
         cersei_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
@@ -712,10 +716,18 @@ mod tests {
                 StopReason::MaxTurnRequests,
             ),
         ] {
-            assert_eq!(map_stop_reason(&input).expect("mapped reason"), expected);
+            assert_eq!(
+                map_stop_reason(&input, SessionMode::Build).expect("mapped reason"),
+                expected
+            );
         }
-        assert!(map_stop_reason(&cersei_types::StopReason::ToolUse).is_err());
-        assert!(map_stop_reason(&cersei_types::StopReason::Error).is_err());
+        assert_eq!(
+            map_stop_reason(&cersei_types::StopReason::ToolUse, SessionMode::Plan)
+                .expect("submitted Plan tool use is terminal success"),
+            StopReason::EndTurn
+        );
+        assert!(map_stop_reason(&cersei_types::StopReason::ToolUse, SessionMode::Build).is_err());
+        assert!(map_stop_reason(&cersei_types::StopReason::Error, SessionMode::Plan).is_err());
     }
 
     #[test]
