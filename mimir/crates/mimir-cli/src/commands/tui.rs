@@ -63,12 +63,12 @@ const TUI_COMMANDS: &[CommandItem] = &[
     CommandItem {
         id: CommandId::Mcp,
         name: "/mcp",
-        description: "[reload|reconnect [server]] Inspect MCP servers",
+        description: "[reload|reconnect [server]] Manage servers",
     },
     CommandItem {
         id: CommandId::Effort,
         name: "/effort",
-        description: "[off|minimal|low|medium|high|xhigh|max] Set thinking effort",
+        description: "[off|minimal|low|medium|high|xhigh|max] Set effort",
     },
     CommandItem {
         id: CommandId::Quit,

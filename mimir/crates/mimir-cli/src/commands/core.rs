@@ -62,19 +62,19 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
     SessionCommandSpec {
         id: SessionCommandId::Plan,
         name: "plan",
-        description: "Enter Plan mode and optionally start planning a task",
+        description: "Plan a task",
         argument: SessionCommandArgument::Optional { hint: "task" },
     },
     SessionCommandSpec {
         id: SessionCommandId::Compress,
         name: "compress",
-        description: "Compress context before the next task; may discard information",
+        description: "Compress context",
         argument: SessionCommandArgument::None,
     },
     SessionCommandSpec {
         id: SessionCommandId::Init,
         name: "init",
-        description: "Enter Build mode and create project AGENTS.md",
+        description: "Create project AGENTS.md",
         argument: SessionCommandArgument::Optional { hint: "focus" },
     },
 ];

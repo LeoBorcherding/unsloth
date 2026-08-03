@@ -218,7 +218,13 @@ struct PromptProjectionKey {
 #[derive(Debug, Clone)]
 pub(super) struct PromptProjection {
     lines: Arc<[Line<'static>]>,
+    visual_rows: Arc<[PromptVisualRow]>,
     cursor_line: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct PromptVisualRow {
+    source_range: Range<usize>,
 }
 
 impl PromptProjection {
@@ -301,6 +307,82 @@ pub(super) fn prompt_projection(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptVerticalDirection {
+    Up,
+    Down,
+}
+
+pub(crate) fn prompt_vertical_target(
+    composer: &PromptComposer,
+    direction: PromptVerticalDirection,
+) -> Option<(usize, usize)> {
+    let projection = build_prompt_projection(
+        composer,
+        composer.visual_width(),
+        InputMode::Chat,
+        false,
+        true,
+    );
+    let current_row = projection.cursor_line?;
+    let target_row = match direction {
+        PromptVerticalDirection::Up => current_row.checked_sub(1)?,
+        PromptVerticalDirection::Down => current_row.checked_add(1)?,
+    };
+    let target = projection.visual_rows.get(target_row)?;
+    let text = composer.text();
+    let cursor = composer.cursor_byte_offset()?;
+    let current = projection.visual_rows.get(current_row)?;
+    let preferred = composer
+        .preferred_visual_column()
+        .unwrap_or_else(|| cell_width_between(&text, current.source_range.start, cursor));
+    let mut offset = byte_offset_at_cell(&text, &target.source_range, preferred);
+    if let Some(next) = projection.visual_rows.get(target_row.saturating_add(1))
+        && offset >= next.source_range.start
+        && next.source_range.start > target.source_range.start
+    {
+        offset = text[..next.source_range.start.min(text.len())]
+            .char_indices()
+            .next_back()
+            .map_or(target.source_range.start, |(index, _)| index);
+    }
+    if offset == cursor {
+        return None;
+    }
+
+    Some((offset, preferred))
+}
+
+fn cell_width_between(text: &str, start: usize, end: usize) -> usize {
+    text.get(start.min(text.len())..end.min(text.len()))
+        .map_or(0, |slice| usize::from(slice.cell_width()))
+}
+
+fn byte_offset_at_cell(text: &str, range: &Range<usize>, column: usize) -> usize {
+    let start = range.start.min(text.len());
+    let end = range.end.min(text.len());
+    let Some(slice) = text.get(start..end) else {
+        return start;
+    };
+    let mut width = 0usize;
+    let mut offset = start;
+    for character in slice.chars() {
+        let next_width = width.saturating_add(usize::from(character.to_string().cell_width()));
+        if next_width > column {
+            break;
+        }
+        width = next_width;
+        offset = offset.saturating_add(character.len_utf8());
+    }
+    if offset == end && end < text.len() && text.as_bytes().get(end) != Some(&b'\n') {
+        offset = text[..offset]
+            .char_indices()
+            .next_back()
+            .map_or(start, |(index, _)| index.max(start));
+    }
+    offset
+}
+
 fn prompt_session_scope(session_id: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     session_id.hash(&mut hasher);
@@ -318,6 +400,7 @@ fn build_prompt_projection(
     let options = WrapOptions::new(usize::from(content_width.max(1))).preserve_break_spaces();
     let mut line_start = 0usize;
     let mut lines = Vec::new();
+    let mut visual_rows = Vec::new();
     let mut cursor_line = None;
     let inline_payload_ranges = composer.inline_payload_ranges();
 
@@ -328,14 +411,17 @@ fn build_prompt_projection(
             .then(|| cursor_render_range(text, include_marker, input_mode, cursor_col));
         let style_ranges =
             prompt_style_ranges_for_line(composer, &inline_payload_ranges, line_start, text.len());
-        let line = prompt_source_line(
-            text,
-            include_marker,
-            input_mode,
-            render_cursor && cursor_col >= text.chars().count(),
-            &style_ranges,
-        );
+        let line = prompt_source_line(text, include_marker, input_mode, &style_ranges);
         let mut wrapped = adaptive_wrap_line_with_ranges(&line, &options);
+
+        let final_content_row_is_full = wrapped.last().is_some_and(|row| {
+            row.line
+                .spans
+                .iter()
+                .map(|span| usize::from(span.content.as_ref().cell_width()))
+                .sum::<usize>()
+                >= usize::from(content_width.max(1))
+        });
         let cursor_index = cursor_range.as_ref().and_then(|cursor_range| {
             wrapped
                 .iter()
@@ -351,6 +437,41 @@ fn build_prompt_projection(
         if let Some(index) = cursor_index {
             cursor_line = Some(lines.len().saturating_add(index));
         }
+        let marker_offset = if include_marker {
+            prompt_marker(input_mode).len()
+        } else {
+            0
+        };
+        visual_rows.extend(wrapped.iter().map(|line| {
+            PromptVisualRow {
+                source_range: line_start.saturating_add(
+                    line.source_range
+                        .start
+                        .saturating_sub(marker_offset)
+                        .min(text.len()),
+                )
+                    ..line_start.saturating_add(
+                        line.source_range
+                            .end
+                            .saturating_sub(marker_offset)
+                            .min(text.len()),
+                    ),
+            }
+        }));
+
+        let prompt_end = line_start.saturating_add(text.len());
+        let has_trailing_insertion_row = visual_rows.last().is_some_and(|row| {
+            row.source_range.start == prompt_end && row.source_range.end == prompt_end
+        });
+        if row + 1 == composer.textarea().lines().len()
+            && final_content_row_is_full
+            && !has_trailing_insertion_row
+        {
+            visual_rows.push(PromptVisualRow {
+                source_range: prompt_end..prompt_end,
+            });
+        }
+
         lines.extend(wrapped.into_iter().enumerate().map(|(index, wrapped)| {
             if cursor_index == Some(index)
                 && let Some(cursor_range) = cursor_range.as_ref()
@@ -364,6 +485,7 @@ fn build_prompt_projection(
 
     PromptProjection {
         lines: Arc::from(lines.into_boxed_slice()),
+        visual_rows: Arc::from(visual_rows.into_boxed_slice()),
         cursor_line,
     }
 }
@@ -543,7 +665,6 @@ fn prompt_source_line(
     text: &str,
     include_marker: bool,
     input_mode: InputMode,
-    include_cursor_cell: bool,
     style_ranges: &[StyledTextRange],
 ) -> Line<'static> {
     let mut spans = Vec::new();
@@ -554,12 +675,6 @@ fn prompt_source_line(
         ));
     }
     spans.extend(prompt_text_spans(text, style_ranges));
-    if include_cursor_cell {
-        spans.push(Span::styled(
-            " ".to_string(),
-            prompt_style().fg(text_color()),
-        ));
-    }
     Line::from(spans)
 }
 
@@ -802,5 +917,74 @@ mod tests {
                 case.label
             );
         }
+    }
+
+    fn move_vertical(prompt: &mut PromptComposer, direction: PromptVerticalDirection) -> bool {
+        let Some((offset, preferred)) = prompt_vertical_target(prompt, direction) else {
+            return false;
+        };
+        prompt.move_cursor_visual(offset, preferred);
+        true
+    }
+
+    #[test]
+    fn visual_navigation_moves_one_soft_wrapped_row_and_is_reversible() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("abcdefghijk");
+        prompt.set_visual_width(4);
+
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert_eq!(prompt.cursor_byte_offset(), Some(7));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert_eq!(prompt.cursor_byte_offset(), Some(3));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
+        assert_eq!(prompt.cursor_byte_offset(), Some(7));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
+        assert_eq!(prompt.cursor_byte_offset(), Some(11));
+        assert!(!move_vertical(&mut prompt, PromptVerticalDirection::Down));
+    }
+
+    #[test]
+    fn visual_navigation_restores_preferred_column_across_short_rows() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("abcdef\nx\nabcdef");
+        prompt.set_visual_width(20);
+
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert_eq!(prompt.cursor_byte_offset(), Some(8));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert_eq!(prompt.cursor_byte_offset(), Some(6));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
+        assert_eq!(prompt.cursor_byte_offset(), Some(8));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
+        assert_eq!(prompt.cursor_byte_offset(), Some(15));
+    }
+
+    #[test]
+    fn horizontal_edit_resets_preferred_visual_column() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("abcdef\nabcdef");
+        prompt.set_visual_width(20);
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert!(prompt.preferred_visual_column().is_some());
+
+        prompt.apply_edit(crate::state::TextEdit::new(
+            crate::state::TextEditKey::Left,
+            crate::state::TextEditModifiers::new(false, false, false),
+        ));
+
+        assert_eq!(prompt.preferred_visual_column(), None);
+    }
+
+    #[test]
+    fn visual_navigation_uses_display_cells_for_wide_unicode() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("界界界界");
+        prompt.set_visual_width(4);
+
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Up));
+        assert_eq!(prompt.cursor_byte_offset(), Some("界界".len()));
+        assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
+        assert_eq!(prompt.cursor_byte_offset(), Some("界界界界".len()));
     }
 }

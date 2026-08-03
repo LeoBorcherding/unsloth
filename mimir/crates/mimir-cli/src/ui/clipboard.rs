@@ -1,8 +1,8 @@
 // Mimir adapted clipboard path conversion under Apache-2.0. See crates/mimir-cli/NOTICE.
 
 use std::{
-    fmt, fs,
-    io::{self, Cursor, Write},
+    fmt,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -10,39 +10,20 @@ use std::{
 use base64::Engine as _;
 use cersei_types::{ImageDetail, ImageSource};
 use image::{DynamicImage, ImageFormat};
-use sha2::{Digest, Sha256};
-
-const PNG_MEDIA_TYPE: &str = "image/png";
-const CLIPBOARD_IMAGE_ARTIFACT_ROOT: &str = "artifacts/images";
+use tempfile::Builder;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClipboardImage {
-    LocalPath(PathBuf),
-    Bytes {
-        media_type: &'static str,
-        bytes: Vec<u8>,
-    },
+pub struct ClipboardImage {
+    path: PathBuf,
 }
 
 impl ClipboardImage {
-    fn local_path(path: impl Into<PathBuf>) -> Self {
-        Self::LocalPath(path.into())
+    fn new(path: PathBuf) -> Self {
+        Self { path }
     }
 
-    fn bytes(media_type: &'static str, bytes: Vec<u8>) -> Self {
-        Self::Bytes { media_type, bytes }
-    }
-
-    pub(crate) fn into_source(self, artifact_root: &Path) -> Result<ImageSource, ImageReadError> {
-        match self {
-            Self::LocalPath(path) => Ok(ImageSource::local_path(
-                path.to_string_lossy(),
-                Some(ImageDetail::High),
-            )),
-            Self::Bytes { media_type, bytes } => {
-                write_image_artifact(artifact_root, media_type, &bytes)
-            }
-        }
+    pub(crate) fn into_source(self) -> ImageSource {
+        ImageSource::local_path(self.path.to_string_lossy(), Some(ImageDetail::High))
     }
 }
 
@@ -90,19 +71,22 @@ pub(crate) fn read_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
 fn read_native_clipboard_image() -> Result<ClipboardImage, ImageReadError> {
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|error| ImageReadError::ClipboardUnavailable(error.to_string()))?;
-    if let Some(image) = clipboard_file_list_image(&mut clipboard) {
+    if let Some(image) = clipboard_file_list_image(&mut clipboard)? {
         return Ok(image);
     }
     read_direct_clipboard_image(&mut clipboard)
 }
 
-fn clipboard_file_list_image(clipboard: &mut arboard::Clipboard) -> Option<ClipboardImage> {
-    let files = clipboard.get().file_list().unwrap_or_default();
-    files.into_iter().find_map(|path| {
-        image::open(path)
-            .ok()
-            .and_then(|image| encode_png_bytes(&image).ok())
-    })
+fn clipboard_file_list_image(
+    clipboard: &mut arboard::Clipboard,
+) -> Result<Option<ClipboardImage>, ImageReadError> {
+    for path in clipboard.get().file_list().unwrap_or_default() {
+        let Ok(image) = image::open(path) else {
+            continue;
+        };
+        return keep_temp_png(&image).map(Some);
+    }
+    Ok(None)
 }
 
 fn read_direct_clipboard_image(
@@ -117,12 +101,17 @@ fn read_direct_clipboard_image(
         .map_err(|_| ImageReadError::EncodeFailed("clipboard image height is too large".into()))?;
     let rgba = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
         .ok_or_else(|| ImageReadError::EncodeFailed("invalid RGBA clipboard buffer".into()))?;
-    encode_png_bytes(&DynamicImage::ImageRgba8(rgba))
+    keep_temp_png(&DynamicImage::ImageRgba8(rgba))
 }
 
 pub(crate) fn read_image_path(path: &Path) -> Result<ClipboardImage, ImageReadError> {
-    validate_image_path(path)?;
-    Ok(ClipboardImage::local_path(path.to_path_buf()))
+    let image = image::open(path).map_err(|error| {
+        ImageReadError::NoImage(format!(
+            "{} is not a readable image: {error}",
+            path.display()
+        ))
+    })?;
+    keep_temp_png(&image)
 }
 
 pub(crate) fn validate_image_path(path: &Path) -> Result<(), ImageReadError> {
@@ -243,12 +232,11 @@ fn try_wsl_clipboard_image(error: &ImageReadError) -> Result<ClipboardImage, Ima
         let Some(path) = convert_windows_path_to_wsl(&windows_path) else {
             continue;
         };
-        let bytes =
-            fs::read(&path).map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
-        image::load_from_memory(&bytes)
-            .map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
-        let _ = fs::remove_file(path);
-        return Ok(ClipboardImage::bytes(PNG_MEDIA_TYPE, bytes));
+        let image =
+            image::open(&path).map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
+        let result = keep_temp_png(&image);
+        let _ = std::fs::remove_file(path);
+        return result;
     }
 
     Err(ImageReadError::NoImage(
@@ -265,57 +253,19 @@ fn is_probably_wsl() -> bool {
         || std::env::var_os("WSL_INTEROP").is_some()
 }
 
-fn encode_png_bytes(image: &DynamicImage) -> Result<ClipboardImage, ImageReadError> {
-    let mut png = Cursor::new(Vec::new());
+fn keep_temp_png(image: &DynamicImage) -> Result<ClipboardImage, ImageReadError> {
+    let mut file = Builder::new()
+        .prefix("mimir-clipboard-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
     image
-        .write_to(&mut png, ImageFormat::Png)
+        .write_to(&mut file, ImageFormat::Png)
         .map_err(|error| ImageReadError::EncodeFailed(error.to_string()))?;
-    Ok(ClipboardImage::bytes(PNG_MEDIA_TYPE, png.into_inner()))
-}
-
-fn write_image_artifact(
-    artifact_root: &Path,
-    media_type: &'static str,
-    bytes: &[u8],
-) -> Result<ImageSource, ImageReadError> {
-    let sha256 = sha256_hex(bytes);
-    let extension = image_extension(media_type);
-    let relative_path =
-        PathBuf::from(CLIPBOARD_IMAGE_ARTIFACT_ROOT).join(format!("{sha256}.{extension}"));
-    let full_path = artifact_root.join(&relative_path);
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
-    }
-    if !full_path.exists() {
-        fs::write(&full_path, bytes)
-            .map_err(|error| ImageReadError::StoreFailed(error.to_string()))?;
-    }
-    Ok(ImageSource::session_artifact(
-        relative_path.to_string_lossy(),
-        Some(ImageDetail::High),
-    ))
-}
-
-fn image_extension(media_type: &str) -> &'static str {
-    match media_type {
-        PNG_MEDIA_TYPE => "png",
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        _ => "img",
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut output = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
+    let (_, path) = file
+        .keep()
+        .map_err(|error| ImageReadError::StoreFailed(error.error.to_string()))?;
+    Ok(ClipboardImage::new(path))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,40 +402,58 @@ mod tests {
     }
 
     #[test]
-    fn read_image_path_uses_existing_processing() {
+    fn read_image_path_snapshots_the_source_to_a_kept_png() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let path = tempdir.path().join("clipboard.png");
-        let source = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        let original = tempdir.path().join("clipboard.png");
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             2,
             2,
             image::Rgba([255, 0, 0, 255]),
-        ));
-        source
-            .save_with_format(&path, image::ImageFormat::Png)
-            .expect("test image should be written");
+        ))
+        .save_with_format(&original, image::ImageFormat::Png)
+        .expect("test image should be written");
 
-        let image = read_image_path(&path).expect("image path should attach");
+        let image = read_image_path(&original).expect("image path should attach");
+        let source = image.into_source();
+        let owned = PathBuf::from(source.local_source_path().expect("owned local path"));
+        std::fs::remove_file(&original).expect("original should be removable");
 
-        assert_eq!(image, ClipboardImage::LocalPath(path));
+        assert_ne!(owned, original);
+        assert!(
+            owned
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("mimir-clipboard-"))
+        );
+        image::open(&owned).expect("owned PNG should remain decodable");
+        std::fs::remove_file(owned).expect("test-owned PNG should be removable");
     }
 
     #[test]
-    fn clipboard_bytes_are_stored_relative_to_agent_artifact_root() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let bytes = vec![1, 2, 3, 4];
+    fn repeated_captures_use_distinct_owned_paths() {
+        let red = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 0, 0, 255]),
+        ));
+        let blue = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([0, 0, 255, 255]),
+        ));
+        let first = keep_temp_png(&red).expect("first image").path;
+        let second = keep_temp_png(&blue).expect("second image").path;
 
-        let source = ClipboardImage::bytes(PNG_MEDIA_TYPE, bytes.clone())
-            .into_source(tempdir.path())
-            .expect("clipboard bytes should be stored");
-        let relative_path = source
-            .local_source_path()
-            .expect("stored source should have a relative path");
-
+        assert_ne!(first, second);
         assert_eq!(
-            std::fs::read(tempdir.path().join(relative_path))
-                .expect("stored artifact should be readable"),
-            bytes
+            image::open(&first).expect("first PNG").to_rgba8()[(0, 0)],
+            image::Rgba([255, 0, 0, 255])
         );
+        assert_eq!(
+            image::open(&second).expect("second PNG").to_rgba8()[(0, 0)],
+            image::Rgba([0, 0, 255, 255])
+        );
+        std::fs::remove_file(first).expect("remove first test PNG");
+        std::fs::remove_file(second).expect("remove second test PNG");
     }
     #[test]
     fn native_copy_commands_follow_platform_preference() {

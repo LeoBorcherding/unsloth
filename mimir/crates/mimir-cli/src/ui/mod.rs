@@ -18,6 +18,7 @@ mod text;
 pub(crate) mod theme;
 mod transcript;
 
+pub(crate) use prompt::{PromptVerticalDirection, prompt_vertical_target};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
@@ -124,6 +125,9 @@ pub(crate) fn prepare_app_view(
     let (areas, agents) = prepare_app_layout(app, area, prompt_cache);
     app.state.view.messages_area = Some(areas.messages);
     app.state.view.root_area = Some(areas.root);
+
+    let navigation_width = prompt::prompt_navigation_width(app, areas.input.width);
+    app.state.prompt.set_visual_width(navigation_width);
 
     let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))

@@ -82,16 +82,6 @@ impl TextEdit {
     pub(crate) const fn is_plain_right(self) -> bool {
         matches!(self.key, TextEditKey::Right) && !self.modifiers.ctrl && !self.modifiers.alt
     }
-    pub(crate) const fn plain_up() -> Self {
-        Self::new(TextEditKey::Up, TextEditModifiers::new(false, false, false))
-    }
-
-    pub(crate) const fn plain_down() -> Self {
-        Self::new(
-            TextEditKey::Down,
-            TextEditModifiers::new(false, false, false),
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,13 +201,6 @@ impl TextEditor {
 
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.textarea.input(input_from_text_edit(edit))
-    }
-
-    pub(crate) fn edit_moves_cursor(&self, edit: TextEdit) -> bool {
-        let before = self.textarea.cursor();
-        let mut textarea = self.textarea.clone();
-        textarea.input(input_from_text_edit(edit));
-        textarea.cursor() != before
     }
 
     pub(crate) fn reset_undo_history(&mut self) {

@@ -18,6 +18,21 @@ impl App {
         if self.handle_mention_action(action) {
             return;
         }
+        let direction = match action {
+            PromptInputAction::Previous => Some(crate::ui::PromptVerticalDirection::Up),
+            PromptInputAction::Next => Some(crate::ui::PromptVerticalDirection::Down),
+            _ => None,
+        };
+        if let Some(direction) = direction
+            && let Some((offset, preferred_column)) =
+                crate::ui::prompt_vertical_target(&self.state.prompt, direction)
+        {
+            self.disarm_quit();
+            self.state
+                .move_prompt_cursor_visual(offset, preferred_column);
+            self.refresh_mention_picker();
+            return;
+        }
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
         self.apply_prompt_effect(effect);
     }
@@ -223,22 +238,7 @@ impl App {
             ));
             return;
         }
-        let artifact_root = match self.session_config.tool_output_artifact_dir() {
-            Ok(root) => root,
-            Err(error) => {
-                self.state
-                    .set_status(format!("Paste image failed: {error}"));
-                return;
-            }
-        };
-        let source = match image.into_source(&artifact_root) {
-            Ok(source) => source,
-            Err(error) => {
-                self.state
-                    .set_status(format!("Paste image failed: {error}"));
-                return;
-            }
-        };
+        let source = image.into_source();
         self.state.insert_image(source);
         self.state.mentions.close();
         self.state.set_status("Copied");
@@ -447,8 +447,6 @@ struct DispatchState {
     text: PromptText,
     history: HistoryAccess,
     mode: InputMode,
-    can_move_up: bool,
-    can_move_down: bool,
 }
 
 impl DispatchState {
@@ -478,8 +476,6 @@ impl DispatchState {
             },
             history,
             mode: state.input_mode(),
-            can_move_up: state.prompt.edit_moves_cursor(TextEdit::plain_up()),
-            can_move_down: state.prompt.edit_moves_cursor(TextEdit::plain_down()),
         }
     }
 
@@ -588,16 +584,8 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
-        PromptInputAction::Previous if state.can_move_up => Effect::ApplyEdit(TextEdit::plain_up()),
-        PromptInputAction::Next if state.can_move_down => Effect::ApplyEdit(TextEdit::plain_down()),
         PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,
         PromptInputAction::Next if state.is_browsing_history() => Effect::HistoryNext,
-        PromptInputAction::Previous if state.prompt_has_text() => {
-            Effect::ApplyEdit(TextEdit::plain_up())
-        }
-        PromptInputAction::Next if state.prompt_has_text() => {
-            Effect::ApplyEdit(TextEdit::plain_down())
-        }
         PromptInputAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),
         PromptInputAction::Next if state.scrolls_with_line_navigation() => Effect::ScrollDown(1),
         PromptInputAction::PageUp => Effect::ScrollUp(10),
@@ -648,8 +636,6 @@ mod tests {
             text,
             history,
             mode,
-            can_move_up: false,
-            can_move_down: false,
         }
     }
 
@@ -803,36 +789,6 @@ mod tests {
         assert_eq!(
             prompt_effect(idle_empty(), PromptInputAction::Previous),
             Effect::ScrollUp(1)
-        );
-        assert_eq!(
-            prompt_effect(idle_with_text(), PromptInputAction::Previous),
-            Effect::ApplyEdit(TextEdit::plain_up())
-        );
-        assert_eq!(
-            prompt_effect(idle_with_text(), PromptInputAction::Next),
-            Effect::ApplyEdit(TextEdit::plain_down())
-        );
-    }
-
-    #[test]
-    fn multiline_cursor_navigation_precedes_history_navigation() {
-        let mut state = state(
-            Activity::Idle,
-            PromptText::Present,
-            HistoryAccess::Browsing,
-            InputMode::Chat,
-        );
-        state.can_move_up = true;
-
-        assert_eq!(
-            prompt_effect(state, PromptInputAction::Previous),
-            Effect::ApplyEdit(TextEdit::plain_up())
-        );
-
-        state.can_move_up = false;
-        assert_eq!(
-            prompt_effect(state, PromptInputAction::Previous),
-            Effect::HistoryPrevious
         );
     }
 

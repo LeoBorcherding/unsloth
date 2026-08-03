@@ -814,7 +814,7 @@ async fn ctrl_v_requests_a_native_clipboard_image() {
 }
 
 #[tokio::test]
-async fn paste_file_url_image_attaches_prompt_image() {
+async fn paste_file_url_image_survives_source_deletion() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let path = tempdir.path().join("screen.png");
     write_test_png(&path);
@@ -824,10 +824,25 @@ async fn paste_file_url_image_attaches_prompt_image() {
     app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
         .await
         .unwrap();
+    std::fs::remove_file(&path).expect("transient source should be removable");
+    let submitted = app
+        .state
+        .prepare_input_submission()
+        .expect("attached image should prepare for submission")
+        .into_agent_input();
+    let owned = PathBuf::from(
+        submitted.images()[0]
+            .source()
+            .local_source_path()
+            .expect("submitted image should have an owned path"),
+    );
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
     assert_eq!(app.state.view.status, "Copied");
+    assert_ne!(owned, path);
+    image::open(&owned).expect("submitted image should remain readable");
+    std::fs::remove_file(owned).expect("test-owned PNG should be removable");
 }
 
 #[tokio::test]

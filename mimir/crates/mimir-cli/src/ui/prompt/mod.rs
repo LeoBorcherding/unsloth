@@ -12,9 +12,10 @@ mod transcript_controls;
 mod tree_actions;
 mod user_request;
 
-pub(crate) use editor::PromptRenderCache;
+pub(crate) use editor::{PromptRenderCache, PromptVerticalDirection, prompt_vertical_target};
 pub(super) use help::render_composer_help;
 
+pub(super) use input::prompt_navigation_width;
 use input::{prompt_input_line_count_cached, render_prompt_input_cached};
 use layout::prompt_height_for_text_rows;
 use plan_controls::{

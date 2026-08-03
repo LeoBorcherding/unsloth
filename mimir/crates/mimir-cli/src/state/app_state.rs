@@ -578,6 +578,11 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub(crate) fn move_prompt_cursor_visual(&mut self, offset: usize, preferred_column: usize) {
+        self.prompt.move_cursor_visual(offset, preferred_column);
+        self.view.dirty = true;
+    }
+
     pub fn insert_prompt_newline(&mut self) {
         self.prompt.insert_newline();
         self.view.dirty = true;

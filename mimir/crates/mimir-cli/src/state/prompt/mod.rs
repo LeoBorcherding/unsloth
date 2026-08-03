@@ -138,6 +138,8 @@ pub struct PromptComposer {
     skills: Vec<PromptSkillMention>,
     subagents: Vec<PromptSubagentMention>,
     revision: u64,
+    visual_width: u16,
+    preferred_visual_column: Option<usize>,
 }
 
 impl PromptComposer {
@@ -156,6 +158,8 @@ impl PromptComposer {
             skills: Vec::new(),
             subagents: Vec::new(),
             revision: 0,
+            visual_width: u16::MAX,
+            preferred_visual_column: None,
         }
     }
 
@@ -165,6 +169,24 @@ impl PromptComposer {
 
     pub(crate) const fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) const fn visual_width(&self) -> u16 {
+        self.visual_width
+    }
+
+    pub(crate) fn set_visual_width(&mut self, width: u16) {
+        self.visual_width = width.max(1);
+    }
+
+    pub(crate) const fn preferred_visual_column(&self) -> Option<usize> {
+        self.preferred_visual_column
+    }
+
+    pub(crate) fn move_cursor_visual(&mut self, offset: usize, preferred_column: usize) {
+        self.editor.move_cursor_to_byte_offset(offset);
+        self.bump_revision();
+        self.preferred_visual_column = Some(preferred_column);
     }
 
     pub fn history(&self) -> &[String] {
@@ -285,6 +307,8 @@ impl PromptComposer {
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.leave_history_browse();
 
+        self.preferred_visual_column = None;
+
         let mutation = edit.mutation_kind();
         let selection = self.editor.selection_bytes();
         if mutation == Some(TextMutationKind::Insert)
@@ -318,10 +342,6 @@ impl PromptComposer {
         };
         self.finish_editor_change(&old_text, change);
         true
-    }
-
-    pub(crate) fn edit_moves_cursor(&self, edit: TextEdit) -> bool {
-        self.editor.edit_moves_cursor(edit)
     }
 
     pub fn insert_reference(
@@ -517,13 +537,14 @@ impl PromptComposer {
 
     fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.preferred_visual_column = None;
     }
 
     pub(crate) fn expanded_text(&self) -> String {
         expand_inline_payloads(&self.text(), &self.payloads)
     }
 
-    fn cursor_byte_offset(&self) -> Option<usize> {
+    pub(crate) fn cursor_byte_offset(&self) -> Option<usize> {
         self.editor.cursor_byte_offset()
     }
 

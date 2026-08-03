@@ -54,6 +54,14 @@ pub(super) fn prompt_input_line_count_cached(
     prepare_prompt_input(app, prompt_width, true, PromptFrame::FullBorder, cache).line_count
 }
 
+pub(crate) fn prompt_navigation_width(app: &App, prompt_width: u16) -> u16 {
+    let right_border_width = u16::from(!super::prompt_area_uses_full_width(app));
+    prompt_width
+        .saturating_sub(prompt_gutter_width(app.state.input_mode()))
+        .saturating_sub(right_border_width)
+        .max(1)
+}
+
 fn prepare_prompt_input(
     app: &App,
     prompt_width: u16,

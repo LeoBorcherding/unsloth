@@ -3,14 +3,14 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Clear, Paragraph, Widget},
 };
 
 use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
     layout::pad_to_width,
-    theme::{accent_color, modal_bg, subtle_color, text_color},
+    theme::{accent_color, app_bg, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
@@ -86,21 +86,22 @@ pub(super) fn render_command_menu(
         prompt_area.width,
         visible_rows,
     );
-    buf.set_style(menu_area, Style::default().fg(text_color()));
+    Clear.render(menu_area, buf);
+    buf.set_style(menu_area, Style::default().fg(text_color()).bg(app_bg()));
     let list_area = menu_area;
     let command_lines = command_lines(
         &filtered_commands,
         command_content_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Inline,
-        None,
+        Some(app_bg()),
     );
     render_selectable_list(
         command_lines,
         selected_command_index(filtered_commands.len(), commands.selected),
         COMMAND_HIGHLIGHT_SYMBOL,
         list_area,
-        Style::default().fg(text_color()),
-        command_row_style(None),
+        Style::default().fg(text_color()).bg(app_bg()),
+        command_row_style(Some(app_bg())),
         buf,
     );
 }
@@ -318,11 +319,16 @@ mod tests {
     }
 
     #[test]
-    fn inline_menu_renders_without_a_border_or_background() {
+    fn inline_menu_clears_underlying_symbols_and_styles() {
         let commands = CommandPalette::inline();
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
         let mut buffer = Buffer::empty(area);
+        for cell in &mut buffer.content {
+            cell.set_symbol("─");
+            cell.set_bg(Color::Red);
+            cell.set_style(Style::default().add_modifier(Modifier::DIM | Modifier::CROSSED_OUT));
+        }
 
         render_command_menu(&commands, area, prompt_area, &mut buffer);
 
@@ -330,10 +336,24 @@ mod tests {
             commands.filtered_commands().len(),
             prompt_area.y.saturating_sub(area.y),
         );
-        let menu_y = prompt_area.y.saturating_sub(visible_rows);
-        let top_left = &buffer[(prompt_area.x, menu_y)];
-        assert_ne!(top_left.symbol(), "▌");
-        assert_eq!(top_left.bg, Color::Reset);
+        let menu = Rect::new(
+            prompt_area.x,
+            prompt_area.y.saturating_sub(visible_rows),
+            prompt_area.width,
+            visible_rows,
+        );
+        for row in menu.top()..menu.bottom() {
+            for column in menu.left()..menu.right() {
+                let cell = &buffer[(column, row)];
+                assert_eq!(cell.bg, app_bg());
+                assert!(
+                    !cell
+                        .modifier
+                        .intersects(Modifier::DIM | Modifier::CROSSED_OUT)
+                );
+            }
+        }
+        assert_ne!(buffer[(menu.x, menu.y)].symbol(), "─");
     }
 
     #[test]
