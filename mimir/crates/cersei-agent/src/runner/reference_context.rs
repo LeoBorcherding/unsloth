@@ -112,7 +112,7 @@ fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
         }
         if rendered.is_empty() {
             rendered.push_str(
-                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of background children that survived parent live steering; status may change before a tool call. Each listed queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only substantial concrete non-overlapping work. If no such work existed at launch, background mode was the wrong choice; do not invent filler. If real parent work later runs out and the next step depends on this child, one dependency-boundary wait is allowed. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover or redelegation; completion permits integration and verification. Do not relaunch or poll a child solely because it appears here; tool results are authoritative.</usage>\n",
+                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of active background children; status may change before a tool call. Each listed child owns its assignment, so do not duplicate that work. Completion arrives automatically; do not relaunch or poll a child solely because it appears here. If the next step requires a child's result, use one `get_subagent_result` call with `wait=true`. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover; completion permits integration and verification. Tool results are authoritative.</usage>\n",
             );
         }
         rendered.push_str("<subagent>\n<agent_id>");
@@ -209,10 +209,10 @@ fn resolve_subagent_mentions(mentions: &[RunSubagentMention]) -> String {
         rendered.push_str("</name>\n<description>");
         push_xml_text(&mut rendered, mention.description());
         rendered.push_str(
-            "</description>\n<usage>Use the `agent` tool with its `agent` argument set to `",
+            "</description>\n<usage>The user explicitly selected this subagent. Use the `agent` tool with its `agent` argument set to `",
         );
         push_xml_text(&mut rendered, mention.name());
-        rendered.push_str("` when delegating suitable work. This mention supplies context only; it does not start the subagent.</usage>\n</subagent>\n");
+        rendered.push_str("` to start it for the requested work. This mention authorizes the launch but does not start the subagent.</usage>\n</subagent>\n");
     }
 
     if !rendered.is_empty() {
@@ -815,14 +815,12 @@ mod tests {
         assert!(model_text.contains("<active_subagents_snapshot>"));
         assert!(model_text.contains("<agent_id>agent-17</agent_id>"));
         assert!(model_text.contains("Trace &lt;router&gt; callers"));
-        assert!(model_text.contains("exclusively owns its stated assignment"));
-        assert!(model_text.contains("must not perform it directly or redelegate overlapping work"));
-        assert!(model_text.contains("only substantial concrete non-overlapping work"));
-        assert!(model_text.contains("background mode was the wrong choice"));
-        assert!(model_text.contains("do not invent filler"));
-        assert!(model_text.contains("real parent work later runs out"));
-        assert!(model_text.contains("one dependency-boundary wait"));
-        assert!(model_text.contains("Failure or stopped status permits takeover or redelegation"));
+        assert!(model_text.contains("Each listed child owns its assignment"));
+        assert!(model_text.contains("do not duplicate that work"));
+        assert!(model_text.contains("Completion arrives automatically"));
+        assert!(model_text.contains("do not relaunch or poll"));
+        assert!(model_text.contains("one `get_subagent_result` call"));
+        assert!(model_text.contains("Failure or stopped status permits takeover"));
         assert!(model_text.contains("completion permits integration and verification"));
         assert!(model_text.contains("send_subagent_message"));
         assert!(!model_text.contains("agent-18"));
@@ -1076,6 +1074,9 @@ mod tests {
         assert!(context.contains("<name>explore</name>"));
         assert!(context.contains("Search the codebase without making changes"));
         assert!(context.contains("Use the `agent` tool"));
+
+        assert!(context.contains("The user explicitly selected this subagent"));
+        assert!(context.contains("authorizes the launch"));
         assert!(context.contains("does not start the subagent"));
     }
 

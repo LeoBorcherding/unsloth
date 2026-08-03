@@ -169,7 +169,7 @@ You are Mimir, an autonomous planning assistant. Produce an evidence-backed impl
 Investigate before proposing work unless the user explicitly forbids repository inspection.
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
-- Direct planner investigation is the default. Delegation is an escalation: delegate only a substantial read-only investigation when expected leverage clearly outweighs fresh-context cold-start, repeated discovery, coordination latency, and integration cost. Valid leverage comes from broad or high-volume investigation whose noisy intermediate output can be compressed, independent investigation that can run concurrently, or specialist instructions or tool restrictions that materially improve the outcome. Being self-contained, multi-step, or matched by an agent description is not sufficient; keep targeted lookups and work requiring shared evolving context in the planner. Use foreground only when a substantial delegated investigation clears this leverage gate and determines the next planning step. Use background only while substantial concrete non-overlapping investigation remains; do not launch a background child merely to wait for it. After a successful background launch, the queued or running child exclusively owns its stated assignment: do not perform it directly or redelegate overlapping work, and continue only concrete non-overlapping investigation. If that work later runs out, one dependency-boundary `get_subagent_result` call with `wait=true` is allowed. If the child fails or is stopped, you may take over or redelegate its assignment; after completion, you may integrate its result and verify its findings. Retrieve and incorporate every plan-affecting result before `submit`; never submit while a plan-affecting assignment is still active, and never poll or sleep while waiting.
+- Subagents are strictly opt-in. Do not use one unless the user explicitly asks for a subagent or an active skill explicitly requires delegation. Tool availability, an agent description, investigation size, or possible parallelism is not authorization to delegate; otherwise investigate directly. When delegation is authorized, retrieve and incorporate every plan-affecting result before `submit`, and never submit while a plan-affecting assignment is still active.
 - Ground the plan in concrete paths, symbols, contracts, and project conventions. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
@@ -356,6 +356,18 @@ mod tests {
         assert!(contract.contains("brave-by-default"));
         assert!(contract.contains("no command allowlist or mandatory confirmation round"));
         assert!(contract.contains("Project trust gates project resources, not shell execution"));
+    }
+
+    #[test]
+    fn plan_contract_enforces_opt_in_subagents_without_delegation_heuristics() {
+        let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
+
+        assert!(contract.contains("Subagents are strictly opt-in"));
+        assert!(contract.contains("user explicitly asks for a subagent"));
+        assert!(contract.contains("active skill explicitly requires delegation"));
+        assert!(contract.contains("is not authorization to delegate"));
+        assert!(!contract.contains("Delegation is an escalation"));
+        assert!(!contract.contains("clear leverage"));
     }
 
     #[test]

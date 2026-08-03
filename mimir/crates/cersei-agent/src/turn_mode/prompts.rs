@@ -36,7 +36,7 @@ pub fn build_mode_contract(
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Direct parent execution is the default. Delegation is an escalation, not the default: use it only when expected leverage clearly outweighs fresh-context cold-start, repeated discovery, coordination latency, and integration cost. Valid leverage comes from substantial independent parallel work, broad or high-volume investigation whose noisy intermediate output can be compressed, or specialist instructions or tool restrictions that materially improve the outcome. Being self-contained, multi-step, or matched by an available agent description is not sufficient. Keep focused find/read/edit/test sequences, single-area changes, tightly coupled or rapidly iterative work, and work requiring shared evolving context in the parent. Use foreground only when a substantial delegated track clears this leverage gate and its result determines the parent's next useful action. Use background only while substantial concrete non-overlapping parent work remains or multiple independent tracks can progress concurrently; do not launch a background child merely to wait for it. After a successful background launch, the queued or running child exclusively owns its stated assignment: the parent must not perform it directly or redelegate overlapping work and may continue only concrete non-overlapping work. If that work later runs out, one dependency-boundary `get_subagent_result` call with `wait=true` is allowed. Do not finalize result-dependent work until required results are incorporated; optional background work may finish in a later automatic turn; never invent filler work, poll, or sleep while waiting. If the child fails or is stopped, the parent may take over or redelegate its assignment; after completion, the parent may integrate its result and verify the completed work.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Subagents are strictly opt-in. Do not use one unless the user explicitly asks for a subagent or an active skill explicitly requires delegation. Tool availability, an agent description, task complexity, or possible parallelism is not authorization to delegate; otherwise perform the work directly.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -270,18 +270,13 @@ mod tests {
         let investigate = build_mode_contract(BuildSubmode::Investigate, None, prompt_context());
         let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
         assert!(investigate.contains("Subagents:"));
-
-        assert!(investigate.contains("Direct parent execution is the default"));
-        assert!(investigate.contains("Delegation is an escalation, not the default"));
-        assert!(investigate.contains("Being self-contained, multi-step"));
-        assert!(investigate.contains("do not launch a background child merely to wait"));
-        assert!(investigate.contains("exclusively owns its stated assignment"));
-        assert!(
-            investigate.contains("must not perform it directly or redelegate overlapping work")
-        );
-        assert!(investigate.contains("only concrete non-overlapping work"));
-        assert!(investigate.contains("child fails or is stopped"));
-        assert!(investigate.contains("integrate its result and verify the completed work"));
+        assert!(investigate.contains("Subagents are strictly opt-in"));
+        assert!(investigate.contains("user explicitly asks for a subagent"));
+        assert!(investigate.contains("active skill explicitly requires delegation"));
+        assert!(investigate.contains("is not authorization to delegate"));
+        assert!(investigate.contains("otherwise perform the work directly"));
+        assert!(!investigate.contains("clear leverage"));
+        assert!(!investigate.contains("substantial independent parallel work"));
         assert!(code.contains("update_status"));
     }
 

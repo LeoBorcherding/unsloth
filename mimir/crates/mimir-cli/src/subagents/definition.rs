@@ -10,9 +10,9 @@ pub(crate) const AGENT_TOOL_NAME: &str = "agent";
 pub(crate) const GET_SUBAGENT_RESULT_TOOL_NAME: &str = "get_subagent_result";
 pub(crate) const SEND_SUBAGENT_MESSAGE_TOOL_NAME: &str = "send_subagent_message";
 
-const BUILTIN_AGENT_DESCRIPTION: &str = "Handles a substantial, independently scoped implementation or investigation when specialist isolation or true parallelism clearly outweighs delegation overhead; not for focused primary-agent work.";
+const BUILTIN_AGENT_DESCRIPTION: &str = "General-purpose child agent that can investigate, edit files, run commands, and verify a delegated task using child-safe coding tools.";
 const BUILTIN_AGENT_INSTRUCTIONS: &str = "Use the available coding tools to investigate and implement the delegated task. Base decisions on current workspace evidence.";
-const BUILTIN_EXPLORE_DESCRIPTION: &str = "Performs broad or high-volume read-only exploration and returns compressed, precise findings when keeping search output out of the parent context creates clear leverage; not for targeted lookups or a few files.";
+const BUILTIN_EXPLORE_DESCRIPTION: &str = "Read-only child agent that can search the codebase, trace code paths, inspect Git evidence, and return compressed findings without modifying files or external state.";
 const BUILTIN_EXPLORE_INSTRUCTIONS: &str = "Explore the requested area without modifying files or external state. You may use shell only for non-mutating evidence such as Git status, diff, and history inspection; do not run tests or applications. Trace relevant code paths, cite concrete files and symbols, and return a concise account of what you found.";
 
 /// Identifies where an agent definition came from.
@@ -413,15 +413,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtins_describe_selective_delegation_boundaries() {
+    fn builtins_describe_capabilities_without_delegation_heuristics() {
         let [general, explore] = AgentDefinition::builtins();
 
-        assert!(general.description.contains("substantial"));
-        assert!(general.description.contains("delegation overhead"));
-        assert!(general.description.contains("not for focused"));
-        assert!(explore.description.contains("broad or high-volume"));
-        assert!(explore.description.contains("compressed"));
-        assert!(explore.description.contains("not for targeted lookups"));
+        assert_eq!(
+            general.description,
+            "General-purpose child agent that can investigate, edit files, run commands, and verify a delegated task using child-safe coding tools."
+        );
+        assert_eq!(
+            explore.description,
+            "Read-only child agent that can search the codebase, trace code paths, inspect Git evidence, and return compressed findings without modifying files or external state."
+        );
+        for description in [&general.description, &explore.description] {
+            assert!(!description.contains("clear leverage"));
+            assert!(!description.contains("not for"));
+            assert!(!description.contains("when to use"));
+        }
     }
 }
 
