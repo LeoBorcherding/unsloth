@@ -44,6 +44,7 @@ pub(crate) fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
     tool_input: serde_json::Value,
+    output_emitter: Option<cersei_tools::ShellOutputEmitter>,
 ) -> impl Future<Output = Result<FinishedTool>> + '_ {
     let reservation = cancel::install_active_run_cancel(agent)
         .map(|run_cancel| (run_cancel, cancel::ActiveRunGuard::new(agent)));
@@ -54,6 +55,13 @@ pub(crate) fn execute_tool_once(
             run_cancel,
             tokio_util::sync::CancellationToken::new(),
         );
-        Ok(tool_pipeline::execute_tool_once(agent, tool_name, tool_input, tool_cancel).await)
+        Ok(tool_pipeline::execute_tool_once(
+            agent,
+            tool_name,
+            tool_input,
+            tool_cancel,
+            output_emitter,
+        )
+        .await)
     }
 }

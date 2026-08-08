@@ -70,15 +70,28 @@ impl EventTranslator {
                     id, progress,
                 ))]
             }
+            SessionEvent::Tool(ToolEvent::OutputDelta(delta)) if !delta.bytes.is_empty() => {
+                let Some(progress) = self.tool_progress.get_mut(&delta.tool_call_id) else {
+                    return Vec::new();
+                };
+                append_bounded(progress, &String::from_utf8_lossy(&delta.bytes));
+                vec![SessionUpdate::ToolCallUpdate(tools::progress_update(
+                    &delta.tool_call_id,
+                    progress,
+                ))]
+            }
+
             SessionEvent::Tool(ToolEvent::Finished(tool)) => {
                 self.tool_progress.remove(&tool.id);
                 vec![SessionUpdate::ToolCallUpdate(tools::finished_tool(
                     &self.cwd, tool,
                 ))]
             }
-            SessionEvent::Tool(ToolEvent::Progress { .. } | ToolEvent::ResultCompacted(_)) => {
-                Vec::new()
-            }
+            SessionEvent::Tool(
+                ToolEvent::OutputDelta(_)
+                | ToolEvent::Progress { .. }
+                | ToolEvent::ResultCompacted(_),
+            ) => Vec::new(),
             SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => {
                 let mut updates = vec![SessionUpdate::Plan(plans::proposal_snapshot(plan))];
                 updates.extend(
@@ -136,9 +149,6 @@ fn append_bounded(progress: &mut String, delta: &str) {
     const MAX_PROGRESS: usize = 64 * 1024;
     if progress.len() >= MAX_PROGRESS {
         return;
-    }
-    if !progress.is_empty() {
-        progress.push('\n');
     }
     let available = MAX_PROGRESS.saturating_sub(progress.len());
     let mut end = delta.len().min(available);
@@ -238,5 +248,13 @@ mod tests {
                 "# large-plan\n\n## Design\n{body}\n\n## Delivery\n\n1. **Ship**\nall content\n"
             )
         );
+    }
+
+    #[test]
+    fn output_chunks_preserve_exact_boundaries() {
+        let mut output = String::new();
+        append_bounded(&mut output, "hel");
+        append_bounded(&mut output, "lo");
+        assert_eq!(output, "hello");
     }
 }

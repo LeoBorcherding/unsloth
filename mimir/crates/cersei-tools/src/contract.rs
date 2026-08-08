@@ -322,8 +322,14 @@ mod tests {
                 ShellTool.contract(),
                 "Execute standard non-interactive terminal commands.",
                 shell_expected_usage(),
-                vec![r#"{"command":"pwd"}"#, r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#],
-                "For long-running services, set background=true instead of shell background syntax. Tracked processes are listed in terminal status and cleaned up at session end; inspect that state rather than assuming a process exited.",
+                vec![
+                    r#"{"command":"pwd"}"#,
+                    r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#,
+                    r#"{"command":"cargo run --release","background":true}"#,
+                    r#"{"action":"inspect","terminal_id":"<terminal-id>","cursor":0}"#,
+                    r#"{"action":"terminate","terminal_id":"<terminal-id>"}"#,
+                ],
+                "For long-running services, set background=true instead of shell background syntax. Keep the returned terminal_id and inspect authoritative state rather than assuming a process exited; terminate it explicitly when no longer needed. Session teardown cleans up terminals and logs.",
             ),
             (
                 "edit_file",
@@ -431,7 +437,7 @@ mod tests {
     }
 
     fn shell_expected_usage() -> String {
-        let mut usage = "Capability: executes standard non-interactive terminal commands in the session shell. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across calls. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative before deciding the command or a background process completed. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
+        let mut usage = "Capability: runs standard non-interactive commands and manages retained background terminals. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across foreground calls. Use action=inspect with terminal_id and an optional cursor to read bounded recent output and authoritative state; use action=terminate to stop that terminal tree. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
         if cfg!(windows) {
             usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
         }

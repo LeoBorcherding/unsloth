@@ -39,6 +39,8 @@ pub(crate) enum EventOutcome<'a> {
     },
     ToolStarted(ToolStarted<'a>),
     ToolFinished(&'a FinishedTool),
+
+    ToolOutputDelta(&'a cersei_tools::ShellOutputDelta),
     ToolProgress {
         id: &'a str,
         text: &'a str,
@@ -157,6 +159,8 @@ impl<'a> EventOutcome<'a> {
                 presentation,
             }),
             ToolEvent::Finished(tool) => Self::ToolFinished(tool),
+
+            ToolEvent::OutputDelta(delta) => Self::ToolOutputDelta(delta),
             ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
             ToolEvent::ResultCompacted(compaction) => Self::ToolResultCompacted(compaction),
         }
@@ -316,6 +320,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
             | Self::ToolFinished(_)
+            | Self::ToolOutputDelta(_)
             | Self::ToolProgress { .. }
             | Self::ToolResultCompacted(_)
             | Self::PlanSubmitted(_)
@@ -486,6 +491,7 @@ impl EventRunState {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolResultCompacted(_)
             | EventOutcome::PlanSubmitted(_)
@@ -674,6 +680,7 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)

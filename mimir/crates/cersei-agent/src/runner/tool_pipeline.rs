@@ -38,6 +38,16 @@ pub(super) async fn execute_tool_calls(
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     state.tool_ctx.extensions.insert(event_tx.clone());
+
+    let output_events = event_tx.clone();
+    state
+        .tool_ctx
+        .extensions
+        .insert(cersei_tools::ShellOutputEmitter::new(move |delta| {
+            let _ = output_events.try_send(SessionEvent::Tool(
+                crate::events::ToolEvent::OutputDelta(delta),
+            ));
+        }));
     state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await?;
@@ -95,8 +105,12 @@ pub(super) async fn execute_tool_once(
     tool_name: String,
     tool_input: serde_json::Value,
     cancel_token: tokio_util::sync::CancellationToken,
+    output_emitter: Option<cersei_tools::ShellOutputEmitter>,
 ) -> FinishedTool {
     let state = ToolExecutionState::new(agent, cancel_token);
+    if let Some(output_emitter) = output_emitter {
+        state.tool_ctx.extensions.insert(output_emitter);
+    }
     let blocks = vec![(
         format!("user-{}", uuid::Uuid::new_v4()),
         tool_name,

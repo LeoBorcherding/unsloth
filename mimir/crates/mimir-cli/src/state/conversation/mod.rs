@@ -79,6 +79,8 @@ pub struct ShellTranscript {
     pub output: String,
     pub is_error: bool,
     pub duration_ms: Option<u64>,
+
+    pub(crate) live_output_omitted_bytes: usize,
 }
 
 const DIRECT_SHELL_DETAILS_KEY: &str = "direct_shell";
@@ -159,6 +161,8 @@ pub struct ToolCall {
     pub input: ToolInput,
     pub status: ToolStatus,
     pub output_full: Option<String>,
+
+    live_output_omitted_bytes: usize,
     pub output_profile: Option<ToolOutputProfile>,
     pub presentation: ToolPresentation,
     pub ask_user_response: Option<AskUserResponse>,
@@ -364,6 +368,8 @@ impl ToolCall {
             input: ToolInput::default(),
             status: ToolStatus::Preparing,
             output_full: None,
+
+            live_output_omitted_bytes: 0,
             output_profile: None,
             presentation,
             ask_user_response: None,
@@ -399,6 +405,8 @@ impl ToolCall {
             input: update.input,
             status: ToolStatus::Running,
             output_full: None,
+
+            live_output_omitted_bytes: 0,
             output_profile: None,
             presentation: update.presentation,
             ask_user_response: None,
@@ -434,6 +442,8 @@ impl ToolCall {
             ToolStatus::Done
         };
         self.output_full = Some(restoration.output);
+
+        self.live_output_omitted_bytes = 0;
         self.output_profile = Some(tool.output_profile.clone());
         self.presentation.clone_from(&tool.presentation);
         if let Some(response) = restoration.ask_user_response {
@@ -488,9 +498,66 @@ impl ToolCall {
         true
     }
 
+    pub(crate) fn append_live_output(&mut self, delta: &str) -> bool {
+        if delta.is_empty() {
+            return false;
+        }
+        let output = self.output_full.get_or_insert_with(String::new);
+        append_bounded_live_output(output, &mut self.live_output_omitted_bytes, delta);
+        true
+    }
+
     pub fn output_full(&self) -> Option<&str> {
         self.output_full.as_deref()
     }
+}
+
+pub(crate) fn append_bounded_live_output(
+    output: &mut String,
+    omitted_bytes: &mut usize,
+    delta: &str,
+) {
+    const MAX_BYTES: usize = 64 * 1024;
+    const HEAD_BYTES: usize = MAX_BYTES / 2;
+    const TAIL_BYTES: usize = MAX_BYTES / 2;
+
+    if *omitted_bytes == 0 {
+        output.push_str(delta);
+        if output.len() <= MAX_BYTES {
+            return;
+        }
+        let mut head_end = HEAD_BYTES.min(output.len());
+        while !output.is_char_boundary(head_end) {
+            head_end -= 1;
+        }
+        let mut tail_start = output.len().saturating_sub(TAIL_BYTES);
+        while !output.is_char_boundary(tail_start) {
+            tail_start += 1;
+        }
+        *omitted_bytes = tail_start.saturating_sub(head_end);
+        let head = output[..head_end].to_string();
+        let tail = output[tail_start..].to_string();
+        *output = format!("{head}\n... {omitted_bytes} bytes omitted ...\n{tail}");
+        return;
+    }
+
+    let marker = format!("\n... {omitted_bytes} bytes omitted ...\n");
+    let marker_start = output.find(&marker).unwrap_or(output.len());
+    let head = output[..marker_start].to_string();
+    let mut tail = output
+        .get(marker_start + marker.len()..)
+        .unwrap_or_default()
+        .to_string();
+    tail.push_str(delta);
+    if tail.len() > TAIL_BYTES {
+        let mut remove = tail.len() - TAIL_BYTES;
+        while !tail.is_char_boundary(remove) {
+            remove += 1;
+        }
+        tail.drain(..remove);
+        *omitted_bytes = omitted_bytes.saturating_add(remove);
+    }
+    *output = format!("{head}\n... {omitted_bytes} bytes omitted ...\n{tail}");
 }
 
 impl ToolStartedUpdate {
@@ -994,6 +1061,8 @@ fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_roo
             output,
             is_error: details.is_error,
             duration_ms: details.duration_ms,
+
+            live_output_omitted_bytes: 0,
         })],
     });
 }

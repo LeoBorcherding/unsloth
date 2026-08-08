@@ -129,6 +129,16 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
+        ToolEvent::OutputDelta(delta) => (
+            "tool_output_delta",
+            json!({
+                "id": &delta.tool_call_id,
+                "stream": format!("{:?}", delta.stream).to_ascii_lowercase(),
+                "bytes": delta.bytes.len(),
+                "otel_operation": "execute_tool",
+            }),
+        ),
+
         ToolEvent::Progress { id, text } => (
             "tool_progress",
             json!({

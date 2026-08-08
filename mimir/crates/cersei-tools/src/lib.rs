@@ -47,7 +47,10 @@ pub mod web_fetch;
 pub mod web_search;
 
 #[doc(inline)]
-pub use context::{Extensions, InvocationDeadline, ToolContext};
+pub use context::{
+    Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputEmitter, ShellOutputStream,
+    ToolContext,
+};
 #[doc(inline)]
 pub use contract::{
     PermissionLevel, Tool, ToolContract, ToolUseScope, compact_contract, explicit_contract,
@@ -69,7 +72,8 @@ pub use cersei_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeSta
 pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]
 pub use runtime_state::{
-    ActiveShellProcess, BackgroundProcess, PlanFileArtifact, ShellState, ToolRuntimeState,
+    ActiveShellProcess, BackgroundProcess, BackgroundProcessStatus, PlanFileArtifact, ShellState,
+    ToolRuntimeState,
 };
 #[doc(inline)]
 pub use tool_presentation::{

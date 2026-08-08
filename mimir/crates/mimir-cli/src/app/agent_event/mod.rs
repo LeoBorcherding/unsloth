@@ -66,6 +66,10 @@ impl App {
             EventOutcome::ContentBlockStop { index } => self.apply_content_block_stop(index),
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
+
+            EventOutcome::ToolOutputDelta(delta) => self
+                .state
+                .append_tool_output(&delta.tool_call_id, &String::from_utf8_lossy(&delta.bytes)),
             EventOutcome::ToolProgress { id, text } => self.state.update_tool_progress(id, text),
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());

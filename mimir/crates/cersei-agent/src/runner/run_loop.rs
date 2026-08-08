@@ -345,7 +345,11 @@ async fn finish_streaming_run(
     execution: &ExecutionController,
     result: Result<AgentOutput>,
 ) -> Result<AgentOutput> {
-    agent.runtime.tool_runtime.terminate_shell_processes().await;
+    agent
+        .runtime
+        .tool_runtime
+        .cancel_active_shell_executions()
+        .await;
     let lifecycle_result = lifecycle.finish(agent, &result, execution).await;
     let terminal_summary = if lifecycle_result.is_err() {
         execution.finish(ExecutionTerminalCause::Error)
@@ -902,7 +906,11 @@ async fn prepare_next_turn(
     }
 
     if execution.snapshot().hard_deadline_reached {
-        agent.runtime.tool_runtime.terminate_shell_processes().await;
+        agent
+            .runtime
+            .tool_runtime
+            .cancel_active_shell_executions()
+            .await;
         state.last_stop_reason = StopReason::Deadline;
         return Ok(None);
     }
@@ -917,7 +925,11 @@ async fn prepare_next_turn(
     )
     .await;
     let request_kind = if execution.snapshot().work_cutoff_reached {
-        agent.runtime.tool_runtime.terminate_shell_processes().await;
+        agent
+            .runtime
+            .tool_runtime
+            .cancel_active_shell_executions()
+            .await;
         ModelRequestKind::Finalization
     } else {
         ModelRequestKind::Ordinary

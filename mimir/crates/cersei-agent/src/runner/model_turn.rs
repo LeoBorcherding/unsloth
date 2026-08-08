@@ -764,7 +764,11 @@ async fn normalize_open_error(
                 ModelAttemptOutcome::RebuildForCutoff
             }
             crate::execution::ExecutionBoundary::HardDeadline => {
-                agent.runtime.tool_runtime.terminate_shell_processes().await;
+                agent
+                    .runtime
+                    .tool_runtime
+                    .cancel_active_shell_executions()
+                    .await;
                 ModelAttemptOutcome::Complete(response.unwrap_or_else(|| {
                     request::deadline_response(request::cancelled_response(
                         &state.request_bundle.model,
@@ -849,7 +853,11 @@ async fn normalize_collection_error(
                 }),
             )),
             crate::execution::ExecutionBoundary::HardDeadline => {
-                agent.runtime.tool_runtime.terminate_shell_processes().await;
+                agent
+                    .runtime
+                    .tool_runtime
+                    .cancel_active_shell_executions()
+                    .await;
                 Ok(ModelAttemptOutcome::Complete(response.unwrap_or_else(
                     || {
                         request::deadline_response(request::cancelled_response(

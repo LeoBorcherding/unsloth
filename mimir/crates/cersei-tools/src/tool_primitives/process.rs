@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 use crate::ToolRuntimeState;
@@ -16,20 +15,75 @@ use crate::runtime_state::ActiveShellProcess;
 use crate::tool_primitives::process_control;
 use crate::tool_primitives::shell::{DetectedShell, default_shell};
 
-// Shells can exit while grandchildren keep stdout/stderr pipes open. Keep this short so
-// foreground commands return promptly, then terminate the process tree and abort stuck readers.
 const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(100);
+/// Maximum retained bytes for each final output stream. Pipes continue to be drained after this.
+pub const RETAINED_STREAM_BYTES: usize = 2 * 1024 * 1024;
+const READ_CHUNK_BYTES: usize = 8 * 1024;
 
-/// Result of executing a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputChunk {
+    pub stream: OutputStream,
+    pub bytes: Vec<u8>,
+}
+enum OutputSinkMessage {
+    Chunk(OutputChunk),
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// Bounded observer for live process output. Slow consumers drop updates without blocking pipe
+/// draining; [`Self::flush`] gives queued callbacks a short best-effort grace period before the
+/// authoritative final result is returned.
+#[derive(Clone)]
+pub struct OutputSink(tokio::sync::mpsc::Sender<OutputSinkMessage>);
+
+impl OutputSink {
+    pub fn new(callback: impl Fn(OutputChunk) + Send + Sync + 'static) -> Self {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+        std::thread::spawn(move || {
+            while let Some(message) = receiver.blocking_recv() {
+                match message {
+                    OutputSinkMessage::Chunk(chunk) => callback(chunk),
+                    OutputSinkMessage::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        Self(sender)
+    }
+
+    fn send(&self, chunk: OutputChunk) {
+        let _ = self.0.try_send(OutputSinkMessage::Chunk(chunk));
+    }
+
+    async fn flush(&self) {
+        const FLUSH_GRACE: Duration = Duration::from_millis(100);
+        let (done, received) = tokio::sync::oneshot::channel();
+        if tokio::time::timeout(FLUSH_GRACE, self.0.send(OutputSinkMessage::Flush(done)))
+            .await
+            .is_ok_and(|result| result.is_ok())
+        {
+            let _ = tokio::time::timeout(FLUSH_GRACE, received).await;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExecOutput {
     pub stdout: String,
     pub stderr: String,
+    pub stdout_omitted_bytes: usize,
+    pub stderr_omitted_bytes: usize,
     pub exit_code: i32,
     pub timed_out: bool,
 }
 
-/// Registration data for shell-runtime-owned cancellation cleanup.
 #[derive(Clone)]
 pub struct ActiveProcessRegistration {
     pub runtime: ToolRuntimeState,
@@ -37,7 +91,6 @@ pub struct ActiveProcessRegistration {
     pub cwd: PathBuf,
 }
 
-/// Options for command execution.
 #[derive(Clone)]
 pub struct ExecOptions {
     pub cwd: Option<PathBuf>,
@@ -47,6 +100,7 @@ pub struct ExecOptions {
     pub shell: DetectedShell,
     pub cancel_token: CancellationToken,
     pub active_process: Option<ActiveProcessRegistration>,
+    pub output_sink: Option<OutputSink>,
 }
 
 impl Default for ExecOptions {
@@ -59,42 +113,92 @@ impl Default for ExecOptions {
             shell: default_shell(),
             cancel_token: CancellationToken::new(),
             active_process: None,
+            output_sink: None,
         }
     }
 }
-
-/// A line of output from a streaming command.
-#[derive(Debug, Clone)]
-pub enum OutputLine {
-    Stdout(String),
-    Stderr(String),
+#[derive(Default)]
+struct CollectedOutput {
+    bytes: Vec<u8>,
+    omitted_bytes: usize,
 }
 
-/// Execute a command through a shell. Returns when the command completes or times out.
+#[derive(Default)]
+struct LiveTextDecoder {
+    pending_utf8: Vec<u8>,
+    pending_cr: bool,
+}
+
+impl LiveTextDecoder {
+    fn push(&mut self, bytes: &[u8], eof: bool) -> Vec<u8> {
+        self.pending_utf8.extend_from_slice(bytes);
+        let mut decoded = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending_utf8) {
+                Ok(text) => {
+                    decoded.push_str(text);
+                    self.pending_utf8.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    decoded
+                        .push_str(std::str::from_utf8(&self.pending_utf8[..valid]).unwrap_or(""));
+                    if let Some(error_len) = error.error_len() {
+                        decoded.push('\u{fffd}');
+                        self.pending_utf8.drain(..valid + error_len);
+                    } else {
+                        if eof {
+                            decoded.push_str(&String::from_utf8_lossy(&self.pending_utf8[valid..]));
+                            self.pending_utf8.clear();
+                        } else if valid > 0 {
+                            self.pending_utf8.drain(..valid);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut normalized = String::with_capacity(decoded.len());
+        for character in decoded.chars() {
+            if self.pending_cr {
+                normalized.push('\n');
+                self.pending_cr = false;
+                if character == '\n' {
+                    continue;
+                }
+            }
+            if character == '\r' {
+                self.pending_cr = true;
+            } else {
+                normalized.push(character);
+            }
+        }
+        if eof && self.pending_cr {
+            normalized.push('\n');
+            self.pending_cr = false;
+        }
+        normalized.into_bytes()
+    }
+}
+
 pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::io::Error> {
     let mut cmd = command_for_shell(command, &opts);
     let mut child = cmd.spawn()?;
     let pid = register_active_process(&opts, child.id());
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdout_task = spawn_output_reader(
+        child.stdout.take(),
+        OutputStream::Stdout,
+        opts.output_sink.clone(),
+    );
+    let stderr_task = spawn_output_reader(
+        child.stderr.take(),
+        OutputStream::Stderr,
+        opts.output_sink.clone(),
+    );
     let timeout = opts.timeout.unwrap_or(Duration::from_secs(120));
     let cancel_token = opts.cancel_token.clone();
-
-    let stdout_task = tokio::spawn(async move {
-        let mut collected = Vec::new();
-        if let Some(mut stdout) = stdout {
-            let _ = stdout.read_to_end(&mut collected).await;
-        }
-        collected
-    });
-    let stderr_task = tokio::spawn(async move {
-        let mut collected = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut collected).await;
-        }
-        collected
-    });
 
     let mut timed_out = false;
     let mut cancelled = false;
@@ -102,20 +206,12 @@ pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::i
         result = child.wait() => result,
         () = tokio::time::sleep(timeout) => {
             timed_out = true;
-            if let Some(pid) = pid {
-                process_control::terminate_process_tree(pid).await;
-            } else {
-                let _ = child.kill().await;
-            }
+            terminate_child(&mut child, pid).await;
             child.wait().await
         }
         () = cancel_token.cancelled() => {
             cancelled = true;
-            if let Some(pid) = pid {
-                process_control::terminate_process_tree(pid).await;
-            } else {
-                let _ = child.kill().await;
-            }
+            terminate_child(&mut child, pid).await;
             child.wait().await
         }
     };
@@ -123,137 +219,85 @@ pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::i
 
     let (stdout, stderr, output_stalled) =
         collect_output_tasks(stdout_task, stderr_task, pid).await;
-    let mut stderr = String::from_utf8_lossy(&stderr).to_string();
-    if timed_out && stderr.is_empty() {
-        stderr = format!("Command timed out after {}s", timeout.as_secs());
-    } else if output_stalled && stderr.is_empty() {
-        stderr = "Command output stream stayed open after shell exit; terminated lingering child processes".to_string();
-    } else if cancelled && stderr.is_empty() {
-        stderr = "Command cancelled".to_string();
+
+    if let Some(sink) = &opts.output_sink {
+        sink.flush().await;
+    }
+    let mut stderr_text = String::from_utf8_lossy(&stderr.bytes).to_string();
+    if timed_out && stderr_text.is_empty() {
+        stderr_text = format!("Command timed out after {}s", timeout.as_secs());
+    } else if output_stalled && stderr_text.is_empty() {
+        stderr_text = "Command output stream stayed open after shell exit; terminated lingering child processes".to_string();
+    } else if cancelled && stderr_text.is_empty() {
+        stderr_text = "Command cancelled".to_string();
     }
 
     let status = status_result?;
     Ok(ExecOutput {
-        stdout: String::from_utf8_lossy(&stdout).to_string(),
-        stderr,
+        stdout: String::from_utf8_lossy(&stdout.bytes).to_string(),
+        stderr: stderr_text,
+        stdout_omitted_bytes: stdout.omitted_bytes,
+        stderr_omitted_bytes: stderr.omitted_bytes,
         exit_code: status.code().unwrap_or(-1),
         timed_out,
     })
 }
 
-/// Execute a command and stream output lines through a channel.
-///
-/// Returns a receiver for output lines and a join handle that resolves
-/// to the final `ExecOutput` when the command completes.
-pub fn exec_streaming(
-    command: &str,
-    opts: ExecOptions,
-) -> Result<
-    (
-        mpsc::Receiver<OutputLine>,
-        tokio::task::JoinHandle<ExecOutput>,
-    ),
-    std::io::Error,
-> {
-    let mut cmd = command_for_shell(command, &opts);
-    let mut child = cmd.spawn()?;
-    let pid = register_active_process(&opts, child.id());
-    let (tx, rx) = mpsc::channel(256);
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let timeout = opts.timeout.unwrap_or(Duration::from_secs(120));
-    let cancel_token = opts.cancel_token.clone();
-
-    let handle = tokio::spawn(async move {
-        let tx_out = tx.clone();
-        let stdout_task = tokio::spawn(async move {
-            let mut collected = String::new();
-            if let Some(stdout) = stdout {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                    let _ = tx_out.send(OutputLine::Stdout(line)).await;
-                }
-            }
-            collected
-        });
-
-        let tx_err = tx;
-        let stderr_task = tokio::spawn(async move {
-            let mut collected = String::new();
-            if let Some(stderr) = stderr {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                    let _ = tx_err.send(OutputLine::Stderr(line)).await;
-                }
-            }
-            collected
-        });
-
-        let mut timed_out = false;
-        let mut cancelled = false;
-        let status = tokio::select! {
-            result = child.wait() => result,
-            () = tokio::time::sleep(timeout) => {
-                timed_out = true;
-                if let Some(pid) = pid {
-                    process_control::terminate_process_tree(pid).await;
-                } else {
-                    let _ = child.kill().await;
-                }
-                child.wait().await
-            }
-            () = cancel_token.cancelled() => {
-                cancelled = true;
-                if let Some(pid) = pid {
-                    process_control::terminate_process_tree(pid).await;
-                } else {
-                    let _ = child.kill().await;
-                }
-                child.wait().await
-            }
-        };
-
-        unregister_active_process(&opts, pid);
-        let (full_stdout, mut full_stderr, output_stalled) =
-            collect_output_tasks(stdout_task, stderr_task, pid).await;
-
-        match status {
-            Ok(status) => {
-                if output_stalled && full_stderr.is_empty() {
-                    full_stderr = "Command output stream stayed open after shell exit; terminated lingering child processes".to_string();
-                }
-                ExecOutput {
-                    stdout: full_stdout,
-                    stderr: if cancelled && full_stderr.is_empty() {
-                        "Command cancelled".to_string()
-                    } else {
-                        full_stderr
-                    },
-                    exit_code: status.code().unwrap_or(-1),
-                    timed_out,
-                }
-            }
-            _ => ExecOutput {
-                stdout: full_stdout,
-                stderr: full_stderr,
-                exit_code: -1,
-                timed_out: true,
-            },
-        }
-    });
-
-    Ok((rx, handle))
+async fn terminate_child(child: &mut tokio::process::Child, pid: Option<u32>) {
+    if let Some(pid) = pid {
+        process_control::terminate_process_tree(pid).await;
+    } else {
+        let _ = child.kill().await;
+    }
 }
-async fn collect_output_tasks<T: Default>(
-    stdout_task: tokio::task::JoinHandle<T>,
-    stderr_task: tokio::task::JoinHandle<T>,
+
+fn spawn_output_reader<R>(
+    reader: Option<R>,
+    stream: OutputStream,
+    sink: Option<OutputSink>,
+) -> tokio::task::JoinHandle<CollectedOutput>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut collected = CollectedOutput::default();
+        let Some(mut reader) = reader else {
+            return collected;
+        };
+        let mut chunk = [0_u8; READ_CHUNK_BYTES];
+
+        let mut decoder = LiveTextDecoder::default();
+        while let Ok(read) = reader.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            if let Some(sink) = &sink {
+                let bytes = decoder.push(&chunk[..read], false);
+                if !bytes.is_empty() {
+                    sink.send(OutputChunk { stream, bytes });
+                }
+            }
+            let available = RETAINED_STREAM_BYTES.saturating_sub(collected.bytes.len());
+            let retained = read.min(available);
+            collected.bytes.extend_from_slice(&chunk[..retained]);
+            collected.omitted_bytes += read - retained;
+        }
+        if let Some(sink) = &sink {
+            let bytes = decoder.push(&[], true);
+            if !bytes.is_empty() {
+                sink.send(OutputChunk { stream, bytes });
+            }
+        }
+
+        collected
+    })
+}
+
+async fn collect_output_tasks(
+    stdout_task: tokio::task::JoinHandle<CollectedOutput>,
+    stderr_task: tokio::task::JoinHandle<CollectedOutput>,
     pid: Option<u32>,
-) -> (T, T, bool) {
+) -> (CollectedOutput, CollectedOutput, bool) {
     let mut output_stalled = false;
     if !stdout_task.is_finished() || !stderr_task.is_finished() {
         tokio::time::sleep(OUTPUT_DRAIN_GRACE).await;
@@ -581,5 +625,64 @@ mod tests {
         assert_eq!(out.exit_code, 0);
         assert_eq!(out.stdout.trim(), "done");
         assert!(runtime.active_shell_processes_snapshot().is_empty());
+    }
+
+    #[test]
+    fn live_decoder_preserves_split_utf8_and_normalizes_progress_returns() {
+        let mut decoder = LiveTextDecoder::default();
+        let snowman = "☃".as_bytes();
+        assert!(decoder.push(&snowman[..2], false).is_empty());
+        assert_eq!(
+            String::from_utf8(decoder.push(&snowman[2..], false)).unwrap(),
+            "☃"
+        );
+        assert_eq!(
+            String::from_utf8(decoder.push(b"one\rtwo\r", false)).unwrap(),
+            "one\ntwo"
+        );
+        assert_eq!(
+            String::from_utf8(decoder.push(b"\nthree", true)).unwrap(),
+            "\nthree"
+        );
+    }
+
+    #[tokio::test]
+    async fn output_sink_flushes_observed_chunks_before_exec_returns() {
+        let observed = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink_observed = std::sync::Arc::clone(&observed);
+        let output = exec(
+            "printf streamed",
+            ExecOptions {
+                shell: sh_shell(),
+                output_sink: Some(OutputSink::new(move |chunk| {
+                    sink_observed.lock().extend(chunk.bytes);
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.stdout, "streamed");
+        assert_eq!(&*observed.lock(), b"streamed");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocking_output_callback_cannot_stall_exec() {
+        let started = std::time::Instant::now();
+        let output = exec(
+            "printf streamed",
+            ExecOptions {
+                shell: sh_shell(),
+                output_sink: Some(OutputSink::new(|_| {
+                    std::thread::sleep(Duration::from_millis(500));
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(output.stdout, "streamed");
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 }

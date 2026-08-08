@@ -34,7 +34,7 @@ pub(crate) fn started_tool(
         .kind(tool_kind(presentation.display_kind))
         .status(ToolCallStatus::InProgress)
         .locations(input_locations(cwd, input))
-        .raw_input(external_raw_input(input))
+        .raw_input(external_raw_value(input))
 }
 
 pub(crate) fn progress_update(id: &str, text: &str) -> ToolCallUpdate {
@@ -60,18 +60,19 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
             content.push(ToolCallContent::from(result));
         }
     }
-    ToolCallUpdate::new(
-        tool.id.clone(),
-        ToolCallUpdateFields::new()
-            .title(semantic_title(&tool.name, &tool.input, &tool.presentation))
-            .status(if tool.is_error {
-                ToolCallStatus::Failed
-            } else {
-                ToolCallStatus::Completed
-            })
-            .content(content)
-            .locations(combined_locations(cwd, &tool.input, &tool.output_profile)),
-    )
+    let mut fields = ToolCallUpdateFields::new()
+        .title(semantic_title(&tool.name, &tool.input, &tool.presentation))
+        .status(if tool.is_error {
+            ToolCallStatus::Failed
+        } else {
+            ToolCallStatus::Completed
+        })
+        .content(content)
+        .locations(combined_locations(cwd, &tool.input, &tool.output_profile));
+    if tool.name == cersei_tools::tool_names::SHELL {
+        fields = fields.raw_output(external_raw_value(&tool.details));
+    }
+    ToolCallUpdate::new(tool.id.clone(), fields)
 }
 
 pub(crate) fn semantic_title(
@@ -442,7 +443,7 @@ fn bounded(value: &str, max: usize) -> String {
     format!("{}{}", &value[..end], TRUNCATION_NOTICE)
 }
 
-pub(crate) fn external_raw_input(input: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn external_raw_value(input: &serde_json::Value) -> serde_json::Value {
     let redacted = redact_value(input);
     let rendered = serde_json::to_string(&redacted).unwrap_or_else(|_| "null".to_string());
     if rendered.len() <= MAX_TEXT {
@@ -827,5 +828,33 @@ mod tests {
             content.first().and_then(text_content),
             Some("{\"password\":\"[redacted]\"}")
         );
+    }
+
+    #[test]
+    fn shell_completion_exposes_redacted_authoritative_raw_output() {
+        let tool = FinishedTool {
+            name: cersei_tools::tool_names::SHELL.into(),
+            id: "shell-call".into(),
+            input: serde_json::json!({"command": "echo ok"}),
+            result: "ok".into(),
+            model_result: "ok".into(),
+            is_error: false,
+            details: serde_json::json!({
+                "exitCode": 0,
+                "terminationReason": "completed",
+                "password": "secret-value"
+            }),
+            output_profile: ToolOutputProfile::Generic,
+            presentation: ToolPresentation::new(ToolDisplayKind::Shell),
+            duration: std::time::Duration::ZERO,
+        };
+
+        let output = finished_tool(Path::new("/repo"), &tool)
+            .fields
+            .raw_output
+            .expect("shell raw output");
+        assert_eq!(output["exitCode"], 0);
+        assert_eq!(output["terminationReason"], "completed");
+        assert_eq!(output["password"], "[redacted]");
     }
 }

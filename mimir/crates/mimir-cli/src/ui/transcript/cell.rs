@@ -134,7 +134,7 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
     let section = &preview.section;
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("● ", theme::running_style()),
+            Span::styled(ASSISTANT_MARKER, theme::running_style()),
             Span::styled(
                 "Plan is ready: ",
                 theme::body_style().add_modifier(Modifier::BOLD),
@@ -467,7 +467,11 @@ fn subagent_completion_lines(
     .into_iter()
     .enumerate()
     .map(|(index, line)| {
-        let prefix = if index == 0 { "● " } else { "│ " };
+        let prefix = if index == 0 {
+            ASSISTANT_MARKER
+        } else {
+            ASSISTANT_CONTINUATION_MARKER
+        };
         prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
     })
     .collect::<Vec<_>>();

@@ -19,6 +19,34 @@ pub enum Event {
     App(AppEvent),
 }
 
+#[derive(Debug, Default)]
+pub struct ShellOutputBuffer {
+    text: String,
+    event_queued: bool,
+}
+
+impl ShellOutputBuffer {
+    pub(crate) fn push(&mut self, delta: &str) -> bool {
+        const MAX_PENDING_BYTES: usize = 64 * 1024;
+        let available = MAX_PENDING_BYTES.saturating_sub(self.text.len());
+        let mut end = delta.len().min(available);
+        while end > 0 && !delta.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.text.push_str(&delta[..end]);
+        if self.event_queued || self.text.is_empty() {
+            return false;
+        }
+        self.event_queued = true;
+        true
+    }
+
+    pub(crate) fn drain(&mut self) -> String {
+        self.event_queued = false;
+        std::mem::take(&mut self.text)
+    }
+}
+
 #[derive(Debug)]
 pub enum AppEvent {
     SubmitInput(SubmittedPrompt),
@@ -27,6 +55,11 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<ClipboardImage, String>,
     },
+    ShellCommandOutput {
+        request_id: u64,
+        buffer: Arc<std::sync::Mutex<ShellOutputBuffer>>,
+    },
+
     ShellCommandFinished {
         request_id: u64,
         result: Box<Result<cersei_agent::FinishedTool, String>>,

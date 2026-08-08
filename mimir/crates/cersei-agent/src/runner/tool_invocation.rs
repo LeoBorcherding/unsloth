@@ -254,8 +254,13 @@ async fn execute_with_cancel(
     // A submitted user answer is durable input and wins over a simultaneous interrupt.
     let prefer_completed_result = tool.name() == cersei_tools::tool_names::ASK_USER;
 
-    // Shell consumes the typed work-cutoff deadline itself so its structured timeout result wins.
-    if tool.name() == cersei_tools::tool_names::SHELL || ctx.invocation_deadline.is_none() {
+    // Shell observes cancellation and deadlines internally so it can drain partial output,
+    // persist terminal state, remove its private side channel, and return authoritative metadata.
+    if tool.name() == cersei_tools::tool_names::SHELL {
+        return execution.await;
+    }
+
+    if ctx.invocation_deadline.is_none() {
         return tokio::select! {
             biased;
             () = ctx.cancel_token.cancelled() => {
@@ -265,9 +270,6 @@ async fn execute_with_cancel(
                     return result;
                 }
                 invocation_cancel.cancel();
-                ctx.tool_runtime
-                    .terminate_shell_processes()
-                    .await;
                 ToolResult::error("Tool execution cancelled")
             }
             result = &mut execution => result,
@@ -286,9 +288,6 @@ async fn execute_with_cancel(
                 return result;
             }
             invocation_cancel.cancel();
-            ctx.tool_runtime
-                .terminate_shell_processes()
-                .await;
             ToolResult::error("Tool execution cancelled")
         }
         result = &mut execution => result,
@@ -299,9 +298,6 @@ async fn execute_with_cancel(
                 return result;
             }
             invocation_cancel.cancel();
-            ctx.tool_runtime
-                .terminate_shell_processes()
-                .await;
             ToolResult::error("Tool execution stopped at the run work cutoff")
         }
     }
@@ -370,6 +366,46 @@ mod tests {
                 .as_ref()
                 .and_then(AskUserResponse::from_details),
             Some(response)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_cancellation_returns_partial_output_and_terminal_metadata() {
+        let cancel_token = CancellationToken::new();
+        let ctx = ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "shell-cancel-test".to_string(),
+            cancel_token: cancel_token.clone(),
+            tool_call_id: Some("shell-1".to_string()),
+            session_mode: cersei_types::SessionMode::Build,
+            invocation_deadline: None,
+            tool_runtime: ToolRuntimeState::default(),
+            extensions: Extensions::default(),
+        };
+        let task = tokio::spawn(async move {
+            execute_with_cancel(
+                &cersei_tools::shell::ShellTool,
+                serde_json::json!({"command": "printf partial; sleep 10"}),
+                &ctx,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel_token.cancel();
+
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("cancelled shell should drain promptly")
+            .expect("shell task");
+        assert!(result.content.contains("partial"), "{}", result.content);
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .and_then(|details| details.get("terminationReason"))
+                .and_then(serde_json::Value::as_str),
+            Some("cancelled")
         );
     }
 }

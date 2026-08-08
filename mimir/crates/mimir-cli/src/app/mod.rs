@@ -973,6 +973,22 @@ impl App {
             AppEvent::ClipboardPasteFinished { request_id, result } => {
                 self.handle_clipboard_paste_finished(request_id, result);
             }
+            AppEvent::ShellCommandOutput { request_id, buffer } => {
+                let text = buffer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain();
+                if self
+                    .pending_shell_command
+                    .as_ref()
+                    .is_some_and(|pending| pending.request_id == request_id)
+                    && !text.is_empty()
+                {
+                    self.state.transcript.append_live_shell_output(&text);
+                    self.state.request_redraw();
+                }
+            }
+
             AppEvent::ShellCommandFinished { request_id, result } => {
                 self.handle_shell_command_finished(request_id, *result)
                     .await;

@@ -34,6 +34,32 @@ impl InvocationDeadline {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellOutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellOutputDelta {
+    pub tool_call_id: String,
+    pub stream: ShellOutputStream,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct ShellOutputEmitter(Arc<dyn Fn(ShellOutputDelta) + Send + Sync>);
+
+impl ShellOutputEmitter {
+    pub fn new(callback: impl Fn(ShellOutputDelta) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(callback))
+    }
+
+    pub fn emit(&self, delta: ShellOutputDelta) {
+        (self.0)(delta);
+    }
+}
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub working_dir: PathBuf,

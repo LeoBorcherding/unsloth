@@ -15,9 +15,9 @@ use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         ThinkingPart, ToolFinishRestoration, ToolInput, ToolStartedUpdate,
-        decode_tool_finish_restoration, find_preparing_tool_mut, find_tool_by_id_mut,
-        find_tool_mut, turns_from_display_items, turns_from_display_items_with_artifact_root,
-        turns_from_messages,
+        append_bounded_live_output, decode_tool_finish_restoration, find_preparing_tool_mut,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
+        turns_from_display_items_with_artifact_root, turns_from_messages,
     },
     scroll::TranscriptScroll,
 };
@@ -401,8 +401,58 @@ impl TranscriptState {
                 output: output.into(),
                 is_error,
                 duration_ms,
+
+                live_output_omitted_bytes: 0,
             })],
         );
+    }
+
+    pub(crate) fn begin_live_shell(&mut self, command: &str) {
+        self.push_shell(command, String::new(), false, None);
+    }
+
+    pub(crate) fn append_live_shell_output(&mut self, delta: &str) -> bool {
+        let Some(TurnPart::Shell(shell)) = self
+            .turns
+            .iter_mut()
+            .rev()
+            .flat_map(|turn| turn.parts.iter_mut().rev())
+            .find(|part| matches!(part, TurnPart::Shell(_)))
+        else {
+            return false;
+        };
+        append_bounded_live_output(
+            &mut shell.output,
+            &mut shell.live_output_omitted_bytes,
+            delta,
+        );
+        self.mark_transcript_changed();
+        true
+    }
+
+    pub(crate) fn finish_live_shell(
+        &mut self,
+        command: &str,
+        output: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+    ) {
+        let Some(TurnPart::Shell(shell)) = self
+            .turns
+            .iter_mut()
+            .rev()
+            .flat_map(|turn| turn.parts.iter_mut().rev())
+            .find(|part| matches!(part, TurnPart::Shell(shell) if shell.command == command))
+        else {
+            self.push_shell(command, output, is_error, duration_ms);
+            return;
+        };
+        shell.output = output.into();
+
+        shell.live_output_omitted_bytes = 0;
+        shell.is_error = is_error;
+        shell.duration_ms = duration_ms;
+        self.mark_transcript_changed();
     }
 
     pub(crate) fn apply_stream_event(&mut self, event: &StreamEvent) -> bool {
@@ -466,6 +516,16 @@ impl TranscriptState {
         let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
             .filter(|tool| tool.status == ToolStatus::Running)
             .is_some_and(|tool| tool.set_live_output(text.to_string()));
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn append_tool_output(&mut self, id: &str, text: &str) -> bool {
+        let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
+            .filter(|tool| tool.status == ToolStatus::Running)
+            .is_some_and(|tool| tool.append_live_output(text));
         if changed {
             self.mark_progressing_changed();
         }

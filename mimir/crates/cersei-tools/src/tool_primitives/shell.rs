@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const STATE_VERSION: u8 = 1;
-const STATE_BEGIN_PREFIX: &str = "__MIMIR_STATE_BEGIN:";
-const STATE_END_PREFIX: &str = "__MIMIR_STATE_END:";
 const RAW_ENV_BEGIN: &str = "__MIMIR_ENV_BEGIN__";
 const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\ntry { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n";
 
@@ -225,45 +223,23 @@ impl ShellStatePayload {
     }
 }
 
-/// Returns the wrapped command and marker UUID used for state parsing.
+/// Private environment variable used to pass the state side-channel path to wrappers.
+pub const STATE_FILE_ENV: &str = "MIMIR_INTERNAL_STATE_FILE";
+
+/// Wraps a command so its final cwd, environment, and exit code are written privately.
 #[must_use]
-pub fn wrap_state_command(shell: ShellKind, command: &str) -> (String, String) {
-    let marker = uuid::Uuid::new_v4().to_string();
-    let wrapped = match shell {
-        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => wrap_posix(command, &marker),
-        ShellKind::PowerShell => wrap_powershell(command, &marker),
-        ShellKind::Cmd => wrap_cmd(command, &marker),
-    };
-    (wrapped, marker)
+pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
+    match shell {
+        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => wrap_posix(command),
+        ShellKind::PowerShell => wrap_powershell(command),
+        ShellKind::Cmd => wrap_cmd(command),
+    }
 }
 
-/// Removes a final state block from stdout.
+/// Parses a state payload read from the private side-channel file.
 #[must_use]
-pub fn strip_state_block(stdout: &str, marker: &str) -> (String, Option<ShellStatePayload>) {
-    let begin = format!("{STATE_BEGIN_PREFIX}{marker}__");
-    let end = format!("{STATE_END_PREFIX}{marker}__");
-    let Some(begin_index) = stdout.rfind(&begin) else {
-        return (stdout.to_string(), None);
-    };
-    let payload_start = begin_index + begin.len();
-    let Some(relative_end_index) = stdout[payload_start..].find(&end) else {
-        return (stdout.to_string(), None);
-    };
-
-    let trailing_start = payload_start + relative_end_index + end.len();
-    if !stdout[trailing_start..]
-        .trim_matches(|ch| ch == '\r' || ch == '\n')
-        .is_empty()
-    {
-        return (stdout.to_string(), None);
-    }
-    let payload_end = payload_start + relative_end_index;
-    let payload_text = stdout[payload_start..payload_end].trim_matches(['\r', '\n']);
-    let user_output = stdout[..begin_index]
-        .trim_end_matches(['\r', '\n'])
-        .to_string();
-    let payload = parse_encoded_payload(payload_text).or_else(|| parse_raw_payload(payload_text));
-    (user_output, payload)
+pub fn parse_state_payload(payload_text: &str) -> Option<ShellStatePayload> {
+    parse_encoded_payload(payload_text).or_else(|| parse_raw_payload(payload_text))
 }
 
 fn parse_encoded_payload(payload_text: &str) -> Option<ShellStatePayload> {
@@ -301,27 +277,31 @@ fn parse_raw_payload(payload_text: &str) -> Option<ShellStatePayload> {
     Some(ShellStatePayload::new(cwd?, env, exit_code?))
 }
 
-fn wrap_posix(command: &str, marker: &str) -> String {
+fn wrap_posix(command: &str) -> String {
     format!(
-        r#"__mimir_user_command() {{
+        r#"__mimir_state_file=${{{STATE_FILE_ENV}}}
+unset {STATE_FILE_ENV}
+__mimir_user_command() {{
 {command}
 }}
 __mimir_user_command
 __mimir_exit=$?
-printf '\n{STATE_BEGIN_PREFIX}{marker}__\n'
+{{
 printf 'cwd='
 pwd
 printf 'exitCode=%s\n' "$__mimir_exit"
 printf '{RAW_ENV_BEGIN}\n'
 env
-printf '{STATE_END_PREFIX}{marker}__\n'
+}} > "$__mimir_state_file"
 exit $__mimir_exit"#
     )
 }
 
-fn wrap_powershell(command: &str, marker: &str) -> String {
+fn wrap_powershell(command: &str) -> String {
     format!(
-        r#"{POWERSHELL_UTF8_PREFIX}$__mimir_exit = 0
+        r"{POWERSHELL_UTF8_PREFIX}$__mimir_state_file = [string]$env:{STATE_FILE_ENV}
+Remove-Item Env:{STATE_FILE_ENV} -ErrorAction SilentlyContinue
+$__mimir_exit = 0
 try {{
     $__mimir_error_count = $global:Error.Count
     $__mimir_error_head = if ($global:Error.Count -gt 0) {{ $global:Error[0] }} else {{ $null }}
@@ -347,23 +327,23 @@ $__mimir_env = @(Get-ChildItem Env: | Sort-Object Name | ForEach-Object {{ ,@($_
 $__mimir_state = [ordered]@{{ version = 1; cwd = (Get-Location).ProviderPath; env = $__mimir_env; exitCode = $__mimir_exit }}
 $__mimir_json = $__mimir_state | ConvertTo-Json -Compress -Depth 6
 $__mimir_b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($__mimir_json)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-Write-Output "{STATE_BEGIN_PREFIX}{marker}__"
-Write-Output $__mimir_b64
-Write-Output "{STATE_END_PREFIX}{marker}__"
-exit $__mimir_exit"#
+[System.IO.File]::WriteAllText($__mimir_state_file, $__mimir_b64, [System.Text.UTF8Encoding]::new($false))
+exit $__mimir_exit"
     )
 }
 
-fn wrap_cmd(command: &str, marker: &str) -> String {
+fn wrap_cmd(command: &str) -> String {
     format!(
-        r#"{command}
+        r#"set "__mimir_state_file=!{STATE_FILE_ENV}!"
+set "{STATE_FILE_ENV}="
+{command}
 set "__mimir_exit=!ERRORLEVEL!"
-echo {STATE_BEGIN_PREFIX}{marker}__
+(
 echo cwd=!CD!
 echo exitCode=!__mimir_exit!
 echo {RAW_ENV_BEGIN}
 set
-echo {STATE_END_PREFIX}{marker}__
+) > "!__mimir_state_file!"
 exit /B !__mimir_exit!"#
     )
 }
@@ -373,8 +353,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encoded_state_block_round_trips_and_strips_user_output() {
-        let marker = "test-marker";
+    fn encoded_side_channel_payload_round_trips() {
         let payload = ShellStatePayload::new(
             "/tmp/mimir".to_string(),
             vec![("MIMIR_TEST".to_string(), "snowman ☃".to_string())],
@@ -382,82 +361,59 @@ mod tests {
         );
         let encoded =
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).expect("payload should serialize"));
-        let stdout = format!(
-            "fake {STATE_BEGIN_PREFIX}{marker}__ marker\nreal output\n{STATE_BEGIN_PREFIX}{marker}__\n{encoded}\n{STATE_END_PREFIX}{marker}__\n"
-        );
-
-        let (visible, parsed) = strip_state_block(&stdout, marker);
-
-        assert_eq!(
-            visible,
-            format!("fake {STATE_BEGIN_PREFIX}{marker}__ marker\nreal output")
-        );
-        assert_eq!(parsed, Some(payload));
+        assert_eq!(parse_state_payload(&encoded), Some(payload));
     }
 
     #[test]
-    fn non_final_state_block_is_preserved_without_persisting_state() {
-        let marker = "test-marker";
-        let payload = ShellStatePayload::new("/tmp/mimir".to_string(), Vec::new(), 0);
-        let encoded =
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).expect("payload should serialize"));
-        let stdout = format!(
-            "real output\n{STATE_BEGIN_PREFIX}{marker}__\n{encoded}\n{STATE_END_PREFIX}{marker}__\ntrailing output"
-        );
-
-        let (visible, parsed) = strip_state_block(&stdout, marker);
-
-        assert_eq!(visible, stdout);
-        assert!(parsed.is_none());
-    }
-
-    #[test]
-    fn raw_state_block_parses_cmd_or_posix_payload() {
-        let marker = "raw-marker";
-        let stdout = format!(
-            "hello\n{STATE_BEGIN_PREFIX}{marker}__\ncwd=C:\\Project With Spaces\nexitCode=3\n{RAW_ENV_BEGIN}\nMIMIR_TEST=ok\nPATH=C:\\Windows\n{STATE_END_PREFIX}{marker}__\n"
-        );
-
-        let (visible, parsed) = strip_state_block(&stdout, marker);
-
-        assert_eq!(visible, "hello");
-        let parsed = parsed.expect("state should parse");
-        assert_eq!(parsed.cwd, "C:\\Project With Spaces");
-        assert_eq!(parsed.exit_code, 3);
+    fn raw_side_channel_payload_parses_cmd_or_posix_state() {
+        let payload = parse_state_payload(
+            "cwd=C:\\Project With Spaces\nexitCode=3\n__MIMIR_ENV_BEGIN__\nMIMIR_TEST=ok\nPATH=C:\\Windows\n",
+        )
+        .expect("state should parse");
+        assert_eq!(payload.cwd, "C:\\Project With Spaces");
+        assert_eq!(payload.exit_code, 3);
         assert!(
-            parsed
+            payload
                 .env
                 .contains(&("MIMIR_TEST".to_string(), "ok".to_string()))
         );
     }
 
     #[test]
-    fn malformed_state_block_is_visible_without_persisting_state() {
-        let marker = "bad-marker";
-        let stdout = format!(
-            "output\n{STATE_BEGIN_PREFIX}{marker}__\nnot-base64\n{STATE_END_PREFIX}{marker}__\n"
-        );
-
-        let (visible, parsed) = strip_state_block(&stdout, marker);
-
-        assert_eq!(visible, "output");
-        assert!(parsed.is_none());
+    fn wrappers_use_private_state_file_without_stdout_markers() {
+        let powershell = wrap_state_command(ShellKind::PowerShell, "Write-Output 'hi'");
+        let cmd = wrap_state_command(ShellKind::Cmd, "echo hi");
+        let posix = wrap_state_command(ShellKind::Sh, "echo hi");
+        for wrapper in [&powershell, &cmd, &posix] {
+            assert!(wrapper.contains(STATE_FILE_ENV));
+            assert!(!wrapper.contains("__MIMIR_STATE_BEGIN"));
+        }
+        assert!(powershell.contains("WriteAllText"));
+        assert!(cmd.contains(RAW_ENV_BEGIN));
     }
 
-    #[test]
-    fn wrappers_include_expected_state_contract_markers() {
-        let (powershell, marker) = wrap_state_command(ShellKind::PowerShell, "Write-Output 'hi'");
-        let (cmd, cmd_marker) = wrap_state_command(ShellKind::Cmd, "echo hi");
-        assert_ne!(marker, cmd_marker);
-        assert!(powershell.contains("ForEach-Object { ,@"));
-        assert!(powershell.contains("$__mimir_success = $?"));
-        assert!(powershell.contains("-not $__mimir_success"));
-        assert!(powershell.contains("$__mimir_powershell_error"));
-        assert!(powershell.contains("-not $__mimir_powershell_error"));
-
-        assert!(cmd.contains(STATE_BEGIN_PREFIX));
-        assert!(cmd.contains(RAW_ENV_BEGIN));
-        assert!(cmd.contains("ERRORLEVEL"));
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn posix_wrapper_keeps_state_out_of_stdout() {
+        let state_path =
+            std::env::temp_dir().join(format!("mimir-state-test-{}.txt", uuid::Uuid::new_v4()));
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(wrap_state_command(ShellKind::Sh, "printf visible"))
+            .env(STATE_FILE_ENV, &state_path)
+            .output()
+            .await
+            .expect("shell should run");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "visible");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("MIMIR_STATE"));
+        let payload = std::fs::read_to_string(&state_path).expect("state file should exist");
+        let _ = std::fs::remove_file(state_path);
+        assert_eq!(
+            parse_state_payload(&payload)
+                .expect("valid state")
+                .exit_code,
+            0
+        );
     }
 
     #[tokio::test]
@@ -465,30 +421,35 @@ mod tests {
         let Some(shell) = powershell_for_test() else {
             return;
         };
-        let marker = "pwsh-stale-native";
+        let state_path = std::env::temp_dir().join(format!(
+            "mimir-pwsh-state-test-{}.txt",
+            uuid::Uuid::new_v4()
+        ));
         let native_failure = if cfg!(windows) {
             "cmd /c exit 7"
         } else {
             "/bin/sh -c 'exit 7'"
         };
-        let wrapped = wrap_powershell(
-            &format!("{native_failure}\nGet-Item MIMIR_MISSING_FILE_FOR_EXIT_TEST"),
-            marker,
-        );
-
+        let wrapped = wrap_powershell(&format!(
+            "{native_failure}\nGet-Item MIMIR_MISSING_FILE_FOR_EXIT_TEST"
+        ));
         let output = tokio::process::Command::new(shell)
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
             .arg(wrapped)
+            .env(STATE_FILE_ENV, &state_path)
             .output()
             .await
             .expect("available PowerShell should run");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let (_, payload) = strip_state_block(&stdout, marker);
-        let payload = payload.expect("PowerShell wrapper should emit state");
-
-        assert_eq!(payload.exit_code, 1);
+        let payload_text = std::fs::read_to_string(&state_path).expect("state file should exist");
+        let _ = std::fs::remove_file(state_path);
+        assert_eq!(
+            parse_state_payload(&payload_text)
+                .expect("valid state")
+                .exit_code,
+            1
+        );
         assert_eq!(output.status.code(), Some(1));
     }
 

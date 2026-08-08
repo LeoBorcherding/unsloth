@@ -1,6 +1,19 @@
 use super::*;
 use cersei_types::{ThinkingKind, ToolResultContent};
 
+#[test]
+fn bounded_live_output_keeps_head_tail_and_reports_omission() {
+    let mut output = String::new();
+    let mut omitted = 0;
+    append_bounded_live_output(&mut output, &mut omitted, &"a".repeat(40 * 1024));
+    append_bounded_live_output(&mut output, &mut omitted, &"b".repeat(40 * 1024));
+    assert!(output.starts_with('a'));
+    assert!(output.ends_with('b'));
+    assert!(omitted > 0);
+    assert!(output.contains("bytes omitted"));
+    assert!(output.len() < 70 * 1024);
+}
+
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::tool_primitives::process_control;
 
@@ -29,6 +31,8 @@ pub struct ShellState {
 pub struct ToolRuntimeState {
     planning: Arc<parking_lot::Mutex<PlanningRuntimeState>>,
     shell_state: Arc<parking_lot::Mutex<ShellState>>,
+
+    shell_execution: Arc<tokio::sync::Mutex<()>>,
     background_processes: Arc<parking_lot::Mutex<Vec<BackgroundProcess>>>,
     active_shell_processes: Arc<parking_lot::Mutex<Vec<ActiveShellProcess>>>,
     ask_user_request: Arc<parking_lot::Mutex<Option<Arc<AskUserPending>>>>,
@@ -48,13 +52,30 @@ fn trim_workspace_facts<T>(facts: &mut Vec<T>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundProcessStatus {
+    Running,
+    Completed,
+    Failed,
+    Terminated,
+}
+
 /// Background process started by an agent shell tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundProcess {
+    pub terminal_id: String,
+
+    pub started_at_ms: u64,
     pub pid: u32,
     pub cwd: String,
     pub command: String,
     pub log_path: PathBuf,
+
+    pub status: BackgroundProcessStatus,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub termination_reason: Option<String>,
 }
 
 /// Foreground shell process currently owned by this runtime.
@@ -441,6 +462,12 @@ impl ToolRuntimeState {
         Arc::clone(&self.shell_state)
     }
 
+    /// Serializes foreground commands that mutate persistent cwd and environment state.
+    #[must_use]
+    pub fn shell_execution_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.shell_execution)
+    }
+
     /// Returns a shell state snapshot.
     #[must_use]
     pub fn shell_state_snapshot(&self) -> ShellState {
@@ -449,13 +476,41 @@ impl ToolRuntimeState {
 
     /// Tracks a background process started by this runtime.
     pub fn track_background_process(&self, process: BackgroundProcess) {
-        self.background_processes.lock().push(process);
+        const MAX_RETAINED_TERMINALS: usize = 32;
+        let mut processes = self.background_processes.lock();
+        processes.push(process);
+        while processes.len() > MAX_RETAINED_TERMINALS {
+            let Some(index) = processes
+                .iter()
+                .position(|process| process.status != BackgroundProcessStatus::Running)
+            else {
+                break;
+            };
+            let removed = processes.remove(index);
+            let _ = std::fs::remove_file(removed.log_path);
+        }
     }
 
-    /// Stops tracking a background process after it exits normally.
-    pub fn untrack_background_process(&self, pid: u32) {
-        let mut processes = self.background_processes.lock();
-        processes.retain(|process| process.pid != pid);
+    /// Records a terminal background-process state while retaining it for inspection.
+    pub fn finish_background_process(
+        &self,
+        terminal_id: &str,
+        status: BackgroundProcessStatus,
+        exit_code: Option<i32>,
+        duration_ms: u64,
+        reason: &str,
+    ) {
+        if let Some(process) = self
+            .background_processes
+            .lock()
+            .iter_mut()
+            .find(|process| process.terminal_id == terminal_id)
+        {
+            process.status = status;
+            process.exit_code = exit_code;
+            process.duration_ms = Some(duration_ms);
+            process.termination_reason = Some(reason.to_string());
+        }
     }
 
     /// Tracks an active foreground shell process for cancellation cleanup.
@@ -484,19 +539,29 @@ impl ToolRuntimeState {
 
     /// Terminates tracked foreground and background shell process trees.
     ///
-    /// Persistent cwd and environment state remain available for later runs.
+    /// Persistent cwd/environment state and terminal records remain available until explicit
+    /// session cleanup so callers can inspect authoritative termination state and logs.
     pub async fn terminate_shell_processes(&self) {
-        let active = std::mem::take(&mut *self.active_shell_processes.lock());
-        let background = std::mem::take(&mut *self.background_processes.lock());
-        let process_ids = active
+        self.cancel_active_shell_executions().await;
+        let running = self
+            .background_processes()
             .into_iter()
-            .map(|process| process.pid)
-            .chain(background.into_iter().map(|process| process.pid));
+            .filter(|process| process.status == BackgroundProcessStatus::Running)
+            .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
-        for pid in process_ids {
-            terminations.spawn(process_control::terminate_process_tree(pid));
+        for process in &running {
+            terminations.spawn(process_control::terminate_process_tree(process.pid));
         }
         while terminations.join_next().await.is_some() {}
+        for process in running {
+            self.finish_background_process(
+                &process.terminal_id,
+                BackgroundProcessStatus::Terminated,
+                None,
+                unix_time_millis().saturating_sub(process.started_at_ms),
+                "session_terminated",
+            );
+        }
     }
 
     /// Returns background processes started by this runtime.
@@ -505,12 +570,29 @@ impl ToolRuntimeState {
         self.background_processes.lock().clone()
     }
 
+    /// Returns one retained background terminal by its stable identifier.
+    #[must_use]
+    pub fn background_process(&self, terminal_id: &str) -> Option<BackgroundProcess> {
+        self.background_processes
+            .lock()
+            .iter()
+            .find(|process| process.terminal_id == terminal_id)
+            .cloned()
+    }
+
     /// Clears shell state and terminates any remaining processes.
     pub fn clear_shell_state(&self) {
         *self.shell_state.lock() = ShellState::default();
         cleanup_active_shell_processes(&std::mem::take(&mut *self.active_shell_processes.lock()));
         cleanup_background_processes(&std::mem::take(&mut *self.background_processes.lock()));
     }
+}
+pub(crate) fn unix_time_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn cleanup_active_shell_processes(processes: &[ActiveShellProcess]) {
@@ -521,7 +603,10 @@ fn cleanup_active_shell_processes(processes: &[ActiveShellProcess]) {
 
 fn cleanup_background_processes(processes: &[BackgroundProcess]) {
     for process in processes {
-        process_control::terminate_process_tree_blocking(process.pid);
+        if process.status == BackgroundProcessStatus::Running {
+            process_control::terminate_process_tree_blocking(process.pid);
+        }
+        let _ = std::fs::remove_file(&process.log_path);
     }
 }
 

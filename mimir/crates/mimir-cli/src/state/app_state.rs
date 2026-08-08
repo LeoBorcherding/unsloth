@@ -210,6 +210,12 @@ impl AppState {
         }
     }
 
+    pub(crate) fn append_tool_output(&mut self, id: &str, text: &str) {
+        if self.transcript.append_tool_output(id, text) {
+            self.view.dirty = true;
+        }
+    }
+
     pub fn apply_tool_result_compaction(&mut self, compaction: ToolResultCompaction) {
         if self.transcript.apply_tool_result_compaction(compaction) {
             self.view.dirty = true;

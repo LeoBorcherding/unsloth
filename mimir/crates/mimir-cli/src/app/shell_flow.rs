@@ -45,16 +45,35 @@ impl App {
             request_id,
             command: command.clone(),
         });
+
+        self.state.transcript.begin_live_shell(&command);
         self.state.begin_stream();
         self.state.set_status("Running Shell");
         let sender = self.events.sender();
         tokio::spawn(async move {
+            let output_buffer = std::sync::Arc::new(std::sync::Mutex::new(
+                super::events::ShellOutputBuffer::default(),
+            ));
+            let emitter_buffer = std::sync::Arc::clone(&output_buffer);
+            let output_sender = sender.clone();
+            let emitter = cersei_tools::ShellOutputEmitter::new(move |delta| {
+                let text = String::from_utf8_lossy(&delta.bytes);
+                if emitter_buffer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(&text)
+                {
+                    let _ = output_sender.send(Event::App(AppEvent::ShellCommandOutput {
+                        request_id,
+                        buffer: std::sync::Arc::clone(&emitter_buffer),
+                    }));
+                }
+            });
             let result = agent
-                .execute_tool_once(
+                .execute_tool_once_streaming(
                     cersei_tools::tool_names::SHELL,
-                    json!({
-                        "command": command,
-                    }),
+                    json!({ "command": command }),
+                    emitter,
                 )
                 .await
                 .map_err(|error| error.to_string());
@@ -109,7 +128,7 @@ impl App {
                     .map(ToString::to_string);
                 let transcript_output =
                     shell_transcript_output(&record.result, terminal_status.as_deref());
-                self.state.push_shell_transcript(
+                self.state.transcript.finish_live_shell(
                     &command,
                     transcript_output,
                     record.is_error,
@@ -155,7 +174,9 @@ impl App {
                     } else {
                         "Shell failed"
                     };
-                self.state.push_shell_transcript(command, error, true, None);
+                self.state
+                    .transcript
+                    .finish_live_shell(&command, error, true, None);
                 self.state.view.finish_stream(final_status);
             }
         }

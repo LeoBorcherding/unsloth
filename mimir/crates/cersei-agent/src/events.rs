@@ -104,6 +104,10 @@ impl StreamEvent {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "tool completion events intentionally carry their authoritative projection inline"
+)]
 #[derive(Debug, Clone)]
 pub enum ToolEvent {
     Started {
@@ -113,6 +117,8 @@ pub enum ToolEvent {
         presentation: ToolPresentation,
     },
     Finished(FinishedTool),
+
+    OutputDelta(cersei_tools::ShellOutputDelta),
     Progress {
         id: String,
         text: String,
@@ -126,6 +132,8 @@ impl ToolEvent {
         match self {
             Self::Started { .. } => "tool_started",
             Self::Finished { .. } => "tool_finished",
+
+            Self::OutputDelta(_) => "tool_output_delta",
             Self::Progress { .. } => "tool_progress",
             Self::ResultCompacted(_) => "tool_result_compacted",
         }

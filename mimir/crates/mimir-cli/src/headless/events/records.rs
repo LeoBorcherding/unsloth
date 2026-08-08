@@ -78,9 +78,17 @@ pub(in crate::headless) fn event_record(
             "result_bytes": tool.result_bytes(),
             "evidence_anchor_count": evidence_anchor_count(&tool.details),
 
-            "shell_grant": shell_grant_metadata(&tool.details),
+            "shell": shell_metadata(&tool.details),
             "result_preview": preview(&tool.result),
         }),
+        EventOutcome::ToolOutputDelta(delta) => json!({
+            "event": "tool_output_delta",
+            "id": &delta.tool_call_id,
+            "stream": format!("{:?}", delta.stream).to_ascii_lowercase(),
+            "bytes": delta.bytes.len(),
+            "text": String::from_utf8_lossy(&delta.bytes),
+        }),
+
         EventOutcome::ToolProgress { id, text } => json!({
             "event": "tool_progress",
             "id": id,
@@ -335,15 +343,31 @@ fn tool_summary(tool: &EventToolSummary) -> Value {
     })
 }
 
-fn shell_grant_metadata(details: &Value) -> Value {
+fn shell_metadata(details: &Value) -> Value {
     let Some(details) = details.as_object() else {
         return Value::Null;
     };
-    let fields = [
+    let mut fields = [
+        "shell",
+        "cwd",
+        "newCwd",
+        "exitCode",
+        "timedOut",
+        "background",
+        "duration_ms",
+        "stdoutOmittedBytes",
+        "stderrOmittedBytes",
         "requestedTimeoutSeconds",
         "grantedTimeoutSeconds",
         "deadlineLimited",
+        "terminationState",
         "terminationReason",
+        "terminalId",
+        "status",
+        "cursor",
+        "nextCursor",
+        "logBytes",
+        "hasMore",
     ]
     .into_iter()
     .filter_map(|field| {
@@ -352,6 +376,14 @@ fn shell_grant_metadata(details: &Value) -> Value {
             .map(|value| (field.to_string(), value.clone()))
     })
     .collect::<serde_json::Map<_, _>>();
+    if let Some(delta) = details.get("envDelta").and_then(Value::as_object) {
+        let mut keys = delta.keys().cloned().collect::<Vec<_>>();
+        keys.sort_unstable();
+        fields.insert("envChangedKeys".to_string(), json!(keys));
+    }
+    if let Some(removed) = details.get("envRemoved") {
+        fields.insert("envRemoved".to_string(), removed.clone());
+    }
     if fields.is_empty() {
         Value::Null
     } else {
@@ -377,4 +409,25 @@ fn preview(text: &str) -> String {
         end -= 1;
     }
     text[..end].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_projection_keeps_status_without_environment_values() {
+        let projected = shell_metadata(&json!({
+            "exitCode": 0,
+            "terminationReason": "completed",
+            "envDelta": {"API_TOKEN": "secret", "PATH": "/bin"},
+            "envRemoved": ["OLD_VALUE"]
+        }));
+
+        assert_eq!(projected["exitCode"], 0);
+        assert_eq!(projected["terminationReason"], "completed");
+        assert_eq!(projected["envChangedKeys"], json!(["API_TOKEN", "PATH"]));
+        assert_eq!(projected["envRemoved"], json!(["OLD_VALUE"]));
+        assert!(!projected.to_string().contains("secret"));
+    }
 }

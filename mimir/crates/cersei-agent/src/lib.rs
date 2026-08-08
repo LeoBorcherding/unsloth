@@ -637,7 +637,17 @@ impl Agent {
         tool_name: impl Into<String>,
         input: serde_json::Value,
     ) -> impl Future<Output = cersei_types::Result<FinishedTool>> + '_ {
-        runner::execute_tool_once(self, tool_name.into(), input)
+        runner::execute_tool_once(self, tool_name.into(), input, None)
+    }
+
+    /// Execute one explicit tool while forwarding live shell output.
+    pub fn execute_tool_once_streaming(
+        &self,
+        tool_name: impl Into<String>,
+        input: serde_json::Value,
+        output_emitter: cersei_tools::ShellOutputEmitter,
+    ) -> impl Future<Output = cersei_types::Result<FinishedTool>> + '_ {
+        runner::execute_tool_once(self, tool_name.into(), input, Some(output_emitter))
     }
 
     /// Get cumulative usage/cost.
