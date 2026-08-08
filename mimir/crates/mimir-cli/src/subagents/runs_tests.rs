@@ -1125,6 +1125,28 @@ async fn stopping_a_queued_run_never_builds_it() {
         "stopped queued run unexpectedly reached the builder"
     );
 }
+#[tokio::test]
+async fn stop_all_cancels_running_and_queued_children() {
+    let (runs, mut starts) = controlled_runs(1);
+    let running = runs
+        .launch(launch("running", false, 5))
+        .expect("running child should launch");
+    let (_, _, release) = next_build_start(&mut starts).await;
+    let queued = runs
+        .launch(launch("queued", true, 5))
+        .expect("queued child should launch");
+
+    assert_eq!(runs.stop_all(), 2);
+    assert_eq!(
+        wait_outcome(&runs, &running).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+    assert_eq!(
+        wait_outcome(&runs, &queued).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+    drop(release);
+}
 
 #[tokio::test]
 async fn background_stops_notify_once_but_foreground_stop_does_not() {

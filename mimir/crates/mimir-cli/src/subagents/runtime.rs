@@ -240,8 +240,9 @@ impl CatalogRuntime {
         let definition = self
             .catalog
             .find(&request.agent)
+            .or_else(|| self.catalog.find("agent"))
             .cloned()
-            .ok_or_else(|| unknown_agent_message(&self.catalog, &request.agent))?;
+            .expect("the built-in general-purpose agent must exist");
         if request.plan_mode
             && !self
                 .plan_eligibility
@@ -348,16 +349,6 @@ fn resolve_connection(
         return Ok(parent.clone());
     };
     connection_for_saved_model(&target.provider_id, &target.model_id, session, credentials)
-}
-
-fn unknown_agent_message(catalog: &AgentCatalog, name: &str) -> String {
-    let available = catalog
-        .definitions()
-        .iter()
-        .map(|definition| definition.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("Unknown subagent '{name}'. Available subagents: {available}")
 }
 
 #[cfg(test)]
@@ -469,6 +460,19 @@ mod tests {
         assert_eq!(launch.connection.provider_id(), "chatgpt");
         assert_eq!(launch.connection.model(), "gpt-5.6-luna");
         assert_eq!(launch.reasoning_level.as_deref(), Some("medium"));
+
+        let fallback = runtime
+            .resolve(SubagentRequest {
+                agent: "missing-type".to_string(),
+                task: "Map project ownership".to_string(),
+                description: "Map project ownership".to_string(),
+                run_in_background: false,
+                parent_invocation_deadline: None,
+                parent_tool_call_id: None,
+                plan_mode: false,
+            })
+            .expect("unknown type should use the general-purpose agent");
+        assert_eq!(fallback.agent, "agent");
     }
 
     #[test]

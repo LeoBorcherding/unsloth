@@ -711,6 +711,8 @@ impl App {
         let target = self.capture_stream_rewind_target().await;
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;
+
+        self.subagents.stop_all();
         self.state.end_parent_agent_execution();
 
         self.session.cancel();
@@ -874,7 +876,7 @@ impl App {
             schedule.request(now + STREAM_RENDER_INTERVAL);
         } else if self.state.view.is_streaming
             || self.is_compressing_context()
-            || self.subagents.has_background_work()
+            || self.subagents.has_active_work()
             || self.subagent_animation_active
         {
             schedule.request(now + Duration::from_millis(100));
@@ -1163,6 +1165,8 @@ impl App {
     async fn handle_agent_turn_cancel_app_event(&mut self) {
         self.clear_stream_control();
         self.cancel_pending_follow_ups().await;
+
+        self.subagents.stop_all();
         self.session.hard_cancel();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
 

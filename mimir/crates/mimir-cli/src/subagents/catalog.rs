@@ -120,7 +120,7 @@ impl AgentCatalog {
     pub(crate) fn find(&self, name: &str) -> Option<&AgentDefinition> {
         self.definitions
             .iter()
-            .find(|definition| definition.name == name)
+            .find(|definition| definition.name.eq_ignore_ascii_case(name))
     }
 }
 
@@ -283,6 +283,20 @@ mod tests {
             catalog.find("explore").unwrap().mcp_servers,
             McpServerScope::None
         );
+    }
+
+    #[test]
+    fn agent_lookup_is_case_insensitive() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = AgentCatalog::from_roots(
+            roots(&temp, false),
+            &known_tools(),
+            &[],
+            &known_mcp_servers(),
+        );
+
+        assert_eq!(catalog.find("Explore").unwrap().name, "explore");
+        assert_eq!(catalog.find("EXPLORE").unwrap().name, "explore");
     }
 
     #[test]

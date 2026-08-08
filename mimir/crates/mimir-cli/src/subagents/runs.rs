@@ -710,6 +710,23 @@ impl SubagentRuns {
         Ok(())
     }
 
+    /// Stops every queued or running child while retaining its lifecycle record.
+    pub(crate) fn stop_all(&self) -> usize {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let mut stopped = 0;
+        for record in state.records.values() {
+            if !record.snapshot.status.is_terminal() {
+                record.cancel.cancel();
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
     pub(crate) fn query_live(&self, query: SubagentLiveQuery) -> SubagentLiveSnapshots {
         let state = self
             .inner
@@ -799,6 +816,20 @@ impl SubagentRuns {
                         SubagentStatus::Queued | SubagentStatus::Running
                     )
             })
+    }
+
+    pub(crate) fn has_active_work(&self) -> bool {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state.records.values().any(|record| {
+            matches!(
+                record.snapshot.status,
+                SubagentStatus::Queued | SubagentStatus::Running
+            )
+        })
     }
 
     /// Claims a pending background completion for exactly one parent delivery path.

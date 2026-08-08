@@ -1143,6 +1143,22 @@ fn active_agents_widget_ticks_while_parent_is_idle() {
 }
 
 #[test]
+fn foreground_inline_agent_ticks_while_parent_is_idle() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
+    let mut snapshot = completed_subagent_snapshot("foreground-agent", "Animate inline row");
+    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    snapshot.background = false;
+    app.subagents.insert_snapshot_for_test(snapshot);
+
+    app.refresh_scheduled_state();
+    assert!(!app.subagent_animation_active);
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    assert!(schedule.deadline().is_some());
+}
+
+#[test]
 fn terminal_agent_row_keeps_a_deadline_until_it_expires() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));

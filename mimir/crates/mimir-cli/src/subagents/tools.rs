@@ -70,9 +70,10 @@ impl AgentTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn background_receipt(status: &str, run_id: &str) -> String {
+    fn background_receipt(status: &str, run_id: &str, resolution_note: Option<&str>) -> String {
+        let note = resolution_note.map_or(String::new(), |note| format!("{note} "));
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. After completion, integrate and verify the result."
+            "{note}Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. After completion, integrate and verify the result."
         )
     }
 }
@@ -222,6 +223,17 @@ impl Tool for AgentTool {
             return contract_error("agent, task, and description must not be empty")
                 .with_presentation(presentation);
         }
+        let resolution_note = (!self
+            .runs
+            .types()
+            .iter()
+            .any(|agent_type| agent_type.name.eq_ignore_ascii_case(&input.agent)))
+        .then(|| {
+            format!(
+                "Unknown subagent type '{}'; using the general-purpose 'agent' type.",
+                input.agent
+            )
+        });
         let request = SubagentRequest {
             agent: input.agent,
             task: input.task,
@@ -247,8 +259,12 @@ impl Tool for AgentTool {
                 .runs
                 .snapshot(&run_id)
                 .map_or("queued", |snapshot| snapshot.status.label());
-            return ToolResult::success(Self::background_receipt(status, &run_id))
-                .with_presentation(presentation);
+            return ToolResult::success(Self::background_receipt(
+                status,
+                &run_id,
+                resolution_note.as_deref(),
+            ))
+            .with_presentation(presentation);
         }
 
         let mut cancellation_guard =
@@ -265,7 +281,7 @@ impl Tool for AgentTool {
             }
         };
         cancellation_guard.disarm();
-        outcome_result(outcome, presentation)
+        outcome_result(outcome, presentation, resolution_note.as_deref())
     }
 }
 
@@ -326,7 +342,7 @@ impl Tool for GetSubagentResultTool {
             return match self.runs.outcome(&input.agent_id) {
                 Ok(Some(outcome)) => {
                     self.runs.claim_completion(&input.agent_id);
-                    outcome_result(Ok(outcome), Self::result_presentation())
+                    outcome_result(Ok(outcome), Self::result_presentation(), None)
                 }
                 Ok(None) => {
                     let snapshot = self.runs.snapshot(&input.agent_id);
@@ -353,7 +369,7 @@ impl Tool for GetSubagentResultTool {
                 if result.is_ok() {
                     self.runs.claim_completion(&input.agent_id);
                 }
-                outcome_result(result, self.presentation_for_id(&input.agent_id))
+                outcome_result(result, self.presentation_for_id(&input.agent_id), None)
             }
             () = invocation_deadline(ctx.invocation_deadline) => {
                 ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
@@ -444,6 +460,7 @@ impl Tool for SendSubagentMessageTool {
 fn outcome_result(
     outcome: Result<super::runs::SubagentOutcome, String>,
     presentation: ToolPresentation,
+    resolution_note: Option<&str>,
 ) -> ToolResult {
     match outcome {
         Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
@@ -451,6 +468,13 @@ fn outcome_result(
                 .with_summary(&outcome.snapshot.description)
                 .with_subagent(outcome.snapshot.presentation());
             let result = outcome.result.unwrap_or_default();
+            let result = resolution_note.map_or(result.clone(), |note| {
+                if result.is_empty() {
+                    note.to_string()
+                } else {
+                    format!("{note}\n\n{result}")
+                }
+            });
             ToolResult::success(result).with_presentation(presentation)
         }
         Ok(outcome) => {
@@ -663,7 +687,7 @@ mod tests {
 
     #[test]
     fn background_launch_receipt_states_only_active_run_lifecycle() {
-        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
+        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c", None);
 
         assert!(receipt.contains("owns its stated assignment"));
         assert!(receipt.contains("do not perform the same work concurrently"));
@@ -673,6 +697,18 @@ mod tests {
         assert!(receipt.contains("After completion, integrate and verify the result"));
         assert!(!receipt.contains("background mode was the wrong choice"));
         assert!(!receipt.contains("clear leverage"));
+    }
+
+    #[test]
+    fn unknown_type_receipt_explains_general_purpose_fallback() {
+        let receipt = AgentTool::background_receipt(
+            "running",
+            "agent-test",
+            Some("Unknown subagent type 'mystery'; using the general-purpose 'agent' type."),
+        );
+
+        assert!(receipt.starts_with("Unknown subagent type 'mystery'"));
+        assert!(receipt.contains("Background subagent is running"));
     }
     #[test]
     fn background_launch_has_distinct_lifecycle_labels() {
@@ -701,6 +737,7 @@ mod tests {
                 None,
             )),
             GetSubagentResultTool::result_presentation(),
+            None,
         );
         let failed = outcome_result(
             Ok(test_outcome(
@@ -709,6 +746,7 @@ mod tests {
                 Some("Provider protocol failed"),
             )),
             GetSubagentResultTool::result_presentation(),
+            None,
         );
 
         assert_eq!(completed.content, "Complete child report\nwith evidence");
