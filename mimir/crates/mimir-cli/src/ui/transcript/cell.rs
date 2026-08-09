@@ -13,15 +13,16 @@ use super::super::{
     },
     theme,
 };
-use super::formatting::{normalize_tool_output_line, prefixed_line, tool_body_continuation_indent};
+use super::formatting::{
+    ASSISTANT_CONTINUATION_MARKER, ASSISTANT_MARKER, normalize_tool_output_line, prefixed_line,
+    tool_body_continuation_indent,
+};
 use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
-const ASSISTANT_MARKER: &str = "● ";
-const ASSISTANT_CONTINUATION_MARKER: &str = "│ ";
 const THINKING_CLOSED_PREFIX: &str = "+ ";
 const THINKING_OPEN_PREFIX: &str = "- ";
-const THINKING_CONTINUATION_PREFIX: &str = "│ ";
+const THINKING_CONTINUATION_PREFIX: &str = "  ";
 const THINKING_RESERVED_COLS: u16 = 2;
 const SHELL_OUTPUT_PREFIX: &str = "  │ ";
 const SHELL_OUTPUT_RESERVED_COLS: u16 = 4;
@@ -128,7 +129,7 @@ impl TranscriptCell<'_> {
 
 fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled("●", theme::running_style()))];
+        return vec![Line::from(Span::styled("◆︎", theme::running_style()))];
     };
     let content_width_u16 = usize_to_u16_saturating(content_width);
     let section = &preview.section;
@@ -339,7 +340,7 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
 
     let Some(content_width) = usable_content_width(width, 2) else {
         return vec![Line::from(Span::styled(
-            "●",
+            ASSISTANT_MARKER.trim_end(),
             assistant_event_marker_style(),
         ))];
     };
@@ -364,7 +365,7 @@ fn assistant_message_line_segments_streaming(
 
     let Some(content_width) = usable_content_width(width, 2) else {
         return vec![shared_lines(vec![Line::from(Span::styled(
-            "●",
+            ASSISTANT_MARKER.trim_end(),
             assistant_event_marker_style(),
         ))])];
     };
@@ -457,7 +458,10 @@ fn subagent_completion_lines(
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let Some(heading_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled("●", theme::system_marker_style()))];
+        return vec![Line::from(Span::styled(
+            ASSISTANT_MARKER.trim_end(),
+            theme::system_marker_style(),
+        ))];
     };
     let heading = crate::subagents::notice::completion_heading(completion);
     let mut lines = wrap::adaptive_wrap_line(
@@ -658,33 +662,15 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         return Vec::new();
     };
 
-    let mut lines = Vec::new();
-    for source_line in content.lines() {
-        let normalized = normalize_tool_output_line(source_line);
-        if normalized.is_empty() {
-            lines.push(Line::from(Span::styled(
-                THINKING_CONTINUATION_PREFIX,
-                theme::block_border_style(),
-            )));
-            continue;
-        }
-
-        let wrapped = wrap::adaptive_wrap_line(
-            &Line::from(Span::styled(
-                normalized.clone(),
-                theme::thinking_body_style(),
-            )),
-            &WrapOptions::new(content_width)
-                .subsequent_indent(" ".repeat(tool_body_continuation_indent(&normalized))),
-        );
-        for wrapped_line in wrapped {
-            lines.push(prefixed_line(
-                Span::styled(THINKING_CONTINUATION_PREFIX, theme::block_border_style()),
-                wrapped_line,
-            ));
-        }
-    }
-    lines
+    markdown::render_markdown(content, usize_to_u16_saturating(content_width))
+        .into_iter()
+        .map(|mut line| {
+            for span in &mut line.spans {
+                span.style = span.style.patch(theme::thinking_body_style());
+            }
+            prefixed_line(Span::raw(THINKING_CONTINUATION_PREFIX), line)
+        })
+        .collect()
 }
 
 fn block_body_lines<F>(content: &str, width: u16, style_for_line: F) -> Vec<Line<'static>>
@@ -747,8 +733,8 @@ mod tests {
         let assistant_text = assistant.iter().map(line_text).collect::<Vec<_>>();
         assert_eq!(
             assistant_text,
-            ["● first", "│ second"],
-            "assistant single marker and continuation rail"
+            ["◆︎ first", "  second"],
+            "assistant marker and aligned continuation"
         );
 
         let user = user_message_lines("hello", 40);
@@ -782,19 +768,29 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_keeps_rail_on_markdown_blank_rows() {
-        let lines = assistant_message_lines("## Section\nBody text", 40, true);
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    fn narrow_assistant_rendering_keeps_the_diamond_marker() {
+        let committed = assistant_message_lines("hello", 1, true);
+        let mut cache = StreamingAssistantMessageCache::default();
+        let streaming = assistant_message_line_segments_streaming("hello", 1, true, &mut cache);
 
-        assert_eq!(rendered, ["● Section", "│ ", "│ Body text"]);
+        assert_eq!(line_text(&committed[0]), ASSISTANT_MARKER.trim_end());
+        assert_eq!(line_text(&streaming[0][0]), ASSISTANT_MARKER.trim_end());
     }
 
     #[test]
-    fn system_message_uses_one_marker_with_continuation_rails() {
+    fn assistant_message_keeps_alignment_on_markdown_blank_rows() {
+        let lines = assistant_message_lines("## Section\nBody text", 40, true);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["◆︎ Section", "  ", "  Body text"]);
+    }
+
+    #[test]
+    fn system_message_uses_one_marker_with_aligned_continuations() {
         let lines = system_message_lines("MCP servers\n• docs: connected · http", 80);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["● MCP servers", "│ • docs: connected · http"]);
+        assert_eq!(rendered, ["◆︎ MCP servers", "  • docs: connected · http"]);
     }
 
     #[test]
@@ -853,7 +849,7 @@ mod tests {
             assistant_message_lines("- parent\n  - indented item text that wraps", 20, true);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert!(rendered.iter().any(|line| line.starts_with("│   ")));
+        assert!(rendered.iter().any(|line| line.starts_with("    ")));
     }
 
     #[test]
@@ -887,7 +883,7 @@ mod tests {
             .map(line_text)
             .collect::<Vec<_>>();
 
-        assert!(rendered[0].contains("● Plan is ready: Structured plan"));
+        assert!(rendered[0].contains("◆︎ Plan is ready: Structured plan"));
         assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
         assert!(
             rendered
@@ -951,6 +947,25 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("checked the plan"))
         );
+    }
+    #[test]
+    fn expanded_thinking_renders_markdown_without_continuation_rails() {
+        let lines = thinking_lines(
+            "**Assessing release limits**\n\n**Confirming publish workflow asset removal**",
+            80,
+            ThinkingState::Complete,
+            false,
+            ThinkingKind::Summary,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "- Thinking: Assessing release limits");
+        assert_eq!(rendered[1], "  Confirming publish workflow asset removal");
+        assert!(!rendered.iter().any(|line| line.contains('│')));
+        assert!(!rendered.iter().any(|line| line.contains("**")));
+        assert!(lines[1].spans.iter().any(|span| {
+            span.content.contains("Confirming") && span.style.add_modifier.contains(Modifier::BOLD)
+        }));
     }
 
     #[test]

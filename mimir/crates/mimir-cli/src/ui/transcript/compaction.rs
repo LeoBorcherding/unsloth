@@ -5,6 +5,8 @@ use crate::ui::theme;
 
 use super::tool::ToolOutputMode;
 
+use super::formatting::ASSISTANT_MARKER;
+
 pub(super) fn compaction_lines(
     notice: &HistoryCheckpointNotice,
     _width: u16,
@@ -37,7 +39,7 @@ fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
         ),
     };
     Line::from(vec![
-        Span::styled("● ", theme::tool_name_style()),
+        Span::styled(ASSISTANT_MARKER, theme::tool_name_style()),
         Span::styled(message, theme::tool_activity_detail_style()),
     ])
 }
@@ -80,7 +82,7 @@ mod tests {
             72,
             ToolOutputMode::Preview,
         );
-        assert_eq!(line_text(&manual[0]), "● The context has been compressed!");
+        assert_eq!(line_text(&manual[0]), "◆︎ The context has been compressed!");
         let automatic = compaction_lines(
             &notice(SessionCompactionTrigger::Automatic),
             72,

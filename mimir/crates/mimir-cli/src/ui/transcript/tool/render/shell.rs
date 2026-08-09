@@ -11,13 +11,14 @@ use super::super::super::super::{
     theme,
 };
 use super::super::super::formatting::{
-    normalize_tool_output_line, prefixed_line, tool_body_continuation_indent,
+    ASSISTANT_CONTINUATION_MARKER, normalize_tool_output_line, prefixed_line,
+    tool_body_continuation_indent,
 };
 use super::super::presentation::ToolHeadingTitleStyle;
 use super::layout::{
-    ASSISTANT_CONTINUATION_MARKER, TOOL_BODY_PREFIX, TOOL_BODY_RESERVED_COLS,
-    TOOL_BODY_START_PREFIX, TOOL_HEADER_PREFIX, activity_verb_style, mark_first_tool_body_line,
-    style_leading_prefix, styled_body_lines, tool_lead_style, tool_status_style, tool_title_style,
+    TOOL_BODY_PREFIX, TOOL_BODY_RESERVED_COLS, TOOL_BODY_START_PREFIX, TOOL_HEADER_PREFIX,
+    activity_verb_style, mark_first_tool_body_line, styled_body_lines, tool_lead_style,
+    tool_status_style, tool_title_style,
 };
 
 pub(in crate::ui::transcript::tool) struct ActivitySummary {
@@ -59,19 +60,11 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
 }
 
 fn wrap_shell_command_header_line(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let mut lines = wrap::adaptive_wrap_line(
+    wrap::adaptive_wrap_line(
         line,
         &WrapOptions::new(usize::from(width.max(1)))
             .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
-    );
-    for line in lines.iter_mut().skip(1) {
-        style_leading_prefix(
-            line,
-            ASSISTANT_CONTINUATION_MARKER,
-            theme::block_border_style(),
-        );
-    }
-    lines
+    )
 }
 
 fn wrap_shell_command_continuation(command: &Line<'_>, width: u16) -> Vec<Line<'static>> {
@@ -81,19 +74,11 @@ fn wrap_shell_command_continuation(command: &Line<'_>, width: u16) -> Vec<Line<'
     )];
     spans.extend(command.spans.iter().cloned());
     let line = Line::from(spans);
-    let mut lines = wrap::adaptive_wrap_line(
+    wrap::adaptive_wrap_line(
         &line,
         &WrapOptions::new(usize::from(width.max(1)))
             .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
-    );
-    for line in lines.iter_mut().skip(1) {
-        style_leading_prefix(
-            line,
-            ASSISTANT_CONTINUATION_MARKER,
-            theme::block_border_style(),
-        );
-    }
-    lines
+    )
 }
 
 fn line_has_content(line: &Line<'_>) -> bool {

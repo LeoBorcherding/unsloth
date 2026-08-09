@@ -28,8 +28,8 @@ fn update_status_output_uses_active_item_summary() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
-    assert_eq!(rendered[1], "│ └ ◐ in progress");
+    assert_eq!(rendered[0], "◆︎ Updated status: → Inspect Python package");
+    assert_eq!(rendered[1], "  └ ◐ in progress");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
@@ -60,8 +60,8 @@ fn update_status_completed_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Updated status: ✓ Summarize findings");
-    assert_eq!(rendered[1], "│ └ ✓ completed");
+    assert_eq!(rendered[0], "◆︎ Updated status: ✓ Summarize findings");
+    assert_eq!(rendered[1], "  └ ✓ completed");
 }
 
 #[test]
@@ -77,9 +77,9 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Full);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Read file");
-    assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
-    assert_eq!(rendered[2], "│ └ fn main() {}");
+    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[1], "  src/lib.rs [7 – 7 of 7]");
+    assert_eq!(rendered[2], "  └ fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
@@ -106,8 +106,8 @@ fn read_preview_shows_compact_event_and_total_range() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Read file");
-    assert_eq!(rendered[1], "│ /abs/big-file.ts [1 – 700 of 5,000]");
+    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[1], "  /abs/big-file.ts [1 – 700 of 5,000]");
     assert!(!rendered.iter().any(|line| line.contains("const x")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
@@ -130,9 +130,9 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Read files");
-    assert_eq!(rendered[1], "│ /repo/Cargo.toml [31 – 340 of 340]");
-    assert_eq!(rendered[2], "│ /repo/src/lib.rs [31 – 50 of 120]");
+    assert_eq!(rendered[0], "◆︎ Read files");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 340 of 340]");
+    assert_eq!(rendered[2], "  /repo/src/lib.rs [31 – 50 of 120]");
     assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
     assert!(!rendered.iter().any(|line| line.contains("resolver")));
     assert!(!rendered.iter().any(|line| line.contains("{}")));
@@ -153,8 +153,8 @@ fn read_file_preview_shows_compact_event_without_body() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Read file");
-    assert_eq!(rendered[1], "│ /repo/Cargo.toml [1 – 310 of 340]");
+    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 310 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[package]")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
@@ -174,7 +174,7 @@ fn file_view_full_output_shows_model_visibility_notes() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "│ └ const x = 1;"));
+    assert!(rendered.iter().any(|line| line == "  └ const x = 1;"));
     assert!(
         rendered
             .iter()
@@ -238,7 +238,7 @@ AnchorTwo§";
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "│ └ fn main() {}"));
+    assert!(rendered.iter().any(|line| line == "  └ fn main() {}"));
     assert!(!rendered.iter().any(|line| line.contains("[File Hash:")));
     assert!(!rendered.iter().any(|line| line.contains("[Lines:")));
     assert!(!rendered.iter().any(|line| line.contains("AnchorOne§")));
@@ -276,7 +276,7 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "│ └ empty file"));
+    assert!(rendered.iter().any(|line| line == "  └ empty file"));
 }
 
 #[test]
@@ -443,8 +443,8 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Read file");
-    assert_eq!(rendered[1], "│ src/lib.ts [1 – 20 of 20]");
+    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[1], "  src/lib.ts [1 – 20 of 20]");
     assert!(!rendered.iter().any(|line| line.contains("value")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
     assert!(
@@ -468,7 +468,7 @@ fn read_lead_keeps_path_only_without_range_data() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "│ src/lib.rs");
+    assert_eq!(rendered[1], "  src/lib.rs");
 }
 
 #[test]
@@ -485,6 +485,6 @@ fn read_output_wraps_under_content_column() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[2], "│ └ a very long line");
-    assert_eq!(rendered[3], "│   that wraps cleanly");
+    assert_eq!(rendered[2], "  └ a very long line");
+    assert_eq!(rendered[3], "    that wraps cleanly");
 }

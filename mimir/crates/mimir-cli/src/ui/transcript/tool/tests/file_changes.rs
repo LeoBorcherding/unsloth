@@ -21,7 +21,7 @@ fn assert_edit_profile_semantic_styles() {
         .find(|line| line_text(line).contains("+1  added"))
         .expect("edit profile: addition line");
     assert_eq!(
-        rendered[1], "│ src/main.rs · +1 -1 · 1 replacement",
+        rendered[1], "  src/main.rs · +1 -1 · 1 replacement",
         "edit profile summary"
     );
     assert_eq!(
@@ -127,10 +127,10 @@ fn assert_wide_sign_line_gutters() {
         .map(line_text)
         .collect::<Vec<_>>();
     for expected in [
-        "│     9  context",
-        "│   -10  old",
-        "│   +10  new",
-        "│   +11  more",
+        "      9  context",
+        "    -10  old",
+        "    +10  new",
+        "    +11  more",
     ] {
         assert!(
             rendered.iter().any(|line| line.trim_end() == expected),
@@ -199,8 +199,8 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.trim_end() == "│   - old"));
-    assert!(rendered.iter().any(|line| line.trim_end() == "│   + new"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "    - old"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "    + new"));
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
@@ -232,17 +232,17 @@ fn wide_replacement_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "│   -10  old")
+            .any(|line| line.trim_end() == "    -10  old")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "│   +10  new")
+            .any(|line| line.trim_end() == "    +10  new")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "│   +11  more")
+            .any(|line| line.trim_end() == "    +11  more")
     );
     assert!(!rendered.iter().any(|line| line.contains("10 old │")));
     assert!(!rendered.iter().any(|line| line.contains("10 new │")));
@@ -266,7 +266,7 @@ fn wide_insert_only_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "│   +14  ## Section 3")
+            .any(|line| line.trim_end() == "    +14  ## Section 3")
     );
     assert!(!rendered.iter().any(|line| line.contains("old │")));
     assert!(!rendered.iter().any(|line| line.contains("new │")));
@@ -302,7 +302,7 @@ fn compact_file_create_preview_renders_created_file_diff() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview[0], "● Created file");
+    assert_eq!(preview[0], "◆︎ Created file");
     assert!(
         preview
             .iter()
@@ -383,8 +383,8 @@ fn failed_file_change_uses_error_lifecycle_label() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Editing failed");
-    assert_eq!(rendered[1], "│ sample.txt");
+    assert_eq!(rendered[0], "◆︎ Editing failed");
+    assert_eq!(rendered[1], "  sample.txt");
     assert!(
         rendered
             .iter()
@@ -468,7 +468,7 @@ fn edit_file_profile_renders_file_change() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "│ README.md · +1 -1");
+    assert_eq!(rendered[1], "  README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
     assert!(rendered.iter().any(|line| line.contains("+1  new")));
     assert!(!rendered.iter().any(|line| line.contains("edits")));
@@ -518,5 +518,5 @@ fn edit_file_lead_is_plural_for_multi_file_change() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "│ 2 files · +2 -2");
+    assert_eq!(rendered[1], "  2 files · +2 -2");
 }

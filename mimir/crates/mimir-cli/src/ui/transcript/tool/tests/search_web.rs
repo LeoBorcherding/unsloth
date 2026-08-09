@@ -30,8 +30,8 @@ fn no_match_search_heading_uses_runtime_kind_and_input_subject() {
             .iter()
             .map(line_text)
             .collect::<Vec<_>>();
-        assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
-        assert_eq!(rendered[1], "│ └ No matches found.");
+        assert_eq!(rendered[0], "◆︎ No text matches: \"auto dream\"");
+        assert_eq!(rendered[1], "  └ No matches found.");
     }
 }
 
@@ -53,7 +53,7 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Found \"SearchIndex\" in crates · *.rs");
+    assert_eq!(rendered[0], "◆︎ Found \"SearchIndex\" in crates · *.rs");
 }
 
 #[test]
@@ -81,14 +81,14 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Found \"def main\"");
-    assert_eq!(rendered[1], "│ scripts/file_0.py [10]");
+    assert_eq!(rendered[0], "◆︎ Found \"def main\"");
+    assert_eq!(rendered[1], "  scripts/file_0.py [10]");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
-    assert!(rendered.iter().any(|line| line == "│ ..."));
-    assert!(rendered.iter().any(|line| line == "│ 2 files more"));
+    assert!(rendered.iter().any(|line| line == "  ..."));
+    assert!(rendered.iter().any(|line| line == "  2 files more"));
     assert!(
         rendered
             .iter()
@@ -117,8 +117,8 @@ fn glob_header_describes_pattern_matching() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No files matched: \"**/*.rs\"");
-    assert_eq!(rendered[1], "│ └ No files matched.");
+    assert_eq!(rendered[0], "◆︎ No files matched: \"**/*.rs\"");
+    assert_eq!(rendered[1], "  └ No files matched.");
 }
 
 #[test]
@@ -146,12 +146,12 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Found \"**/*.md\"");
-    assert_eq!(rendered[1], "│ docs/page_0.md");
+    assert_eq!(rendered[0], "◆︎ Found \"**/*.md\"");
+    assert_eq!(rendered[1], "  docs/page_0.md");
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
-    assert!(rendered.iter().any(|line| line == "│ ..."));
-    assert!(rendered.iter().any(|line| line == "│ 4 files more"));
+    assert!(rendered.iter().any(|line| line == "  ..."));
+    assert!(rendered.iter().any(|line| line == "  4 files more"));
     assert!(
         rendered
             .iter()
@@ -197,7 +197,7 @@ fn web_tools_get_specific_titles() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(fetch_rendered[0], "● Fetched URL: https://example.com");
+    assert_eq!(fetch_rendered[0], "◆︎ Fetched URL: https://example.com");
     assert_eq!(fetch_rendered.len(), 1);
     let fetch_header = tool_lines(&fetch, 80, ToolOutputMode::Preview)
         .into_iter()
@@ -211,8 +211,8 @@ fn web_tools_get_specific_titles() {
     assert_eq!(
         search_rendered,
         vec![
-            "● Searched web for \"rust tui\"".to_string(),
-            "│ Found 2 results".to_string()
+            "◆︎ Searched web for \"rust tui\"".to_string(),
+            "  Found 2 results".to_string()
         ]
     );
     let search_header = tool_lines(&search, 80, ToolOutputMode::Preview)
@@ -252,10 +252,40 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview, vec!["● Read skill: find-docs".to_string()]);
+    assert_eq!(preview, vec!["◆︎ Read skill: find-docs".to_string()]);
     assert!(
         full.iter()
             .any(|line| line.contains("# Documentation Lookup"))
+    );
+}
+#[test]
+fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
+    let web_search = cersei_tools::web_search::WebSearchTool::default();
+    let search = tool_with_input_presentation(
+        web_search.name(),
+        web_search.presentation(&json!({ "query": "rust tui" })),
+        json!({ "query": "rust tui" }),
+        None,
+    );
+    let fetch = tool_with_input_presentation(
+        cersei_tools::tool_names::WEB_FETCH,
+        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
+        json!({ "url": "https://example.com/docs" }),
+        None,
+    );
+
+    let rendered = grouped_exploration_lines(&[&search, &fetch], 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            "◆︎ Explored",
+            "  └ Search web rust tui",
+            "    Fetch https://example.com/docs",
+        ]
     );
 }
 
@@ -277,8 +307,8 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
     assert_eq!(
         rendered,
         vec![
-            "● Searched web for \"unlikely query\"".to_string(),
-            "│ No results found".to_string()
+            "◆︎ Searched web for \"unlikely query\"".to_string(),
+            "  No results found".to_string()
         ]
     );
 }
@@ -297,7 +327,7 @@ fn fetch_url_full_output_keeps_body() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Fetched URL: https://example.com");
+    assert_eq!(rendered[0], "◆︎ Fetched URL: https://example.com");
     assert!(rendered.iter().any(|line| line.contains("Example body")));
 }
 

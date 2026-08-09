@@ -15,16 +15,16 @@ use super::super::super::super::{
     theme,
 };
 use super::super::super::formatting::{
-    normalize_tool_output_line, prefixed_line, tool_body_continuation_indent,
+    ASSISTANT_CONTINUATION_MARKER, ASSISTANT_MARKER, normalize_tool_output_line, prefixed_line,
+    tool_body_continuation_indent,
 };
 use super::super::presentation::{ToolHeading, ToolHeadingSummary, ToolHeadingTitleStyle};
 
-pub(super) const ASSISTANT_CONTINUATION_MARKER: &str = "│ ";
-pub(super) const TOOL_HEADER_PREFIX: &str = "● ";
-pub(super) const TOOL_LEAD_PREFIX: &str = "│ ";
-pub(super) const TOOL_BODY_START_PREFIX: &str = "│ └ ";
-pub(super) const TOOL_BODY_PREFIX: &str = "│   ";
-pub(super) const TOOL_FOOTER_PREFIX: &str = "│ └ ";
+pub(super) const TOOL_HEADER_PREFIX: &str = ASSISTANT_MARKER;
+pub(super) const TOOL_LEAD_PREFIX: &str = "  ";
+pub(super) const TOOL_BODY_START_PREFIX: &str = "  └ ";
+pub(super) const TOOL_BODY_PREFIX: &str = "    ";
+pub(super) const TOOL_FOOTER_PREFIX: &str = "  └ ";
 pub(super) const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 pub(super) const TOOL_BODY_RESERVED_COLS: u16 = 4;
 
@@ -66,19 +66,11 @@ pub(in crate::ui::transcript::tool) fn tool_header_lines_with_prefix(
         append_heading_summary(&mut spans, summary);
     }
 
-    let mut lines = wrap::adaptive_wrap_line(
+    wrap::adaptive_wrap_line(
         &Line::from(spans),
         &WrapOptions::new(usize::from(width.max(1)))
             .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
-    );
-    for line in lines.iter_mut().skip(1) {
-        style_leading_prefix(
-            line,
-            ASSISTANT_CONTINUATION_MARKER,
-            theme::block_border_style(),
-        );
-    }
-    lines
+    )
 }
 
 pub(in crate::ui::transcript::tool) fn tool_lead_lines(
@@ -140,14 +132,6 @@ pub(super) fn styled_tool_lead_line(
             )
         })
         .collect()
-}
-
-pub(super) fn style_leading_prefix(line: &mut Line<'static>, prefix: &str, style: Style) {
-    if let Some(span) = line.spans.first_mut()
-        && span.content.as_ref() == prefix
-    {
-        span.style = style;
-    }
 }
 
 fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingSummary) {

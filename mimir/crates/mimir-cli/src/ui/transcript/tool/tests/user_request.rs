@@ -129,7 +129,7 @@ fn image_view_uses_semantic_exploration_summary() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Explored", "│ └ View image.webp"]);
+    assert_eq!(rendered, ["◆︎ Explored", "  └ View image.webp"]);
     assert!(!rendered.iter().any(|line| line.contains("Read image.webp")));
 }
 
@@ -149,7 +149,7 @@ fn image_view_presentation_drives_active_and_success_labels() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(running_lines, ["● Viewing Image image.webp"]);
+    assert_eq!(running_lines, ["◆︎ Viewing Image image.webp"]);
 
     let completed = tool_with_input_presentation(
         "view_image",
@@ -161,7 +161,7 @@ fn image_view_presentation_drives_active_and_success_labels() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(completed_lines, ["● Viewed Image image.webp"]);
+    assert_eq!(completed_lines, ["◆︎ Viewed Image image.webp"]);
     assert!(
         !completed_lines
             .iter()
@@ -185,7 +185,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
 
     assert_eq!(
         line_text(&completed_lines[0]),
-        "● Called ue-mcp.blueprint({\"asset\":\"Hero\"})"
+        "◆︎ Called ue-mcp.blueprint({\"asset\":\"Hero\"})"
     );
     assert_eq!(
         span_fg(&completed_lines[0], "ue-mcp"),
@@ -206,7 +206,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
 
     let running = ToolCall::running("mcp-2", "mcp", &input, presentation);
     let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview);
-    assert!(line_text(&running_lines[0]).starts_with("● Calling ue-mcp.blueprint("));
+    assert!(line_text(&running_lines[0]).starts_with("◆︎ Calling ue-mcp.blueprint("));
 }
 
 #[test]
@@ -223,6 +223,6 @@ fn interrupted_tool_never_renders_as_success() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(interrupted_lines[0].starts_with("● Ran"));
+    assert!(interrupted_lines[0].starts_with("◆︎ Ran"));
     assert!(!interrupted_lines[0].contains("success"));
 }

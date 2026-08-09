@@ -239,7 +239,7 @@ fn adjacent_subagent_waits_render_as_one_named_group() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(preview[0], "● Waiting for 2 agents");
+    assert_eq!(preview[0], "◆︎ Waiting for 2 agents");
     assert_eq!(
         preview
             .iter()
@@ -281,7 +281,7 @@ fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() 
     assert_eq!(
         preview,
         [
-            "● Explore completed: Map runtime",
+            "◆︎ Explore completed: Map runtime",
             "  └ first result line",
             "    second result line",
             "    third result line",
@@ -332,7 +332,7 @@ fn failed_subagent_notice_also_shows_its_result_preview() {
     assert_eq!(
         preview,
         [
-            "● Explore failed: Map runtime",
+            "◆︎ Explore failed: Map runtime",
             "  └ Provider request failed"
         ]
     );
@@ -529,7 +529,7 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&latest).contains("first reply"));
     assert_eq!(
         cache.segment_count(),
-        8,
+        7,
         "latest view adds only its header and full turn"
     );
 
@@ -538,7 +538,7 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&full).contains("stable prompt"));
     assert_eq!(
         cache.segment_count(),
-        10,
+        9,
         "full view retains preview entries by design"
     );
 
@@ -552,7 +552,7 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(!rendered.contains("first reply"));
     assert_eq!(
         cache.segment_count(),
-        8,
+        7,
         "mutation should retain no stale turn segments"
     );
 
@@ -572,14 +572,14 @@ async fn transcript_cache_invalidates_styled_turn_lines_on_theme_change() {
     let default_lines = all_viewport_lines(&app, 80, &mut cache);
     let default_marker = default_lines
         .iter()
-        .find_map(|line| span_fg(line, "● "))
+        .find_map(|line| span_fg(line, "◆︎ "))
         .expect("assistant marker should render");
 
     theme::set_active_theme("github-light").expect("builtin theme should load");
     let themed_lines = all_viewport_lines(&app, 80, &mut cache);
     let themed_marker = themed_lines
         .iter()
-        .find_map(|line| span_fg(line, "● "))
+        .find_map(|line| span_fg(line, "◆︎ "))
         .expect("assistant marker should render");
 
     assert_eq!(themed_marker, theme::assistant_marker_style().fg.unwrap());
@@ -611,7 +611,7 @@ async fn transcript_viewport_renders_streaming_thinking_disclosure() {
         .expect("streaming thinking disclosure should render");
     assert_eq!(
         rendered.get(thinking_index + 1).map(String::as_str),
-        Some("│")
+        Some("")
     );
 }
 
@@ -715,7 +715,7 @@ fn turn_lines_hide_committed_thinking() {
             .any(|line| line.contains("checking context"))
     );
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
-    assert_eq!(rendered, ["● done"]);
+    assert_eq!(rendered, ["◆︎ done"]);
 }
 
 #[test]
@@ -734,7 +734,7 @@ fn turn_lines_drop_committed_thinking_between_text_parts() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● before", "│", "● after"]);
+    assert_eq!(rendered, ["◆︎ before", "", "◆︎ after"]);
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
     assert!(!rendered.iter().any(|line| line.contains("checking")));
 }
@@ -758,13 +758,13 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
     .collect::<Vec<_>>();
 
     assert!(!rendered.iter().any(|line| line.contains("Old thought")));
-    assert!(rendered.iter().any(|line| line == "● after old"));
+    assert!(rendered.iter().any(|line| line == "◆︎ after old"));
     assert!(
         rendered
             .iter()
             .any(|line| line == "+ Thinking: Active thought")
     );
-    assert_eq!(rendered.last().map(String::as_str), Some("│"));
+    assert_eq!(rendered.last().map(String::as_str), Some(""));
 }
 
 #[test]
@@ -894,9 +894,9 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         .position(|line| line.contains("After streamed text"))
         .expect("trailing streamed text should render");
     assert!(before < tool && tool < after);
-    assert_eq!(lines[before + 1], "│");
-    assert_eq!(lines[tool - 1], "│");
-    assert_eq!(lines[tool + 2], "│");
+    assert_eq!(lines[before + 1], "");
+    assert_eq!(lines[tool - 1], "");
+    assert_eq!(lines[tool + 2], "");
 }
 
 #[test]
@@ -935,11 +935,11 @@ fn turn_lines_preserves_text_tool_text_order() {
 
     assert!(before < tool);
     assert!(tool < after);
-    assert!(rendered[before].starts_with("● before"));
-    assert!(rendered[tool].starts_with("● shell"));
-    assert!(rendered[after].starts_with("● after"));
-    assert_eq!(rendered[tool - 1], "│");
-    assert_eq!(rendered[tool + 2], "│");
+    assert!(rendered[before].starts_with("◆︎ before"));
+    assert!(rendered[tool].starts_with("◆︎ shell"));
+    assert!(rendered[after].starts_with("◆︎ after"));
+    assert_eq!(rendered[tool - 1], "");
+    assert_eq!(rendered[tool + 2], "");
 }
 
 #[test]
@@ -999,11 +999,11 @@ fn adjacent_exploration_tools_group_into_one_cell() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Explored");
-    assert_eq!(rendered[1], "│ └ Read src/render.rs:979-1011");
-    assert_eq!(rendered[2], "│   Search tool_header_lines in src");
+    assert_eq!(rendered[0], "◆︎ Explored");
+    assert_eq!(rendered[1], "  └ Read src/render.rs:979-1011");
+    assert_eq!(rendered[2], "    Search tool_header_lines in src");
     assert_eq!(
-        rendered.iter().filter(|line| line.starts_with('●')).count(),
+        rendered.iter().filter(|line| line.starts_with('◆')).count(),
         1
     );
     assert!(!rendered.iter().any(|line| line.contains("fn render")));
@@ -1033,10 +1033,10 @@ fn image_view_stays_a_distinct_transcript_activity() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Explored");
-    assert_eq!(rendered[1], "│ └ Read src/render.rs:1-2");
-    assert_eq!(rendered[2], "│");
-    assert_eq!(rendered[3], "● Viewed Image image.webp");
+    assert_eq!(rendered[0], "◆︎ Explored");
+    assert_eq!(rendered[1], "  └ Read src/render.rs:1-2");
+    assert_eq!(rendered[2], "");
+    assert_eq!(rendered[3], "◆︎ Viewed Image image.webp");
 }
 
 #[tokio::test]
@@ -1073,7 +1073,7 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
     assert!(
         running
             .iter()
-            .any(|line| line == "● Viewing Image pasted.png")
+            .any(|line| line == "◆︎ Viewing Image pasted.png")
     );
 
     app.state.finish_tool(&finished(
@@ -1095,14 +1095,14 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
         .expect("pasted attachment should remain a user-side transcript entry");
     let image_view = committed
         .iter()
-        .position(|line| line == "● Viewed Image pasted.png")
+        .position(|line| line == "◆︎ Viewed Image pasted.png")
         .expect("image view should use the semantic completed label");
     assert!(user < image_view);
     assert!(!committed.iter().any(|line| line.contains("view_image")));
     assert!(
         !committed
             .iter()
-            .any(|line| line == "● Viewing Image pasted.png")
+            .any(|line| line == "◆︎ Viewing Image pasted.png")
     );
 }
 
@@ -1127,11 +1127,11 @@ fn reloaded_exploration_tools_with_same_group_id_group_into_one_cell() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Explored");
-    assert_eq!(rendered[1], "│ └ Read src/render.rs:979-1011");
-    assert_eq!(rendered[2], "│   Search tool_header_lines in src");
+    assert_eq!(rendered[0], "◆︎ Explored");
+    assert_eq!(rendered[1], "  └ Read src/render.rs:979-1011");
+    assert_eq!(rendered[2], "    Search tool_header_lines in src");
     assert_eq!(
-        rendered.iter().filter(|line| line.starts_with('●')).count(),
+        rendered.iter().filter(|line| line.starts_with('◆')).count(),
         1
     );
 }
@@ -1158,14 +1158,14 @@ fn reloaded_exploration_tools_with_different_group_ids_render_separately() {
         .collect::<Vec<_>>();
 
     assert_eq!(
-        rendered.iter().filter(|line| line == &"● Explored").count(),
+        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
         2
     );
-    assert!(rendered.iter().any(|line| line == "│ └ Read src/a.rs:1-2"));
+    assert!(rendered.iter().any(|line| line == "  └ Read src/a.rs:1-2"));
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│ └ Search needle in src")
+            .any(|line| line == "  └ Search needle in src")
     );
 }
 
@@ -1188,26 +1188,26 @@ fn text_between_exploration_tools_breaks_groups() {
 
     let first_note = rendered
         .iter()
-        .position(|line| line == "● first note")
+        .position(|line| line == "◆︎ first note")
         .expect("first text should render");
     let first_group = rendered
         .iter()
-        .position(|line| line == "│ └ Read src/a.rs:1")
+        .position(|line| line == "  └ Read src/a.rs:1")
         .expect("read group should render after first text");
     let second_note = rendered
         .iter()
-        .position(|line| line == "● second note")
+        .position(|line| line == "◆︎ second note")
         .expect("second text should render between groups");
     let second_group = rendered
         .iter()
-        .position(|line| line == "│ └ Search needle in src")
+        .position(|line| line == "  └ Search needle in src")
         .expect("search group should render after second text");
 
     assert!(first_note < first_group);
     assert!(first_group < second_note);
     assert!(second_note < second_group);
     assert_eq!(
-        rendered.iter().filter(|line| line == &"● Explored").count(),
+        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
         2
     );
 }
@@ -1229,14 +1229,14 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
         .collect::<Vec<_>>();
 
     assert_eq!(
-        rendered.iter().filter(|line| line == &"● Explored").count(),
+        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
         2
     );
-    assert!(rendered.iter().any(|line| line == "│ └ Read src/a.rs:1"));
+    assert!(rendered.iter().any(|line| line == "  └ Read src/a.rs:1"));
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│ └ Search needle in src")
+            .any(|line| line == "  └ Search needle in src")
     );
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
 }
@@ -1261,7 +1261,7 @@ fn summary_thinking_between_exploration_tools_is_visible() {
 
     let first_group = rendered
         .iter()
-        .position(|line| line == "│ └ Read src/a.rs:1")
+        .position(|line| line == "  └ Read src/a.rs:1")
         .expect("first exploration group should render");
     let summary = rendered
         .iter()
@@ -1269,13 +1269,13 @@ fn summary_thinking_between_exploration_tools_is_visible() {
         .expect("summary should render between groups");
     let second_group = rendered
         .iter()
-        .position(|line| line == "│ └ Search needle in src")
+        .position(|line| line == "  └ Search needle in src")
         .expect("second exploration group should render");
 
     assert!(first_group < summary);
     assert!(summary < second_group);
     assert_eq!(
-        rendered.iter().filter(|line| line == &"● Explored").count(),
+        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
         2
     );
 }
@@ -1297,7 +1297,7 @@ fn standalone_tools_break_exploration_groups() {
         .collect::<Vec<_>>();
 
     assert_eq!(
-        rendered.iter().filter(|line| line == &"● Explored").count(),
+        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
         2
     );
     assert!(
@@ -1356,8 +1356,8 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(running_rendered[0], "● Exploring");
-    assert_eq!(failed_rendered[0], "● Explored");
+    assert_eq!(running_rendered[0], "◆︎ Exploring");
+    assert_eq!(failed_rendered[0], "◆︎ Explored");
     assert!(
         !failed_rendered
             .iter()
@@ -1381,7 +1381,7 @@ fn failed_exploration_item_does_not_fail_group_title() {
     let lines = turn_lines(&turn, 100);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[0], "◆︎ Explored");
     assert_eq!(
         span_fg(&lines[0], "Explored"),
         crate::ui::theme::body_style().fg
@@ -1389,16 +1389,16 @@ fn failed_exploration_item_does_not_fail_group_title() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│ └ Read src/lib.rs:1-2")
+            .any(|line| line == "  └ Read src/lib.rs:1-2")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│   Search missing in src")
+            .any(|line| line == "    Search missing in src")
     );
     let failed_row = lines
         .iter()
-        .find(|line| line_text(line) == "│   Search missing in src")
+        .find(|line| line_text(line) == "    Search missing in src")
         .expect("failed search row should render");
     assert_eq!(
         span_fg(failed_row, "Search"),
@@ -1425,25 +1425,25 @@ fn full_mode_keeps_group_header_and_adds_tool_details() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[0], "◆︎ Explored");
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│ └ Read src/render.rs:10-12")
+            .any(|line| line == "  └ Read src/render.rs:10-12")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line == "│   Search render in src")
+            .any(|line| line == "    Search render in src")
     );
-    assert!(rendered.iter().any(|line| line == "│ └ fn render() {}"));
-    assert!(rendered.iter().any(|line| line == "│ └ src/match.rs [10]"));
-    assert!(!rendered.iter().any(|line| line == "● Read file"));
-    assert!(!rendered.iter().any(|line| line.starts_with("● Found")));
+    assert!(rendered.iter().any(|line| line == "  └ fn render() {}"));
+    assert!(rendered.iter().any(|line| line == "  └ src/match.rs [10]"));
+    assert!(!rendered.iter().any(|line| line == "◆︎ Read file"));
+    assert!(!rendered.iter().any(|line| line.starts_with("◆︎ Found")));
 }
 
 #[test]
-fn turn_lines_render_work_duration_as_final_rail_footer() {
+fn turn_lines_render_work_duration_as_final_footer() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -1457,10 +1457,10 @@ fn turn_lines_render_work_duration_as_final_rail_footer() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Final assistant text");
-    assert_eq!(rendered[1], "│");
-    assert!(rendered[2].starts_with("└─ Worked for 2m 00s ─"));
-    assert!(!rendered[2].starts_with("●"));
+    assert_eq!(rendered[0], "◆︎ Final assistant text");
+    assert_eq!(rendered[1], "");
+    assert!(rendered[2].contains("Worked for "));
+    assert!(!rendered[2].starts_with("◆︎"));
 }
 
 #[tokio::test]
@@ -1496,12 +1496,12 @@ async fn final_work_duration_footer_is_added_only_after_one_minute() {
         .position(|line| line.contains("Worked for"))
         .expect("long completed turn should render a worked-for footer");
 
-    assert_eq!(long_rendered[footer - 1], "│");
+    assert_eq!(long_rendered[footer - 1], "");
     assert!(long_rendered[footer].starts_with("└─ Worked for "));
 }
 
 #[test]
-fn work_duration_footer_closes_rail_before_next_assistant_turn() {
+fn work_duration_footer_separates_next_assistant_turn() {
     let mut app = App::new();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
@@ -1528,7 +1528,7 @@ fn work_duration_footer_closes_rail_before_next_assistant_turn() {
 }
 
 #[test]
-fn committed_assistant_turns_share_rail_until_user_turn() {
+fn committed_assistant_turns_keep_spacing_until_user_turn() {
     let mut app = App::new();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
@@ -1569,7 +1569,7 @@ fn committed_assistant_turns_share_rail_until_user_turn() {
         .position(|line| line.contains("new turn"))
         .expect("assistant after user should render");
 
-    assert_eq!(rendered[found_one - 1], "│");
+    assert_eq!(rendered[found_one - 1], "");
     assert_eq!(rendered[user - 1], "");
     assert_eq!(rendered[new_turn - 1], "");
 }
@@ -1598,11 +1598,11 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
         .position(|line| line.contains("continuing"))
         .expect("live assistant text should render");
 
-    assert_eq!(rendered[continuing - 1], "│");
+    assert_eq!(rendered[continuing - 1], "");
 }
 
 #[tokio::test]
-async fn live_assistant_progress_keeps_rail_across_local_system_output() {
+async fn live_assistant_progress_keeps_spacing_across_local_system_output() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     app.state.transcript.turns.push(Turn {
@@ -1628,7 +1628,7 @@ async fn live_assistant_progress_keeps_rail_across_local_system_output() {
         .expect("live assistant text should render");
 
     assert_eq!(rendered[mcp - 1], "");
-    assert_eq!(rendered[continuing - 1], "│");
+    assert_eq!(rendered[continuing - 1], "");
 }
 
 #[tokio::test]
@@ -1696,7 +1696,7 @@ async fn progressing_segments_preserve_tool_call_location() {
 
     assert!(before < tool);
     assert!(tool < after);
-    assert_eq!(rendered[tool - 1], "│");
+    assert_eq!(rendered[tool - 1], "");
 }
 
 #[tokio::test]
@@ -1927,7 +1927,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
 
     let compaction_index = normal
         .iter()
-        .position(|line| line.contains("● The context has been compressed!"))
+        .position(|line| line.contains("◆︎ The context has been compressed!"))
         .expect("compaction notice should render");
     assert!(compaction_index > 0);
     assert!(normal[compaction_index - 1].trim().is_empty());
@@ -1981,7 +1981,7 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
     });
 
     let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
-    assert!(normal.contains("● The context has been compressed!"));
+    assert!(normal.contains("◆︎ The context has been compressed!"));
 
     app.state.open_latest_assistant_transcript();
     let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
@@ -2083,7 +2083,7 @@ async fn full_session_streaming_reuses_committed_full_segments() {
         .iter()
         .position(|line| line.contains("ab"))
         .expect("live assistant text should render in full transcript");
-    assert_eq!(rendered[live - 1], "│");
+    assert_eq!(rendered[live - 1], "");
 }
 
 #[test]

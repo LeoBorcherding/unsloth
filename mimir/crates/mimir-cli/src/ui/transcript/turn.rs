@@ -20,31 +20,6 @@ pub(super) struct LivePartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
 }
 
-pub(super) fn assistant_turns_connect(current: &Turn, next: &Turn) -> bool {
-    current.role == TurnRole::Assistant
-        && next.role == TurnRole::Assistant
-        && !assistant_turn_closes_rail(current)
-}
-
-pub(super) fn assistant_turn_closes_rail(turn: &Turn) -> bool {
-    turn.parts
-        .last()
-        .is_some_and(|part| matches!(part, TurnPart::WorkDuration(_)))
-}
-
-pub(super) fn separator_before_live_turn(turns: &[Turn]) -> Line<'static> {
-    let connects = turns.iter().rev().find_map(|turn| match turn.role {
-        TurnRole::Assistant => Some(!assistant_turn_closes_rail(turn)),
-        TurnRole::User => Some(false),
-        TurnRole::System => None,
-    });
-    if connects.unwrap_or(false) {
-        rail_gap_line()
-    } else {
-        Line::default()
-    }
-}
-
 #[cfg(test)]
 pub(super) fn turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
     turn_lines_with_mode(turn, width, ToolOutputMode::Preview)
@@ -246,7 +221,7 @@ fn render_part_segments(
             push_part_segments(&mut segments, &mut rendered_part, part_segments);
         }
         if rendered_active_thinking {
-            push_segment_rail_gap_if_needed(&mut segments);
+            push_segment_gap_if_needed(&mut segments);
         }
         index = index.saturating_add(1);
     }
@@ -269,7 +244,7 @@ fn push_part_segments(
     part_segments: Vec<Arc<[Line<'static>]>>,
 ) {
     if *rendered_part {
-        push_segment_rail_gap_if_needed(segments);
+        push_segment_gap_if_needed(segments);
     }
     segments.extend(
         part_segments
@@ -279,13 +254,13 @@ fn push_part_segments(
     *rendered_part = true;
 }
 
-fn push_segment_rail_gap_if_needed(segments: &mut Vec<Arc<[Line<'static>]>>) {
+fn push_segment_gap_if_needed(segments: &mut Vec<Arc<[Line<'static>]>>) {
     if segments
         .last()
         .and_then(|segment| segment.last())
         .is_some_and(|line| !line.spans.is_empty())
     {
-        segments.push(shared_lines(vec![rail_gap_line()]));
+        segments.push(shared_lines(vec![Line::default()]));
     }
 }
 
@@ -301,10 +276,6 @@ fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
     if lines.last().is_some_and(|line| !line.spans.is_empty()) {
         lines.push(Line::default());
     }
-}
-
-pub(super) fn rail_gap_line() -> Line<'static> {
-    Line::from(Span::styled("│", theme::block_border_style()))
 }
 
 fn exploration_group_at(

@@ -26,6 +26,8 @@ impl ToolInput {
         let pattern = string_argument(arguments, "pattern");
         let query = string_argument(arguments, "query");
         let command = string_argument(arguments, "command");
+        let shell_action = string_argument(arguments, "action");
+        let terminal_id = string_argument(arguments, "terminal_id");
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
         let plan_update =
@@ -64,6 +66,8 @@ impl ToolInput {
         Self {
             summary,
             command,
+            shell_action,
+            terminal_id,
             question,
             ask_questions,
             path: tool_path_arg,

@@ -23,10 +23,7 @@ use super::{
     STARTUP_SPLASH_MESSAGE_GAP_ROWS, VISIBLE_OVERSCAN_ROWS,
     cell::ThinkingState,
     tool::ToolOutputMode,
-    turn::{
-        LivePartsRenderCache, assistant_turns_connect, rail_gap_line,
-        render_live_parts_segments_with_cache, separator_before_live_turn, turn_lines_with_mode,
-    },
+    turn::{LivePartsRenderCache, render_live_parts_segments_with_cache, turn_lines_with_mode},
 };
 
 #[derive(Debug, Default)]
@@ -166,18 +163,6 @@ enum TranscriptSegmentKey {
         output_mode: ToolOutputMode,
         theme_revision: u64,
     },
-    Separator {
-        session_scope: u64,
-        index: usize,
-        current_version: u64,
-        next_version: u64,
-        theme_revision: u64,
-    },
-    LiveSeparator {
-        session_scope: u64,
-        transcript_generation: u64,
-        theme_revision: u64,
-    },
     NoResponse {
         width: u16,
         theme_revision: u64,
@@ -307,33 +292,6 @@ impl TranscriptRenderCache {
                     && *theme_revision == epoch.theme_revision
                     && turns.get(*index).is_some()
                     && *version == app.state.transcript.turn_render_version(*index)
-            }
-            TranscriptSegmentKey::Separator {
-                session_scope,
-                index,
-                current_version,
-                next_version,
-                theme_revision,
-            } => {
-                *session_scope == epoch.session_scope
-                    && *theme_revision == epoch.theme_revision
-                    && turns.get(*index).is_some()
-                    && turns.get(index.saturating_add(1)).is_some()
-                    && *current_version == app.state.transcript.turn_render_version(*index)
-                    && *next_version
-                        == app
-                            .state
-                            .transcript
-                            .turn_render_version(index.saturating_add(1))
-            }
-            TranscriptSegmentKey::LiveSeparator {
-                session_scope,
-                transcript_generation,
-                theme_revision,
-            } => {
-                *session_scope == epoch.session_scope
-                    && *transcript_generation == epoch.transcript_generation
-                    && *theme_revision == epoch.theme_revision
             }
             TranscriptSegmentKey::OptimisticTurn {
                 session_scope,
@@ -582,8 +540,8 @@ impl TranscriptRenderCache {
                 continue;
             }
             segments.push(lines);
-            if let Some(next_turn) = turns.get(index + 1) {
-                segments.push(self.separator_segment(app, index, turn, next_turn));
+            if index + 1 < turns.len() {
+                segments.push(self.blank_segment(1));
             }
         }
         segments
@@ -606,7 +564,7 @@ impl TranscriptRenderCache {
         }
 
         if committed_has_lines {
-            segments.push(self.live_separator_segment(app));
+            segments.push(self.blank_segment(1));
         }
         if has_progressing {
             segments.extend(progressing);
@@ -691,49 +649,6 @@ impl TranscriptRenderCache {
                 theme_revision: theme::theme_revision(),
             },
             || turn_lines_with_mode(turn, width, output_mode),
-        )
-    }
-
-    fn separator_segment(
-        &mut self,
-        app: &App,
-        index: usize,
-        current: &Turn,
-        next: &Turn,
-    ) -> Arc<[Line<'static>]> {
-        let current_version = app.state.transcript.turn_render_version(index);
-        let next_version = app
-            .state
-            .transcript
-            .turn_render_version(index.saturating_add(1));
-        self.cached_segment(
-            TranscriptSegmentKey::Separator {
-                session_scope: transcript_session_scope(app),
-                index,
-                current_version,
-                next_version,
-
-                theme_revision: theme::theme_revision(),
-            },
-            || {
-                if assistant_turns_connect(current, next) {
-                    vec![rail_gap_line()]
-                } else {
-                    vec![Line::default()]
-                }
-            },
-        )
-    }
-
-    fn live_separator_segment(&mut self, app: &App) -> Arc<[Line<'static>]> {
-        self.cached_segment(
-            TranscriptSegmentKey::LiveSeparator {
-                session_scope: transcript_session_scope(app),
-                transcript_generation: app.state.transcript_generation(),
-
-                theme_revision: theme::theme_revision(),
-            },
-            || vec![separator_before_live_turn(&app.state.transcript.turns)],
         )
     }
 

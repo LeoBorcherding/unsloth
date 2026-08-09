@@ -4,6 +4,9 @@ use super::super::theme;
 
 const TAB_REPLACEMENT: &str = "    ";
 
+pub(super) const ASSISTANT_MARKER: &str = "◆︎ ";
+pub(super) const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DiffLineKind {
     Header,

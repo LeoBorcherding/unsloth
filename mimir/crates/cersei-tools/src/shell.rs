@@ -691,6 +691,7 @@ where
         loop {
             let read = reader.read(&mut chunk).await?;
             if read == 0 {
+                log.lock().await.file.flush().await?;
                 return Ok(());
             }
             let mut log = log.lock().await;

@@ -52,7 +52,7 @@ pub(super) fn highlighted_span_fg(
 }
 
 pub(super) fn is_tool_body_row(line: &str) -> bool {
-    line.starts_with("│ └ ") || line.starts_with("│   ")
+    line.starts_with("  └ ") || line.starts_with("    ")
 }
 
 pub(super) fn tool_with_kind(

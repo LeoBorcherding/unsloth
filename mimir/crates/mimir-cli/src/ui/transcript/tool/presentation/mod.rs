@@ -126,12 +126,11 @@ pub(super) fn tool_transcript_view(
             ToolHeading::plain(exploration_title(tool.status))
         }
         ToolDisplayKind::Mcp if tool.input.mcp_invocation.is_some() => mcp_heading(tool),
-        ToolDisplayKind::Mcp => ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
-            .with_colon_summary(non_empty_summary(tool)),
-        ToolDisplayKind::Shell | ToolDisplayKind::Generic => {
+        ToolDisplayKind::Mcp | ToolDisplayKind::Generic => {
             ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
                 .with_colon_summary(non_empty_summary(tool))
         }
+        ToolDisplayKind::Shell => shell_heading(tool),
         ToolDisplayKind::Web => web_heading(tool),
         ToolDisplayKind::FileRead => ToolHeading::plain(read_title(tool)),
         ToolDisplayKind::ImageView => image_heading(tool),
@@ -158,6 +157,27 @@ pub(super) fn tool_transcript_view(
         detail_policy,
         grouping,
     }
+}
+
+fn shell_heading(tool: &ToolCall) -> ToolHeading {
+    let action = tool.input.shell_action.as_deref().unwrap_or("run");
+    let title = match (action, tool.status) {
+        ("inspect", ToolStatus::Preparing | ToolStatus::Running) => "Inspecting terminal",
+        ("inspect", ToolStatus::Done) => "Inspected terminal",
+        ("inspect", ToolStatus::Error) => "Terminal inspection failed",
+        ("inspect", ToolStatus::Interrupted) => "Terminal inspection interrupted",
+        ("terminate", ToolStatus::Preparing | ToolStatus::Running) => "Terminating terminal",
+        ("terminate", ToolStatus::Done) => "Terminated terminal",
+        ("terminate", ToolStatus::Error) => "Terminal termination failed",
+        ("terminate", ToolStatus::Interrupted) => "Terminal termination interrupted",
+        _ => lifecycle_label(tool).unwrap_or(&tool.name),
+    };
+    let summary = if matches!(action, "inspect" | "terminate") {
+        tool.input.terminal_id.clone()
+    } else {
+        non_empty_summary(tool)
+    };
+    ToolHeading::plain(title).with_colon_summary(summary)
 }
 
 fn plan_heading(tool: &ToolCall) -> ToolHeading {

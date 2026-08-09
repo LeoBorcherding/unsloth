@@ -23,6 +23,10 @@ pub(super) enum ToolActivity {
     Edit,
     Run,
     Status,
+    WebFetch {
+        url: String,
+    },
+
     WebSearch {
         query: String,
     },
@@ -67,6 +71,8 @@ impl ToolActivity {
 
             Self::Search { query, paths } => vec![search_summary(query, paths)],
             Self::List { paths } => vec![list_summary(paths)],
+            Self::WebFetch { url } => vec![format!("Fetch {url}")],
+
             Self::WebSearch { query } => vec![format!("Search web {query}")],
             Self::Edit | Self::Run | Self::Status => Vec::new(),
         }
@@ -76,9 +82,10 @@ impl ToolActivity {
         match self {
             Self::Read { files, .. } => !files.is_empty(),
             Self::ViewImage { path } => !path.is_empty(),
-            Self::Search { query, .. } => !query.is_empty(),
+            Self::Search { query, .. } | Self::WebSearch { query } => !query.is_empty(),
             Self::List { paths } => !paths.is_empty(),
-            Self::Edit | Self::Run | Self::Status | Self::WebSearch { .. } => false,
+            Self::WebFetch { url } => !url.is_empty(),
+            Self::Edit | Self::Run | Self::Status => false,
         }
     }
 }
@@ -99,11 +106,15 @@ pub(super) fn activity_from_tool(tool: &ToolCall, kind: ToolDisplayKind) -> Tool
         | ToolDisplayKind::Plan
         | ToolDisplayKind::Answer
         | ToolDisplayKind::UserRequest => ToolActivity::Status,
-        ToolDisplayKind::Web => tool
-            .input
-            .query
-            .clone()
-            .map_or(ToolActivity::Run, |query| ToolActivity::WebSearch { query }),
+        ToolDisplayKind::Web => tool.input.query.clone().map_or_else(
+            || {
+                tool.input
+                    .url
+                    .clone()
+                    .map_or(ToolActivity::Run, |url| ToolActivity::WebFetch { url })
+            },
+            |query| ToolActivity::WebSearch { query },
+        ),
         ToolDisplayKind::Shell
         | ToolDisplayKind::Generic
         | ToolDisplayKind::Agent

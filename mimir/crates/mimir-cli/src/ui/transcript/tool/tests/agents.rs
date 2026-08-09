@@ -46,7 +46,7 @@ fn completed_intermediate_answer_renders_full_semantic_output_without_json() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(rendered.starts_with("● Answered\n│ └ Yes—the plan"));
+    assert!(rendered.starts_with("◆︎ Answered\n  └ Yes—the plan"));
     assert!(rendered.contains("### Why"));
     assert!(rendered.contains("public API stable"));
     assert!(!rendered.contains("full_answer"));
@@ -106,7 +106,7 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
+    assert_eq!(rendered, ["◆︎ Explore started: Map runtime contracts"]);
     assert!(
         !rendered
             .iter()
@@ -145,7 +145,7 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["● Explore started: Map runtime contracts"]);
+    assert_eq!(rendered, ["◆︎ Explore started: Map runtime contracts"]);
     let expanded = tool_lines(&tool, 100, ToolOutputMode::Full)
         .iter()
         .map(line_text)
@@ -208,15 +208,15 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
 
     assert_eq!(
         completed_lines[0],
-        "● Explore completed: Map runtime contracts"
+        "◆︎ Explore completed: Map runtime contracts"
     );
     assert_eq!(
         completed_lines[1..],
         [
-            "│ └ first finding",
-            "│   second finding",
-            "│   third finding",
-            "│ └ ctrl+t to see the full output",
+            "  └ first finding",
+            "    second finding",
+            "    third finding",
+            "  └ ctrl+t to see the full output",
         ]
     );
     assert!(!completed_lines[0].contains("token"));
@@ -251,8 +251,8 @@ fn agent_result_wait_input_controls_running_heading_without_showing_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(waiting, ["● Waiting for agent"]);
-    assert_eq!(checking, ["● Checking agent"]);
+    assert_eq!(waiting, ["◆︎ Waiting for agent"]);
+    assert_eq!(checking, ["◆︎ Checking agent"]);
     assert!(!waiting[0].contains("agent-2026-opaque"));
     assert!(!checking[0].contains("agent-2026-opaque"));
 }
@@ -277,7 +277,7 @@ fn completed_agent_result_keeps_substantive_output_and_human_summary() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Agent result: Map runtime contracts");
+    assert_eq!(rendered[0], "◆︎ Agent result: Map runtime contracts");
     assert!(
         rendered
             .iter()
@@ -320,9 +320,9 @@ fn nonterminal_agent_check_is_compact_but_errors_remain_visible() {
 
     assert_eq!(
         running_rendered,
-        ["● Checking agent result: Map runtime contracts"]
+        ["◆︎ Checking agent result: Map runtime contracts"]
     );
-    assert_eq!(error_rendered[0], "● Agent result failed");
+    assert_eq!(error_rendered[0], "◆︎ Agent result failed");
     assert!(
         error_rendered
             .iter()
@@ -376,9 +376,9 @@ fn agent_guidance_uses_semantic_headings_and_hides_success_acknowledgement() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(running, ["● Steering agent"]);
-    assert_eq!(done, ["● Sent agent guidance"]);
-    assert_eq!(error[0], "● Agent guidance failed");
+    assert_eq!(running, ["◆︎ Steering agent"]);
+    assert_eq!(done, ["◆︎ Sent agent guidance"]);
+    assert_eq!(error[0], "◆︎ Agent guidance failed");
     assert!(error.iter().any(|line| line.contains("no longer running")));
     assert!(
         running
