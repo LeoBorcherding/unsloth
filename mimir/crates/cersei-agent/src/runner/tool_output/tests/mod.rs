@@ -66,7 +66,7 @@ fn shell_result(raw: String, exit_code: i32) -> ToolResult {
         "newCwd": "/repo",
         "exitCode": exit_code,
         "timedOut": false,
-        "background": false,
+        "status": "completed",
         "duration_ms": 321
     }))
 }

@@ -5,7 +5,7 @@ use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
 use cersei_types::PlanArtifactIdentity;
 use cersei_types::PlanProposal;
 
-use super::frontmatter::slug_for_prompt;
+use super::frontmatter::strip_timestamp_prefix;
 use super::markdown::{parse_sections, sections_from_proposal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +99,7 @@ impl PlanDocument {
             }
         }
 
-        let session_prefix = slug_for_prompt(&self.session_id);
-        let scoped_prefix = format!("{session_prefix}-");
-        let slug = self.slug.strip_prefix(&scoped_prefix).unwrap_or(&self.slug);
+        let slug = strip_timestamp_prefix(&self.slug);
         let slug = slug.trim_matches('-');
         if slug.is_empty() {
             "plan".to_string()

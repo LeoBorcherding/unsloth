@@ -2,6 +2,19 @@ use super::super::*;
 
 use super::support::*;
 
+fn timestamped_plan_path(root: &std::path::Path, plan_slug: &str) -> Option<std::path::PathBuf> {
+    let suffix = format!("-{plan_slug}.md");
+    std::fs::read_dir(root.join(".mimir").join("plans"))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(&suffix))
+        })
+}
+
 #[tokio::test]
 async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -202,7 +215,7 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
         .plan
         .document()
         .expect("reducer must expose the persisted plan");
-    assert_eq!(document.slug, "session-a-structured-plan");
+    assert!(document.slug.ends_with("-structured-plan"));
     assert!(
         document.path.exists(),
         "event must cross the PlanStore seam"
@@ -469,22 +482,17 @@ fn plan_updated_replaces_content_without_moving_current_artifact() {
         .document()
         .expect("replacement plan should be current");
 
-    assert_eq!(document.slug, "session-a-original-plan");
+    assert!(document.slug.ends_with("-original-plan"));
     assert_eq!(
         document.proposal.as_ref().map(|plan| plan.name.as_str()),
         Some("Replacement plan")
     );
     assert!(document.markdown.contains("Ship the structured plan."));
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-original-plan.md")
-            .exists()
+    assert_eq!(
+        timestamped_plan_path(tmp.path(), "original-plan").as_deref(),
+        Some(document.path.as_path())
     );
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/session-a-replacement-plan.md")
-            .exists()
-    );
+    assert!(timestamped_plan_path(tmp.path(), "replacement-plan").is_none());
     assert!(!app.state.view.is_streaming);
     assert_eq!(
         app.state.input_surface(),
@@ -511,11 +519,7 @@ fn plan_submitted_event_is_ignored_outside_plan_mode() {
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
     assert_eq!(app.state.view.status, "Plan ignored · not in Plan Mode");
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/session-a-structured-plan.md")
-            .exists()
-    );
+    assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
 #[test]
@@ -533,11 +537,7 @@ fn plan_submitted_event_for_other_session_is_ignored() {
 
     assert!(app.state.plan.document().is_none());
     assert_eq!(app.state.view.status, "Plan ignored · session mismatch");
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/session-a-structured-plan.md")
-            .exists()
-    );
+    assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
         .plan
         .document()
         .expect("lifecycle plan should restore");
-    assert_eq!(document.slug, "session-a-old-plan");
+    assert!(document.slug.ends_with("-old-plan"));
     assert!(document.markdown.contains("Ship the structured plan."));
     assert_registered_plan_artifact(&app, document, "old-plan");
     assert!(!app.state.plan.is_view_open());
@@ -1288,11 +1288,7 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
         app.state.input_surface(),
         crate::state::InputSurface::Prompt
     );
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-ship-feature.md")
-            .exists()
-    );
+    assert!(timestamped_plan_path(tmp.path(), "ship-feature").is_some());
     assert!(app.state.view.status.starts_with("Plan saved · "));
 }
 
@@ -1600,11 +1596,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
         .expect("saved-stopped artifact should remain readable");
     assert_eq!(cold_document.markdown, saved.markdown);
 
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-ship-feature.md")
-            .exists()
-    );
+    assert!(timestamped_plan_path(tmp.path(), "ship-feature").is_some());
     assert!(app.state.view.status.starts_with("Plan saved · "));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
@@ -1652,7 +1644,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
         .plan
         .document()
         .expect("saved plan should stay loaded after Ctrl-P");
-    assert_eq!(document.slug, "session-a-ship-feature");
+    assert!(document.slug.ends_with("-ship-feature"));
     assert!(resumed.state.plan.is_view_open());
     assert_eq!(
         resumed.state.input_surface(),
@@ -1684,9 +1676,12 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     )
     .await;
     complete_agent_turn(&mut app);
-    let plan_path = temp
-        .path()
-        .join(".mimir/plans/session-a-ship-feature.md")
+    let plan_path = app
+        .state
+        .plan
+        .document()
+        .expect("submitted plan should be loaded")
+        .path
         .display()
         .to_string();
 
@@ -1739,7 +1734,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .latest_plan_lifecycle
         .as_ref()
         .expect("durable owner should expose the current lifecycle");
-    assert_eq!(durable.artifact.slug, "session-a-ship-feature");
+    assert!(durable.artifact.slug.ends_with("-ship-feature"));
     assert_eq!(durable.artifact.display_name, "ship-feature");
 
     assert!(projection.model_messages.iter().all(|message| {

@@ -10,7 +10,7 @@ use cersei_types::{Message, text::truncate_middle_with_marker};
 use crate::{Agent, ExecutionController, ExecutionPhase};
 
 const RECENT_OBSERVATION_LIMIT: usize = 8;
-const BACKGROUND_PROCESS_LIMIT: usize = 4;
+const RETAINED_TERMINAL_LIMIT: usize = 4;
 const WORKSPACE_FACT_LIMIT: usize = 6;
 const WORKSPACE_PATH_LIMIT: usize = 4;
 const RUNTIME_TEXT_CHAR_LIMIT: usize = 320;
@@ -188,6 +188,9 @@ pub(super) fn observation_from_tool_result(
     if let Some(duration_millis) = duration_millis {
         observation = observation.with_duration_millis(duration_millis);
     }
+    if let Some(session_id) = shell_execution.and_then(|execution| execution.session_id) {
+        observation = observation.with_shell_session_id(session_id);
+    }
     observation.with_paths(paths)
 }
 pub(super) fn is_validation_command(command: &str) -> bool {
@@ -331,24 +334,29 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
         );
     }
 
-    let processes = agent
+    let terminals = agent
         .runtime
         .tool_runtime
-        .background_processes()
-        .into_iter()
-        .take(BACKGROUND_PROCESS_LIMIT)
-        .collect::<Vec<_>>();
-    if !processes.is_empty() {
-        text.push_str("- Background processes:");
-        for process in processes {
+        .retained_terminal_snapshots(RETAINED_TERMINAL_LIMIT);
+    if !terminals.is_empty() {
+        text.push_str("- Retained terminals:");
+        for terminal in terminals {
             let _ = write!(
                 text,
-                "\n  - pid {} cwd {} command: {} log: {}",
-                process.pid,
-                bounded_runtime_path(Path::new(&process.cwd), &agent.runtime.working_dir),
-                bounded_runtime_text(&process.command),
-                bounded_runtime_path(&process.log_path, &agent.runtime.working_dir)
+                "\n  - session {} {} unread={} duration_ms={} cwd {} command: {}",
+                terminal.session_id,
+                terminal.status.as_str(),
+                terminal.has_unread_output,
+                terminal.duration_ms,
+                bounded_runtime_path(Path::new(&terminal.cwd), &agent.runtime.working_dir),
+                bounded_runtime_text(&terminal.command),
             );
+            if let Some(exit_code) = terminal.exit_code {
+                let _ = write!(text, " exit={exit_code}");
+            }
+            if let Some(reason) = terminal.termination_reason {
+                let _ = write!(text, " reason={}", bounded_runtime_text(&reason));
+            }
         }
         text.push('\n');
     }
@@ -470,17 +478,30 @@ fn shell_observation_summary(
     shell_execution: Option<&cersei_tools::ShellExecutionMetadata>,
     is_error: bool,
 ) -> String {
-    let command = command.unwrap_or("<unknown command>");
+    let command = command
+        .or_else(|| shell_execution.map(|execution| execution.command.as_str()))
+        .unwrap_or("<unknown command>");
     let state = match shell_execution {
         Some(execution) if execution.timed_out => "timed out".to_string(),
-        Some(execution) if execution.background => "started in background".to_string(),
+        Some(execution)
+            if execution.status == Some(cersei_tools::RetainedTerminalStatus::Running) =>
+        {
+            execution.session_id.map_or_else(
+                || "running".to_string(),
+                |id| format!("running as session {id}"),
+            )
+        }
         Some(execution) => execution.exit_code.map_or_else(
             || {
-                if is_error {
-                    "failed".to_string()
-                } else {
-                    "completed".to_string()
-                }
+                execution
+                    .status
+                    .map_or_else(
+                        || {
+                            if is_error { "failed" } else { "completed" }
+                        },
+                        cersei_tools::RetainedTerminalStatus::as_str,
+                    )
+                    .to_string()
             },
             |exit_code| format!("exited {exit_code}"),
         ),
@@ -655,6 +676,56 @@ mod tests {
         let rendered = assemble(&agent(), &ExecutionController::new(None), &[]);
 
         assert!(!rendered.contains("Work status:"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_terminal_state_remains_dynamic_after_checkpoint_history() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::shell::ShellTool)
+            .build()
+            .expect("agent");
+        let launched = super::super::execute_tool_once(
+            &agent,
+            cersei_tools::tool_names::SHELL.to_string(),
+            serde_json::json!({
+                "command": "sleep 1",
+                "yield_time_ms": 250
+            }),
+            None,
+        )
+        .await
+        .expect("retained shell should launch");
+        let execution = cersei_tools::ShellExecutionMetadata::from_details(&launched.details)
+            .expect("shell execution metadata");
+        let session_id = execution.session_id.expect("running shell session");
+        assert_eq!(
+            execution.status,
+            Some(cersei_tools::RetainedTerminalStatus::Running)
+        );
+        let checkpoint = Message::user(
+            "History processor:\nDeterministic facts checkpointed during the active task.",
+        );
+
+        let running = assemble(
+            &agent,
+            &ExecutionController::new(None),
+            std::slice::from_ref(&checkpoint),
+        );
+        assert!(running.contains(&format!("session {session_id} running")));
+        assert!(running.contains("command: sleep 1"));
+
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        let completed = assemble(
+            &agent,
+            &ExecutionController::new(None),
+            std::slice::from_ref(&checkpoint),
+        );
+        assert!(completed.contains(&format!("session {session_id} completed")));
+        assert!(completed.contains("duration_ms="));
+        assert!(completed.contains("exit=0"));
+        assert!(!completed.contains(&format!("session {session_id} running")));
     }
 
     #[test]

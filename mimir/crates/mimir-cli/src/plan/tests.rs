@@ -3,8 +3,13 @@ use std::path::Path;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 use super::PlanStore;
-use super::frontmatter::{normalize_markdown, slug_for_prompt};
+use super::frontmatter::{normalize_markdown, slug_for_prompt, strip_timestamp_prefix};
 use super::markdown::{parse_sections, submitted_plan_markdown};
+
+fn assert_timestamped_slug(slug: &str, plan_slug: &str) {
+    assert_eq!(strip_timestamp_prefix(slug), plan_slug);
+    assert_eq!(slug.len(), 20 + plan_slug.len());
+}
 
 #[test]
 fn normalize_replaces_frontmatter_with_session_id() {
@@ -297,16 +302,18 @@ fn save_submitted_writes_session_scoped_plan_file() {
         .save_submitted("session-b", &plan)
         .expect("second structured plan should save");
 
-    assert_eq!(document.slug, "session-a-structured-plan");
-    assert!(
-        document
-            .path
-            .ends_with(Path::new(".mimir/plans/session-a-structured-plan.md"))
+    assert_timestamped_slug(&document.slug, "structured-plan");
+    assert_timestamped_slug(&other_session_document.slug, "structured-plan-2");
+    assert_eq!(
+        document.path.file_name().and_then(|name| name.to_str()),
+        Some(format!("{}.md", document.slug).as_str())
     );
-    assert!(
+    assert_eq!(
         other_session_document
             .path
-            .ends_with(Path::new(".mimir/plans/session-b-structured-plan.md"))
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some(format!("{}.md", other_session_document.slug).as_str())
     );
     assert_ne!(document.path, other_session_document.path);
     assert!(document.markdown.contains("sessionId: session-a"));
@@ -403,15 +410,16 @@ fn save_submitted_uses_available_artifact_when_slug_exists() {
         .save_submitted("session-a", &plan)
         .expect("review-pending plan should use a new artifact");
 
-    assert_eq!(original.slug, "session-a-repeat-plan");
-    assert_eq!(replacement.slug, "session-a-repeat-plan-2");
+    assert_timestamped_slug(&original.slug, "repeat-plan");
+    assert_timestamped_slug(&replacement.slug, "repeat-plan-2");
     assert_ne!(replacement.path, original.path);
     assert!(!replacement.markdown.contains("status:"));
+    let original_slug = original.slug.clone();
     let original = store
-        .load("session-a", "session-a-repeat-plan")
+        .load("session-a", &original_slug)
         .expect("original plan should load")
         .expect("original plan should still exist");
-    assert_eq!(original.slug, "session-a-repeat-plan");
+    assert_eq!(original.slug, original_slug);
 }
 
 #[test]

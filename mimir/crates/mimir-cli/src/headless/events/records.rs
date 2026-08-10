@@ -347,27 +347,21 @@ fn shell_metadata(details: &Value) -> Value {
     let Some(details) = details.as_object() else {
         return Value::Null;
     };
-    let mut fields = [
-        "shell",
+    let fields = [
         "cwd",
         "newCwd",
+        "envChangedKeys",
+        "envRemoved",
         "exitCode",
         "timedOut",
-        "background",
         "duration_ms",
-        "stdoutOmittedBytes",
-        "stderrOmittedBytes",
         "requestedTimeoutSeconds",
         "grantedTimeoutSeconds",
         "deadlineLimited",
-        "terminationState",
         "terminationReason",
-        "terminalId",
+        "sessionId",
         "status",
-        "cursor",
-        "nextCursor",
-        "logBytes",
-        "hasMore",
+        "hasUnreadOutput",
     ]
     .into_iter()
     .filter_map(|field| {
@@ -376,14 +370,6 @@ fn shell_metadata(details: &Value) -> Value {
             .map(|value| (field.to_string(), value.clone()))
     })
     .collect::<serde_json::Map<_, _>>();
-    if let Some(delta) = details.get("envDelta").and_then(Value::as_object) {
-        let mut keys = delta.keys().cloned().collect::<Vec<_>>();
-        keys.sort_unstable();
-        fields.insert("envChangedKeys".to_string(), json!(keys));
-    }
-    if let Some(removed) = details.get("envRemoved") {
-        fields.insert("envRemoved".to_string(), removed.clone());
-    }
     if fields.is_empty() {
         Value::Null
     } else {
@@ -420,7 +406,7 @@ mod tests {
         let projected = shell_metadata(&json!({
             "exitCode": 0,
             "terminationReason": "completed",
-            "envDelta": {"API_TOKEN": "secret", "PATH": "/bin"},
+            "envChangedKeys": ["API_TOKEN", "PATH"],
             "envRemoved": ["OLD_VALUE"]
         }));
 

@@ -51,6 +51,8 @@ pub struct RuntimeObservation {
     pub paths: Vec<String>,
     #[serde(default)]
     pub workspace_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_session_id: Option<u32>,
 }
 
 impl RuntimeObservation {
@@ -70,6 +72,7 @@ impl RuntimeObservation {
             duration_millis: None,
             paths: Vec::new(),
             workspace_revision: 0,
+            shell_session_id: None,
         }
     }
 
@@ -84,6 +87,13 @@ impl RuntimeObservation {
     #[must_use]
     pub const fn with_duration_millis(mut self, duration_millis: u64) -> Self {
         self.duration_millis = Some(duration_millis);
+        self
+    }
+
+    /// Associates lifecycle updates for one retained shell session.
+    #[must_use]
+    pub const fn with_shell_session_id(mut self, session_id: u32) -> Self {
+        self.shell_session_id = Some(session_id);
         self
     }
 

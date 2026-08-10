@@ -47,7 +47,7 @@ fn typed_shell_metadata_round_trips_through_tool_details() {
         "cwd": "/repo",
         "newCwd": "/repo/crates",
         "duration_ms": 42,
-        "background": false
+        "status": "completed"
     }));
     let details = result.details();
     let restored = ShellExecutionMetadata::from_details(&details).unwrap();

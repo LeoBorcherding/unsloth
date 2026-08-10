@@ -6,19 +6,21 @@ use cersei_types::{PlanArtifactIdentity, PlanProposal};
 use super::artifact::PlanArtifactSnapshot;
 use super::document::PlanDocument;
 use super::frontmatter::{
-    frontmatter_session_id, normalize_markdown, slug_for_prompt, submitted_plan_slug,
+    frontmatter_session_id, normalize_markdown, slug_for_prompt, timestamped_plan_slug,
 };
 use super::markdown::submitted_plan_markdown;
 
 #[derive(Debug, Clone)]
 pub struct PlanStore {
     root: PathBuf,
+    timestamp: String,
 }
 
 impl PlanStore {
     pub fn for_cwd(cwd: impl AsRef<Path>) -> Self {
         Self {
             root: cwd.as_ref().join(".mimir").join("plans"),
+            timestamp: chrono::Utc::now().format("%Y-%m-%dt%H-%M-%S").to_string(),
         }
     }
 
@@ -61,7 +63,7 @@ impl PlanStore {
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(&plan.name);
         let scoped_slug =
-            self.available_submitted_slug(&submitted_plan_slug(session_id, &plan_slug));
+            self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
         let path = self.path_for_slug(&scoped_slug);
         self.save_submitted_at(session_id, scoped_slug, path, plan)
     }
@@ -100,7 +102,7 @@ impl PlanStore {
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(display_name);
         let scoped_slug =
-            self.available_submitted_slug(&submitted_plan_slug(target_session_id, &plan_slug));
+            self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
         self.save(target_session_id, &scoped_slug, &source.markdown)
     }
 

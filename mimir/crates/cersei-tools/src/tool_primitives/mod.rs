@@ -4,16 +4,13 @@
 //! are built on. Use them directly to build custom tools with fine-grained control.
 //!
 //! ```rust,ignore
-//! use cersei_tools::tool_primitives::{fs, diff, process, http, search, git};
+//! use cersei_tools::tool_primitives::{fs, diff, http, search, git};
 //!
 //! // Read a file with line numbers
 //! let content = fs::read_file(path, 0, 100).await?;
 //!
 //! // Produce a unified diff
 //! let patch = diff::unified_diff(&old_text, &new_text, 3);
-//!
-//! // Execute a command
-//! let output = process::exec("cargo test", Default::default()).await?;
 //!
 //! // Search files
 //! let matches = search::grep("TODO", path, Default::default()).await?;
@@ -29,7 +26,6 @@ pub mod diff;
 pub mod fs;
 pub mod git;
 pub mod http;
-pub mod process;
 
 pub mod process_control;
 pub mod search;

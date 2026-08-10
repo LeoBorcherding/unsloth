@@ -162,22 +162,28 @@ pub(super) fn tool_transcript_view(
 fn shell_heading(tool: &ToolCall) -> ToolHeading {
     let action = tool.input.shell_action.as_deref().unwrap_or("run");
     let title = match (action, tool.status) {
-        ("inspect", ToolStatus::Preparing | ToolStatus::Running) => "Inspecting terminal",
-        ("inspect", ToolStatus::Done) => "Inspected terminal",
-        ("inspect", ToolStatus::Error) => "Terminal inspection failed",
-        ("inspect", ToolStatus::Interrupted) => "Terminal inspection interrupted",
-        ("terminate", ToolStatus::Preparing | ToolStatus::Running) => "Terminating terminal",
-        ("terminate", ToolStatus::Done) => "Terminated terminal",
-        ("terminate", ToolStatus::Error) => "Terminal termination failed",
-        ("terminate", ToolStatus::Interrupted) => "Terminal termination interrupted",
+        ("inspect", ToolStatus::Preparing | ToolStatus::Running) => "Waiting for retained terminal",
+        ("inspect", ToolStatus::Done) => "Waited for retained terminal",
+        ("inspect", ToolStatus::Error) => "Retained terminal wait failed",
+        ("inspect", ToolStatus::Interrupted) => "Retained terminal wait interrupted",
+        ("terminate", ToolStatus::Preparing | ToolStatus::Running) => {
+            "Terminating retained terminal"
+        }
+        ("terminate", ToolStatus::Done) => "Terminated retained terminal",
+        ("terminate", ToolStatus::Error) => "Retained terminal termination failed",
+        ("terminate", ToolStatus::Interrupted) => "Retained terminal termination interrupted",
         _ => lifecycle_label(tool).unwrap_or(&tool.name),
     };
-    let summary = if matches!(action, "inspect" | "terminate") {
-        tool.input.terminal_id.clone()
+    let heading = ToolHeading::plain(title);
+    if matches!(action, "inspect" | "terminate") {
+        heading.with_colon_summary(
+            tool.input
+                .session_id
+                .map(|session_id| session_id.to_string()),
+        )
     } else {
-        non_empty_summary(tool)
-    };
-    ToolHeading::plain(title).with_colon_summary(summary)
+        heading.with_colon_summary(non_empty_summary(tool))
+    }
 }
 
 fn plan_heading(tool: &ToolCall) -> ToolHeading {

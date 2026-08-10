@@ -202,7 +202,8 @@ pub struct ToolInput {
     pub summary: String,
     pub command: Option<String>,
     pub shell_action: Option<String>,
-    pub terminal_id: Option<String>,
+
+    pub session_id: Option<u32>,
     pub question: Option<String>,
     pub ask_questions: Vec<AskUserQuestion>,
     pub path: Option<String>,

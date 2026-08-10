@@ -394,13 +394,13 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Inspected terminal: terminal-42"),
-        ("terminate", "◆︎ Terminated terminal: terminal-42"),
+        ("inspect", "◆︎ Waited for retained terminal: 4242"),
+        ("terminate", "◆︎ Terminated retained terminal: 4242"),
     ] {
         let tool = tool_with_input_kind(
             cersei_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
-            serde_json::json!({ "action": action, "terminal_id": "terminal-42" }),
+            serde_json::json!({ "action": action, "session_id": 4242 }),
             None,
         );
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -416,16 +416,16 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        ("inspect", "◆︎ Terminal inspection interrupted: terminal-42"),
+        ("inspect", "◆︎ Retained terminal wait interrupted: 4242"),
         (
             "terminate",
-            "◆︎ Terminal termination interrupted: terminal-42",
+            "◆︎ Retained terminal termination interrupted: 4242",
         ),
     ] {
         let mut tool = tool_with_input_kind(
             cersei_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
-            serde_json::json!({ "action": action, "terminal_id": "terminal-42" }),
+            serde_json::json!({ "action": action, "session_id": 4242 }),
             None,
         );
         tool.status = ToolStatus::Interrupted;

@@ -1,11 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::tool_primitives::process_control;
 
 use crate::file_context::{FileContextRecord, FileContextSource};
 
@@ -32,9 +30,9 @@ pub struct ToolRuntimeState {
     planning: Arc<parking_lot::Mutex<PlanningRuntimeState>>,
     shell_state: Arc<parking_lot::Mutex<ShellState>>,
 
-    shell_execution: Arc<tokio::sync::Mutex<()>>,
-    background_processes: Arc<parking_lot::Mutex<Vec<BackgroundProcess>>>,
-    active_shell_processes: Arc<parking_lot::Mutex<Vec<ActiveShellProcess>>>,
+    shell_execution_sequence: Arc<AtomicU64>,
+    shell_state_sequence: Arc<AtomicU64>,
+    pub(crate) retained_terminals: Arc<crate::retained_terminal::RetainedTerminalStore>,
     ask_user_request: Arc<parking_lot::Mutex<Option<Arc<AskUserPending>>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
@@ -50,40 +48,6 @@ fn trim_workspace_facts<T>(facts: &mut Vec<T>) {
     if overflow > 0 {
         facts.drain(..overflow);
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackgroundProcessStatus {
-    Running,
-    Completed,
-    Failed,
-    Terminated,
-}
-
-/// Background process started by an agent shell tool.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackgroundProcess {
-    pub terminal_id: String,
-
-    pub started_at_ms: u64,
-    pub pid: u32,
-    pub cwd: String,
-    pub command: String,
-    pub log_path: PathBuf,
-
-    pub status: BackgroundProcessStatus,
-    pub exit_code: Option<i32>,
-    pub duration_ms: Option<u64>,
-    pub termination_reason: Option<String>,
-}
-
-/// Foreground shell process currently owned by this runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveShellProcess {
-    pub pid: u32,
-    pub cwd: String,
-    pub command: String,
 }
 
 #[derive(Default)]
@@ -221,7 +185,14 @@ impl ToolRuntimeState {
     pub fn record_runtime_observation(&self, mut observation: RuntimeObservation) {
         observation.workspace_revision = self.workspace_revision();
         observation.normalize();
+        let shell_session_id = observation.shell_session_id;
         let mut observations = self.runtime_observations.lock();
+        if let Some(shell_session_id) = shell_session_id {
+            observations
+                .values
+                .retain(|existing| existing.shell_session_id != Some(shell_session_id));
+        }
+
         observations.sequence = observations.sequence.saturating_add(1);
         observation.sequence = observations.sequence;
         observations.values.push(observation);
@@ -462,10 +433,25 @@ impl ToolRuntimeState {
         Arc::clone(&self.shell_state)
     }
 
-    /// Serializes foreground commands that mutate persistent cwd and environment state.
+    /// Starts one shell execution with a deterministic state-update sequence.
     #[must_use]
-    pub fn shell_execution_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.shell_execution)
+    pub fn begin_shell_execution(&self) -> (u64, ShellState) {
+        let sequence = self
+            .shell_execution_sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        (sequence, self.shell_state.lock().clone())
+    }
+
+    /// Applies a completed shell state unless a later-launched command already won.
+    pub fn persist_shell_state_if_latest(&self, sequence: u64, state: ShellState) -> bool {
+        let mut shell_state = self.shell_state.lock();
+        if self.shell_state_sequence.load(Ordering::Acquire) > sequence {
+            return false;
+        }
+        self.shell_state_sequence.store(sequence, Ordering::Release);
+        *shell_state = state;
+        true
     }
 
     /// Returns a shell state snapshot.
@@ -474,117 +460,14 @@ impl ToolRuntimeState {
         self.shell_state.lock().clone()
     }
 
-    /// Tracks a background process started by this runtime.
-    pub fn track_background_process(&self, process: BackgroundProcess) {
-        const MAX_RETAINED_TERMINALS: usize = 32;
-        let mut processes = self.background_processes.lock();
-        processes.push(process);
-        while processes.len() > MAX_RETAINED_TERMINALS {
-            let Some(index) = processes
-                .iter()
-                .position(|process| process.status != BackgroundProcessStatus::Running)
-            else {
-                break;
-            };
-            let removed = processes.remove(index);
-            let _ = std::fs::remove_file(removed.log_path);
-        }
-    }
-
-    /// Records a terminal background-process state while retaining it for inspection.
-    pub fn finish_background_process(
-        &self,
-        terminal_id: &str,
-        status: BackgroundProcessStatus,
-        exit_code: Option<i32>,
-        duration_ms: u64,
-        reason: &str,
-    ) {
-        if let Some(process) = self
-            .background_processes
-            .lock()
-            .iter_mut()
-            .find(|process| process.terminal_id == terminal_id)
-        {
-            process.status = status;
-            process.exit_code = exit_code;
-            process.duration_ms = Some(duration_ms);
-            process.termination_reason = Some(reason.to_string());
-        }
-    }
-
-    /// Tracks an active foreground shell process for cancellation cleanup.
-    pub fn track_active_shell_process(&self, process: ActiveShellProcess) {
-        self.active_shell_processes.lock().push(process);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_shell_processes_snapshot(&self) -> Vec<ActiveShellProcess> {
-        self.active_shell_processes.lock().clone()
-    }
-
-    /// Stops tracking a foreground shell process after normal completion.
-    pub fn untrack_active_shell_process(&self, pid: u32) {
-        let mut processes = self.active_shell_processes.lock();
-        processes.retain(|process| process.pid != pid);
-    }
-
-    /// Terminates active foreground shell processes.
-    pub async fn cancel_active_shell_executions(&self) {
-        let processes = std::mem::take(&mut *self.active_shell_processes.lock());
-        for process in processes {
-            process_control::terminate_process_tree(process.pid).await;
-        }
-    }
-
-    /// Terminates tracked foreground and background shell process trees.
-    ///
-    /// Persistent cwd/environment state and terminal records remain available until explicit
-    /// session cleanup so callers can inspect authoritative termination state and logs.
-    pub async fn terminate_shell_processes(&self) {
-        self.cancel_active_shell_executions().await;
-        let running = self
-            .background_processes()
-            .into_iter()
-            .filter(|process| process.status == BackgroundProcessStatus::Running)
-            .collect::<Vec<_>>();
-        let mut terminations = tokio::task::JoinSet::new();
-        for process in &running {
-            terminations.spawn(process_control::terminate_process_tree(process.pid));
-        }
-        while terminations.join_next().await.is_some() {}
-        for process in running {
-            self.finish_background_process(
-                &process.terminal_id,
-                BackgroundProcessStatus::Terminated,
-                None,
-                unix_time_millis().saturating_sub(process.started_at_ms),
-                "session_terminated",
-            );
-        }
-    }
-
-    /// Returns background processes started by this runtime.
-    #[must_use]
-    pub fn background_processes(&self) -> Vec<BackgroundProcess> {
-        self.background_processes.lock().clone()
-    }
-
-    /// Returns one retained background terminal by its stable identifier.
-    #[must_use]
-    pub fn background_process(&self, terminal_id: &str) -> Option<BackgroundProcess> {
-        self.background_processes
-            .lock()
-            .iter()
-            .find(|process| process.terminal_id == terminal_id)
-            .cloned()
-    }
-
     /// Clears shell state and terminates any remaining processes.
     pub fn clear_shell_state(&self) {
-        *self.shell_state.lock() = ShellState::default();
-        cleanup_active_shell_processes(&std::mem::take(&mut *self.active_shell_processes.lock()));
-        cleanup_background_processes(&std::mem::take(&mut *self.background_processes.lock()));
+        let mut shell_state = self.shell_state.lock();
+        self.shell_execution_sequence.store(0, Ordering::Release);
+        self.shell_state_sequence.store(0, Ordering::Release);
+        *shell_state = ShellState::default();
+        drop(shell_state);
+        self.clear_retained_terminals();
     }
 }
 pub(crate) fn unix_time_millis() -> u64 {
@@ -595,25 +478,47 @@ pub(crate) fn unix_time_millis() -> u64 {
         })
 }
 
-fn cleanup_active_shell_processes(processes: &[ActiveShellProcess]) {
-    for process in processes {
-        process_control::terminate_process_tree_blocking(process.pid);
-    }
-}
-
-fn cleanup_background_processes(processes: &[BackgroundProcess]) {
-    for process in processes {
-        if process.status == BackgroundProcessStatus::Running {
-            process_control::terminate_process_tree_blocking(process.pid);
-        }
-        let _ = std::fs::remove_file(&process.log_path);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::RuntimeObservationKind;
+
+    #[test]
+    fn later_shell_launch_prevents_stale_state_overwrite() {
+        let state = ToolRuntimeState::new();
+        let (first, _) = state.begin_shell_execution();
+        let (second, _) = state.begin_shell_execution();
+        let latest = ShellState {
+            cwd: Some(PathBuf::from("/latest")),
+            ..ShellState::default()
+        };
+        assert!(state.persist_shell_state_if_latest(second, latest.clone()));
+        assert!(!state.persist_shell_state_if_latest(
+            first,
+            ShellState {
+                cwd: Some(PathBuf::from("/stale")),
+                ..ShellState::default()
+            }
+        ));
+        assert_eq!(state.shell_state_snapshot().cwd, latest.cwd);
+    }
+
+    #[test]
+    fn correlated_observations_supersede_stale_lifecycle_state() {
+        let state = ToolRuntimeState::new();
+        state.record_runtime_observation(
+            RuntimeObservation::new(RuntimeObservationKind::Shell, "shell", "running")
+                .with_shell_session_id(1234),
+        );
+        state.record_runtime_observation(
+            RuntimeObservation::new(RuntimeObservationKind::Shell, "shell", "completed")
+                .with_shell_session_id(1234),
+        );
+        let observations = state.runtime_observations(8);
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].summary, "completed");
+        assert_eq!(observations[0].sequence, 2);
+    }
 
     #[test]
     fn runtime_observations_are_bounded() {

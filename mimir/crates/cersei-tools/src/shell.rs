@@ -1,34 +1,28 @@
-//! Unified shell tool adapter.
-//!
-//! Shell detection, state wrapping, process control, and lifecycle cleanup live in focused
-//! runtime primitives under `tool_primitives` and `runtime_state`.
+//! Unified retained shell execution.
 
-use crate::tool_primitives::process::{
-    self as pproc, ActiveProcessRegistration, ExecOptions, ExecOutput,
-};
+use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+use crate::retained_terminal::{RetainedShellState, RetainedTerminal, RetainedTerminalTimeout};
+
+use crate::runtime_state::unix_time_millis;
 use crate::tool_primitives::process_control;
 use crate::tool_primitives::shell::{
     DetectedShell, STATE_FILE_ENV, ShellKind, ShellStatePayload, default_shell,
     parse_state_payload, wrap_state_command,
 };
-use async_trait::async_trait;
-
-use serde::Deserialize;
-use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
-use std::fs::OpenOptions;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Instant;
-
-use crate::runtime_state::unix_time_millis;
-
 use crate::{
-    PermissionLevel, ShellState, Tool, ToolContext, ToolContract, ToolDisplayKind,
+    PermissionLevel, RetainedTerminalStatus, ShellOutputDelta, ShellOutputEmitter,
+    ShellOutputStream, ShellState, Tool, ToolContext, ToolContract, ToolDisplayKind,
     ToolDisplayLabels, ToolPresentation, ToolResult,
 };
 
@@ -36,9 +30,14 @@ use crate::{
 pub struct ShellTool;
 
 const MAX_TERMINAL_READ_BYTES: u64 = 64 * 1024;
-
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINAL_LOG_TRUNCATION_MARKER: &[u8] = b"\n...[terminal output truncated]...\n";
+const DEFAULT_RUN_YIELD_MS: u64 = 10_000;
+const MIN_RUN_YIELD_MS: u64 = 250;
+const MAX_RUN_YIELD_MS: u64 = 30_000;
+const DEFAULT_INSPECT_YIELD_MS: u64 = 10_000;
+const MIN_INSPECT_YIELD_MS: u64 = 5_000;
+const MAX_INSPECT_YIELD_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,10 +56,8 @@ struct ShellInput {
     #[serde(default)]
     command: String,
     timeout_seconds: Option<u64>,
-    #[serde(default)]
-    background: bool,
-    terminal_id: Option<String>,
-    cursor: Option<u64>,
+    session_id: Option<u32>,
+    yield_time_ms: Option<u64>,
 }
 
 #[async_trait]
@@ -100,41 +97,33 @@ impl Tool for ShellTool {
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "Optional timeout in seconds (default 120, max 600)."
+                    "description": "Total command lifetime in seconds (default 120, max 600)."
                 },
-                "background": {
-                    "type": "boolean",
-                    "description": "Start action=run in a retained background terminal."
-                },
-                "terminal_id": {
-                    "type": "string",
-                    "description": "Stable terminal identifier for inspect or terminate."
-                },
-                "cursor": {
+                "session_id": {
                     "type": "integer",
-                    "description": "Optional byte cursor for incremental inspect reads."
+                    "description": "Numeric retained-session identifier for inspect or terminate."
+                },
+                "yield_time_ms": {
+                    "type": "integer",
+                    "description": "Wait for completion/output before yielding. Run defaults to 10000 ms; inspect defaults to 10000 ms and long-polls when no output is unread."
                 }
             }
         })
     }
 
     fn contract(&self) -> ToolContract {
-        let mut usage = "Capability: runs standard non-interactive commands and manages retained background terminals. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across foreground calls. Use action=inspect with terminal_id and an optional cursor to read bounded recent output and authoritative state; use action=terminate to stop that terminal tree. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
-        if cfg!(windows) {
-            usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
-        }
+        let usage = shell_contract_usage();
         crate::explicit_contract(
             self,
-            "Execute standard non-interactive terminal commands.",
+            "Execute standard non-interactive terminal commands and manage retained sessions.",
             usage,
             &[
                 r#"{"command":"pwd"}"#,
-                r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#,
-                r#"{"command":"cargo run --release","background":true}"#,
-                r#"{"action":"inspect","terminal_id":"<terminal-id>","cursor":0}"#,
-                r#"{"action":"terminate","terminal_id":"<terminal-id>"}"#,
+                r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
+                r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
+                r#"{"action":"terminate","session_id":1234}"#,
             ],
-            "For long-running services, set background=true instead of shell background syntax. Keep the returned terminal_id and inspect authoritative state rather than assuming a process exited; terminate it explicitly when no longer needed. Session teardown cleans up terminals and logs.",
+            "Keep the returned session_id. Inspect without a cursor to receive only unread output; a no-output inspection waits for output or completion. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
         )
     }
 
@@ -143,154 +132,616 @@ impl Tool for ShellTool {
             Ok(input) => input,
             Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
         };
-
         match input.action {
-            ShellAction::Inspect => return inspect_background_terminal(&input, ctx),
-            ShellAction::Terminate => return terminate_background_terminal(&input, ctx).await,
-            ShellAction::Run => {}
-        }
-        if input.command.trim().is_empty() {
-            return ToolResult::error("action=run requires a non-empty command");
-        }
-        let shell = default_shell();
-        let shell_state = ctx.tool_runtime.shell_state();
-        let requested_timeout_seconds = input.timeout_seconds.unwrap_or(120);
-        let mechanism_timeout = std::time::Duration::from_secs(requested_timeout_seconds.min(600));
-        let remaining_grant = ctx
-            .invocation_deadline
-            .map_or(mechanism_timeout, crate::InvocationDeadline::remaining);
-        let timeout = mechanism_timeout.min(remaining_grant);
-        let deadline_limited = timeout < mechanism_timeout;
-        if input.background {
-            let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
-            start_background_command(BackgroundCommand {
-                command: &input.command,
-                cwd: &cwd,
-                env_vars: &env_vars,
-                env_remove: &env_remove,
-                shell: &shell,
-                ctx,
-                requested_timeout_seconds,
-                granted_timeout: timeout,
-                deadline_limited,
-            })
-        } else {
-            let execution_lock = ctx.tool_runtime.shell_execution_lock();
-            let _execution_guard = execution_lock.lock().await;
-            let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
-            let result = execute_foreground_command(
-                &input,
-                timeout,
-                cwd,
-                env_vars,
-                env_remove,
-                &shell_state,
-                &shell,
-                ctx,
-            )
-            .await;
-            with_deadline_metadata(result, requested_timeout_seconds, timeout, deadline_limited)
+            ShellAction::Run => run_command(&input, ctx).await,
+            ShellAction::Inspect => inspect_session(&input, ctx).await,
+            ShellAction::Terminate => terminate_session(&input, ctx).await,
         }
     }
 }
 
-fn shell_state_snapshot(
-    shell_state: &std::sync::Arc<parking_lot::Mutex<ShellState>>,
-    ctx: &ToolContext,
-) -> (PathBuf, HashMap<String, String>, Vec<String>) {
-    let state = shell_state.lock();
-    (
-        state.cwd.clone().unwrap_or_else(|| ctx.working_dir.clone()),
-        state.env_vars.clone(),
-        state.removed_env_vars.iter().cloned().collect(),
-    )
+pub(crate) fn shell_contract_usage() -> String {
+    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within yield_time_ms returns its final result; otherwise it returns a short numeric session_id. Inspect long-polls and atomically drains only unread output, so the model never manages byte cursors. Treat every response's terminal status as authoritative: it always distinguishes running from terminal state. Terminate stops the retained process tree. Total timeout_seconds remains independent of the initial yield window.".to_string();
+    if cfg!(windows) {
+        usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
+    }
+    usage
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "foreground shell execution threads runtime state explicitly across async boundaries"
-)]
-async fn execute_foreground_command(
+async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
+    if input.command.trim().is_empty() {
+        return ToolResult::error("action=run requires a non-empty command");
+    }
+    let requested_timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
+    let requested_timeout = Duration::from_secs(requested_timeout_seconds);
+    let granted_timeout = ctx
+        .invocation_deadline
+        .map_or(requested_timeout, crate::InvocationDeadline::remaining)
+        .min(requested_timeout);
+
+    let deadline_limited = granted_timeout < requested_timeout;
+    let timeout = RetainedTerminalTimeout {
+        requested_seconds: requested_timeout_seconds,
+        granted_ms: u64::try_from(granted_timeout.as_millis()).unwrap_or(u64::MAX),
+        deadline_limited,
+    };
+    if granted_timeout.is_zero() {
+        return ToolResult::error("Command lifetime is exhausted before launch");
+    }
+
+    let shell = default_shell();
+    let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
+    let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
+    let session_id = match start_retained_command(
+        input,
+        ctx,
+        &shell,
+        state_sequence,
+        cwd,
+        env_vars,
+        env_remove,
+        timeout,
+    ) {
+        Ok(session_id) => session_id,
+        Err(result) => return result,
+    };
+
+    let yield_time = Duration::from_millis(
+        input
+            .yield_time_ms
+            .unwrap_or(DEFAULT_RUN_YIELD_MS)
+            .clamp(MIN_RUN_YIELD_MS, MAX_RUN_YIELD_MS),
+    );
+    let deadline = Instant::now() + yield_time;
+    loop {
+        let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
+            return ToolResult::error(format!("Unknown retained session: {session_id}"));
+        };
+        if terminal.status != RetainedTerminalStatus::Running || Instant::now() >= deadline {
+            break;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            () = ctx.cancel_token.cancelled() => {
+                process_control::terminate_process_tree(terminal.pid).await;
+                ctx.tool_runtime.finish_retained_terminal(
+                    session_id,
+                    RetainedTerminalStatus::Terminated,
+                    None,
+                    unix_time_millis().saturating_sub(terminal.started_at_ms),
+                    "cancelled",
+                );
+                break;
+            }
+        }
+    }
+    drain_session(ctx, session_id, Duration::ZERO, true).await
+}
+
+#[expect(clippy::too_many_arguments)]
+fn start_retained_command(
     input: &ShellInput,
-    timeout: std::time::Duration,
+    ctx: &ToolContext,
+    shell: &DetectedShell,
+    state_sequence: u64,
     cwd: PathBuf,
     env_vars: HashMap<String, String>,
     env_remove: Vec<String>,
-    shell_state: &std::sync::Arc<parking_lot::Mutex<ShellState>>,
-    shell: &DetectedShell,
-    ctx: &ToolContext,
-) -> ToolResult {
-    let state_path =
-        std::env::temp_dir().join(format!("mimir-shell-state-{}.txt", uuid::Uuid::new_v4()));
-
+    timeout: RetainedTerminalTimeout,
+) -> Result<u32, ToolResult> {
+    let Some(session_id) = ctx.tool_runtime.allocate_terminal_session_id() else {
+        return Err(ToolResult::error("Retained terminal capacity reached"));
+    };
+    let log_path = retained_log_path(&ctx.session_id, session_id);
+    let log_file = match OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&log_path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            ctx.tool_runtime.release_terminal_session_id(session_id);
+            return Err(ToolResult::error(format!(
+                "Failed to open retained log: {error}"
+            )));
+        }
+    };
+    let state_path = log_path.with_extension("state");
     if let Err(error) = create_private_state_file(&state_path) {
-        return ToolResult::error(format!(
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let _ = std::fs::remove_file(&log_path);
+        return Err(ToolResult::error(format!(
             "Failed to create private shell-state file: {error}"
-        ));
+        )));
     }
+
     let wrapped_command = wrap_state_command(shell.kind, &input.command);
     let mut process_env = env_vars.clone();
     process_env.insert(
         STATE_FILE_ENV.to_string(),
         state_path.to_string_lossy().into_owned(),
     );
-    let opts = ExecOptions {
-        cwd: Some(cwd.clone()),
-        env: process_env,
-        env_remove: env_remove.clone(),
-        timeout: Some(timeout),
-        shell: shell.clone(),
-        cancel_token: ctx.cancel_token.clone(),
-        active_process: Some(ActiveProcessRegistration {
-            runtime: ctx.tool_runtime.clone(),
-            command: input.command.clone(),
-            cwd: cwd.clone(),
-        }),
-
-        output_sink: live_output_sink(ctx),
+    let mut command = tokio::process::Command::new(&shell.path);
+    command.kill_on_drop(true);
+    for key in &env_remove {
+        command.env_remove(key);
+    }
+    command
+        .args(shell.command_args(&wrapped_command))
+        .current_dir(&cwd)
+        .envs(process_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    process_control::configure_shell_command(&mut command);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            ctx.tool_runtime.release_terminal_session_id(session_id);
+            let _ = std::fs::remove_file(&log_path);
+            let _ = std::fs::remove_file(&state_path);
+            return Err(ToolResult::error(format!("Failed to execute: {error}")));
+        }
+    };
+    let Some(pid) = child.id() else {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let _ = child.start_kill();
+        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_file(&state_path);
+        return Err(ToolResult::error(
+            "Shell process did not expose a process ID",
+        ));
     };
 
-    let started_at = Instant::now();
-    match pproc::exec(&wrapped_command, opts).await {
-        Ok(output) => {
-            let state_payload = std::fs::read_to_string(&state_path)
-                .ok()
-                .and_then(|payload| parse_state_payload(&payload));
-            let _ = std::fs::remove_file(&state_path);
-            let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let context = ForegroundContext {
-                input,
-                timeout_seconds: timeout.as_secs().max(1),
-                cwd: &cwd,
-                env_vars: &env_vars,
-                env_remove: &env_remove,
-                shell_state,
-                shell,
-                tool_ctx: ctx,
-                state_payload,
+    let runtime = ctx.tool_runtime.clone();
+    if !runtime.track_retained_terminal(RetainedTerminal {
+        session_id,
+        started_at_ms: unix_time_millis(),
+        pid,
+        cwd: cwd.display().to_string(),
+        command: input.command.clone(),
+        log_path: log_path.clone(),
+        read_offset: 0,
+        status: RetainedTerminalStatus::Running,
+        exit_code: None,
+        duration_ms: None,
+        shell_state: RetainedShellState::default(),
+        termination_reason: None,
+        timeout,
+    }) {
+        runtime.release_terminal_session_id(session_id);
+        let _ = child.start_kill();
+        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_file(&state_path);
+        return Err(ToolResult::error("Failed to register retained terminal"));
+    }
+
+    let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
+        file: tokio::fs::File::from_std(log_file),
+        written: 0,
+        limit: MAX_TERMINAL_LOG_BYTES,
+        truncated: false,
+    }));
+    let emitter = ctx.extensions.get::<ShellOutputEmitter>();
+    let tool_call_id = ctx.tool_call_id.clone();
+    let mut reader_tasks = tokio::task::JoinSet::new();
+    if let Some(stdout) = child.stdout.take() {
+        reader_tasks.spawn(read_terminal_stream(
+            stdout,
+            std::sync::Arc::clone(&log),
+            runtime.clone(),
+            session_id,
+            emitter.clone(),
+            tool_call_id.clone(),
+            ShellOutputStream::Stdout,
+        ));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        reader_tasks.spawn(read_terminal_stream(
+            stderr,
+            std::sync::Arc::clone(&log),
+            runtime.clone(),
+            session_id,
+            emitter,
+            tool_call_id,
+            ShellOutputStream::Stderr,
+        ));
+    }
+
+    let shell_kind = shell.kind;
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + timeout.granted_duration();
+        let (mut status, mut exit_code, mut reason) =
+            match tokio::time::timeout_at(deadline, child.wait()).await {
+                Ok(Ok(exit)) if exit.success() => {
+                    (RetainedTerminalStatus::Completed, exit.code(), "completed")
+                }
+                Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed"),
+                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed"),
+                Err(_) => {
+                    process_control::terminate_process_tree(pid).await;
+                    let exit = child.wait().await.ok();
+                    (
+                        RetainedTerminalStatus::Terminated,
+                        exit.and_then(|exit| exit.code()),
+                        "timeout",
+                    )
+                }
             };
-            foreground_result(&context, &output, duration_ms)
+
+        let reader_deadline = if reason == "timeout" {
+            tokio::time::Instant::now() + Duration::from_secs(1)
+        } else {
+            deadline
+        };
+        let readers_drained = tokio::time::timeout_at(reader_deadline, async {
+            while reader_tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_ok();
+        if !readers_drained {
+            process_control::terminate_process_tree(pid).await;
+            let exit = child.wait().await.ok();
+            reader_tasks.abort_all();
+            while reader_tasks.join_next().await.is_some() {}
+            status = RetainedTerminalStatus::Terminated;
+            exit_code = exit.and_then(|exit| exit.code()).or(exit_code);
+            reason = "timeout";
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&state_path);
-            ToolResult::error(format!("Failed to execute: {error}")).with_shell_metadata(
-                shell_metadata(
-                    shell,
-                    input.command.as_str(),
-                    timeout.as_secs().max(1),
-                    &cwd,
-                    None,
-                    None,
-                    false,
-                    false,
-                    None,
-                    BTreeMap::new(),
-                    Vec::new(),
-                    ctx,
-                ),
-            )
+        drop(log);
+        if let Ok(payload) = std::fs::read_to_string(&state_path)
+            && let Some(payload) = parse_state_payload(&payload)
+        {
+            let state = shell_state_from_payload(
+                &payload,
+                matches!(shell_kind, ShellKind::PowerShell | ShellKind::Cmd),
+            );
+            let mut env_changed_keys = state.env_vars.keys().cloned().collect::<Vec<_>>();
+            env_changed_keys.sort_unstable();
+            let mut env_removed = state.removed_env_vars.iter().cloned().collect::<Vec<_>>();
+            env_removed.sort_unstable();
+            runtime.update_retained_terminal_shell_state(
+                session_id,
+                RetainedShellState {
+                    new_cwd: state.cwd.as_ref().map(|cwd| cwd.display().to_string()),
+                    env_changed_keys,
+                    env_removed,
+                },
+            );
+            runtime.persist_shell_state_if_latest(state_sequence, state);
+        }
+        let _ = std::fs::remove_file(state_path);
+        if runtime
+            .retained_terminal(session_id)
+            .is_some_and(|terminal| terminal.status == RetainedTerminalStatus::Running)
+        {
+            runtime.finish_retained_terminal(
+                session_id,
+                status,
+                exit_code,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                reason,
+            );
+        }
+    });
+    Ok(session_id)
+}
+
+async fn inspect_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
+    let Some(session_id) = input.session_id else {
+        return ToolResult::error("session_id is required for action=inspect");
+    };
+    let wait = Duration::from_millis(
+        input
+            .yield_time_ms
+            .unwrap_or(DEFAULT_INSPECT_YIELD_MS)
+            .clamp(MIN_INSPECT_YIELD_MS, MAX_INSPECT_YIELD_MS),
+    );
+
+    let wait = ctx
+        .invocation_deadline
+        .map_or(wait, |deadline| wait.min(deadline.remaining()));
+    drain_session(ctx, session_id, wait, false).await
+}
+
+async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
+    let Some(session_id) = input.session_id else {
+        return ToolResult::error("session_id is required for action=terminate");
+    };
+    let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
+        return ToolResult::error(format!("Unknown retained session: {session_id}"));
+    };
+    if terminal.status == RetainedTerminalStatus::Running {
+        process_control::terminate_process_tree(terminal.pid).await;
+        ctx.tool_runtime.finish_retained_terminal(
+            session_id,
+            RetainedTerminalStatus::Terminated,
+            None,
+            unix_time_millis().saturating_sub(terminal.started_at_ms),
+            "user_terminated",
+        );
+    }
+    drain_session(ctx, session_id, Duration::ZERO, false).await
+}
+
+async fn drain_session(
+    ctx: &ToolContext,
+    session_id: u32,
+    wait: Duration,
+    initial_response: bool,
+) -> ToolResult {
+    let Some(drain_lock) = ctx.tool_runtime.terminal_drain_lock(session_id) else {
+        return ToolResult::error(format!("Unknown retained session: {session_id}"));
+    };
+    let _drain = drain_lock.lock().await;
+    let deadline = Instant::now() + wait;
+    loop {
+        let Some(signal) = ctx.tool_runtime.terminal_output_signal(session_id) else {
+            return ToolResult::error(format!("Unknown retained session: {session_id}"));
+        };
+        let notified = signal.notified();
+        let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
+            return ToolResult::error(format!("Unknown retained session: {session_id}"));
+        };
+        let output_ready = terminal_output_ready(&terminal);
+        if output_ready
+            || terminal.status != RetainedTerminalStatus::Running
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+        tokio::select! {
+            () = notified => {}
+            () = tokio::time::sleep_until(deadline.into()) => break,
+            () = ctx.cancel_token.cancelled() => break,
         }
     }
+
+    let Some(initial) = ctx.tool_runtime.retained_terminal(session_id) else {
+        return ToolResult::error(format!("Unknown retained session: {session_id}"));
+    };
+    let log_len = terminal_log_len(&initial);
+    let read_budget = MAX_TERMINAL_READ_BYTES.saturating_add(3);
+    let Some((window_terminal, start, read_len)) =
+        ctx.tool_runtime
+            .terminal_output_window(session_id, log_len, read_budget)
+    else {
+        return ToolResult::error(format!("Unknown retained session: {session_id}"));
+    };
+    let (output, consumed) = match read_terminal_output(
+        &window_terminal.log_path,
+        start,
+        read_len,
+        window_terminal.status != RetainedTerminalStatus::Running,
+        MAX_TERMINAL_READ_BYTES,
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return ToolResult::error(format!("Failed to read retained output: {error}"));
+        }
+    };
+    if !ctx
+        .tool_runtime
+        .advance_terminal_output(session_id, start, consumed)
+    {
+        return ToolResult::error(format!(
+            "Retained session {session_id} changed during inspection"
+        ));
+    }
+
+    let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
+        return ToolResult::error(format!("Unknown retained session: {session_id}"));
+    };
+    let current_log_len = terminal_log_len(&terminal);
+    let has_unread_output = terminal.read_offset < current_log_len;
+    let status = terminal.status.as_str();
+    let duration_ms = terminal
+        .duration_ms
+        .unwrap_or_else(|| unix_time_millis().saturating_sub(terminal.started_at_ms));
+    let retain_completed_output = initial_response && has_unread_output;
+    let retained_session_id = (!initial_response
+        || terminal.status == RetainedTerminalStatus::Running
+        || retain_completed_output)
+        .then_some(session_id);
+    let rendered_output = if output.is_empty() {
+        "(No new terminal output)".to_string()
+    } else {
+        output
+    };
+    let content = if initial_response && terminal.status == RetainedTerminalStatus::Running {
+        format!("Process running with session ID {session_id}\n{rendered_output}")
+    } else {
+        rendered_output
+    };
+    let metadata = serde_json::json!({
+        "command": terminal.command,
+        "cwd": terminal.cwd,
+        "newCwd": terminal.shell_state.new_cwd,
+        "envChangedKeys": terminal.shell_state.env_changed_keys,
+        "envRemoved": terminal.shell_state.env_removed,
+        "sessionId": retained_session_id,
+        "status": status,
+        "exitCode": terminal.exit_code,
+        "duration_ms": duration_ms,
+        "terminationReason": terminal.termination_reason,
+        "hasUnreadOutput": has_unread_output,
+        "timedOut": terminal.termination_reason.as_deref() == Some("timeout"),
+        "timeoutSeconds": terminal.timeout.requested_seconds,
+        "requestedTimeoutSeconds": terminal.timeout.requested_seconds,
+        "grantedTimeoutSeconds": terminal.timeout.granted_ms as f64 / 1000.0,
+        "deadlineLimited": terminal.timeout.deadline_limited,
+    });
+
+    if initial_response && terminal.status != RetainedTerminalStatus::Running && !has_unread_output
+    {
+        let _ = ctx.tool_runtime.remove_retained_terminal(session_id);
+    }
+    let result = if terminal.status == RetainedTerminalStatus::Failed {
+        ToolResult::error(format!(
+            "Process exited with code {}\n{content}",
+            terminal.exit_code.unwrap_or(-1)
+        ))
+    } else {
+        ToolResult::success(content)
+    };
+    result.with_shell_metadata(metadata).with_model_guidance(format!(
+        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- exit_code: {:?}\n- duration_ms: {duration_ms}\n- termination_reason: {:?}\n- has_unread_output: {has_unread_output}",
+        retained_session_id, terminal.exit_code, terminal.termination_reason
+    ))
+}
+
+fn terminal_output_ready(terminal: &RetainedTerminal) -> bool {
+    let log_len = terminal_log_len(terminal);
+    let start = terminal.read_offset.min(log_len);
+    let len = log_len
+        .saturating_sub(start)
+        .min(MAX_TERMINAL_READ_BYTES.saturating_add(3));
+    len > 0
+        && read_terminal_output(
+            &terminal.log_path,
+            start,
+            len,
+            false,
+            MAX_TERMINAL_READ_BYTES,
+        )
+        .is_ok_and(|(_, consumed)| consumed > 0)
+}
+
+fn terminal_log_len(terminal: &RetainedTerminal) -> u64 {
+    std::fs::metadata(&terminal.log_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+}
+
+fn read_terminal_output(
+    path: &Path,
+    start: u64,
+    len: u64,
+    terminal: bool,
+    output_limit: u64,
+) -> std::io::Result<(String, u64)> {
+    if len == 0 {
+        return Ok((String::new(), 0));
+    }
+    let mut file = OpenOptions::new().read(true).open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0; usize::try_from(len).unwrap_or(64 * 1024 + 3)];
+    file.read_exact(&mut bytes)?;
+    let output_limit = usize::try_from(output_limit).unwrap_or(64 * 1024);
+    let candidate = bytes.len().min(output_limit);
+    let mut consumed = match std::str::from_utf8(&bytes[..candidate]) {
+        Ok(_) => candidate,
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        Err(_) => candidate,
+    };
+    if !terminal {
+        consumed = bytes[..consumed]
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or_else(
+                || usize::from(bytes.len() > output_limit) * consumed,
+                |index| index + 1,
+            );
+    }
+    let consumed_bytes = &bytes[..consumed];
+    let output = normalize_terminal_output(&String::from_utf8_lossy(consumed_bytes));
+    Ok((output, u64::try_from(consumed).unwrap_or(u64::MAX)))
+}
+
+fn normalize_terminal_output(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for code in chars.by_ref() {
+                if ('@'..='~').contains(&code) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '\r' {
+            let line_start = output.rfind('\n').map_or(0, |index| index + 1);
+            output.truncate(line_start);
+            continue;
+        }
+        output.push(ch);
+    }
+    output
+}
+
+struct BoundedTerminalLog {
+    file: tokio::fs::File,
+    written: u64,
+    limit: u64,
+    truncated: bool,
+}
+
+async fn read_terminal_stream<R>(
+    mut reader: R,
+    log: std::sync::Arc<tokio::sync::Mutex<BoundedTerminalLog>>,
+    runtime: crate::ToolRuntimeState,
+    session_id: u32,
+    emitter: Option<std::sync::Arc<ShellOutputEmitter>>,
+    tool_call_id: Option<String>,
+    stream: ShellOutputStream,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            log.lock().await.file.flush().await?;
+            runtime.notify_terminal_output(session_id);
+            return Ok(());
+        }
+        if let (Some(emitter), Some(tool_call_id)) = (&emitter, &tool_call_id) {
+            emitter.emit(ShellOutputDelta {
+                tool_call_id: tool_call_id.clone(),
+                stream,
+                bytes: chunk[..read].to_vec(),
+            });
+        }
+        let mut log = log.lock().await;
+        if log.truncated {
+            continue;
+        }
+        let data_limit = log
+            .limit
+            .saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
+        let available = data_limit.saturating_sub(log.written);
+        let retained = read.min(usize::try_from(available).unwrap_or(usize::MAX));
+        if retained > 0 {
+            log.file.write_all(&chunk[..retained]).await?;
+            log.file.flush().await?;
+            log.written = log.written.saturating_add(retained as u64);
+        }
+        if retained < read {
+            log.file.write_all(TERMINAL_LOG_TRUNCATION_MARKER).await?;
+            log.file.flush().await?;
+            log.written = log
+                .written
+                .saturating_add(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
+            log.truncated = true;
+        }
+        runtime.notify_terminal_output(session_id);
+    }
+}
+
+fn shell_state_snapshot(
+    shell_state: &ShellState,
+    ctx: &ToolContext,
+) -> (PathBuf, HashMap<String, String>, Vec<String>) {
+    let state = shell_state;
+    (
+        state.cwd.clone().unwrap_or_else(|| ctx.working_dir.clone()),
+        state.env_vars.clone(),
+        state.removed_env_vars.iter().cloned().collect(),
+    )
 }
 
 fn create_private_state_file(path: &Path) -> std::io::Result<()> {
@@ -304,667 +755,13 @@ fn create_private_state_file(path: &Path) -> std::io::Result<()> {
     options.open(path).map(drop)
 }
 
-fn live_output_sink(ctx: &ToolContext) -> Option<pproc::OutputSink> {
-    let emitter = ctx.extensions.get::<crate::ShellOutputEmitter>()?;
-    let tool_call_id = ctx.tool_call_id.clone()?;
-    Some(pproc::OutputSink::new(move |chunk| {
-        let stream = match chunk.stream {
-            pproc::OutputStream::Stdout => crate::ShellOutputStream::Stdout,
-            pproc::OutputStream::Stderr => crate::ShellOutputStream::Stderr,
-        };
-        emitter.emit(crate::ShellOutputDelta {
-            tool_call_id: tool_call_id.clone(),
-            stream,
-            bytes: chunk.bytes,
-        });
-    }))
-}
-
-struct ForegroundContext<'a> {
-    input: &'a ShellInput,
-    timeout_seconds: u64,
-    cwd: &'a Path,
-    env_vars: &'a HashMap<String, String>,
-    env_remove: &'a [String],
-    shell_state: &'a std::sync::Arc<parking_lot::Mutex<ShellState>>,
-    shell: &'a DetectedShell,
-    tool_ctx: &'a ToolContext,
-    state_payload: Option<ShellStatePayload>,
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "foreground result rendering coordinates output, state deltas, artifacts, and process bookkeeping"
-)]
-fn foreground_result(
-    context: &ForegroundContext<'_>,
-    output: &ExecOutput,
-    duration_ms: u64,
-) -> ToolResult {
-    let mut visible_output = output.stdout.clone();
-    if output.stdout_omitted_bytes > 0 {
-        let _ = write!(
-            visible_output,
-            "\n... {} stdout bytes omitted ...",
-            output.stdout_omitted_bytes
-        );
-    }
-    if !output.stderr.is_empty() {
-        let timeout_diagnostic = format!("Command timed out after {}s", context.timeout_seconds);
-        if !output.timed_out || output.stderr != timeout_diagnostic {
-            if !visible_output.is_empty() {
-                visible_output.push('\n');
-            }
-            visible_output.push_str(&output.stderr);
-        }
-    }
-    if output.stderr_omitted_bytes > 0 {
-        let _ = write!(
-            visible_output,
-            "\n... {} stderr bytes omitted ...",
-            output.stderr_omitted_bytes
-        );
-    }
-    let state_payload = context.state_payload.as_ref();
-    let exit_code = state_payload.map_or(output.exit_code, |payload| payload.exit_code);
-    let case_insensitive_env = matches!(context.shell.kind, ShellKind::PowerShell | ShellKind::Cmd);
-    let env_delta = state_payload
-        .as_ref()
-        .map(|payload| {
-            env_delta(
-                payload,
-                context.env_vars,
-                context.env_remove,
-                case_insensitive_env,
-            )
-        })
-        .unwrap_or_default();
-    let env_removed = state_payload
-        .as_ref()
-        .map(|payload| {
-            env_removals(
-                payload,
-                context.env_vars,
-                context.env_remove,
-                case_insensitive_env,
-            )
-        })
-        .unwrap_or_default();
-    if let Some(payload) = state_payload.as_ref() {
-        persist_state_payload(context.shell_state, payload, case_insensitive_env);
-    }
-    let tracked_processes = context.tool_ctx.tool_runtime.background_processes();
-
-    if output.timed_out {
-        let timeout_seconds = context.timeout_seconds;
-
-        let display_cwd = state_payload
-            .as_ref()
-            .map(|payload| payload.cwd.clone())
-            .unwrap_or_else(|| context.cwd.display().to_string());
-        let terminal_status = terminal_status_text(&TerminalStatus {
-            cwd: &display_cwd,
-            exit_code: Some(exit_code),
-            timed_out: true,
-            duration_ms,
-            env_delta: &env_delta,
-            env_removed: &env_removed,
-            background_processes: &tracked_processes,
-        });
-        let mut message = format!("Command timed out after {timeout_seconds}s");
-        if !visible_output.is_empty() {
-            message.push('\n');
-            message.push_str(&visible_output);
-        }
-        return ToolResult::error(message)
-            .with_shell_metadata(shell_metadata(
-                context.shell,
-                context.input.command.as_str(),
-                timeout_seconds,
-                context.cwd,
-                None,
-                Some(exit_code),
-                true,
-                false,
-                Some(duration_ms),
-                env_delta,
-                env_removed,
-                context.tool_ctx,
-            ))
-            .with_model_guidance(terminal_status);
-    }
-
-    let display_cwd = state_payload
-        .as_ref()
-        .map(|payload| payload.cwd.clone())
-        .unwrap_or_else(|| context.cwd.display().to_string());
-    let rendered_output = if visible_output.is_empty() {
-        "(Shell completed with no output)".to_string()
-    } else {
-        visible_output
-    };
-    let terminal_status = terminal_status_text(&TerminalStatus {
-        cwd: &display_cwd,
-        exit_code: Some(exit_code),
-        timed_out: false,
-        duration_ms,
-        env_delta: &env_delta,
-        env_removed: &env_removed,
-        background_processes: &tracked_processes,
-    });
-
-    let details = shell_metadata(
-        context.shell,
-        context.input.command.as_str(),
-        context.timeout_seconds,
-        context.cwd,
-        state_payload.as_ref().map(|payload| payload.cwd.as_str()),
-        Some(exit_code),
-        false,
-        false,
-        Some(duration_ms),
-        env_delta,
-        env_removed,
-        context.tool_ctx,
-    );
-
-    let result = if exit_code == 0 {
-        ToolResult::success(rendered_output)
-    } else {
-        ToolResult::error(format!("Exit code {exit_code}\n{rendered_output}"))
-    };
-    result
-        .with_shell_metadata(details)
-        .with_model_guidance(terminal_status)
-}
-
-struct BackgroundCommand<'a> {
-    command: &'a str,
-    cwd: &'a Path,
-    env_vars: &'a HashMap<String, String>,
-    env_remove: &'a [String],
-    shell: &'a DetectedShell,
-    ctx: &'a ToolContext,
-    requested_timeout_seconds: u64,
-    granted_timeout: std::time::Duration,
-    deadline_limited: bool,
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "background launch keeps process setup and tracked-runtime metadata together"
-)]
-fn start_background_command(command: BackgroundCommand<'_>) -> ToolResult {
-    let BackgroundCommand {
-        command,
-        cwd,
-        env_vars,
-        env_remove,
-        shell,
-        ctx,
-        requested_timeout_seconds,
-        granted_timeout,
-        deadline_limited,
-    } = command;
-    let terminal_id = uuid::Uuid::new_v4().to_string();
-    let log_path = background_log_path(&ctx.session_id, &terminal_id);
-    let log_file = match OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&log_path)
-    {
-        Ok(file) => file,
-        Err(error) => {
-            return ToolResult::error(format!("Failed to open background log: {error}"));
-        }
-    };
-    let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
-        file: tokio::fs::File::from_std(log_file),
-        written: 0,
-
-        limit: MAX_TERMINAL_LOG_BYTES,
-        truncated: false,
-    }));
-    let mut child = tokio::process::Command::new(&shell.path);
-
-    child.kill_on_drop(true);
-    for key in env_remove {
-        child.env_remove(key);
-    }
-    child
-        .args(shell.command_args(command))
-        .current_dir(cwd)
-        .envs(env_vars)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    process_control::configure_shell_command(&mut child);
-
-    match child.spawn() {
-        Ok(mut child) => {
-            let stdout_task = child.stdout.take().map(|stdout| {
-                spawn_bounded_terminal_log_reader(stdout, std::sync::Arc::clone(&log))
-            });
-            let stderr_task = child.stderr.take().map(|stderr| {
-                spawn_bounded_terminal_log_reader(stderr, std::sync::Arc::clone(&log))
-            });
-            let pid = child.id();
-            if let Some(pid) = pid {
-                ctx.tool_runtime
-                    .track_background_process(crate::BackgroundProcess {
-                        terminal_id: terminal_id.clone(),
-
-                        started_at_ms: unix_time_millis(),
-                        pid,
-                        cwd: cwd.display().to_string(),
-                        command: command.to_string(),
-                        log_path: log_path.clone(),
-
-                        status: crate::BackgroundProcessStatus::Running,
-                        exit_code: None,
-                        duration_ms: None,
-                        termination_reason: None,
-                    });
-                let runtime = ctx.tool_runtime.clone();
-
-                let completed_terminal_id = terminal_id.clone();
-                tokio::spawn(async move {
-                    let started = Instant::now();
-                    let (status, exit_code, reason) = tokio::select! {
-                        result = child.wait() => match result {
-                            Ok(status) if status.success() => (
-                                crate::BackgroundProcessStatus::Completed,
-                                status.code(),
-                                "completed",
-                            ),
-                            Ok(status) => (
-                                crate::BackgroundProcessStatus::Failed,
-                                status.code(),
-                                "failed",
-                            ),
-                            Err(_) => (crate::BackgroundProcessStatus::Failed, None, "wait_failed"),
-                        },
-                        () = tokio::time::sleep(granted_timeout) => {
-                            process_control::terminate_process_tree(pid).await;
-                            let status = child.wait().await.ok();
-                            (
-                                crate::BackgroundProcessStatus::Terminated,
-                                status.and_then(|status| status.code()),
-                                "timeout",
-                            )
-                        }
-                    };
-                    if let Some(task) = stdout_task {
-                        let _ = task.await;
-                    }
-                    if let Some(task) = stderr_task {
-                        let _ = task.await;
-                    }
-
-                    let duration_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    if runtime
-                        .background_process(&completed_terminal_id)
-                        .is_some_and(|process| {
-                            process.status == crate::BackgroundProcessStatus::Running
-                        })
-                    {
-                        runtime.finish_background_process(
-                            &completed_terminal_id,
-                            status,
-                            exit_code,
-                            duration_ms,
-                            reason,
-                        );
-                    }
-                });
-            }
-            let tracked_processes = ctx.tool_runtime.background_processes();
-            ToolResult::success(format!(
-                "Started background terminal {terminal_id}{}",
-                pid.map_or_else(String::new, |pid| format!(" with pid {pid}"))
-            ))
-            .with_shell_metadata(serde_json::json!({
-                "shell": shell.kind.as_str(),
-                "shellPath": shell.path_display(),
-                "command": command,
-                "cwd": cwd.display().to_string(),
-                "pid": pid,
-
-                "terminalId": terminal_id,
-                "logPath": log_path.display().to_string(),
-                "background": true,
-                "backgroundProcesses": tracked_processes,
-                "requestedTimeoutSeconds": requested_timeout_seconds,
-                "grantedTimeoutSeconds": granted_timeout.as_secs_f64(),
-                "deadlineLimited": deadline_limited,
-                "timedOut": false,
-                "terminationState": "pending",
-                "terminationReason": "pending",
-            }))
-            .with_model_guidance(format!(
-                "Background process is running and pending completion or termination at its grant.\n- requested_timeout_seconds: {requested_timeout_seconds}\n- granted_timeout_seconds: {:.3}\n- deadline_limited: {deadline_limited}\n- termination_state: pending",
-                granted_timeout.as_secs_f64(),
-            ))
-        }
-        Err(error) => {
-            drop(log);
-            let _ = std::fs::remove_file(&log_path);
-            ToolResult::error(format!("Failed to start background command: {error}"))
-                .with_shell_metadata(serde_json::json!({
-                    "shell": shell.kind.as_str(),
-                    "shellPath": shell.path_display(),
-                    "command": command,
-                    "cwd": cwd.display().to_string(),
-                    "pid": null,
-                    "logPath": log_path.display().to_string(),
-                    "background": true,
-
-                    "requestedTimeoutSeconds": requested_timeout_seconds,
-                    "grantedTimeoutSeconds": granted_timeout.as_secs_f64(),
-                    "deadlineLimited": deadline_limited,
-                    "timedOut": false,
-                    "terminationState": "failed",
-                    "terminationReason": "spawn_failed",
-                }))
-        }
-    }
-}
-struct BoundedTerminalLog {
-    file: tokio::fs::File,
-    written: u64,
-
-    limit: u64,
-    truncated: bool,
-}
-
-fn spawn_bounded_terminal_log_reader<R>(
-    mut reader: R,
-    log: std::sync::Arc<tokio::sync::Mutex<BoundedTerminalLog>>,
-) -> tokio::task::JoinHandle<std::io::Result<()>>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        let mut chunk = [0_u8; 8 * 1024];
-        loop {
-            let read = reader.read(&mut chunk).await?;
-            if read == 0 {
-                log.lock().await.file.flush().await?;
-                return Ok(());
-            }
-            let mut log = log.lock().await;
-            if log.truncated {
-                continue;
-            }
-            let data_limit = log
-                .limit
-                .saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
-            let available = data_limit.saturating_sub(log.written);
-            let retained = read.min(usize::try_from(available).unwrap_or(usize::MAX));
-            if retained > 0 {
-                log.file.write_all(&chunk[..retained]).await?;
-                log.written = log.written.saturating_add(retained as u64);
-            }
-            if retained < read {
-                log.file.write_all(TERMINAL_LOG_TRUNCATION_MARKER).await?;
-                log.written = log
-                    .written
-                    .saturating_add(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
-                log.truncated = true;
-            }
-        }
-    })
-}
-
-fn required_terminal(
-    input: &ShellInput,
-    ctx: &ToolContext,
-) -> Result<crate::BackgroundProcess, String> {
-    let terminal_id = input
-        .terminal_id
-        .as_deref()
-        .ok_or_else(|| "terminal_id is required for this action".to_string())?;
-    ctx.tool_runtime
-        .background_process(terminal_id)
-        .ok_or_else(|| format!("Unknown background terminal: {terminal_id}"))
-}
-
-fn inspect_background_terminal(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
-    let process = match required_terminal(input, ctx) {
-        Ok(process) => process,
-        Err(error) => return ToolResult::error(error),
-    };
-    let mut file = match OpenOptions::new().read(true).open(&process.log_path) {
-        Ok(file) => file,
-        Err(error) => return ToolResult::error(format!("Failed to inspect terminal log: {error}")),
-    };
-    let log_len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    let requested_cursor = input
-        .cursor
-        .unwrap_or_else(|| log_len.saturating_sub(MAX_TERMINAL_READ_BYTES));
-    let cursor = requested_cursor.min(log_len);
-    let read_len = log_len.saturating_sub(cursor).min(MAX_TERMINAL_READ_BYTES);
-    if file.seek(SeekFrom::Start(cursor)).is_err() {
-        return ToolResult::error("Failed to seek terminal log");
-    }
-    let mut bytes = vec![0; usize::try_from(read_len).unwrap_or(64 * 1024)];
-    if let Err(error) = file.read_exact(&mut bytes) {
-        return ToolResult::error(format!("Failed to read terminal log: {error}"));
-    }
-    let leading_continuations = if cursor == 0 {
-        0
-    } else {
-        bytes
-            .iter()
-            .take_while(|byte| **byte & 0b1100_0000 == 0b1000_0000)
-            .count()
-    };
-    let decoded = decode_terminal_chunk(&bytes[leading_continuations..]);
-    let cursor = cursor.saturating_add(leading_continuations as u64);
-    let next_cursor = cursor.saturating_add(decoded.consumed as u64);
-    let output = if decoded.text.is_empty() {
-        "(No terminal output available)".to_string()
-    } else {
-        decoded.text
-    };
-    ToolResult::success(output).with_shell_metadata(serde_json::json!({
-        "background": true,
-        "terminalId": process.terminal_id,
-
-        "startedAtMs": process.started_at_ms,
-        "pid": process.pid,
-        "status": process.status,
-        "exitCode": process.exit_code,
-        "duration_ms": process.duration_ms,
-        "terminationReason": process.termination_reason,
-        "cursor": cursor,
-        "nextCursor": next_cursor,
-        "logBytes": log_len,
-        "hasMore": next_cursor < log_len,
-    }))
-}
-
-struct DecodedTerminalChunk {
-    text: String,
-    consumed: usize,
-}
-
-fn decode_terminal_chunk(bytes: &[u8]) -> DecodedTerminalChunk {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => DecodedTerminalChunk {
-            text: text.to_string(),
-            consumed: bytes.len(),
-        },
-        Err(error) if error.error_len().is_none() => {
-            let consumed = error.valid_up_to();
-            DecodedTerminalChunk {
-                text: String::from_utf8_lossy(&bytes[..consumed]).into_owned(),
-                consumed,
-            }
-        }
-        Err(_) => DecodedTerminalChunk {
-            text: String::from_utf8_lossy(bytes).into_owned(),
-            consumed: bytes.len(),
-        },
-    }
-}
-
-async fn terminate_background_terminal(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
-    let process = match required_terminal(input, ctx) {
-        Ok(process) => process,
-        Err(error) => return ToolResult::error(error),
-    };
-    if process.status == crate::BackgroundProcessStatus::Running {
-        ctx.tool_runtime.finish_background_process(
-            &process.terminal_id,
-            crate::BackgroundProcessStatus::Terminated,
-            None,
-            unix_time_millis().saturating_sub(process.started_at_ms),
-            "user_terminated",
-        );
-        process_control::terminate_process_tree(process.pid).await;
-    }
-    let inspect = ShellInput {
-        action: ShellAction::Inspect,
-        command: String::new(),
-        timeout_seconds: None,
-        background: false,
-        terminal_id: Some(process.terminal_id),
-        cursor: input.cursor,
-    };
-    inspect_background_terminal(&inspect, ctx)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shell metadata is a flat model-facing runtime contract"
-)]
-fn shell_metadata(
-    shell: &DetectedShell,
-    command: &str,
-    timeout_seconds: u64,
-    cwd: &Path,
-    new_cwd: Option<&str>,
-    exit_code: Option<i32>,
-    timed_out: bool,
-    background: bool,
-    duration_ms: Option<u64>,
-    env_delta: BTreeMap<String, String>,
-    env_removed: Vec<String>,
-    ctx: &ToolContext,
-) -> Value {
-    serde_json::json!({
-        "shell": shell.kind.as_str(),
-        "shellPath": shell.path_display(),
-        "command": command,
-        "timeoutSeconds": timeout_seconds,
-        "cwd": cwd.display().to_string(),
-        "newCwd": new_cwd,
-        "exitCode": exit_code,
-        "timedOut": timed_out,
-        "background": background,
-        "duration_ms": duration_ms,
-        "envDelta": env_delta,
-        "envRemoved": env_removed,
-        "backgroundProcesses": ctx.tool_runtime.background_processes(),
-    })
-}
-
-fn with_deadline_metadata(
-    mut result: ToolResult,
-    requested_timeout_seconds: u64,
-    granted_timeout: std::time::Duration,
-    deadline_limited: bool,
-) -> ToolResult {
-    let Some(Value::Object(mut metadata)) = result.metadata.take() else {
-        return result;
-    };
-    metadata.insert(
-        "requestedTimeoutSeconds".to_string(),
-        requested_timeout_seconds.into(),
-    );
-    metadata.insert(
-        "grantedTimeoutSeconds".to_string(),
-        serde_json::Number::from_f64(granted_timeout.as_secs_f64())
-            .map_or(Value::Null, Value::Number),
-    );
-    metadata.insert("deadlineLimited".to_string(), deadline_limited.into());
-    let timed_out = metadata
-        .get("timedOut")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let termination_reason = if timed_out && deadline_limited {
-        "work_cutoff"
-    } else if timed_out {
-        "timeout"
-    } else if result.content.contains("cancelled") {
-        "cancelled"
-    } else {
-        "completed"
-    };
-    metadata.insert("terminationReason".to_string(), termination_reason.into());
-    if let Some(guidance) = &mut result.model_guidance {
-        let _ = write!(
-            guidance,
-            "\n- requested_timeout_seconds: {requested_timeout_seconds}\n- granted_timeout_seconds: {:.3}\n- deadline_limited: {deadline_limited}\n- termination_reason: {termination_reason}",
-            granted_timeout.as_secs_f64(),
-        );
-    }
-    result.with_shell_metadata(Value::Object(metadata))
-}
-
-fn env_delta(
-    payload: &ShellStatePayload,
-    prior_overrides: &HashMap<String, String>,
-    prior_removals: &[String],
-    case_insensitive: bool,
-) -> BTreeMap<String, String> {
-    let baseline = effective_env_baseline(prior_overrides, prior_removals, case_insensitive);
-    payload
-        .env
-        .iter()
-        .filter(|(key, value)| lookup_env_value(&baseline, key, case_insensitive) != Some(value))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
-}
-
-fn env_removals(
-    payload: &ShellStatePayload,
-    prior_overrides: &HashMap<String, String>,
-    prior_removals: &[String],
-    case_insensitive: bool,
-) -> Vec<String> {
-    let baseline = inherited_env_baseline(prior_overrides);
-    let mut removals = baseline
-        .keys()
-        .filter(|key| !payload_has_env(payload, key, case_insensitive))
-        .cloned()
-        .collect::<Vec<_>>();
-    removals.extend(
-        prior_removals
-            .iter()
-            .filter(|key| !payload_has_env(payload, key, case_insensitive))
-            .cloned(),
-    );
-    removals.sort();
-    removals.dedup_by(|left, right| env_key_eq(left, right, case_insensitive));
-    removals
-}
-
-fn persist_state_payload(
-    shell_state: &std::sync::Arc<parking_lot::Mutex<ShellState>>,
-    payload: &ShellStatePayload,
-    case_insensitive: bool,
-) {
+fn shell_state_from_payload(payload: &ShellStatePayload, case_insensitive: bool) -> ShellState {
     let path = PathBuf::from(&payload.cwd);
-    let mut state = shell_state.lock();
-    if path.exists() {
-        state.cwd = Some(path);
+    ShellState {
+        cwd: path.exists().then_some(path),
+        env_vars: persistent_env_overrides(payload, case_insensitive),
+        removed_env_vars: persistent_env_removals(payload, case_insensitive),
     }
-    state.env_vars = persistent_env_overrides(payload, case_insensitive);
-    state.removed_env_vars = persistent_env_removals(payload, case_insensitive);
 }
 
 fn persistent_env_overrides(
@@ -983,55 +780,16 @@ fn persistent_env_overrides(
 fn persistent_env_removals(payload: &ShellStatePayload, case_insensitive: bool) -> HashSet<String> {
     std::env::vars()
         .map(|(key, _)| key)
-        .filter(|key| !payload_has_env(payload, key, case_insensitive))
+        .filter(|key| {
+            !payload.env.iter().any(|(candidate, _)| {
+                if case_insensitive {
+                    candidate.eq_ignore_ascii_case(key)
+                } else {
+                    candidate == key
+                }
+            })
+        })
         .collect()
-}
-
-fn inherited_env_baseline(prior_overrides: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut baseline = std::env::vars().collect::<HashMap<_, _>>();
-    baseline.extend(prior_overrides.clone());
-    baseline
-}
-
-fn effective_env_baseline(
-    prior_overrides: &HashMap<String, String>,
-    prior_removals: &[String],
-    case_insensitive: bool,
-) -> HashMap<String, String> {
-    let mut baseline = inherited_env_baseline(prior_overrides);
-    for key in prior_removals {
-        remove_env_key(&mut baseline, key, case_insensitive);
-    }
-    baseline
-}
-
-fn remove_env_key(env: &mut HashMap<String, String>, key: &str, case_insensitive: bool) {
-    if !case_insensitive {
-        env.remove(key);
-        return;
-    }
-    if let Some(existing) = env
-        .keys()
-        .find(|candidate| candidate.eq_ignore_ascii_case(key))
-        .cloned()
-    {
-        env.remove(&existing);
-    }
-}
-
-fn payload_has_env(payload: &ShellStatePayload, key: &str, case_insensitive: bool) -> bool {
-    payload
-        .env
-        .iter()
-        .any(|(candidate, _)| env_key_eq(candidate, key, case_insensitive))
-}
-
-fn env_key_eq(left: &str, right: &str, case_insensitive: bool) -> bool {
-    if case_insensitive {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
-    }
 }
 
 fn lookup_env_value<'a>(
@@ -1039,555 +797,491 @@ fn lookup_env_value<'a>(
     key: &str,
     case_insensitive: bool,
 ) -> Option<&'a String> {
-    if !case_insensitive {
-        return env.get(key);
-    }
-    env.iter()
-        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-        .map(|(_, value)| value)
-}
-
-struct TerminalStatus<'a> {
-    cwd: &'a str,
-    exit_code: Option<i32>,
-    timed_out: bool,
-    duration_ms: u64,
-    env_delta: &'a BTreeMap<String, String>,
-    env_removed: &'a [String],
-    background_processes: &'a [crate::BackgroundProcess],
-}
-
-fn terminal_status_text(status: &TerminalStatus<'_>) -> String {
-    let mut content = "Terminal status:".to_string();
-    let _ = write!(content, "\n- cwd: {}", status.cwd);
-    if let Some(exit_code) = status.exit_code {
-        let _ = write!(content, "\n- exit: {exit_code}");
-    }
-    let _ = write!(content, "\n- timed_out: {}", status.timed_out);
-    let _ = write!(content, "\n- duration_ms: {}", status.duration_ms);
-    if status.env_delta.is_empty() && status.env_removed.is_empty() {
-        content.push_str("\n- env_delta: none");
+    if case_insensitive {
+        env.iter()
+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value)
     } else {
-        let mut changes = status.env_delta.keys().cloned().collect::<Vec<_>>();
-        changes.extend(
-            status
-                .env_removed
-                .iter()
-                .map(|key| format!("{key} (unset)")),
-        );
-        let _ = write!(content, "\n- env_delta: {}", changes.join(", "));
+        env.get(key)
     }
-    if status.background_processes.is_empty() {
-        content.push_str("\n- background_processes: none");
-    } else {
-        content.push_str("\n- background_processes:");
-        for process in status.background_processes {
-            let _ = write!(
-                content,
-                "\n  - terminal_id={} pid={} status={:?} exit={:?} duration_ms={:?} reason={:?} cwd={} log={} command={}",
-                process.terminal_id,
-                process.pid,
-                process.status,
-                process.exit_code,
-                process.duration_ms,
-                process.termination_reason,
-                process.cwd,
-                process.log_path.display(),
-                process.command
-            );
-        }
-    }
-    content
 }
 
-fn background_log_path(session_id: &str, terminal_id: &str) -> PathBuf {
-    let safe_session = session_id
+fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathBuf {
+    let safe_session = runtime_session_id
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect::<String>();
-    std::env::temp_dir().join(format!("mimir-shell-{safe_session}-{terminal_id}.log"))
+    std::env::temp_dir().join(format!(
+        "mimir-shell-{safe_session}-{process_session_id}.log"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn test_ctx(session_id: &str) -> ToolContext {
+    fn test_ctx(name: &str) -> ToolContext {
         ToolContext {
-            session_id: session_id.to_string(),
+            session_id: name.to_string(),
             ..crate::test_support::tool_context(std::env::temp_dir())
         }
     }
 
     #[test]
-    fn terminal_chunk_defers_incomplete_utf8() {
-        let partial = decode_terminal_chunk(b"ok\xf0\x9f");
-        assert_eq!(partial.text, "ok");
-        assert_eq!(partial.consumed, 2);
+    fn contract_uses_cursor_free_numeric_sessions() {
+        let schema = ShellTool.input_schema().to_string();
+        let contract = ShellTool.contract();
+        assert!(schema.contains("session_id"));
+        assert!(schema.contains("yield_time_ms"));
+        assert!(!schema.contains("terminal_id"));
+        assert!(!schema.contains("cursor"));
+        assert!(!schema.contains("background"));
+        assert!(contract.usage.contains("drains only unread output"));
+        assert!(
+            contract
+                .examples
+                .iter()
+                .all(|example| !example.contains("cursor"))
+        );
+    }
 
-        let complete = decode_terminal_chunk("ok😀".as_bytes());
-        assert_eq!(complete.text, "ok😀");
-        assert_eq!(complete.consumed, "ok😀".len());
+    #[test]
+    fn redraw_and_ansi_output_is_normalized() {
+        assert_eq!(
+            normalize_terminal_output("old\rnew\n\u{1b}[2Kdone\n"),
+            "new\ndone\n"
+        );
+    }
+
+    #[test]
+    fn redraw_frames_wait_for_line_end_across_drains() {
+        let file = tempfile::NamedTempFile::new().expect("terminal log");
+        std::fs::write(file.path(), b"old").expect("seed log");
+        let (output, consumed) =
+            read_terminal_output(file.path(), 0, 3, false, MAX_TERMINAL_READ_BYTES)
+                .expect("partial read");
+        assert_eq!((output, consumed), (String::new(), 0));
+
+        std::fs::write(file.path(), b"old\rnew\n").expect("replace log");
+        let (output, consumed) =
+            read_terminal_output(file.path(), 0, 8, false, MAX_TERMINAL_READ_BYTES)
+                .expect("completed redraw read");
+        assert_eq!(output, "new\n");
+        assert_eq!(consumed, 8);
+    }
+
+    #[test]
+    fn terminal_reads_respect_utf8_boundaries_and_response_cap() {
+        let file = tempfile::NamedTempFile::new().expect("terminal log");
+        let mut bytes = vec![b'x'; usize::try_from(MAX_TERMINAL_READ_BYTES).unwrap() - 1];
+        bytes.extend_from_slice("🙂".as_bytes());
+        std::fs::write(file.path(), &bytes).expect("write utf8 log");
+        let (first, consumed) = read_terminal_output(
+            file.path(),
+            0,
+            MAX_TERMINAL_READ_BYTES + 3,
+            true,
+            MAX_TERMINAL_READ_BYTES,
+        )
+        .expect("bounded utf8 read");
+        assert_eq!(first.len() as u64, MAX_TERMINAL_READ_BYTES - 1);
+        assert_eq!(consumed, MAX_TERMINAL_READ_BYTES - 1);
+        let (second, consumed) =
+            read_terminal_output(file.path(), consumed, 4, true, 4).expect("remaining utf8 read");
+        assert_eq!(second, "🙂");
+        assert_eq!(consumed, 4);
+
+        std::fs::write(
+            file.path(),
+            vec![b'a'; usize::try_from(MAX_TERMINAL_READ_BYTES + 3).unwrap()],
+        )
+        .expect("write capped log");
+        let (output, consumed) = read_terminal_output(
+            file.path(),
+            0,
+            MAX_TERMINAL_READ_BYTES + 3,
+            true,
+            MAX_TERMINAL_READ_BYTES,
+        )
+        .expect("capped read");
+        assert_eq!(output.len() as u64, MAX_TERMINAL_READ_BYTES);
+        assert_eq!(consumed, MAX_TERMINAL_READ_BYTES);
     }
 
     #[tokio::test]
     async fn terminal_log_is_bounded_and_marks_truncation() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("terminal.log");
-        let file = OpenOptions::new()
-            .create_new(true)
+        let file = tempfile::NamedTempFile::new().expect("terminal log");
+        let writer = tokio::fs::OpenOptions::new()
             .write(true)
-            .open(&path)
-            .expect("log file");
-        let limit = TERMINAL_LOG_TRUNCATION_MARKER.len() as u64 + 5;
+            .truncate(true)
+            .open(file.path())
+            .await
+            .expect("open log");
+        let limit = TERMINAL_LOG_TRUNCATION_MARKER.len() as u64 + 8;
         let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
-            file: tokio::fs::File::from_std(file),
+            file: writer,
             written: 0,
             limit,
             truncated: false,
         }));
-        let (mut writer, reader) = tokio::io::duplex(64);
-        let task = spawn_bounded_terminal_log_reader(reader, std::sync::Arc::clone(&log));
-        writer.write_all(b"abcdefgh").await.expect("write output");
-        drop(writer);
-        task.await.expect("reader task").expect("reader output");
-        drop(log);
-
-        let bytes = std::fs::read(path).expect("bounded log");
-        assert_eq!(bytes.len(), usize::try_from(limit).unwrap());
-        assert!(bytes.starts_with(b"abcde"));
-        assert!(bytes.ends_with(TERMINAL_LOG_TRUNCATION_MARKER));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn parallel_foreground_commands_serialize_persistent_state() {
-        let ctx = test_ctx("shell-serialized-state-test");
-        let first_ctx = ctx.clone();
-        let first = tokio::spawn(async move {
-            ShellTool
-                .execute(
-                    serde_json::json!({
-                        "command": "sleep 0.1; export MIMIR_SERIAL_STATE=first"
-                    }),
-                    &first_ctx,
-                )
-                .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let second_ctx = ctx.clone();
-        let second = tokio::spawn(async move {
-            ShellTool
-                .execute(
-                    serde_json::json!({"command": "export MIMIR_SERIAL_STATE=second"}),
-                    &second_ctx,
-                )
-                .await
-        });
-        assert!(!first.await.expect("first task").is_error);
-        assert!(!second.await.expect("second task").is_error);
-        assert_eq!(
-            ctx.tool_runtime
-                .shell_state_snapshot()
-                .env_vars
-                .get("MIMIR_SERIAL_STATE")
-                .map(String::as_str),
-            Some("second")
-        );
-    }
-
-    #[test]
-    fn shell_contract_states_brave_default_and_terminal_state_invariants() {
-        let contract = ShellTool.contract();
-
-        assert!(contract.usage.contains("brave-by-default"));
-        assert!(contract.usage.contains("no built-in command allowlist"));
-        assert!(contract.usage.contains("active mode's behavioral scope"));
-        assert!(contract.usage.contains("terminal status as authoritative"));
-        assert!(contract.recovery.contains("background=true"));
-        assert!(
-            contract
-                .recovery
-                .contains("rather than assuming a process exited")
-        );
-    }
-
-    #[tokio::test]
-    async fn shell_returns_model_terminal_status_and_persists_env_delta() {
-        let ctx = test_ctx("shell-env-test");
-        let tool = ShellTool;
-
-        let result = tool
-            .execute(
-                serde_json::json!({
-                    "command": "export CERSEI_SHELL_TEST_FLAG=ok; printf hi"
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("hi"));
-        assert!(!result.content.contains("Terminal status:"));
-        let model_guidance = result
-            .model_guidance
-            .as_deref()
-            .expect("terminal status should be model guidance");
-        assert!(model_guidance.contains("Terminal status:"));
-        assert!(model_guidance.contains("env_delta: CERSEI_SHELL_TEST_FLAG"));
-        assert_eq!(result.details()["model_guidance"], model_guidance);
-        assert_eq!(
-            result
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("exitCode"))
-                .and_then(Value::as_i64),
-            Some(0)
-        );
-        assert_eq!(
-            result
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("envDelta"))
-                .and_then(|delta| delta.get("CERSEI_SHELL_TEST_FLAG"))
-                .and_then(Value::as_str),
-            Some("ok")
-        );
-
-        let follow_up = tool
-            .execute(
-                serde_json::json!({
-                    "command": "printf \"$CERSEI_SHELL_TEST_FLAG\""
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!follow_up.is_error, "{}", follow_up.content);
-        assert!(follow_up.content.contains("ok"));
-    }
-
-    #[tokio::test]
-    async fn shell_uses_current_dir_without_shell_quoting_cd() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let quoted = temp.path().join("quote'dir");
-        std::fs::create_dir(&quoted).expect("quoted directory should be created");
-        let ctx = test_ctx("shell-quote-test");
-        ctx.tool_runtime.shell_state().lock().cwd = Some(quoted.clone());
-
-        let result = ShellTool
-            .execute(serde_json::json!({ "command": "pwd" }), &ctx)
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains(&quoted.display().to_string()));
-    }
-
-    #[tokio::test]
-    async fn shell_allows_redirection_and_discovery_commands() {
-        let ctx = test_ctx("shell-policy-test");
-        let tool = ShellTool;
-
-        let write = tool
-            .execute(
-                serde_json::json!({
-                    "command": "tmp=$(mktemp); printf hi > \"$tmp\"; cat \"$tmp\"; rm -f \"$tmp\""
-                }),
-                &ctx,
-            )
-            .await;
-        assert!(!write.is_error, "{}", write.content);
-        assert!(write.content.contains("hi"));
-        assert!(!write.content.contains("file writes"));
-
-        let discovery = tool
-            .execute(
-                serde_json::json!({ "command": "printf 'needle\\n' | grep needle" }),
-                &ctx,
-            )
-            .await;
-        assert!(!discovery.is_error, "{}", discovery.content);
-        assert!(discovery.content.contains("needle"));
-    }
-
-    #[tokio::test]
-    async fn shell_tracks_background_processes_and_cleans_session() {
-        let ctx = test_ctx("shell-background-test");
-        let result = ShellTool
-            .execute(
-                serde_json::json!({
-                    "command": "sleep 5",
-                    "background": true
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("Started background terminal"));
-        assert_eq!(ctx.tool_runtime.background_processes().len(), 1);
-        let log_path = result
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("logPath"))
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .expect("background log path");
-
-        ctx.tool_runtime.terminate_shell_processes().await;
-        let retained = ctx.tool_runtime.background_processes();
-        assert_eq!(retained.len(), 1);
-        assert_eq!(
-            retained[0].status,
-            crate::BackgroundProcessStatus::Terminated
-        );
-        assert!(log_path.exists());
-
-        ctx.tool_runtime.clear_shell_state();
-        assert!(ctx.tool_runtime.background_processes().is_empty());
-
-        assert!(!log_path.exists());
-    }
-
-    #[tokio::test]
-    async fn shell_retains_completed_background_process_for_inspection() {
-        let ctx = test_ctx("shell-background-exit-test");
-        let result = ShellTool
-            .execute(
-                serde_json::json!({
-                    "command": "echo done",
-                    "background": true
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        for _ in 0..20 {
-            let processes = ctx.tool_runtime.background_processes();
-            if processes
-                .first()
-                .is_some_and(|process| process.status == crate::BackgroundProcessStatus::Completed)
-            {
-                assert_eq!(processes[0].exit_code, Some(0));
-                assert_eq!(
-                    processes[0].termination_reason.as_deref(),
-                    Some("completed")
-                );
-                let inspected = ShellTool
-                    .execute(
-                        serde_json::json!({
-                            "action": "inspect",
-                            "terminal_id": processes[0].terminal_id,
-                            "cursor": 0
-                        }),
-                        &ctx,
-                    )
-                    .await;
-                assert!(!inspected.is_error, "{}", inspected.content);
-                assert!(inspected.content.contains("done"));
-                assert_eq!(inspected.metadata.as_ref().unwrap()["status"], "completed");
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("completed background process should remain inspectable");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn background_command_expires_at_invocation_grant_and_reports_pending_metadata() {
-        let mut ctx = test_ctx("shell-background-deadline-test");
-        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
-            tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        let (mut input, output) = tokio::io::duplex(128);
+        let reader = tokio::spawn(read_terminal_stream(
+            output,
+            log,
+            crate::ToolRuntimeState::new(),
+            1234,
+            None,
+            None,
+            ShellOutputStream::Stdout,
         ));
+        input
+            .write_all(&vec![b'x'; 256])
+            .await
+            .expect("write output");
+        input.shutdown().await.expect("close output");
+        reader.await.expect("reader task").expect("reader result");
+        let retained = std::fs::read(file.path()).expect("read retained log");
+        assert!(retained.ends_with(TERMINAL_LOG_TRUNCATION_MARKER));
+        assert!(retained.len() as u64 <= limit);
+    }
 
+    #[tokio::test]
+    async fn short_command_returns_terminal_state_without_session_retention() {
+        let ctx = test_ctx("short-retained-shell");
         let result = ShellTool
-            .execute(
-                serde_json::json!({
-                    "command": "sleep 100",
-                    "timeout_seconds": 30,
-                    "background": true
-                }),
-                &ctx,
-            )
+            .execute(serde_json::json!({"command": "printf hello"}), &ctx)
             .await;
-
         assert!(!result.is_error, "{}", result.content);
-        let metadata = result.metadata.expect("shell metadata");
-        assert_eq!(metadata["requestedTimeoutSeconds"], 30);
-        let granted = metadata["grantedTimeoutSeconds"]
-            .as_f64()
-            .expect("granted timeout should be numeric");
-        assert!(granted > 0.0 && granted <= 0.2);
-        assert_eq!(metadata["deadlineLimited"], true);
-        assert_eq!(metadata["terminationState"], "pending");
-        assert_eq!(metadata["timedOut"], false);
-        assert!(result.model_guidance.as_deref().is_some_and(|guidance| {
-            guidance.contains("termination_state: pending")
-                && guidance.contains("deadline_limited: true")
-        }));
-        assert_eq!(ctx.tool_runtime.background_processes().len(), 1);
-
-        for _ in 0..40 {
-            let processes = ctx.tool_runtime.background_processes();
-            if processes
-                .first()
-                .is_some_and(|process| process.status == crate::BackgroundProcessStatus::Terminated)
-            {
-                assert_eq!(processes[0].termination_reason.as_deref(), Some("timeout"));
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("background process should be retained with timeout status");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(start_paused = true)]
-    async fn shell_clamps_timeout_to_invocation_deadline_and_reports_metadata() {
-        let mut ctx = test_ctx("shell-deadline-test");
-        ctx.invocation_deadline = Some(crate::InvocationDeadline::new(
-            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
-        ));
-
-        let result = ShellTool
-            .execute(
-                serde_json::json!({
-                    "command": "sleep 10",
-                    "timeout_seconds": 30
-                }),
-                &ctx,
-            )
-            .await;
-
-        let metadata = result.metadata.expect("shell metadata");
-        assert_eq!(metadata["requestedTimeoutSeconds"], 30);
-        assert_eq!(metadata["grantedTimeoutSeconds"], 2.0);
-        assert_eq!(metadata["deadlineLimited"], true);
-        assert_eq!(metadata["terminationReason"], "work_cutoff");
-        assert!(metadata["duration_ms"].as_u64().is_some());
-        assert!(
-            result
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("deadline_limited: true"))
-        );
-    }
-
-    #[test]
-    fn deadline_metadata_reports_effective_mechanism_timeout() {
-        let result = ToolResult::error("Command timed out after 30s")
-            .with_shell_metadata(serde_json::json!({ "timedOut": true }))
-            .with_model_guidance("terminal status");
-
-        let result = with_deadline_metadata(result, 900, std::time::Duration::from_secs(30), true);
-        let metadata = result.metadata.expect("shell metadata");
-
-        assert_eq!(metadata["requestedTimeoutSeconds"], 900);
-        assert_eq!(metadata["grantedTimeoutSeconds"], 30.0);
-        assert_eq!(metadata["deadlineLimited"], true);
-        assert_eq!(metadata["terminationReason"], "work_cutoff");
-        assert!(
-            result
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("granted_timeout_seconds: 30.000"))
-        );
-    }
-
-    #[test]
-    fn persistent_env_overrides_are_case_insensitive_for_windows_shells() {
-        let payload = ShellStatePayload::new(
-            std::env::temp_dir().display().to_string(),
-            vec![("Path".to_string(), "custom".to_string())],
-            0,
-        );
-        let overrides = persistent_env_overrides(&payload, true);
-        assert_eq!(overrides.get("Path"), Some(&"custom".to_string()));
-    }
-
-    #[test]
-    fn env_removals_are_persisted_as_tombstones() {
-        let payload =
-            ShellStatePayload::new(std::env::temp_dir().display().to_string(), Vec::new(), 0);
-        let prior_overrides = HashMap::from([("MIMIR_REMOVED_ENV".to_string(), "set".to_string())]);
-
-        let removals = env_removals(&payload, &prior_overrides, &[], false);
-
-        assert!(removals.contains(&"MIMIR_REMOVED_ENV".to_string()));
+        assert_eq!(result.content, "hello");
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "completed");
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn noisy_output_reports_truncation_without_losing_shell_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = test_ctx("shell-noisy-state-test");
-        let command = format!(
-            "head -c {} /dev/zero | tr '\\0' x; cd {}",
-            crate::tool_primitives::process::RETAINED_STREAM_BYTES + 1024,
-            dir.path().display()
-        );
-        let result = ShellTool
-            .execute(serde_json::json!({ "command": command }), &ctx)
-            .await;
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("stdout bytes omitted"));
-        assert_eq!(
-            ctx.tool_runtime.shell_state_snapshot().cwd.as_deref(),
-            Some(dir.path())
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn timeout_retains_partial_output() {
-        let ctx = test_ctx("shell-timeout-partial-test");
+    async fn nonzero_exit_reports_failed_terminal_state() {
+        let ctx = test_ctx("failed-retained-shell");
         let result = ShellTool
             .execute(
-                serde_json::json!({
-                    "command": "printf partial; sleep 5",
-                    "timeout_seconds": 1
-                }),
+                serde_json::json!({"command": "printf failure; exit 7"}),
                 &ctx,
             )
             .await;
         assert!(result.is_error);
-        assert!(result.content.contains("partial"));
-        assert!(result.content.contains("timed out"));
+        assert!(result.content.contains("failure"));
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "failed");
+        assert_eq!(result.metadata.as_ref().unwrap()["exitCode"], 7);
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn background_terminal_can_be_terminated_explicitly() {
-        let ctx = test_ctx("shell-background-terminate-test");
+    async fn completed_large_output_remains_inspectable_until_fully_drained() {
+        let ctx = test_ctx("large-completed-output");
         let started = ShellTool
             .execute(
-                serde_json::json!({ "command": "sleep 30", "background": true }),
-                &ctx,
-            )
-            .await;
-        let terminal_id = started.metadata.as_ref().unwrap()["terminalId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let terminated = ShellTool
-            .execute(
                 serde_json::json!({
-                    "action": "terminate",
-                    "terminal_id": terminal_id
+                    "command": "yes 1234567890 | head -n 7000",
+                    "yield_time_ms": 30_000
                 }),
                 &ctx,
             )
             .await;
-        assert!(!terminated.is_error, "{}", terminated.content);
+        assert!(!started.is_error, "{}", started.content);
+        assert_eq!(started.metadata.as_ref().unwrap()["status"], "completed");
+        assert_eq!(started.metadata.as_ref().unwrap()["hasUnreadOutput"], true);
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("completed output session") as u32;
+
+        let mut output = started.content;
+        loop {
+            let result = ShellTool
+                .execute(
+                    serde_json::json!({"action": "inspect", "session_id": session_id}),
+                    &ctx,
+                )
+                .await;
+            output.push_str(&result.content);
+            if result.metadata.as_ref().unwrap()["hasUnreadOutput"] == false {
+                break;
+            }
+        }
+        assert!(output.len() > 70_000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_inspection_drains_without_a_model_cursor() {
+        let ctx = test_ctx("draining-retained-shell");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "printf 'first\\n'; sleep 1; printf second",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!started.is_error, "{}", started.content);
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("numeric session") as u32;
+        assert!((1_000..100_000).contains(&session_id));
+        assert!(started.content.contains("first"));
+
+        let mut finished = ShellTool
+            .execute(
+                serde_json::json!({"action": "inspect", "session_id": session_id}),
+                &ctx,
+            )
+            .await;
+        let mut inspected_output = finished.content.clone();
+        while finished.metadata.as_ref().unwrap()["status"] == "running" {
+            finished = ShellTool
+                .execute(
+                    serde_json::json!({"action": "inspect", "session_id": session_id}),
+                    &ctx,
+                )
+                .await;
+            inspected_output.push_str(&finished.content);
+        }
+        assert!(!finished.is_error, "{}", finished.content);
+        assert!(inspected_output.contains("second"));
+        assert!(!inspected_output.contains("first"));
+        assert_eq!(finished.metadata.as_ref().unwrap()["status"], "completed");
+        assert!(ctx.tool_runtime.retained_terminal(session_id).is_some());
+        let repeated = ShellTool
+            .execute(
+                serde_json::json!({"action": "inspect", "session_id": session_id}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(repeated.metadata.as_ref().unwrap()["status"], "completed");
+        assert!(repeated.content.contains("No new terminal output"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_process_outlives_the_launch_run_token() {
+        let ctx = test_ctx("retained-after-run-cancel");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "sleep 1; printf 'survived\\n'",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("numeric session") as u32;
+        assert_eq!(started.metadata.as_ref().unwrap()["status"], "running");
+
+        ctx.cancel_token.cancel();
+        let mut inspected = String::new();
+        loop {
+            let result = ShellTool
+                .execute(
+                    serde_json::json!({"action": "inspect", "session_id": session_id}),
+                    &ctx,
+                )
+                .await;
+            inspected.push_str(&result.content);
+            if result.metadata.as_ref().unwrap()["status"] != "running" {
+                assert_eq!(result.metadata.as_ref().unwrap()["status"], "completed");
+                break;
+            }
+        }
+        assert!(inspected.contains("survived"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inspect_long_polls_until_partial_line_becomes_drainable() {
+        let ctx = test_ctx("partial-line-long-poll");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "printf partial; sleep 6; printf '\nfinished\n'",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("numeric session") as u32;
+        assert!(!started.content.contains("partial"));
+
+        let before = Instant::now();
+        let waiting = ShellTool
+            .execute(
+                serde_json::json!({
+                    "action": "inspect",
+                    "session_id": session_id,
+                    "yield_time_ms": 5_000
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(before.elapsed() >= Duration::from_millis(4_500));
+        assert_eq!(waiting.metadata.as_ref().unwrap()["status"], "running");
+        assert!(waiting.content.contains("No new terminal output"));
+
+        let mut output = String::new();
+        loop {
+            let result = ShellTool
+                .execute(
+                    serde_json::json!({"action": "inspect", "session_id": session_id}),
+                    &ctx,
+                )
+                .await;
+            output.push_str(&result.content);
+            if result.metadata.as_ref().unwrap()["status"] != "running" {
+                break;
+            }
+        }
+        assert!(output.contains("partial\nfinished"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_preserves_partial_output_and_reports_terminal_state() {
+        let ctx = test_ctx("retained-timeout-output");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "printf 'before-timeout\\n'; sleep 30",
+                    "timeout_seconds": 1,
+                    "yield_time_ms": 1500
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("before-timeout"));
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
+        assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inherited_output_pipes_cannot_outlive_the_total_timeout() {
+        let ctx = test_ctx("inherited-output-timeout");
+        let before = Instant::now();
+        let result = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "sleep 30 & printf 'leader-finished\\n'",
+                    "timeout_seconds": 1,
+                    "yield_time_ms": 2_000
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(before.elapsed() < Duration::from_secs(4));
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("leader-finished"));
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
+        assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn completed_commands_persist_cwd_and_environment_state() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let destination = workspace.path().join("nested");
+        std::fs::create_dir(&destination).expect("nested directory");
+        let mut ctx = test_ctx("retained-shell-state");
+        ctx.working_dir = workspace.path().to_path_buf();
+        let command = format!(
+            "cd '{}'; export MIMIR_RETAINED_ENV=ready",
+            destination.display()
+        );
+        let result = ShellTool
+            .execute(serde_json::json!({"command": command}), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let state = ctx.tool_runtime.shell_state_snapshot();
+        assert_eq!(state.cwd.as_deref(), Some(destination.as_path()));
+        assert_eq!(
+            state.env_vars.get("MIMIR_RETAINED_ENV").map(String::as_str),
+            Some("ready")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_inspection_honors_active_cancellation() {
+        let ctx = test_ctx("cancel-retained-inspection");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 30", "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("u32 session");
+        let inspect_ctx = ctx.clone();
+        let cancel = inspect_ctx.cancel_token.clone();
+        let inspection = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({
+                        "action": "inspect",
+                        "session_id": session_id,
+                        "yield_time_ms": 300_000
+                    }),
+                    &inspect_ctx,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), inspection)
+            .await
+            .expect("inspection should cancel promptly")
+            .expect("inspection task");
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "running");
+
+        let terminated = ShellTool
+            .execute(
+                serde_json::json!({"action": "terminate", "session_id": session_id}),
+                &ctx,
+            )
+            .await;
         assert_eq!(
             terminated.metadata.as_ref().unwrap()["status"],
             "terminated"
         );
-        assert_eq!(
-            terminated.metadata.as_ref().unwrap()["terminationReason"],
-            "user_terminated"
-        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_reports_authoritative_terminal_state() {
+        let ctx = test_ctx("terminate-retained-shell");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 30", "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .unwrap() as u32;
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"action": "terminate", "session_id": session_id}),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
     }
 }

@@ -320,16 +320,15 @@ mod tests {
             (
                 "shell",
                 ShellTool.contract(),
-                "Execute standard non-interactive terminal commands.",
-                shell_expected_usage(),
+                "Execute standard non-interactive terminal commands and manage retained sessions.",
+                expected_shell_usage(),
                 vec![
                     r#"{"command":"pwd"}"#,
-                    r#"{"command":"cargo test -p cersei-tools shell::tests","timeout_seconds":120}"#,
-                    r#"{"command":"cargo run --release","background":true}"#,
-                    r#"{"action":"inspect","terminal_id":"<terminal-id>","cursor":0}"#,
-                    r#"{"action":"terminate","terminal_id":"<terminal-id>"}"#,
+                    r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
+                    r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
+                    r#"{"action":"terminate","session_id":1234}"#,
                 ],
-                "For long-running services, set background=true instead of shell background syntax. Keep the returned terminal_id and inspect authoritative state rather than assuming a process exited; terminate it explicitly when no longer needed. Session teardown cleans up terminals and logs.",
+                "Keep the returned session_id. Inspect without a cursor to receive only unread output; a no-output inspection waits for output or completion. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
             ),
             (
                 "edit_file",
@@ -410,7 +409,7 @@ mod tests {
                 "shell_uses_authoritative_terminal_status",
                 ShellTool.contract(),
                 Field::Usage,
-                Box::leak(shell_expected_usage().into_boxed_str()),
+                Box::leak(expected_shell_usage().into_boxed_str()),
             ),
             (
                 "submit_follows_read_only_investigation",
@@ -436,10 +435,10 @@ mod tests {
         }
     }
 
-    fn shell_expected_usage() -> String {
-        let mut usage = "Capability: runs standard non-interactive commands and manages retained background terminals. The shell is brave-by-default: it has no built-in command allowlist or mandatory confirmation round, while the active mode's behavioral scope still applies. Shell cwd and exported environment changes persist across foreground calls. Use action=inspect with terminal_id and an optional cursor to read bounded recent output and authoritative state; use action=terminate to stop that terminal tree. Output includes stdout/stderr, exit status, duration, environment/cwd deltas, and model-only terminal status; treat terminal status as authoritative. Choose timeouts from realistic estimates instead of defaulting to the maximum.".to_string();
+    fn expected_shell_usage() -> String {
+        let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within yield_time_ms returns its final result; otherwise it returns a short numeric session_id. Inspect long-polls and atomically drains only unread output, so the model never manages byte cursors. Treat every response's terminal status as authoritative: it always distinguishes running from terminal state. Terminate stops the retained process tree. Total timeout_seconds remains independent of the initial yield window.".to_string();
         if cfg!(windows) {
-            usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for paths supplied by the user. Do not compose destructive filesystem commands across shells; use one shell end-to-end and verify absolute targets before recursive delete or move operations.");
+            usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
         }
         usage
     }

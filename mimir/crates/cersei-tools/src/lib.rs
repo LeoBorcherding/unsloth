@@ -28,6 +28,8 @@ pub mod line_anchors;
 mod output;
 mod path_guidance;
 mod result;
+
+mod retained_terminal;
 mod runtime_state;
 
 mod runtime_observation;
@@ -69,12 +71,11 @@ pub use result::{ToolResult, ToolRetryPolicy};
 #[doc(inline)]
 pub use cersei_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState};
 #[doc(inline)]
+pub use retained_terminal::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+#[doc(inline)]
 pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 #[doc(inline)]
-pub use runtime_state::{
-    ActiveShellProcess, BackgroundProcess, BackgroundProcessStatus, PlanFileArtifact, ShellState,
-    ToolRuntimeState,
-};
+pub use runtime_state::{PlanFileArtifact, ShellState, ToolRuntimeState};
 #[doc(inline)]
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,

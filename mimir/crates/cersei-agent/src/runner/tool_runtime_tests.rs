@@ -182,7 +182,7 @@ mod tests {
                 .with_shell_metadata(json!({
                     "command": command,
                     "exitCode": 0,
-                    "background": false
+                    "status": "completed"
                 }))
                 .with_output_profile(cersei_tools::ToolOutputProfile::FileChange(
                     cersei_tools::FileChangeProfile::single(cersei_tools::FileChangeFile {
@@ -389,11 +389,11 @@ mod tests {
         let result = &results[0].result;
         let shell = result.metadata.as_ref().expect("shell metadata");
 
-        assert!(result.content.contains("timed out"));
+        assert_eq!(shell["status"], "terminated");
+        assert_eq!(shell["terminationReason"], "timeout");
         assert_eq!(shell["requestedTimeoutSeconds"], 30);
         assert_eq!(shell["grantedTimeoutSeconds"], 2.0);
         assert_eq!(shell["deadlineLimited"], true);
-        assert_eq!(shell["terminationReason"], "work_cutoff");
     }
 
     #[tokio::test]
@@ -1465,7 +1465,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn bounded_host_shutdown_terminates_tracked_background_processes() {
+    async fn bounded_host_shutdown_terminates_retained_processes() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::shell::ShellTool)
@@ -1474,19 +1474,32 @@ mod tests {
         let result = agent
             .execute_tool_once(
                 cersei_tools::tool_names::SHELL,
-                json!({ "command": "sleep 30", "background": true }),
+                json!({ "command": "sleep 30", "yield_time_ms": 250 }),
             )
             .await
-            .expect("background shell should run");
+            .expect("retained shell should run");
         assert!(!result.is_error, "{}", result.result);
-        assert_eq!(agent.runtime.tool_runtime.background_processes().len(), 1);
+        assert_eq!(
+            agent
+                .runtime
+                .tool_runtime
+                .retained_terminal_snapshots(usize::MAX)
+                .len(),
+            1
+        );
 
         let outcome = agent
             .shutdown_for_host(std::time::Duration::from_secs(5))
             .await;
         assert!(outcome.cleanup_completed());
         assert!(!outcome.active_run_cancel_requested);
-        assert!(agent.runtime.tool_runtime.background_processes().is_empty());
+        assert!(
+            agent
+                .runtime
+                .tool_runtime
+                .retained_terminal_snapshots(usize::MAX)
+                .is_empty()
+        );
     }
 
     #[tokio::test]

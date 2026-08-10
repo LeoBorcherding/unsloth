@@ -27,7 +27,8 @@ impl ToolInput {
         let query = string_argument(arguments, "query");
         let command = string_argument(arguments, "command");
         let shell_action = string_argument(arguments, "action");
-        let terminal_id = string_argument(arguments, "terminal_id");
+
+        let session_id = u32_argument(arguments, "session_id");
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
         let plan_update =
@@ -67,7 +68,8 @@ impl ToolInput {
             summary,
             command,
             shell_action,
-            terminal_id,
+
+            session_id,
             question,
             ask_questions,
             path: tool_path_arg,
@@ -220,6 +222,13 @@ fn string_argument(arguments: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn u32_argument(arguments: &Value, key: &str) -> Option<u32> {
+    arguments
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
 }
 
 fn usize_argument(arguments: &Value, key: &str) -> Option<usize> {

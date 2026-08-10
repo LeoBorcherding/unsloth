@@ -200,8 +200,10 @@ pub struct ShellExecutionMetadata {
     pub new_cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    #[serde(default)]
-    pub background: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<crate::RetainedTerminalStatus>,
 }
 
 impl ShellExecutionMetadata {
@@ -230,10 +232,14 @@ impl ShellExecutionMetadata {
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
             duration_ms: metadata.get("duration_ms").and_then(Value::as_u64),
-            background: metadata
-                .get("background")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            session_id: metadata
+                .get("sessionId")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
+            status: metadata
+                .get("status")
+                .and_then(Value::as_str)
+                .and_then(crate::RetainedTerminalStatus::from_str),
         })
     }
 

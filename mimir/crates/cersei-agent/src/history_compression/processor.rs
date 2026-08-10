@@ -2402,7 +2402,6 @@ mod tests {
                     cwd: None,
                     new_cwd: None,
                     duration_ms: 0,
-                    background: false,
                 }),
                 source_reads: Vec::new(),
                 file_changes: Vec::new(),

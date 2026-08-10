@@ -16,7 +16,6 @@ pub struct RetainedShellFacts {
     pub cwd: Option<String>,
     pub new_cwd: Option<String>,
     pub duration_ms: u64,
-    pub background: bool,
 }
 
 /// One source read retained for later structural history compression.
@@ -158,10 +157,11 @@ fn retained_shell_facts(
             cwd: None,
             new_cwd: None,
             duration_ms: None,
-            background: tool_input
-                .get("background")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
+            session_id: tool_input
+                .get("session_id")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
+            status: None,
         });
     Some(RetainedShellFacts {
         command: typed.command,
@@ -173,7 +173,6 @@ fn retained_shell_facts(
         duration_ms: typed
             .duration_ms
             .unwrap_or_else(|| duration_millis(duration)),
-        background: typed.background,
     })
 }
 

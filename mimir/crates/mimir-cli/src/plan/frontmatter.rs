@@ -38,11 +38,25 @@ pub(crate) fn slug_for_prompt(prompt: &str) -> String {
         slug.to_string()
     }
 }
+const PLAN_TIMESTAMP_FORMAT: &str = "%Y-%m-%dt%H-%M-%S";
 
-pub(super) fn submitted_plan_slug(session_id: &str, plan_slug: &str) -> String {
-    format!("{}-{plan_slug}", slug_for_prompt(session_id))
+pub(super) fn timestamped_plan_slug(timestamp: &str, plan_slug: &str) -> String {
+    format!("{timestamp}-{plan_slug}")
 }
 
+pub(super) fn strip_timestamp_prefix(slug: &str) -> &str {
+    let Some((timestamp, suffix)) = slug.split_at_checked(19) else {
+        return slug;
+    };
+    let Some(plan_slug) = suffix.strip_prefix('-') else {
+        return slug;
+    };
+    if chrono::NaiveDateTime::parse_from_str(timestamp, PLAN_TIMESTAMP_FORMAT).is_ok() {
+        plan_slug
+    } else {
+        slug
+    }
+}
 pub(super) fn strip_frontmatter(markdown: &str) -> &str {
     let Some(rest) = markdown.strip_prefix("---\n") else {
         return markdown;

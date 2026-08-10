@@ -70,7 +70,7 @@ pub(super) async fn record_tool_results(
         }
         let workspace_state =
             record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
-        promote_execution_phase(execution, &tool_name, &tool_input, &result);
+        promote_execution_phase(execution, &tool_name, &result);
         let mut details = result.details();
         projection.write_to_details(&mut details);
 
@@ -179,12 +179,7 @@ fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn promote_execution_phase(
-    execution: &ExecutionController,
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-) {
+fn promote_execution_phase(execution: &ExecutionController, tool_name: &str, result: &ToolResult) {
     if !result.is_error
         && matches!(
             result.output_profile,
@@ -193,25 +188,17 @@ fn promote_execution_phase(
     {
         execution.promote_to_implement();
     }
-    if is_foreground_validation_attempt(tool_name, tool_input, result) {
+    if is_terminal_validation_attempt(tool_name, result) {
         execution.promote_to_validate();
     }
 }
 
-fn is_foreground_validation_attempt(
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-) -> bool {
+fn is_terminal_validation_attempt(tool_name: &str, result: &ToolResult) -> bool {
     tool_name == cersei_tools::tool_names::SHELL
-        && result
-            .shell_execution
-            .as_ref()
-            .is_some_and(|execution| !execution.background)
-        && tool_input
-            .get("command")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(execution_state::is_validation_command)
+        && result.shell_execution.as_ref().is_some_and(|execution| {
+            execution.status != Some(cersei_tools::RetainedTerminalStatus::Running)
+                && execution_state::is_validation_command(&execution.command)
+        })
 }
 
 pub(super) fn record_runtime_observation(
@@ -232,14 +219,24 @@ pub(super) fn record_runtime_observation(
         workspace_changed = true;
     }
 
-    let command = tool_input
-        .get("command")
-        .and_then(serde_json::Value::as_str);
-    if is_foreground_validation_attempt(tool_name, tool_input, result) {
-        agent
-            .runtime
-            .tool_runtime
-            .record_validation(command.unwrap_or_default(), !result.is_error);
+    let command = result
+        .shell_execution
+        .as_ref()
+        .map(|execution| execution.command.as_str())
+        .or_else(|| {
+            tool_input
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+        });
+    if is_terminal_validation_attempt(tool_name, result) {
+        agent.runtime.tool_runtime.record_validation(
+            command.unwrap_or_default(),
+            result.shell_execution.as_ref().is_some_and(|execution| {
+                execution.status == Some(cersei_tools::RetainedTerminalStatus::Completed)
+                    && execution.exit_code == Some(0)
+                    && !result.is_error
+            }),
+        );
         workspace_changed = true;
     }
 
@@ -447,29 +444,23 @@ mod tests {
         promote_execution_phase(
             &execution,
             cersei_tools::tool_names::EDIT_FILE,
-            &serde_json::Value::Null,
             &failed_change,
         );
         assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Explore);
 
-        promote_execution_phase(
-            &execution,
-            cersei_tools::tool_names::EDIT_FILE,
-            &serde_json::Value::Null,
-            &change,
-        );
+        promote_execution_phase(&execution, cersei_tools::tool_names::EDIT_FILE, &change);
         assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Implement);
 
         for result in [
             ToolResult::success("ok").with_shell_metadata(serde_json::json!({
                 "command": "cargo test -p demo",
                 "exitCode": 0,
-                "background": false
+                "status": "completed"
             })),
             ToolResult::error("failed").with_shell_metadata(serde_json::json!({
                 "command": "cargo test -p demo",
                 "exitCode": 101,
-                "background": false
+                "status": "completed"
             })),
         ] {
             let validation_window = crate::ExecutionWindow::new(
@@ -480,7 +471,6 @@ mod tests {
             promote_execution_phase(
                 &validation_execution,
                 cersei_tools::tool_names::SHELL,
-                &serde_json::json!({"command": "cargo test -p demo"}),
                 &result,
             );
             assert_eq!(
@@ -493,63 +483,95 @@ mod tests {
             ToolResult::error("failed").with_shell_metadata(serde_json::json!({
                 "command": "cargo test -p demo",
                 "exitCode": 101,
-                "background": false
+                "status": "completed"
             }));
         promote_execution_phase(
             &execution,
             cersei_tools::tool_names::SHELL,
-            &serde_json::json!({"command": "cargo test -p demo"}),
             &failed_validation,
         );
 
-        promote_execution_phase(
-            &execution,
-            cersei_tools::tool_names::EDIT_FILE,
-            &serde_json::Value::Null,
-            &change,
-        );
+        promote_execution_phase(&execution, cersei_tools::tool_names::EDIT_FILE, &change);
         assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Validate);
     }
 
     #[test]
-    fn background_or_unrecognized_shell_results_do_not_promote_validation() {
+    fn running_or_unrecognized_shell_results_do_not_promote_validation() {
         let window = crate::ExecutionWindow::new(
             Duration::from_secs(100),
             crate::ExecutionBudgetSource::ConfiguredRoot,
         );
         let execution = ExecutionController::new(Some(&window));
-        let background = ToolResult::success("started").with_shell_metadata(serde_json::json!({
+        let running = ToolResult::success("started").with_shell_metadata(serde_json::json!({
             "command": "cargo test -p demo",
-            "background": true
+            "sessionId": 1234,
+            "status": "running"
         }));
-        promote_execution_phase(
-            &execution,
-            cersei_tools::tool_names::SHELL,
-            &serde_json::json!({"command": "cargo test -p demo"}),
-            &background,
-        );
+        promote_execution_phase(&execution, cersei_tools::tool_names::SHELL, &running);
         let foreground_non_validation =
             ToolResult::success("ok").with_shell_metadata(serde_json::json!({
                 "command": "cargo run",
                 "exitCode": 0,
-                "background": false
+                "status": "completed"
             }));
         promote_execution_phase(
             &execution,
             cersei_tools::tool_names::SHELL,
-            &serde_json::json!({"command": "cargo run"}),
             &foreground_non_validation,
         );
 
         let rejected = ToolResult::error("permission denied");
-        promote_execution_phase(
-            &execution,
-            cersei_tools::tool_names::SHELL,
-            &serde_json::json!({"command": "cargo test -p demo", "background": true}),
-            &rejected,
-        );
+        promote_execution_phase(&execution, cersei_tools::tool_names::SHELL, &rejected);
 
         assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Explore);
+    }
+
+    #[test]
+    fn completed_inspection_records_and_promotes_validation() {
+        let window = crate::ExecutionWindow::new(
+            Duration::from_secs(100),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
+        );
+        let execution = ExecutionController::new(Some(&window));
+        let result = ToolResult::success("tests passed").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "sessionId": 1234,
+            "exitCode": 0,
+            "status": "completed"
+        }));
+        promote_execution_phase(&execution, cersei_tools::tool_names::SHELL, &result);
+        assert_eq!(execution.snapshot().phase, crate::ExecutionPhase::Validate);
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        record_runtime_observation(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"action": "inspect", "session_id": 1234}),
+            &result,
+            Duration::from_millis(1),
+        );
+        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        assert_eq!(workspace.validations.len(), 1);
+        assert_eq!(workspace.validations[0].command, "cargo test -p demo");
+        assert!(workspace.validations[0].succeeded);
+        let terminated = ToolResult::success("cancelled").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "sessionId": 1234,
+            "status": "terminated"
+        }));
+        record_runtime_observation(
+            &agent,
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"action": "inspect", "session_id": 1234}),
+            &terminated,
+            Duration::from_millis(1),
+        );
+        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        assert_eq!(workspace.validations.len(), 2);
+        assert!(!workspace.validations[1].succeeded);
     }
 
     #[test]
@@ -592,7 +614,7 @@ mod tests {
             "cwd": "/repo",
             "newCwd": "/repo",
             "duration_ms": 1000,
-            "background": false
+            "status": "completed"
         }));
 
         let observation = execution_state::observation_from_tool_result(
@@ -638,7 +660,7 @@ mod tests {
         let passed = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
             "command": "cargo test -p demo",
             "exitCode": 0,
-            "background": false
+            "status": "completed"
         }));
         record_runtime_observation(
             &agent,
@@ -650,7 +672,7 @@ mod tests {
         let failed = ToolResult::error("failed").with_shell_metadata(serde_json::json!({
             "command": "cargo test -p demo",
             "exitCode": 101,
-            "background": false
+            "status": "completed"
         }));
         record_runtime_observation(
             &agent,
@@ -683,7 +705,7 @@ mod tests {
         let shell = ToolResult::success("generated").with_shell_metadata(serde_json::json!({
             "command": "printf generated > src/generated.rs",
             "exitCode": 0,
-            "background": false
+            "status": "completed"
         }));
         record_runtime_observation(
             &agent,
