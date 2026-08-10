@@ -1159,6 +1159,47 @@ fn foreground_inline_agent_ticks_while_parent_is_idle() {
 }
 
 #[test]
+fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
+    app.state
+        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "parent-agent-call",
+            "agent",
+            &serde_json::json!({
+                "agent": "explore",
+                "task": "Inspect auth",
+                "description": "Find auth files",
+                "run_in_background": false
+            }),
+            ToolPresentation::new(ToolDisplayKind::Agent),
+        ));
+    let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
+    snapshot.background = false;
+    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    app.subagents.insert_snapshot_for_test(snapshot);
+
+    app.refresh_scheduled_state();
+
+    let tool = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            crate::state::TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .expect("foreground launch should remain live");
+    let run = tool
+        .presentation
+        .subagent
+        .as_ref()
+        .expect("terminal snapshot should be projected");
+    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
+}
+
+#[test]
 fn terminal_agent_row_keeps_a_deadline_until_it_expires() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));

@@ -1234,10 +1234,7 @@ impl App {
     fn refresh_inline_subagents(&mut self) -> bool {
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
-        for snapshot in snapshots
-            .into_iter()
-            .filter(|snapshot| !snapshot.status.is_terminal())
-        {
+        for snapshot in snapshots {
             self.state.update_live_subagent(
                 snapshot.parent_tool_call_id.as_deref(),
                 &crate::ui::subagents::inline_progress(

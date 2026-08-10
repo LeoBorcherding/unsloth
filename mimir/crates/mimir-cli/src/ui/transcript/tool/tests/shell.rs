@@ -215,6 +215,73 @@ fn non_exploring_shell_preserves_multiline_command() {
 }
 
 #[test]
+fn non_exploring_shell_caps_multiline_command_at_three_rows() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "printf one\nprintf two\nprintf three\nprintf four\nprintf five",
+        Some("done"),
+    );
+
+    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+        let rendered = tool_lines(&tool, 80, mode)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "◆︎ Ran printf one");
+        assert_eq!(rendered[1], "  printf two");
+        assert_eq!(rendered[2], "  printf three");
+        assert_eq!(rendered[3], "  … +2 lines");
+        assert!(rendered.iter().any(|line| line == "  └ done"));
+        assert!(!rendered.iter().any(|line| line.contains("printf four")));
+        assert!(!rendered[3].contains("transcript"));
+    }
+}
+
+#[test]
+fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "one two three four five six seven eight nine ten eleven twelve",
+        Some("done"),
+    );
+
+    let rendered = tool_lines(&tool, 20, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "◆︎ Ran one two three");
+    assert_eq!(rendered[1], "  four five six");
+    assert_eq!(rendered[2], "  seven eight nine");
+    assert_eq!(rendered[3], "  … +1 lines");
+    assert!(!rendered.join("\n").contains("ten eleven twelve"));
+}
+
+#[test]
+fn non_exploring_shell_does_not_add_command_ellipsis_at_three_rows() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        "printf one\nprintf two\nprintf three",
+        Some("done"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered[..3],
+        ["◆︎ Ran printf one", "  printf two", "  printf three"]
+    );
+    assert!(!rendered.iter().any(|line| line.contains("… +")));
+}
+
+#[test]
 fn non_exploring_shell_highlights_multiline_command() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
@@ -240,11 +307,11 @@ fn non_exploring_shell_highlights_multiline_command() {
 }
 
 #[test]
-fn powershell_style_command_uses_generic_shell_rendering() {
+fn powershell_style_command_uses_same_three_row_cap() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
-        "Get-ChildItem crates",
+        "Get-ChildItem crates\nWhere-Object Name -like 'cersei-*'\nSelect-Object -First 5\nFormat-Table Name\nOut-String",
         Some("listing"),
     );
 
@@ -254,7 +321,10 @@ fn powershell_style_command_uses_generic_shell_rendering() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Ran Get-ChildItem crates");
-    assert_eq!(rendered[1], "  └ listing");
+    assert_eq!(rendered[1], "  Where-Object Name -like 'cersei-*'");
+    assert_eq!(rendered[2], "  Select-Object -First 5");
+    assert_eq!(rendered[3], "  … +2 lines");
+    assert_eq!(rendered[4], "  └ listing");
 }
 
 #[test]

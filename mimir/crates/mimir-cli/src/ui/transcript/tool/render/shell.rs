@@ -21,6 +21,8 @@ use super::layout::{
     tool_status_style, tool_title_style,
 };
 
+const SHELL_COMMAND_MAX_LINES: usize = 3;
+
 pub(in crate::ui::transcript::tool) struct ActivitySummary {
     pub(in crate::ui::transcript::tool) text: String,
     pub(in crate::ui::transcript::tool) status: ToolStatus,
@@ -56,7 +58,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
     for source_line in source_lines {
         lines.extend(wrap_shell_command_continuation(&source_line, width));
     }
-    lines
+    limit_shell_command_lines(lines, ASSISTANT_CONTINUATION_MARKER)
 }
 
 fn wrap_shell_command_header_line(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
@@ -156,6 +158,22 @@ fn shell_command_display_lines(
         lines.extend(styled_body_lines(&line, width, Some(0)));
     }
     mark_first_tool_body_line(&mut lines);
+    limit_shell_command_lines(lines, TOOL_BODY_PREFIX)
+}
+
+fn limit_shell_command_lines(
+    mut lines: Vec<Line<'static>>,
+    omission_prefix: &'static str,
+) -> Vec<Line<'static>> {
+    if lines.len() <= SHELL_COMMAND_MAX_LINES {
+        return lines;
+    }
+    let omitted = lines.len().saturating_sub(SHELL_COMMAND_MAX_LINES);
+    lines.truncate(SHELL_COMMAND_MAX_LINES);
+    lines.push(Line::from(vec![
+        Span::styled(omission_prefix, theme::block_border_style()),
+        Span::styled(format!("… +{omitted} lines"), theme::muted_style()),
+    ]));
     lines
 }
 

@@ -27,7 +27,7 @@ use super::{
     TranscriptRenderCache,
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     prepare_transcript_viewport,
-    tool::ToolOutputMode,
+    tool::{ToolOutputMode, tool_is_groupable_subagent},
     turn::{
         LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
         turn_lines_with_mode,
@@ -215,6 +215,194 @@ fn subagent_wait_tool(id: &str, description: &str, status: SubagentRunStatus) ->
         tool.output_full = Some(format!("retained result for {id}"));
     }
     with_transcript_group_id(tool, "parallel-wait")
+}
+
+fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
+    let mut run = SubagentRunPresentation::new(id, "explore", description, status);
+    run.remaining_ms = 12_000;
+    run.elapsed_ms = 4_100;
+    let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
+        .with_preview(cersei_tools::ToolPreviewPolicy::Compact)
+        .with_subagent(run);
+    ToolCall::running(
+        id,
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "task": description,
+            "description": description,
+            "run_in_background": false
+        }),
+        presentation,
+    )
+}
+
+#[test]
+fn adjacent_inline_agents_render_as_one_mixed_state_group() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(inline_agent_tool(
+                "agent-private-a",
+                "Map runtime",
+                SubagentRunStatus::Completed,
+            )),
+            TurnPart::Tool(inline_agent_tool(
+                "agent-private-b",
+                "Inspect TUI",
+                SubagentRunStatus::Running,
+            )),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "◆︎ Waiting for 2 agents");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("├─ ✓ Explore  Map runtime"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("└─ ⠙ Explore  Inspect TUI"))
+    );
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
+        1
+    );
+    assert!(!rendered.join("\n").contains("agent-private"));
+}
+
+#[test]
+fn foreground_agent_grouping_requires_agent_tool_identity() {
+    let input = serde_json::json!({
+        "agent": "explore",
+        "task": "Shape only",
+        "description": "Not an agent tool",
+        "run_in_background": false
+    });
+    let tool = ToolCall::running(
+        "generic-call",
+        "synthetic",
+        &input,
+        ToolPresentation::new(ToolDisplayKind::Generic),
+    );
+
+    assert!(!tool_is_groupable_subagent(&tool));
+}
+
+#[test]
+fn inline_agent_grouping_honors_persisted_round_boundaries() {
+    let same_round = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                inline_agent_tool("same-a", "First", SubagentRunStatus::Completed),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(with_transcript_group_id(
+                inline_agent_tool("same-b", "Second", SubagentRunStatus::Completed),
+                "tool-round-4",
+            )),
+        ],
+    };
+    assert_eq!(
+        turn_lines(&same_round, 100)
+            .iter()
+            .map(line_text)
+            .filter(|line| line.starts_with("◆︎"))
+            .count(),
+        1
+    );
+
+    let different_rounds = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                inline_agent_tool("different-a", "First", SubagentRunStatus::Completed),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(with_transcript_group_id(
+                inline_agent_tool("different-b", "Second", SubagentRunStatus::Running),
+                "tool-round-5",
+            )),
+        ],
+    };
+    let rendered = turn_lines(&different_rounds, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|line| line.contains("First") || line.contains("Second"))
+            .count(),
+        2
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("Waiting for 2 agents"))
+    );
+
+    let persisted_then_live = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                inline_agent_tool("persisted", "Earlier round", SubagentRunStatus::Completed),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(inline_agent_tool(
+                "live",
+                "Later round",
+                SubagentRunStatus::Running,
+            )),
+        ],
+    };
+    let rendered = turn_lines(&persisted_then_live, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|line| line.contains("Earlier round") || line.contains("Later round"))
+            .count(),
+        2
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("Waiting for 2 agents"))
+    );
+}
+
+#[test]
+fn single_inline_agent_remains_standalone() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(inline_agent_tool(
+            "single",
+            "Inspect TUI",
+            SubagentRunStatus::Running,
+        ))],
+    };
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
+        0
+    );
+    assert!(rendered[0].contains("Explore: Inspect TUI"));
+    assert!(!rendered.iter().any(|line| line.contains("Waiting for")));
 }
 
 #[test]
@@ -599,7 +787,7 @@ async fn transcript_viewport_renders_streaming_thinking_disclosure() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.contains("+ Thinking")));
+    assert!(rendered.iter().any(|line| line.contains("Thinking")));
     assert!(
         !rendered
             .iter()
@@ -607,7 +795,7 @@ async fn transcript_viewport_renders_streaming_thinking_disclosure() {
     );
     let thinking_index = rendered
         .iter()
-        .position(|line| line.contains("+ Thinking"))
+        .position(|line| line.contains("Thinking"))
         .expect("streaming thinking disclosure should render");
     assert_eq!(
         rendered.get(thinking_index + 1).map(String::as_str),
@@ -634,7 +822,7 @@ async fn transcript_viewport_expands_streaming_summary_thinking() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "- Thinking: Considering Cargo workspace")
+            .any(|line| line == "Thinking: Considering Cargo workspace")
     );
     assert!(
         rendered
@@ -762,7 +950,7 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "+ Thinking: Active thought")
+            .any(|line| line == "Thinking: Active thought")
     );
     assert_eq!(rendered.last().map(String::as_str), Some(""));
 }
@@ -787,7 +975,7 @@ fn live_turn_lines_expand_trailing_active_summary_thinking() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "- Thinking: Considering Cargo workspace")
+            .any(|line| line == "Thinking: Considering Cargo workspace")
     );
     assert!(
         rendered

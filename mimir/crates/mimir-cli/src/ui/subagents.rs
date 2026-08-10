@@ -269,11 +269,9 @@ pub(crate) fn tick_snapshots(
 
     let widget_terminal = terminal.filter(|terminal| widget_surface_available(app, *terminal));
     let widget_scope = widget_terminal.and_then(|_| widget_scope(app.subagent_widget_mode()));
-    let snapshot_retention = if widget_scope.is_some() {
-        TERMINAL_ROW_RETENTION
-    } else {
-        std::time::Duration::ZERO
-    };
+    // Inline foreground tools need one terminal snapshot even when the widget is hidden or
+    // scoped to background runs; otherwise parallel siblings leave a stale running row.
+    let snapshot_retention = TERMINAL_ROW_RETENTION;
     let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, snapshot_retention);
     if let Some(scope) = widget_scope {
         query = query.with_presence(
@@ -665,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn tick_snapshots_returns_all_active_runs_without_terminal_history() {
+    fn tick_snapshots_keeps_recent_terminal_runs_for_inline_projection() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -701,7 +699,7 @@ mod tests {
             .map(|snapshot| snapshot.id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(ids, ["background", "foreground"]);
+        assert_eq!(ids, ["background", "foreground", "completed"]);
     }
 
     #[test]

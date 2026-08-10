@@ -10,8 +10,8 @@ use super::{
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     compaction::compaction_lines,
     tool::{
-        ToolOutputMode, grouped_exploration_lines, grouped_subagent_wait_lines,
-        tool_is_groupable_exploration, tool_is_waiting_for_subagent,
+        ToolOutputMode, grouped_exploration_lines, grouped_subagent_lines,
+        tool_is_groupable_exploration, tool_is_groupable_subagent,
     },
 };
 
@@ -141,11 +141,11 @@ fn render_part_segments(
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
-        if let Some((tools, next_index)) = subagent_wait_group_at(parts, index) {
+        if let Some((tools, next_index)) = subagent_group_at(parts, index) {
             push_rendered_part(
                 &mut segments,
                 &mut rendered_part,
-                grouped_subagent_wait_lines(&tools, width, output_mode),
+                grouped_subagent_lines(&tools, width, output_mode),
             );
             index = next_index;
             continue;
@@ -282,15 +282,15 @@ fn exploration_group_at(
     parts: &[TurnPart],
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
-    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_exploration);
+    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_exploration, true);
     (!tools.is_empty()).then_some((tools, index))
 }
 
-fn subagent_wait_group_at(
+fn subagent_group_at(
     parts: &[TurnPart],
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
-    let (tools, index) = contiguous_tool_group(parts, start, tool_is_waiting_for_subagent);
+    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_subagent, false);
     (tools.len() >= 2).then_some((tools, index))
 }
 
@@ -298,6 +298,7 @@ fn contiguous_tool_group(
     parts: &[TurnPart],
     start: usize,
     predicate: fn(&crate::state::ToolCall) -> bool,
+    bridge_active_without_group_id: bool,
 ) -> (Vec<&crate::state::ToolCall>, usize) {
     let mut tools = Vec::new();
     let mut index = start;
@@ -312,7 +313,8 @@ fn contiguous_tool_group(
         match group_id {
             Some(group_id)
                 if tool.transcript_group_id.as_deref() != Some(group_id)
-                    && !(tool.transcript_group_id.is_none()
+                    && !(bridge_active_without_group_id
+                        && tool.transcript_group_id.is_none()
                         && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)) =>
             {
                 break;

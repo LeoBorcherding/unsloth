@@ -51,8 +51,9 @@ pub(super) fn tool_lines(
     let header_status = if view.grouping == ToolGrouping::Explore {
         exploration_header_status(tool.status)
     } else {
-        tool.status
+        agent_visual_status(tool, kind)
     };
+
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
@@ -144,15 +145,25 @@ pub(super) fn grouped_exploration_lines(
     lines
 }
 
-pub(super) fn tool_is_waiting_for_subagent(tool: &ToolCall) -> bool {
-    tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
+pub(super) fn tool_is_groupable_subagent(tool: &ToolCall) -> bool {
+    let waiting_for_result = tool.name
+        == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
         && matches!(
             tool.input.subagent,
             Some(crate::state::SubagentToolInput::Result { wait: true, .. })
-        )
+        );
+    let foreground_launch = tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+        && matches!(
+            tool.input.subagent,
+            Some(crate::state::SubagentToolInput::Launch {
+                background: false,
+                ..
+            })
+        );
+    waiting_for_result || foreground_launch
 }
 
-pub(super) fn grouped_subagent_wait_lines(
+pub(super) fn grouped_subagent_lines(
     tools: &[&ToolCall],
     width: u16,
     output_mode: ToolOutputMode,
@@ -482,6 +493,25 @@ fn is_web_search_result_heading(line: &str) -> bool {
     !number.is_empty()
         && number.chars().all(|character| character.is_ascii_digit())
         && rest.starts_with("**")
+}
+
+fn agent_visual_status(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> ToolStatus {
+    if kind != cersei_tools::ToolDisplayKind::Agent
+        || !matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
+    {
+        return tool.status;
+    }
+    match tool.presentation.subagent.as_ref().map(|run| run.status) {
+        Some(cersei_types::SubagentRunStatus::Completed) => ToolStatus::Done,
+        Some(
+            cersei_types::SubagentRunStatus::Failed | cersei_types::SubagentRunStatus::Deadline,
+        ) => ToolStatus::Error,
+        Some(cersei_types::SubagentRunStatus::Stopped) => ToolStatus::Interrupted,
+        Some(
+            cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running,
+        )
+        | None => tool.status,
+    }
 }
 
 fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {

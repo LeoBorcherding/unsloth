@@ -223,6 +223,52 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
 }
 
 #[test]
+fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
+    for (status, label) in [
+        (SubagentRunStatus::Completed, "completed"),
+        (SubagentRunStatus::Failed, "failed"),
+        (SubagentRunStatus::Deadline, "deadline"),
+        (SubagentRunStatus::Stopped, "stopped"),
+    ] {
+        let run = SubagentRunPresentation::new(
+            "agent-2026-opaque",
+            "explore",
+            "Map runtime contracts",
+            status,
+        );
+        let tool = ToolCall::running(
+            "agent-call",
+            "agent",
+            &json!({
+                "agent": "explore",
+                "task": "Map the runtime contract surface",
+                "description": "Map runtime contracts",
+                "run_in_background": false
+            }),
+            RuntimeToolPresentation::new(ToolDisplayKind::Agent)
+                .with_preview(ToolPreviewPolicy::Compact)
+                .with_subagent(run),
+        );
+
+        let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered[0],
+            format!("◆︎ Explore {label}: Map runtime contracts")
+        );
+        let expected_style = if status == SubagentRunStatus::Completed {
+            theme::tool_name_style()
+        } else {
+            theme::error_style()
+        };
+        assert_eq!(lines[0].spans[0].style.fg, expected_style.fg);
+        assert!(!rendered[0].starts_with('⠋'));
+        assert!(!rendered[0].starts_with('⠙'));
+    }
+}
+
+#[test]
 fn agent_result_wait_input_controls_running_heading_without_showing_id() {
     let presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
         ToolDisplayLabels::new()

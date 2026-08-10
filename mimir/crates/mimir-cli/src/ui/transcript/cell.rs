@@ -20,10 +20,6 @@ use super::formatting::{
 use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
-const THINKING_CLOSED_PREFIX: &str = "+ ";
-const THINKING_OPEN_PREFIX: &str = "- ";
-const THINKING_CONTINUATION_PREFIX: &str = "  ";
-const THINKING_RESERVED_COLS: u16 = 2;
 const SHELL_OUTPUT_PREFIX: &str = "  │ ";
 const SHELL_OUTPUT_RESERVED_COLS: u16 = 4;
 
@@ -612,7 +608,7 @@ fn thinking_lines(
 
     let expanded =
         expanded || (matches!(state, ThinkingState::Complete) && kind == ThinkingKind::Summary);
-    let mut lines = thinking_header_lines(summary.title, width, expanded);
+    let mut lines = thinking_header_lines(summary.title, width);
     if !expanded || summary.body.trim().is_empty() {
         return lines;
     }
@@ -621,15 +617,10 @@ fn thinking_lines(
     lines
 }
 
-fn thinking_header_lines(title: Option<&str>, width: u16, expanded: bool) -> Vec<Line<'static>> {
-    let prefix = if expanded {
-        THINKING_OPEN_PREFIX
-    } else {
-        THINKING_CLOSED_PREFIX
-    };
-    let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
+fn thinking_header_lines(title: Option<&str>, width: u16) -> Vec<Line<'static>> {
+    let Some(content_width) = usable_content_width(width, 0) else {
         return vec![Line::from(Span::styled(
-            prefix.trim(),
+            "Thinking",
             theme::thinking_label_style(),
         ))];
     };
@@ -641,24 +632,11 @@ fn thinking_header_lines(title: Option<&str>, width: u16, expanded: bool) -> Vec
             theme::thinking_label_style(),
         ));
     }
-    let wrapped =
-        wrap::adaptive_wrap_line(&Line::from(header_spans), &WrapOptions::new(content_width));
-    wrapped
-        .into_iter()
-        .enumerate()
-        .map(|(index, wrapped_line)| {
-            let prefix = if index == 0 {
-                Span::styled(prefix, theme::thinking_label_style())
-            } else {
-                Span::styled(THINKING_CONTINUATION_PREFIX, theme::block_border_style())
-            };
-            prefixed_line(prefix, wrapped_line)
-        })
-        .collect()
+    wrap::adaptive_wrap_line(&Line::from(header_spans), &WrapOptions::new(content_width))
 }
 
 fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
-    let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
+    let Some(content_width) = usable_content_width(width, 0) else {
         return Vec::new();
     };
 
@@ -668,7 +646,7 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             for span in &mut line.spans {
                 span.style = span.style.patch(theme::thinking_body_style());
             }
-            prefixed_line(Span::raw(THINKING_CONTINUATION_PREFIX), line)
+            line
         })
         .collect()
 }
@@ -906,7 +884,7 @@ mod tests {
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["+ Thinking"]);
+        assert_eq!(rendered, ["Thinking"]);
         assert!(!rendered.iter().any(|line| line.contains("checking")));
         assert!(!rendered.iter().any(|line| line.contains("then editing")));
         assert!(lines[0].spans.iter().any(|span| {
@@ -941,7 +919,7 @@ mod tests {
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "- Thinking: Inspecting context");
+        assert_eq!(rendered[0], "Thinking: Inspecting context");
         assert!(
             rendered
                 .iter()
@@ -959,8 +937,8 @@ mod tests {
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "- Thinking: Assessing release limits");
-        assert_eq!(rendered[1], "  Confirming publish workflow asset removal");
+        assert_eq!(rendered[0], "Thinking: Assessing release limits");
+        assert_eq!(rendered[1], "Confirming publish workflow asset removal");
         assert!(!rendered.iter().any(|line| line.contains('│')));
         assert!(!rendered.iter().any(|line| line.contains("**")));
         assert!(lines[1].spans.iter().any(|span| {
@@ -979,7 +957,7 @@ mod tests {
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["+ Thinking: Inspecting context"]);
+        assert_eq!(rendered, ["Thinking: Inspecting context"]);
         assert!(!rendered.iter().any(|line| line.contains("checking")));
     }
 
@@ -994,7 +972,7 @@ mod tests {
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "- Thinking: Inspecting context");
+        assert_eq!(rendered[0], "Thinking: Inspecting context");
         assert!(
             rendered
                 .iter()

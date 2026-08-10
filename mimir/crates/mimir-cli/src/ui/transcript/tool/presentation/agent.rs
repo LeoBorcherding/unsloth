@@ -47,10 +47,10 @@ fn launch_run_title(
 ) -> String {
     if background && status == ToolStatus::Done {
         format!("{} started", display_agent_name(&run.agent))
-    } else if status.is_error() {
-        format!("{} failed", display_agent_name(&run.agent))
     } else if run.status.is_terminal() {
         format!("{} {}", display_agent_name(&run.agent), run.status.as_str())
+    } else if status.is_error() {
+        format!("{} failed", display_agent_name(&run.agent))
     } else {
         display_agent_name(&run.agent)
     }
