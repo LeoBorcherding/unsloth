@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
+use crate::commands::CommandPalette;
+
 use super::overlay::Overlay;
 use super::{PlanControlFocus, PlanState, TextSelection, TranscriptState, TreeActionChooser};
 
@@ -49,6 +51,7 @@ impl ModelRetryView {
 )]
 pub struct ViewState {
     pub overlay: Overlay,
+    pub(crate) command_palette_return: Option<Box<CommandPalette>>,
     pub is_streaming: bool,
     pub status: String,
     pub should_quit: bool,
@@ -66,6 +69,7 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             overlay: Overlay::None,
+            command_palette_return: None,
             is_streaming: false,
             status: "Ready".to_string(),
             should_quit: false,

@@ -94,12 +94,13 @@ impl App {
 
     pub(super) fn close_overlay(&mut self) {
         self.state.view.overlay = Overlay::None;
+        self.state.view.command_palette_return = None;
         self.state.set_status("Ready");
     }
 
     pub(super) fn show_help(&mut self) {
         self.state.view.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / command menu · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! shell mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt+Enter/Ctrl+J newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
+        self.state.push_system("Shortcuts: / command menu · Ctrl-K command palette · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! shell mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt+Enter/Ctrl+J newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
 

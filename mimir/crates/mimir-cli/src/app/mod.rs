@@ -1216,12 +1216,14 @@ impl App {
     }
 
     fn open_commands(&mut self) {
+        self.state.view.command_palette_return = None;
         self.state.view.overlay =
             Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
         self.state.set_status("Commands");
     }
 
     fn open_command_menu(&mut self) {
+        self.state.view.command_palette_return = None;
         self.state.view.overlay =
             Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
         self.state.set_status("Commands");

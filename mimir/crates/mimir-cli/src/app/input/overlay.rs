@@ -1,4 +1,7 @@
-use crate::state::{Overlay, OverlayEffect, OverlayInputAction};
+use crate::{
+    commands::CommandPalette,
+    state::{Overlay, OverlayEffect, OverlayInputAction},
+};
 
 use super::super::App;
 
@@ -21,10 +24,26 @@ impl App {
                 self.cancel_chatgpt_oauth_login();
                 self.close_overlay();
             }
-            OverlayEffect::OpenCommands => self.open_commands(),
-            OverlayEffect::OpenModel => self.open_model_settings(),
+            OverlayEffect::Back => {
+                self.cancel_chatgpt_oauth_login();
+                if let Some(commands) = self.state.view.command_palette_return.take() {
+                    self.state.view.overlay = Overlay::Commands(commands);
+                    self.state.set_status("Commands");
+                } else {
+                    self.close_overlay();
+                }
+            }
+            OverlayEffect::OpenModel => {
+                let command_palette_return = self.current_command_palette_return();
+                self.open_model_settings();
+                self.state.view.command_palette_return = command_palette_return;
+            }
             OverlayEffect::RefreshProviderModels => self.refresh_custom_provider_models(),
-            OverlayEffect::OpenSettings => self.open_settings(),
+            OverlayEffect::OpenSettings => {
+                let command_palette_return = self.current_command_palette_return();
+                self.open_settings();
+                self.state.view.command_palette_return = command_palette_return;
+            }
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
@@ -45,8 +64,20 @@ impl App {
             }
             OverlayEffect::RefreshSubagents => self.refresh_subagents(),
             OverlayEffect::ExecuteCommand(command) => {
+                let command_palette_return = self.current_command_palette_return();
                 self.state.view.overlay = Overlay::None;
                 self.execute_tui_command(command);
+                self.state.view.command_palette_return = if matches!(
+                    self.state.view.overlay,
+                    Overlay::Model(_)
+                        | Overlay::Settings(_)
+                        | Overlay::Sessions(_)
+                        | Overlay::Agents(_)
+                ) {
+                    command_palette_return
+                } else {
+                    None
+                };
             }
             OverlayEffect::RejectCommand(message) => {
                 self.state.view.overlay = Overlay::None;
@@ -77,5 +108,13 @@ impl App {
             OverlayEffect::ResumeSession(session) => self.resume_session(session).await?,
         }
         Ok(())
+    }
+
+    fn current_command_palette_return(&self) -> Option<Box<CommandPalette>> {
+        match &self.state.view.overlay {
+            Overlay::Commands(commands) => Some(commands.clone()),
+            Overlay::CommandMenu(_) => None,
+            _ => self.state.view.command_palette_return.clone(),
+        }
     }
 }

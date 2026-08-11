@@ -643,6 +643,47 @@ async fn inline_model_command_opens_model_overlay() {
     };
     assert_eq!(model.filter.text(), "");
     assert_eq!(app.state.view.status, "Select model");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn command_palette_model_escape_returns_to_palette() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Commands(_)));
+
+    for character in ['m', 'o', 'd', 'e', 'l'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let Overlay::Commands(commands) = &app.state.view.overlay else {
+        panic!("expected command palette");
+    };
+    assert_eq!(commands.filter.text(), "model");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::None));
 }
 
 #[tokio::test]

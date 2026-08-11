@@ -27,7 +27,7 @@ pub(crate) enum OverlayInputAction {
 pub(crate) enum OverlayEffect {
     None,
     Close,
-    OpenCommands,
+    Back,
 
     OpenSettings,
     OpenModel,
@@ -176,7 +176,7 @@ fn handle_agents_key(agents: &mut AgentsOverlay, action: OverlayInputAction) -> 
             if agents.back() {
                 OverlayEffect::None
             } else {
-                OverlayEffect::OpenCommands
+                OverlayEffect::Back
             }
         }
         OverlayInputAction::Previous => {
@@ -274,7 +274,7 @@ fn handle_settings_key(
     action: OverlayInputAction,
 ) -> OverlayEffect {
     match action {
-        OverlayInputAction::Back => OverlayEffect::OpenCommands,
+        OverlayInputAction::Back => OverlayEffect::Back,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             settings.select_previous();
             OverlayEffect::None
@@ -311,7 +311,7 @@ fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> Ove
             model.show_selector();
             OverlayEffect::None
         }
-        OverlayInputAction::Back => OverlayEffect::OpenCommands,
+        OverlayInputAction::Back => OverlayEffect::Back,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             model.select_previous();
             OverlayEffect::None
@@ -344,7 +344,7 @@ fn handle_sessions_key(
     action: OverlayInputAction,
 ) -> OverlayEffect {
     match action {
-        OverlayInputAction::Back => OverlayEffect::OpenCommands,
+        OverlayInputAction::Back => OverlayEffect::Back,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             sessions.select_previous();
             OverlayEffect::None

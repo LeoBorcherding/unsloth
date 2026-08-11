@@ -18,6 +18,7 @@ pub(crate) enum UiAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlobalAction {
+    OpenCommands,
     InterruptOrQuit,
     TogglePlanView,
 }
@@ -162,6 +163,12 @@ impl UiAction {
 
         if paste_shortcut_is_prompt_action(surface, key_event) {
             return Self::Prompt(PromptInputAction::PasteClipboard);
+        }
+
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('k' | 'K'))
+        {
+            return Self::Global(GlobalAction::OpenCommands);
         }
 
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
@@ -491,6 +498,17 @@ mod tests {
 
     fn modified_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn ctrl_k_is_global_command_palette_action() {
+        for surface in [InputSurface::Prompt, InputSurface::Overlay] {
+            let action = UiAction::from_key(
+                surface,
+                modified_key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+            );
+            assert_eq!(action, UiAction::Global(GlobalAction::OpenCommands));
+        }
     }
 
     #[test]

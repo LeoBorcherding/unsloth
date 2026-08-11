@@ -53,6 +53,7 @@ impl App {
 
     async fn handle_ui_action(&mut self, action: UiAction) -> color_eyre::Result<()> {
         match action {
+            UiAction::Global(GlobalAction::OpenCommands) => self.open_commands(),
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
             UiAction::Overlay(action) => {
