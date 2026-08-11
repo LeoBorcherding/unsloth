@@ -613,6 +613,16 @@ fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
 fn long_parent_shell_ticks_keep_transcript_generations_stable() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.git_branch_refresh_in_flight = true;
+    app.state.transcript.turns = (0..10_000)
+        .map(|index| crate::state::Turn {
+            role: if index % 2 == 0 {
+                crate::state::TurnRole::User
+            } else {
+                crate::state::TurnRole::Assistant
+            },
+            parts: vec![crate::state::TurnPart::Text(format!("turn {index}"))],
+        })
+        .collect();
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
             "long-shell",
@@ -623,13 +633,29 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
     app.state.begin_stream();
     let transcript_generation = app.state.transcript_generation();
     let progressing_generation = app.state.progressing_generation();
+    let mut boundary_delays = Vec::new();
 
-    for _ in 0..10_000 {
+    for tick in 0..10_000_u64 {
+        app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(tick));
         app.state.mark_clean();
         app.refresh_scheduled_state();
         assert!(app.state.view.dirty);
+
+        let before = Instant::now();
+        let mut schedule = frame_schedule::FrameSchedule::default();
+        app.schedule_visual_deadline(&mut schedule);
+        let delay = schedule
+            .deadline()
+            .expect("streaming parent should retain one frame deadline")
+            .saturating_duration_since(before);
+        assert!(delay >= Duration::from_millis(90), "{delay:?}");
+        assert!(delay <= Duration::from_millis(110), "{delay:?}");
+        if tick == 0 || tick == 9_999 {
+            boundary_delays.push(delay);
+        }
     }
 
+    assert_eq!(boundary_delays.len(), 2);
     assert_eq!(app.state.transcript_generation(), transcript_generation);
     assert_eq!(app.state.progressing_generation(), progressing_generation);
 }

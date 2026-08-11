@@ -626,6 +626,67 @@ fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
 }
 
 #[test]
+fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
+    let mut app = App::new();
+    app.state.transcript.turns = (0..10_000)
+        .map(|index| Turn {
+            role: if index % 2 == 0 {
+                TurnRole::User
+            } else {
+                TurnRole::Assistant
+            },
+            parts: vec![TurnPart::Text(format!("turn {index}"))],
+        })
+        .collect();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "long-shell",
+        "shell",
+        &serde_json::json!({"command": "sleep 600"}),
+        ToolPresentation::new(ToolDisplayKind::Shell),
+    ));
+
+    let mut cache = TranscriptRenderCache::default();
+    let _ = prepare_transcript_viewport(&app, 80, &mut cache, 9_000, 24);
+    let committed_visits = cache.committed_segment_visits();
+    let committed_renders = cache.committed_preview_render_count();
+    let committed_segments = cache.segment_count();
+    let initial_live_renders = cache.progressing_segment_render_count();
+    assert_eq!(committed_visits, 10_000);
+
+    let mut render_work = Vec::new();
+    for batch in 0..64 {
+        for event in 0..64 {
+            app.state
+                .update_tool_progress("long-shell", &format!("batch {batch} event {event}"));
+        }
+        let before = cache.progressing_segment_render_count();
+        let _ = prepare_transcript_viewport(&app, 80, &mut cache, 9_000, 24);
+        render_work.push(cache.progressing_segment_render_count() - before);
+        assert_eq!(cache.committed_segment_visits(), committed_visits);
+        assert_eq!(cache.committed_preview_render_count(), committed_renders);
+        assert_eq!(cache.segment_count(), committed_segments);
+    }
+
+    assert_eq!(render_work.first(), Some(&1));
+    assert_eq!(render_work.last(), Some(&1));
+    assert!(render_work.iter().all(|work| *work == 1));
+    assert_eq!(
+        cache.progressing_segment_render_count(),
+        initial_live_renders + render_work.len()
+    );
+    let latest_output =
+        app.state
+            .transcript
+            .progressing_parts()
+            .iter()
+            .find_map(|part| match part {
+                TurnPart::Tool(tool) => tool.output_full(),
+                _ => None,
+            });
+    assert_eq!(latest_output, Some("batch 63 event 63"));
+}
+
+#[test]
 fn live_delta_reuses_committed_selection_descriptors() {
     let mut app = App::new();
     for index in 0..100 {

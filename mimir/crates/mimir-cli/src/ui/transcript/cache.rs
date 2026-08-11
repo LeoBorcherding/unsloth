@@ -51,6 +51,9 @@ pub(crate) struct TranscriptRenderCache {
 
     #[cfg(test)]
     committed_segment_visits: usize,
+
+    #[cfg(test)]
+    progressing_segment_render_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,6 +718,11 @@ impl TranscriptRenderCache {
         {
             return progressing.segments.clone();
         }
+        #[cfg(test)]
+        {
+            self.progressing_segment_render_count =
+                self.progressing_segment_render_count.saturating_add(1);
+        }
 
         let live_cache = match output_mode {
             ToolOutputMode::Preview => &mut self.live_preview,
@@ -750,6 +758,11 @@ impl TranscriptRenderCache {
     #[cfg(test)]
     pub(super) fn committed_segment_visits(&self) -> usize {
         self.committed_segment_visits
+    }
+
+    #[cfg(test)]
+    pub(super) fn progressing_segment_render_count(&self) -> usize {
+        self.progressing_segment_render_count
     }
 
     #[cfg(test)]

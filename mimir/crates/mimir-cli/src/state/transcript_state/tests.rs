@@ -298,10 +298,33 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     assert!(transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run));
     let generation = transcript.progressing_generation();
 
-    run.elapsed_ms = 10_000;
-    run.remaining_ms = 20_100;
-    assert!(!transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run));
+    let mut boundary_work = Vec::new();
+    for tick in 1..=10_000_u64 {
+        run.elapsed_ms = tick * 100;
+        run.remaining_ms = 30_000_u64.saturating_sub(tick * 2);
+        let before = transcript.progressing_generation();
+        let changed =
+            transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run);
+        if tick == 1 || tick == 10_000 {
+            boundary_work.push((changed, transcript.progressing_generation() - before));
+        }
+    }
+
+    assert_eq!(boundary_work, [(false, 0), (false, 0)]);
     assert_eq!(transcript.progressing_generation(), generation);
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(
+        tool.presentation
+            .subagent
+            .as_ref()
+            .expect("presentation remains available")
+            .elapsed_ms,
+        100
+    );
+
+    run.tool_uses = 3;
+    assert!(transcript.update_live_subagent(None, "3 turns · 3 tools\n⎿ searching…", &run,));
+    assert_eq!(transcript.progressing_generation(), generation + 1);
 }
 
 #[test]
