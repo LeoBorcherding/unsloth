@@ -247,18 +247,27 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
 }
 
 fn terminal_command_summary(tool: &ToolCall) -> Option<String> {
-    tool.input
+    let command = tool
+        .input
         .command
         .as_deref()
         .filter(|command| !command.trim().is_empty())
-        .map(ToString::to_string)
         .or_else(|| {
             tool.shell_execution
                 .as_ref()
-                .map(|shell| shell.command.trim())
-                .filter(|command| !command.is_empty())
-                .map(ToString::to_string)
-        })
+                .map(|shell| shell.command.as_str())
+                .filter(|command| !command.trim().is_empty())
+        })?;
+    let mut lines = command
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    Some(if lines.next().is_some() {
+        format!("{first} …")
+    } else {
+        first.to_string()
+    })
 }
 
 fn shell_process_failed(tool: &ToolCall) -> bool {

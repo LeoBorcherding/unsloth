@@ -240,6 +240,43 @@ fn non_exploring_shell_caps_multiline_command_at_three_rows() {
 }
 
 #[test]
+fn terminal_action_collapses_multiline_command_summary() {
+    let mut tool = tool_with_input_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        serde_json::json!({ "action": "terminate", "session_id": 4242 }),
+        Some("[11] tests/sh/test_linux_deps_gate.sh ... "),
+    );
+    tool.shell_execution = Some(cersei_tools::ShellExecutionMetadata {
+        command: "set -uo pipefail\nmkdir -p /tmp/unsloth-shell-suite\nfailed=0".to_string(),
+        exit_code: None,
+        timed_out: false,
+        requested_timeout_seconds: Some(600),
+        cwd: None,
+        new_cwd: None,
+        duration_ms: Some(1_000),
+        session_id: Some(4242),
+        status: Some(cersei_tools::RetainedTerminalStatus::Terminated),
+        wait_outcome: Some(cersei_tools::ShellWaitOutcome::ProcessExited),
+        requested_yield_time_ms: None,
+        effective_yield_time_ms: None,
+    });
+
+    let rendered = tool_lines(&tool, 126, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            "◆︎ Terminated background terminal · set -uo pipefail …",
+            "  └ [11] tests/sh/test_linux_deps_gate.sh ... ",
+        ]
+    );
+}
+
+#[test]
 fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
