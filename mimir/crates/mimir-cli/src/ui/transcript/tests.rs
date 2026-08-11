@@ -26,7 +26,7 @@ use crate::{
 use super::{
     TranscriptRenderCache,
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
-    prepare_transcript_viewport,
+    prepare_transcript_viewport, replace_inline_subagent_placeholders,
     tool::{ToolOutputMode, tool_is_groupable_subagent},
     turn::{
         LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
@@ -598,6 +598,58 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
     let lines = all_viewport_lines(&app, 40, &mut cache);
     assert_eq!(cache.committed_preview_render_count(), 1);
     assert!(rendered_text(&lines).contains("ab"));
+}
+
+#[test]
+fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
+    let mut app = App::new();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "agent-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "task": "Inspect auth",
+            "description": "Find auth files",
+            "run_in_background": false
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    let run = SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Find auth files",
+        SubagentRunStatus::Running,
+    );
+    let update = app.state.update_live_subagent(
+        Some("agent-call"),
+        "3 turns · 2 tools · 12.4k tokens\n⎿ searching…",
+        &run,
+    );
+    assert!(update.matched && update.changed);
+
+    let mut cache = TranscriptRenderCache::default();
+    let first = all_viewport_lines(&app, 80, &mut cache);
+    let live_renders = cache.progressing_segment_render_count();
+    let second = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(cache.progressing_segment_render_count(), live_renders);
+    let braille = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
+    assert!(
+        braille
+            .iter()
+            .any(|frame| rendered_text(&first).contains(*frame))
+    );
+    assert!(
+        braille
+            .iter()
+            .any(|frame| rendered_text(&second).contains(*frame))
+    );
+
+    let mut deterministic = vec![Line::from(format!(
+        "{} agent",
+        super::tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER
+    ))];
+    replace_inline_subagent_placeholders(&mut deterministic, '⠙');
+    assert_eq!(line_text(&deterministic[0]), "⠙ agent");
 }
 
 #[test]

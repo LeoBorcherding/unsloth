@@ -287,8 +287,53 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
             .expect("live Agent progress should render");
         assert!(output.contains("searching…"));
         assert!(!output.contains("left"));
-        assert_eq!(output.contains("3 tools"), detailed);
+        assert_eq!(
+            output.contains("3 tools"),
+            detailed,
+            "mode={widget_mode:?} height={terminal_height} overlay={overlay_open} output={output:?}"
+        );
     }
+}
+
+#[test]
+fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activity() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::All;
+    app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
+    app.state
+        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "parent-agent-call",
+            "agent",
+            &serde_json::json!({
+                "agent": "explore",
+                "task": "Inspect auth",
+                "description": "Research subscription flow",
+                "run_in_background": false
+            }),
+            ToolPresentation::new(ToolDisplayKind::Agent),
+        ));
+    let mut snapshot =
+        completed_subagent_snapshot("foreground-agent", "Research subscription flow");
+    snapshot.background = false;
+    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    snapshot.activity = "completed".to_string();
+    app.subagents.insert_snapshot_for_test(snapshot);
+    let result = "First finding\nSecond finding\nThird finding\nFourth finding";
+    app.subagents
+        .set_outcome_for_test("foreground-agent", Some(result.to_string()), None);
+
+    app.refresh_scheduled_state();
+
+    let output = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            crate::state::TurnPart::Tool(tool) => tool.output_full(),
+            _ => None,
+        });
+    assert_eq!(output, Some(result));
 }
 
 #[test]

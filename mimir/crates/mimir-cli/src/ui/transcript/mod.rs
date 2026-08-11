@@ -31,5 +31,26 @@ pub(crate) fn prepare_transcript_viewport(
     scroll_offset: usize,
     viewport_height: u16,
 ) -> PreparedTranscriptViewport {
-    cache.viewport(app, width, scroll_offset, viewport_height)
+    let mut viewport = cache.viewport(app, width, scroll_offset, viewport_height);
+    animate_inline_subagent_placeholders(&mut viewport.visible_lines);
+    viewport
+}
+
+fn animate_inline_subagent_placeholders(lines: &mut [ratatui::text::Line<'static>]) {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    replace_inline_subagent_placeholders(lines, crate::ui::subagents::spinner_frame(elapsed));
+}
+
+fn replace_inline_subagent_placeholders(lines: &mut [ratatui::text::Line<'static>], frame: char) {
+    let placeholder = tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER;
+    if frame == placeholder {
+        return;
+    }
+    for span in lines.iter_mut().flat_map(|line| line.spans.iter_mut()) {
+        if span.content.contains(placeholder) {
+            span.content = span.content.replace(placeholder, &frame.to_string()).into();
+        }
+    }
 }

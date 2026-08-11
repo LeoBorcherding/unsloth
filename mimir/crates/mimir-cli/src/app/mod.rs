@@ -1237,20 +1237,36 @@ impl App {
     fn refresh_inline_subagents(&mut self) -> bool {
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
+        let mut inline_animation_active = false;
         for snapshot in snapshots {
-            self.state.update_live_subagent(
+            let shown_in_widget = widget_visibility.shows(&snapshot.id);
+            let outcome = snapshot
+                .status
+                .is_terminal()
+                .then(|| self.subagents.outcome(&snapshot.id).ok().flatten())
+                .flatten();
+            let terminal_output = outcome
+                .as_ref()
+                .and_then(|outcome| outcome.result.as_deref().or(outcome.error.as_deref()));
+            let output = crate::ui::subagents::inline_progress_with_terminal_output(
+                &snapshot,
+                shown_in_widget,
+                terminal_output,
+            );
+            let update = self.state.update_live_subagent(
                 snapshot.parent_tool_call_id.as_deref(),
-                &crate::ui::subagents::inline_progress(
-                    &snapshot,
-                    widget_visibility.shows(&snapshot.id),
-                ),
+                &output,
                 &snapshot.presentation(),
             );
+            inline_animation_active |= update.matched
+                && !shown_in_widget
+                && snapshot.status == crate::subagents::runs::SubagentStatus::Running;
         }
-        if widget_visibility.animation_active {
+        let animation_active = widget_visibility.animation_active || inline_animation_active;
+        if animation_active {
             self.state.request_redraw();
         }
-        widget_visibility.animation_active
+        animation_active
     }
 
     fn tick_streaming_status(&mut self) {

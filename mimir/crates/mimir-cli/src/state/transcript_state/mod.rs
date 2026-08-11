@@ -30,6 +30,12 @@ mod tool_ids;
 
 pub use active_request::ActiveRequest;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveSubagentUpdate {
+    pub(crate) matched: bool,
+    pub(crate) changed: bool,
+}
+
 fn update_live_subagent_tool(
     tool: &mut ToolCall,
     output: &str,
@@ -536,12 +542,12 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn update_live_subagent(
+    pub(crate) fn update_live_subagent_with_match(
         &mut self,
         parent_tool_call_id: Option<&str>,
         output: &str,
         run: &SubagentRunPresentation,
-    ) -> bool {
+    ) -> LiveSubagentUpdate {
         fn find<'a>(
             parts: &'a mut [TurnPart],
             parent_tool_call_id: Option<&str>,
@@ -553,23 +559,45 @@ impl TranscriptState {
                 parent_tool_call_id.and_then(|id| find_tool_by_id_mut(parts, id))
             }
         }
-        if let Some(tool) = find(&mut self.progressing.parts, parent_tool_call_id, run)
-            && update_live_subagent_tool(tool, output, run)
-        {
-            self.mark_progressing_changed();
-            return true;
+        if let Some(tool) = find(&mut self.progressing.parts, parent_tool_call_id, run) {
+            let changed = update_live_subagent_tool(tool, output, run);
+            if changed {
+                self.mark_progressing_changed();
+            }
+            return LiveSubagentUpdate {
+                matched: true,
+                changed,
+            };
         }
 
         for index in (0..self.turns.len()).rev() {
-            let changed = find(&mut self.turns[index].parts, parent_tool_call_id, run)
-                .is_some_and(|tool| update_live_subagent_tool(tool, output, run));
-            if changed {
-                self.mark_turn_render_changed(index);
-                self.mark_transcript_changed();
-                return true;
+            if let Some(tool) = find(&mut self.turns[index].parts, parent_tool_call_id, run) {
+                let changed = update_live_subagent_tool(tool, output, run);
+                if changed {
+                    self.mark_turn_render_changed(index);
+                    self.mark_transcript_changed();
+                }
+                return LiveSubagentUpdate {
+                    matched: true,
+                    changed,
+                };
             }
         }
-        false
+        LiveSubagentUpdate {
+            matched: false,
+            changed: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_live_subagent(
+        &mut self,
+        parent_tool_call_id: Option<&str>,
+        output: &str,
+        run: &SubagentRunPresentation,
+    ) -> bool {
+        self.update_live_subagent_with_match(parent_tool_call_id, output, run)
+            .changed
     }
 
     pub(crate) fn show_plan_ready(&mut self, event_id: &str, preview: PlanReadyPreview) {

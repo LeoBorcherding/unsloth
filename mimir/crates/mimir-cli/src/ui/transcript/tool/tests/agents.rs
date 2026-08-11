@@ -156,7 +156,7 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
 }
 
 #[test]
-fn typed_inline_agent_uses_static_status_and_previews_terminal_output() {
+fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
     let mut running = SubagentRunPresentation::new(
         "agent-2026-opaque",
         "explore",
@@ -170,7 +170,7 @@ fn typed_inline_agent_uses_static_status_and_previews_terminal_output() {
         "description": "Map runtime contracts",
         "run_in_background": false
     });
-    let running_tool = ToolCall::running(
+    let mut running_tool = ToolCall::running(
         "agent-call",
         "agent",
         &input,
@@ -178,16 +178,15 @@ fn typed_inline_agent_uses_static_status_and_previews_terminal_output() {
             .with_preview(ToolPreviewPolicy::Compact)
             .with_subagent(running),
     );
+    running_tool.set_live_output("0 turns · 0 tools · 0 tokens\n⎿ working…".to_string());
     let running_lines = tool_lines(&running_tool, 100, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     assert_eq!(
         running_lines[0],
-        "◆︎ Explore: Map runtime contracts · 0 turns · 0 tools · 0 tokens"
+        "⠋ Explore: Map runtime contracts · 0 turns · 0 tools · 0 tokens"
     );
-    assert!(!running_lines[0].contains('⠙'));
-
     let mut completed = SubagentRunPresentation::new(
         "agent-2026-opaque",
         "explore",
@@ -223,6 +222,16 @@ fn typed_inline_agent_uses_static_status_and_previews_terminal_output() {
         ]
     );
     assert!(!completed_lines[0].contains("token"));
+    let expanded = tool_lines(&completed_tool, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(expanded.iter().any(|line| line.contains("fourth finding")));
+    assert!(
+        !expanded
+            .iter()
+            .any(|line| line.contains("see the full output"))
+    );
 }
 
 #[test]

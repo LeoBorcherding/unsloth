@@ -567,6 +567,19 @@ pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool
     }
 }
 
+pub(crate) fn inline_progress_with_terminal_output(
+    snapshot: &SubagentSnapshot,
+    shown_in_widget: bool,
+    terminal_output: Option<&str>,
+) -> String {
+    terminal_output
+        .filter(|output| !output.trim().is_empty())
+        .map_or_else(
+            || inline_progress(snapshot, shown_in_widget),
+            ToOwned::to_owned,
+        )
+}
+
 fn single_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }

@@ -928,6 +928,26 @@ impl SubagentRuns {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_outcome_for_test(
+        &self,
+        run_id: &str,
+        result: Option<String>,
+        error: Option<String>,
+    ) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let record = state
+            .records
+            .get_mut(run_id)
+            .expect("test subagent record should exist");
+        record.result = result;
+        record.error = error;
+    }
+
     async fn run_one(&self, execution: RunExecution) {
         let RunExecution {
             session_id,

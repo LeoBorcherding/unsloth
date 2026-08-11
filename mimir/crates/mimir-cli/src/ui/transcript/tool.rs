@@ -21,8 +21,8 @@ use presentation::{
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
     shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
-    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
-    tool_output_lines, tool_truncation_line,
+    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
+    tool_header_lines_with_prefix, tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
@@ -34,6 +34,8 @@ pub(super) enum ToolOutputMode {
 }
 
 const FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES: usize = 80;
+
+pub(super) const INLINE_SUBAGENT_SPINNER_PLACEHOLDER: char = '⠋';
 
 const FETCH_PREVIEW_MAX_ROWS: usize = 3;
 
@@ -64,6 +66,9 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
+    } else if inline_subagent_animation_active(tool, kind, header_status) {
+        let prefix = format!("{INLINE_SUBAGENT_SPINNER_PLACEHOLDER} ");
+        tool_header_lines_with_prefix(header_status, &view.heading, width, &prefix)
     } else {
         tool_header_lines_for_status(header_status, &view.heading, width)
     };
@@ -217,7 +222,7 @@ pub(super) fn grouped_subagent_lines(
                 let metrics = metrics.map_or_else(String::new, |metrics| format!(" · {metrics}"));
                 format!(
                     "{connector} {} {}{description}{metrics}",
-                    subagent_status_icon(run),
+                    subagent_status_icon(tool, run),
                     display_agent_name(&run.agent),
                 )
             },
@@ -233,9 +238,12 @@ pub(super) fn grouped_subagent_lines(
     lines
 }
 
-fn subagent_status_icon(run: &cersei_types::SubagentRunPresentation) -> char {
+fn subagent_status_icon(tool: &ToolCall, run: &cersei_types::SubagentRunPresentation) -> char {
     match run.status {
         cersei_types::SubagentRunStatus::Queued => '◌',
+        cersei_types::SubagentRunStatus::Running if inline_subagent_owns_animation(tool) => {
+            INLINE_SUBAGENT_SPINNER_PLACEHOLDER
+        }
         cersei_types::SubagentRunStatus::Running => '∗',
         cersei_types::SubagentRunStatus::Completed => '✓',
         cersei_types::SubagentRunStatus::Failed => '✗',
@@ -548,6 +556,24 @@ fn is_web_search_result_heading(line: &str) -> bool {
     !number.is_empty()
         && number.chars().all(|character| character.is_ascii_digit())
         && rest.starts_with("**")
+}
+
+fn inline_subagent_owns_animation(tool: &ToolCall) -> bool {
+    tool.output_full()
+        .is_some_and(|output| output.contains('\n'))
+}
+
+fn inline_subagent_animation_active(
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    status: ToolStatus,
+) -> bool {
+    kind == cersei_tools::ToolDisplayKind::Agent
+        && matches!(status, ToolStatus::Preparing | ToolStatus::Running)
+        && tool.presentation.subagent.as_ref().is_some_and(|run| {
+            run.status == cersei_types::SubagentRunStatus::Running
+                && inline_subagent_owns_animation(tool)
+        })
 }
 
 fn agent_visual_status(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> ToolStatus {

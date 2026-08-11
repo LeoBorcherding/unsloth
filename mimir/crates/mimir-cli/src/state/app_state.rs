@@ -135,14 +135,14 @@ impl AppState {
         parent_tool_call_id: Option<&str>,
         output: &str,
         run: &cersei_types::SubagentRunPresentation,
-    ) -> bool {
-        let changed = self
-            .transcript
-            .update_live_subagent(parent_tool_call_id, output, run);
-        if changed {
+    ) -> super::transcript_state::LiveSubagentUpdate {
+        let update =
+            self.transcript
+                .update_live_subagent_with_match(parent_tool_call_id, output, run);
+        if update.changed {
             self.view.dirty = true;
         }
-        changed
+        update
     }
 
     pub fn push_shell_transcript(
