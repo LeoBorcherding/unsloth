@@ -3,14 +3,14 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Clear, Paragraph, Widget},
 };
 
 use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSearchMode};
 
 use super::{
     layout::pad_to_width,
-    theme::{accent_color, link_color, subtle_color, text_color},
+    theme::{accent_color, app_bg, link_color, subtle_color, text_color},
 };
 
 const MENTION_MENU_MAX_ROWS: u16 = 8;
@@ -21,30 +21,26 @@ const MENTION_TRUNCATION_MARK: &str = "…";
 const MENTION_FOOTER_HINT: &str = "enter insert · esc close · ←/→ switch search modes";
 const MENTION_FOOTER_HINT_COMPACT: &str = "enter insert · esc close · ←/→ modes";
 
+pub(super) fn mention_picker_height(picker: &MentionPicker, available_rows: u16) -> u16 {
+    if picker.is_active() {
+        mention_menu_layout(picker, available_rows).row_count
+    } else {
+        0
+    }
+}
+
 pub(super) fn render_mention_picker(
     picker: &MentionPicker,
-    area: Rect,
-    prompt_area: Rect,
+    menu_area: Option<Rect>,
     buf: &mut Buffer,
 ) {
-    if !picker.is_active() {
+    let Some(menu_area) = menu_area.filter(|area| !area.is_empty()) else {
         return;
-    }
+    };
 
-    let available_rows = prompt_area.y.saturating_sub(area.y);
-    if available_rows == 0 {
-        return;
-    }
-
-    let menu_layout = mention_menu_layout(picker, available_rows);
-    let row_count = menu_layout.row_count;
-    let menu_area = Rect::new(
-        prompt_area.x,
-        prompt_area.y.saturating_sub(row_count),
-        prompt_area.width,
-        row_count,
-    );
-    buf.set_style(menu_area, Style::default().fg(text_color()));
+    Clear.render(menu_area, buf);
+    buf.set_style(menu_area, Style::default().fg(text_color()).bg(app_bg()));
+    let menu_layout = mention_menu_layout(picker, menu_area.height);
     let list_area = menu_area;
     let content_width = list_area.width.saturating_sub(MENTION_SCROLL_GUTTER_WIDTH);
 
@@ -729,7 +725,14 @@ mod tests {
         let prompt_area = Rect::new(0, 10, 30, 2);
         let mut buffer = Buffer::empty(area);
 
-        render_mention_picker(&picker, area, prompt_area, &mut buffer);
+        let height = mention_picker_height(&picker, prompt_area.y.saturating_sub(area.y));
+        let menu = Rect::new(
+            prompt_area.x,
+            prompt_area.y.saturating_sub(height),
+            prompt_area.width,
+            height,
+        );
+        render_mention_picker(&picker, Some(menu), &mut buffer);
 
         let x = 29;
         let y = 2;

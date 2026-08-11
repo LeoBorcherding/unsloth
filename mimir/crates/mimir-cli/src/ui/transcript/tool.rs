@@ -1,7 +1,7 @@
 use ratatui::text::Line;
 
 use crate::state::{ToolCall, ToolStatus};
-use crate::ui::subagents::{display_agent_name, presentation_metric_candidates, spinner_frame};
+use crate::ui::subagents::{display_agent_name, presentation_work_metrics};
 
 mod activity;
 mod metadata;
@@ -11,7 +11,7 @@ mod render;
 mod shell_activity;
 mod visibility;
 
-use activity::ToolActivity;
+use activity::{ActivityCountKind, ToolActivity};
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::{
@@ -21,8 +21,8 @@ use presentation::{
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
     shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
-    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
-    tool_header_lines_with_prefix, tool_lead_lines, tool_output_lines, tool_truncation_line,
+    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status, tool_lead_lines,
+    tool_output_lines, tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
@@ -34,6 +34,13 @@ pub(super) enum ToolOutputMode {
 }
 
 const FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES: usize = 80;
+
+const FETCH_PREVIEW_MAX_ROWS: usize = 3;
+
+struct CategorizedActivitySummary {
+    summary: ActivitySummary,
+    kind: Option<ActivityCountKind>,
+}
 
 pub(super) fn tool_lines(
     tool: &ToolCall,
@@ -57,15 +64,6 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
-    } else if kind == cersei_tools::ToolDisplayKind::Agent
-        && matches!(header_status, ToolStatus::Preparing | ToolStatus::Running)
-        && let Some(run) = tool.presentation.subagent.as_ref()
-    {
-        let prefix = format!(
-            "{} ",
-            spinner_frame(std::time::Duration::from_millis(run.elapsed_ms))
-        );
-        tool_header_lines_with_prefix(header_status, &view.heading, width, &prefix)
     } else {
         tool_header_lines_for_status(header_status, &view.heading, width)
     };
@@ -75,6 +73,7 @@ pub(super) fn tool_lines(
             &mut lines,
             activity_summaries(&view.activities, tool.status),
             width,
+            output_mode,
         );
     } else {
         append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
@@ -134,6 +133,7 @@ pub(super) fn grouped_exploration_lines(
             activity_summaries(&activities, tool.status)
         }),
         width,
+        output_mode,
     );
 
     if output_mode == ToolOutputMode::Full {
@@ -208,7 +208,7 @@ pub(super) fn grouped_subagent_lines(
                 let metrics = tool
                     .output_full()
                     .filter(|output| output.contains('\n'))
-                    .map(|_| presentation_metric_candidates(run)[2].clone());
+                    .map(|_| presentation_work_metrics(run));
                 let description = if description.is_empty() {
                     String::new()
                 } else {
@@ -236,9 +236,7 @@ pub(super) fn grouped_subagent_lines(
 fn subagent_status_icon(run: &cersei_types::SubagentRunPresentation) -> char {
     match run.status {
         cersei_types::SubagentRunStatus::Queued => '◌',
-        cersei_types::SubagentRunStatus::Running => {
-            spinner_frame(std::time::Duration::from_millis(run.elapsed_ms))
-        }
+        cersei_types::SubagentRunStatus::Running => '∗',
         cersei_types::SubagentRunStatus::Completed => '✓',
         cersei_types::SubagentRunStatus::Failed => '✗',
         cersei_types::SubagentRunStatus::Deadline => '◷',
@@ -437,18 +435,70 @@ fn append_full_visibility_notes(
 
 fn append_activity_summaries(
     lines: &mut Vec<Line<'static>>,
-    summaries: impl IntoIterator<Item = ActivitySummary>,
+    summaries: impl IntoIterator<Item = CategorizedActivitySummary>,
     width: u16,
+    output_mode: ToolOutputMode,
 ) {
-    lines.extend(tool_activity_lines(summaries, width));
+    let summaries = summaries.into_iter().collect::<Vec<_>>();
+    let visible = if output_mode == ToolOutputMode::Full {
+        summaries.into_iter().map(|entry| entry.summary).collect()
+    } else {
+        preview_activity_summaries(summaries)
+    };
+    lines.extend(tool_activity_lines(visible, width));
 }
 
-fn activity_summaries(activities: &[ToolActivity], status: ToolStatus) -> Vec<ActivitySummary> {
+fn activity_summaries(
+    activities: &[ToolActivity],
+    status: ToolStatus,
+) -> Vec<CategorizedActivitySummary> {
     activities
         .iter()
-        .flat_map(ToolActivity::summaries)
-        .map(move |text| ActivitySummary { text, status })
+        .flat_map(|activity| {
+            let kind = activity.count_kind();
+            activity
+                .summaries()
+                .into_iter()
+                .map(move |text| CategorizedActivitySummary {
+                    summary: ActivitySummary { text, status },
+                    kind,
+                })
+        })
         .collect()
+}
+
+fn preview_activity_summaries(summaries: Vec<CategorizedActivitySummary>) -> Vec<ActivitySummary> {
+    let mut visible = Vec::with_capacity(summaries.len());
+    let mut visible_done_fetches = 0usize;
+    let mut hidden_done_fetches = 0usize;
+
+    for entry in summaries {
+        let collapsible_fetch = entry.kind == Some(ActivityCountKind::Fetch)
+            && entry.summary.status == ToolStatus::Done;
+        if collapsible_fetch && visible_done_fetches >= FETCH_PREVIEW_MAX_ROWS {
+            hidden_done_fetches += 1;
+            continue;
+        }
+        if collapsible_fetch {
+            visible_done_fetches += 1;
+        }
+        visible.push(entry.summary);
+    }
+
+    if hidden_done_fetches > 0 {
+        visible.push(ActivitySummary {
+            text: format!(
+                "+ {hidden_done_fetches} more {}",
+                if hidden_done_fetches == 1 {
+                    "fetch"
+                } else {
+                    "fetches"
+                }
+            ),
+            status: ToolStatus::Done,
+        });
+    }
+    visible
 }
 
 fn web_search_preview_lines(
@@ -531,6 +581,122 @@ fn exploration_header_status(status: ToolStatus) -> ToolStatus {
         ToolStatus::Preparing | ToolStatus::Running => ToolStatus::Running,
         ToolStatus::Done => ToolStatus::Done,
         ToolStatus::Error | ToolStatus::Interrupted => ToolStatus::Error,
+    }
+}
+
+#[cfg(test)]
+mod activity_preview_tests {
+    use super::*;
+
+    fn entry(
+        text: &str,
+        status: ToolStatus,
+        kind: ActivityCountKind,
+    ) -> CategorizedActivitySummary {
+        CategorizedActivitySummary {
+            summary: ActivitySummary {
+                text: text.to_string(),
+                status,
+            },
+            kind: Some(kind),
+        }
+    }
+
+    #[test]
+    fn preview_preserves_reads_and_searches_while_compacting_done_fetches() {
+        let preview = preview_activity_summaries(vec![
+            entry("Read a", ToolStatus::Done, ActivityCountKind::Read),
+            entry("Fetch one", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry(
+                "Search b",
+                ToolStatus::Done,
+                ActivityCountKind::SearchOrList,
+            ),
+            entry("Fetch two", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Read d", ToolStatus::Done, ActivityCountKind::Read),
+            entry("Fetch three", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("List e", ToolStatus::Done, ActivityCountKind::SearchOrList),
+            entry("Fetch four", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Fetch five", ToolStatus::Done, ActivityCountKind::Fetch),
+        ]);
+        let text = preview
+            .into_iter()
+            .map(|summary| summary.text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            text,
+            [
+                "Read a",
+                "Fetch one",
+                "Search b",
+                "Fetch two",
+                "Read d",
+                "Fetch three",
+                "List e",
+                "+ 2 more fetches",
+            ]
+        );
+    }
+
+    #[test]
+    fn full_activity_output_keeps_every_fetch() {
+        let entries = || {
+            (1..=5)
+                .map(|index| {
+                    entry(
+                        &format!("Fetch {index}"),
+                        ToolStatus::Done,
+                        ActivityCountKind::Fetch,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut preview_lines = Vec::new();
+        append_activity_summaries(&mut preview_lines, entries(), 24, ToolOutputMode::Preview);
+        assert_eq!(preview_lines.len(), 4);
+        let overflow = preview_lines
+            .last()
+            .expect("overflow row")
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(overflow.contains("+ 2 more fetches"), "{overflow}");
+
+        let mut full_lines = Vec::new();
+        append_activity_summaries(&mut full_lines, entries(), 80, ToolOutputMode::Full);
+        assert_eq!(full_lines.len(), 5);
+        assert!(
+            full_lines
+                .iter()
+                .all(|line| !line.spans.iter().any(|span| span.content.contains("more")))
+        );
+    }
+
+    #[test]
+    fn preview_never_hides_active_or_failed_fetches() {
+        let preview = preview_activity_summaries(vec![
+            entry("Fetch one", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Fetch two", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Fetch three", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Fetch four", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry("Read active", ToolStatus::Running, ActivityCountKind::Read),
+            entry(
+                "Fetch active",
+                ToolStatus::Running,
+                ActivityCountKind::Fetch,
+            ),
+            entry("Fetch failed", ToolStatus::Error, ActivityCountKind::Fetch),
+        ]);
+        let text = preview
+            .into_iter()
+            .map(|summary| summary.text)
+            .collect::<Vec<_>>();
+        assert!(text.iter().any(|row| row == "Read active"));
+        assert!(text.iter().any(|row| row == "Fetch active"));
+        assert!(text.iter().any(|row| row == "Fetch failed"));
+        assert_eq!(text.last().map(String::as_str), Some("+ 1 more fetch"));
     }
 }
 

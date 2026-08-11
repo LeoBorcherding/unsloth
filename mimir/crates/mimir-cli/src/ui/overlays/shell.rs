@@ -276,25 +276,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modal_frame_paints_border_and_inner_without_terminal_reset() {
+    fn modal_frame_resets_every_cell_before_painting() {
         let area = Rect::new(0, 0, 16, 8);
         let modal = Rect::new(3, 2, 10, 4);
         let mut buffer = Buffer::empty(area);
+        for cell in &mut buffer.content {
+            cell.set_symbol("界");
+            cell.set_fg(ratatui::style::Color::Red);
+            cell.set_bg(ratatui::style::Color::Blue);
+            cell.set_style(Style::default().add_modifier(Modifier::DIM | Modifier::CROSSED_OUT));
+            cell.set_diff_option(ratatui::buffer::CellDiffOption::AlwaysUpdate);
+        }
 
         let inner = render_modal_frame(modal, &mut buffer);
 
         assert_eq!(inner, Rect::new(4, 3, 8, 2));
-        for x in modal.x..modal.right() {
-            assert_eq!(buffer[(x, modal.y)].bg, modal_bg());
-            assert_eq!(buffer[(x, modal.bottom().saturating_sub(1))].bg, modal_bg());
-        }
         for y in modal.y..modal.bottom() {
-            assert_eq!(buffer[(modal.x, y)].bg, modal_bg());
-            assert_eq!(buffer[(modal.right().saturating_sub(1), y)].bg, modal_bg());
-        }
-        for y in inner.y..inner.bottom() {
-            for x in inner.x..inner.right() {
-                assert_eq!(buffer[(x, y)].bg, modal_bg());
+            for x in modal.x..modal.right() {
+                let cell = &buffer[(x, y)];
+                assert_ne!(cell.symbol(), "界");
+                assert_eq!(cell.bg, modal_bg());
+                assert!(
+                    !cell
+                        .modifier
+                        .intersects(Modifier::DIM | Modifier::CROSSED_OUT)
+                );
+                assert_eq!(cell.diff_option, ratatui::buffer::CellDiffOption::None);
             }
         }
     }

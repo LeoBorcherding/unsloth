@@ -268,8 +268,40 @@ fn background_wait_progress_matches_the_preserved_run_id() {
     run.elapsed_ms = 200;
     assert!(transcript.update_live_subagent(None, "testing…", &run));
     let tool = tool_part(&transcript.progressing_parts()[0]);
-    assert_eq!(tool.presentation.subagent.as_ref(), Some(&run));
+    let stored = tool
+        .presentation
+        .subagent
+        .as_ref()
+        .expect("presentation should remain available");
+    assert_eq!(stored.elapsed_ms, 100, "clock-only fields stay stable");
     assert_eq!(tool.output_full(), Some("testing…"));
+}
+
+#[test]
+fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "wait-call",
+        "get_subagent_result",
+        &serde_json::json!({"agent_id": "agent-1", "wait": true}),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    let mut run = cersei_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Find auth files",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    run.background = true;
+    run.elapsed_ms = 100;
+    run.remaining_ms = 30_000;
+    assert!(transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run));
+    let generation = transcript.progressing_generation();
+
+    run.elapsed_ms = 10_000;
+    run.remaining_ms = 20_100;
+    assert!(!transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run));
+    assert_eq!(transcript.progressing_generation(), generation);
 }
 
 #[test]

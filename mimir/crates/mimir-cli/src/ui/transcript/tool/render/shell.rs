@@ -5,7 +5,7 @@ use crate::state::ToolStatus;
 use super::super::super::super::{
     highlight,
     text::{
-        width::usable_content_width,
+        width::{truncate_to_width_with_ellipsis, usable_content_width},
         wrap::{self, WrapOptions},
     },
     theme,
@@ -103,6 +103,11 @@ pub(in crate::ui::transcript::tool) fn tool_activity_lines(
         if normalized.is_empty() {
             continue;
         }
+        let normalized = if normalized.starts_with("+ ") {
+            truncate_to_width_with_ellipsis(&normalized, content_width)
+        } else {
+            normalized
+        };
         let line = activity_summary_line(&normalized, summary.status);
         let continuation_indent = tool_body_continuation_indent(&normalized);
         let wrapped = wrap::adaptive_wrap_line(

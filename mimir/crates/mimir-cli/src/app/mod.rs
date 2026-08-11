@@ -47,6 +47,8 @@ use tokio_util::sync::CancellationToken;
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // Streaming redraws are capped at 60 FPS.
 const STREAM_RENDER_INTERVAL: Duration = Duration::from_micros(16_667);
+
+const HIDDEN_SUBAGENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
@@ -876,10 +878,11 @@ impl App {
             schedule.request(now + STREAM_RENDER_INTERVAL);
         } else if self.state.view.is_streaming
             || self.is_compressing_context()
-            || self.subagents.has_active_work()
             || self.subagent_animation_active
         {
             schedule.request(now + Duration::from_millis(100));
+        } else if self.subagents.has_active_work() {
+            schedule.request(now + HIDDEN_SUBAGENT_POLL_INTERVAL);
         }
         if let Some(deadline) = self.resize_redraw.deadline() {
             schedule.request(deadline);

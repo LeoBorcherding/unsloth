@@ -1,5 +1,5 @@
 use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
-use crate::ui::subagents::{display_agent_name, presentation_metric_candidates};
+use crate::ui::subagents::{display_agent_name, presentation_work_metrics};
 
 use super::{ToolHeading, lifecycle_label, lifecycle_title};
 
@@ -119,7 +119,7 @@ fn agent_run_summary(
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let metrics = include_metrics.then(|| presentation_metric_candidates(run)[0].clone());
+    let metrics = include_metrics.then(|| presentation_work_metrics(run));
     match (description.is_empty(), metrics) {
         (true, None) => None,
         (true, Some(metrics)) => Some(metrics),

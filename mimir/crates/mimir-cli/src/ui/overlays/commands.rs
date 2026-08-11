@@ -67,25 +67,20 @@ pub(super) fn render_command_palette(
     .render(layout.footer, buf);
 }
 
+pub(in crate::ui) fn command_menu_height(commands: &CommandPalette, available_rows: u16) -> u16 {
+    command_menu_rows(commands.filtered_commands().len(), available_rows)
+}
+
 pub(super) fn render_command_menu(
     commands: &CommandPalette,
-    area: Rect,
-    prompt_area: Rect,
+    menu_area: Option<Rect>,
     buf: &mut Buffer,
 ) {
-    let available_rows = prompt_area.y.saturating_sub(area.y);
-    if available_rows == 0 {
+    let Some(menu_area) = menu_area.filter(|area| !area.is_empty()) else {
         return;
-    }
+    };
 
     let filtered_commands = commands.filtered_commands();
-    let visible_rows = command_menu_rows(filtered_commands.len(), available_rows);
-    let menu_area = Rect::new(
-        prompt_area.x,
-        prompt_area.y.saturating_sub(visible_rows),
-        prompt_area.width,
-        visible_rows,
-    );
     Clear.render(menu_area, buf);
     buf.set_style(menu_area, Style::default().fg(text_color()).bg(app_bg()));
     let list_area = menu_area;
@@ -221,6 +216,16 @@ mod tests {
     use super::super::shell::test_support::buffer_row;
     use super::*;
 
+    fn menu_area(commands: &CommandPalette, area: Rect, prompt_area: Rect) -> Rect {
+        let height = command_menu_height(commands, prompt_area.y.saturating_sub(area.y));
+        Rect::new(
+            prompt_area.x,
+            prompt_area.y.saturating_sub(height),
+            prompt_area.width,
+            height,
+        )
+    }
+
     #[test]
     fn command_modal_row_geometry_style_matrix() {
         let commands = CommandPalette::new();
@@ -287,7 +292,11 @@ mod tests {
         let prompt_area = Rect::new(2, 20, 76, 3);
         let mut buffer = Buffer::empty(area);
 
-        render_command_menu(&commands, area, prompt_area, &mut buffer);
+        render_command_menu(
+            &commands,
+            Some(menu_area(&commands, area, prompt_area)),
+            &mut buffer,
+        );
 
         let text = buffer
             .content
@@ -307,7 +316,11 @@ mod tests {
         let prompt_area = Rect::new(2, 20, 76, 3);
         let mut buffer = Buffer::empty(area);
 
-        render_command_menu(&commands, area, prompt_area, &mut buffer);
+        render_command_menu(
+            &commands,
+            Some(menu_area(&commands, area, prompt_area)),
+            &mut buffer,
+        );
 
         let text = buffer
             .content
@@ -330,18 +343,8 @@ mod tests {
             cell.set_style(Style::default().add_modifier(Modifier::DIM | Modifier::CROSSED_OUT));
         }
 
-        render_command_menu(&commands, area, prompt_area, &mut buffer);
-
-        let visible_rows = command_menu_rows(
-            commands.filtered_commands().len(),
-            prompt_area.y.saturating_sub(area.y),
-        );
-        let menu = Rect::new(
-            prompt_area.x,
-            prompt_area.y.saturating_sub(visible_rows),
-            prompt_area.width,
-            visible_rows,
-        );
+        let menu = menu_area(&commands, area, prompt_area);
+        render_command_menu(&commands, Some(menu), &mut buffer);
         for row in menu.top()..menu.bottom() {
             for column in menu.left()..menu.right() {
                 let cell = &buffer[(column, row)];

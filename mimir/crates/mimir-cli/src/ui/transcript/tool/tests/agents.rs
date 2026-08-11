@@ -156,7 +156,7 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
 }
 
 #[test]
-fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
+fn typed_inline_agent_uses_static_status_and_previews_terminal_output() {
     let mut running = SubagentRunPresentation::new(
         "agent-2026-opaque",
         "explore",
@@ -182,8 +182,11 @@ fn typed_inline_agent_uses_widget_spinner_and_previews_terminal_output() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    let spinner = crate::ui::subagents::spinner_frame(std::time::Duration::from_millis(200));
-    assert!(running_lines[0].starts_with(&format!("{spinner} Explore")));
+    assert_eq!(
+        running_lines[0],
+        "◆︎ Explore: Map runtime contracts · 0 turns · 0 tools · 0 tokens"
+    );
+    assert!(!running_lines[0].contains('⠙'));
 
     let mut completed = SubagentRunPresentation::new(
         "agent-2026-opaque",

@@ -450,6 +450,16 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     [full, compact, minimal]
 }
 
+pub(crate) fn presentation_work_metrics(run: &SubagentRunPresentation) -> String {
+    format!(
+        "{} turns · {} tools · {} token{}",
+        run.turns,
+        run.tool_uses,
+        compact_count(run.tokens),
+        if run.tokens == 1 { "" } else { "s" }
+    )
+}
+
 pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
     let remaining = remaining_label(run);
     if run.phase.is_empty() {
@@ -552,7 +562,14 @@ pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool
     if shown_in_widget {
         format!("{activity}…")
     } else {
-        format!("{}\n⎿ {activity}…", metric_candidates(snapshot)[0])
+        let metrics = format!(
+            "{} turns · {} tools · {} token{}",
+            snapshot.turns,
+            snapshot.tool_uses,
+            compact_count(snapshot.tokens),
+            if snapshot.tokens == 1 { "" } else { "s" }
+        );
+        format!("{metrics}\n⎿ {activity}…")
     }
 }
 
@@ -734,7 +751,7 @@ mod tests {
             if visibility.shows(&snapshot.id) {
                 assert!(!progress.contains('\n'));
             } else {
-                assert!(progress.contains("15m00s left"));
+                assert!(progress.contains("3 turns · 5 tools · 12.4k tokens"));
                 assert!(progress.contains("\n⎿ "));
             }
         }

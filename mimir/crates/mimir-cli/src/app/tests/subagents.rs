@@ -286,7 +286,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
             .output_full()
             .expect("live Agent progress should render");
         assert!(output.contains("searching…"));
-        assert_eq!(output.contains("left"), detailed);
+        assert!(!output.contains("left"));
         assert_eq!(output.contains("3 tools"), detailed);
     }
 }

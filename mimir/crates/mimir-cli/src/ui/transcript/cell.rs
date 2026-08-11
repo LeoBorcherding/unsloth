@@ -1,5 +1,5 @@
 use cersei_types::ThinkingKind;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::{ops::Range, sync::Arc};
 
@@ -35,7 +35,6 @@ pub(super) enum TranscriptCell<'a> {
     },
     Assistant {
         content: &'a str,
-        show_marker: bool,
     },
     System {
         content: &'a str,
@@ -75,7 +74,6 @@ pub(super) struct StreamingAssistantMessageCache {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StableAssistantMessageKey {
     width: u16,
-    show_marker: bool,
     stable_prefix_len: usize,
     stable_revision: u64,
 
@@ -86,10 +84,7 @@ impl TranscriptCell<'_> {
     pub(super) fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             Self::User { content } => user_message_lines(content, width),
-            Self::Assistant {
-                content,
-                show_marker,
-            } => assistant_message_lines(content, width, *show_marker),
+            Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
             Self::SubagentCompletion {
                 completion,
@@ -114,10 +109,9 @@ impl TranscriptCell<'_> {
         cache: &mut StreamingAssistantMessageCache,
     ) -> Vec<Arc<[Line<'static>]>> {
         match self {
-            Self::Assistant {
-                content,
-                show_marker,
-            } => assistant_message_line_segments_streaming(content, width, *show_marker, cache),
+            Self::Assistant { content } => {
+                assistant_message_line_segments_streaming(content, width, cache)
+            }
             _ => vec![shared_lines(self.display_lines(width))],
         }
     }
@@ -329,60 +323,35 @@ fn image_placeholder_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<Line<'static>> {
+fn assistant_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     if content.is_empty() {
         return Vec::new();
     }
 
-    let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled(
-            ASSISTANT_MARKER.trim_end(),
-            assistant_event_marker_style(),
-        ))];
-    };
-    prefix_assistant_markdown_lines(
-        markdown::render_markdown_preserving_preformatted(
-            content,
-            usize_to_u16_saturating(content_width),
-        ),
-        show_marker,
-    )
+    markdown::render_markdown_preserving_preformatted(content, width.max(1))
 }
 
 fn assistant_message_line_segments_streaming(
     content: &str,
     width: u16,
-    show_marker: bool,
     cache: &mut StreamingAssistantMessageCache,
 ) -> Vec<Arc<[Line<'static>]>> {
     if content.is_empty() {
         return Vec::new();
     }
 
-    let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![shared_lines(vec![Line::from(Span::styled(
-            ASSISTANT_MARKER.trim_end(),
-            assistant_event_marker_style(),
-        ))])];
-    };
-
     let rendered = cache
         .markdown
-        .render_segments_preserving_preformatted(content, usize_to_u16_saturating(content_width));
+        .render_segments_preserving_preformatted(content, width.max(1));
     let stable_key = StableAssistantMessageKey {
         width,
-        show_marker,
         stable_prefix_len: rendered.stable_prefix_len,
         stable_revision: rendered.stable_revision,
-
         theme_revision: theme::theme_revision(),
     };
     if cache.stable_key != Some(stable_key) {
         cache.stable_key = Some(stable_key);
-        cache.stable_lines = shared_lines(prefix_assistant_markdown_lines_from_iter(
-            rendered.stable_lines.iter().cloned(),
-            show_marker,
-        ));
+        cache.stable_lines = shared_lines(rendered.stable_lines.iter().cloned().collect());
     }
 
     let mut segments = Vec::new();
@@ -390,44 +359,13 @@ fn assistant_message_line_segments_streaming(
         segments.push(cache.stable_lines.clone());
     }
     if !rendered.unstable_lines.is_empty() {
-        let unstable_show_marker = show_marker && cache.stable_lines.is_empty();
-        segments.push(shared_lines(prefix_assistant_markdown_lines(
-            rendered.unstable_lines,
-            unstable_show_marker,
-        )));
+        segments.push(shared_lines(rendered.unstable_lines));
     }
     segments
 }
 
-fn prefix_assistant_markdown_lines(
-    lines: Vec<Line<'static>>,
-    show_marker: bool,
-) -> Vec<Line<'static>> {
-    prefix_assistant_markdown_lines_from_iter(lines, show_marker)
-}
-
-fn prefix_assistant_markdown_lines_from_iter(
-    lines: impl IntoIterator<Item = Line<'static>>,
-    show_marker: bool,
-) -> Vec<Line<'static>> {
-    let mut output = Vec::new();
-    for (source_index, line) in lines.into_iter().enumerate() {
-        let prefix = if show_marker && source_index == 0 {
-            Span::styled(ASSISTANT_MARKER, assistant_event_marker_style())
-        } else {
-            Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style())
-        };
-        output.push(prefixed_line(prefix, line));
-    }
-    output
-}
-
 fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
     Arc::from(lines.into_boxed_slice())
-}
-
-fn assistant_event_marker_style() -> Style {
-    theme::assistant_marker_style()
 }
 
 fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -707,12 +645,12 @@ mod tests {
 
     #[test]
     fn transcript_cell_marker_background_semantic_role_matrix() {
-        let assistant = assistant_message_lines("first\nsecond", 40, true);
+        let assistant = assistant_message_lines("first\nsecond", 40);
         let assistant_text = assistant.iter().map(line_text).collect::<Vec<_>>();
         assert_eq!(
             assistant_text,
-            ["◆︎ first", "  second"],
-            "assistant marker and aligned continuation"
+            ["first", "second"],
+            "assistant prose has no chrome"
         );
 
         let user = user_message_lines("hello", 40);
@@ -746,21 +684,21 @@ mod tests {
     }
 
     #[test]
-    fn narrow_assistant_rendering_keeps_the_diamond_marker() {
-        let committed = assistant_message_lines("hello", 1, true);
+    fn narrow_assistant_rendering_keeps_prose_visible() {
+        let committed = assistant_message_lines("hello", 1);
         let mut cache = StreamingAssistantMessageCache::default();
-        let streaming = assistant_message_line_segments_streaming("hello", 1, true, &mut cache);
+        let streaming = assistant_message_line_segments_streaming("hello", 1, &mut cache);
 
-        assert_eq!(line_text(&committed[0]), ASSISTANT_MARKER.trim_end());
-        assert_eq!(line_text(&streaming[0][0]), ASSISTANT_MARKER.trim_end());
+        assert_eq!(line_text(&committed[0]), "h");
+        assert_eq!(line_text(&streaming[0][0]), "h");
     }
 
     #[test]
-    fn assistant_message_keeps_alignment_on_markdown_blank_rows() {
-        let lines = assistant_message_lines("## Section\nBody text", 40, true);
+    fn assistant_message_keeps_markdown_blank_rows_without_a_gutter() {
+        let lines = assistant_message_lines("## Section\nBody text", 40);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["◆︎ Section", "  ", "  Body text"]);
+        assert_eq!(rendered, ["Section", "", "Body text"]);
     }
 
     #[test]
@@ -823,8 +761,7 @@ mod tests {
 
     #[test]
     fn assistant_wrapped_continuation_keeps_indent() {
-        let lines =
-            assistant_message_lines("- parent\n  - indented item text that wraps", 20, true);
+        let lines = assistant_message_lines("- parent\n  - indented item text that wraps", 20);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert!(rendered.iter().any(|line| line.starts_with("    ")));
@@ -832,11 +769,8 @@ mod tests {
 
     #[test]
     fn assistant_message_keeps_preformatted_lines_intact() {
-        let lines = assistant_message_lines(
-            "```text\nabcdefghijklmnopqrstuvwxyz0123456789\n```",
-            16,
-            true,
-        );
+        let lines =
+            assistant_message_lines("```text\nabcdefghijklmnopqrstuvwxyz0123456789\n```", 16);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert!(

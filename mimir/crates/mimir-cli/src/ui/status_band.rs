@@ -136,7 +136,7 @@ fn task_header_line(state: &StatusState) -> Line<'static> {
     let cancelled = count(StatusItemStatus::Cancelled);
     let noun = if total == 1 { "task" } else { "tasks" };
     let mut summary =
-        format!(" {total} {noun} ({done} done, {in_progress} in progress, {open} open");
+        format!("{total} {noun} ({done} done, {in_progress} in progress, {open} open");
     if failed > 0 {
         let _ = write!(summary, ", {failed} failed");
     }
@@ -144,10 +144,10 @@ fn task_header_line(state: &StatusState) -> Line<'static> {
         let _ = write!(summary, ", {cancelled} cancelled");
     }
     summary.push(')');
-    Line::from(vec![
-        Span::styled("●", Style::default().fg(accent_color()).bg(app_bg())),
-        Span::styled(summary, Style::default().fg(accent_color()).bg(app_bg())),
-    ])
+    Line::from(Span::styled(
+        summary,
+        Style::default().fg(accent_color()).bg(app_bg()),
+    ))
 }
 
 fn render_row(
@@ -158,7 +158,7 @@ fn render_row(
 ) {
     let line = match row {
         StatusRow::Item(index, status) => truncate_line(
-            Line::from(task_spans(status, *index, metrics, true, true, true)),
+            Line::from(task_spans(status, *index, metrics, false, true, true)),
             usize::from(area.width),
         ),
         StatusRow::Earlier(hidden) => overflow_line(*hidden, "earlier", usize::from(area.width)),
@@ -170,7 +170,7 @@ fn render_row(
 fn overflow_line(hidden: usize, direction: &str, width: usize) -> Line<'static> {
     truncate_line(
         Line::from(Span::styled(
-            format!("  … {hidden} {direction}"),
+            format!("… {hidden} {direction}"),
             Style::default().fg(subtle_color()).bg(app_bg()),
         )),
         width,
@@ -498,7 +498,7 @@ mod tests {
         ]);
         assert_eq!(
             rendered_rows(&state, None, 100, 1)[0],
-            "● 6 tasks (1 done, 1 in progress, 2 open, 1 failed, 1 cancelled)"
+            "6 tasks (1 done, 1 in progress, 2 open, 1 failed, 1 cancelled)"
         );
 
         let one = StatusState::from_items(vec![status(
@@ -508,7 +508,7 @@ mod tests {
         )]);
         assert_eq!(
             rendered_rows(&one, None, 80, 1)[0],
-            "● 1 task (0 done, 1 in progress, 0 open)"
+            "1 task (0 done, 1 in progress, 0 open)"
         );
 
         assert!(
@@ -545,12 +545,12 @@ mod tests {
         assert_eq!(
             rendered_rows(&state, None, 100, 6),
             vec![
-                "● 5 tasks (1 done, 1 in progress, 1 open, 1 failed, 1 cancelled)",
-                "  ✓ #1 Design the flux capacitor",
-                "  ▪ #2 Acquire plutonium",
-                "  ▫ #3 Summarize findings › blocked by #1, #2",
-                "  ✖ #4 Failed validation",
-                "  ⊘ #5 Cancelled launch",
+                "5 tasks (1 done, 1 in progress, 1 open, 1 failed, 1 cancelled)",
+                "✓ #1 Design the flux capacitor",
+                "▪ #2 Acquire plutonium",
+                "▫ #3 Summarize findings › blocked by #1, #2",
+                "✖ #4 Failed validation",
+                "⊘ #5 Cancelled launch",
             ]
         );
 
@@ -578,8 +578,8 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_status_band(&state, None, area, &mut buffer);
 
-        assert_eq!(buffer[(2, 1)].fg, success_color());
-        for x in 4..13 {
+        assert_eq!(buffer[(0, 1)].fg, success_color());
+        for x in 2..11 {
             let cell = &buffer[(x, 1)];
             assert_eq!(cell.fg, muted_color());
             assert!(cell.modifier.contains(Modifier::DIM));
@@ -683,9 +683,9 @@ mod tests {
         let wrong = metrics(2, "Stable step", Duration::from_secs(8));
         assert_eq!(
             rendered_rows(&state, Some(&wrong), 80, 2)[1],
-            "  ▪ #1 Stable step"
+            "▪ #1 Stable step"
         );
-        assert_eq!(rendered_rows(&state, None, 80, 2)[1], "  ▪ #1 Stable step");
+        assert_eq!(rendered_rows(&state, None, 80, 2)[1], "▪ #1 Stable step");
     }
 
     #[test]
@@ -736,12 +736,12 @@ mod tests {
         assert_eq!(
             rendered_rows(&state, None, 80, MAX_STATUS_HEIGHT),
             vec![
-                "● 9 tasks (0 done, 1 in progress, 8 open)",
-                "  … 3 earlier",
-                "  ▫ #4 Task 3",
-                "  ▪ #5 Task 4",
-                "  ▫ #6 Task 5",
-                "  … 3 more",
+                "9 tasks (0 done, 1 in progress, 8 open)",
+                "… 3 earlier",
+                "▫ #4 Task 3",
+                "▪ #5 Task 4",
+                "▫ #6 Task 5",
+                "… 3 more",
             ]
         );
     }
@@ -755,7 +755,7 @@ mod tests {
         )]);
         assert_eq!(
             rendered_rows(&state, None, 12, 2),
-            vec!["● 1 task ...", "  ▪ #1 界 ..."]
+            vec!["1 task (0...", "▪ #1 界 界 ..."]
         );
         assert_eq!(rendered_rows(&state, None, 2, 2), vec!["..", ".."][..]);
     }
@@ -780,15 +780,15 @@ mod tests {
 
         assert_eq!(
             line_text(&compact_status_line(&state, Some(&active), 140)),
-            "● 2 tasks (1 done, 1 in progress, 0 open) · ∗ #2 Acquiring plutonium (8s · ↑ 4.1k ↓ 1.2k) › blocked by #1"
+            "2 tasks (1 done, 1 in progress, 0 open) · ∗ #2 Acquiring plutonium (8s · ↑ 4.1k ↓ 1.2k) › blocked by #1"
         );
         assert_eq!(
             line_text(&compact_status_line(&state, Some(&active), 100)),
-            "● 2 tasks (1 done, 1 in progress, 0 open) · ∗ #2 Acquiring plutonium › blocked by #1"
+            "2 tasks (1 done, 1 in progress, 0 open) · ∗ #2 Acquiring plutonium › blocked by #1"
         );
         let narrow = line_text(&compact_status_line(&state, Some(&active), 80));
         assert!(
-            narrow.starts_with("● 2 tasks (1 done, 1 in progress, 0 open) · ∗ #2"),
+            narrow.starts_with("2 tasks (1 done, 1 in progress, 0 open) · ∗ #2"),
             "{narrow}"
         );
         assert!(!narrow.contains("4.1k"), "{narrow}");

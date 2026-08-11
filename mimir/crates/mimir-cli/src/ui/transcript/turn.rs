@@ -169,10 +169,7 @@ fn render_part_segments(
             && is_final_part;
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
-                let cell = TranscriptCell::Assistant {
-                    content,
-                    show_marker: true,
-                };
+                let cell = TranscriptCell::Assistant { content };
                 match live_cache.as_deref_mut() {
                     Some(cache) => {
                         cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
@@ -181,11 +178,7 @@ fn render_part_segments(
                 }
             }
             TurnPart::Text(content) => vec![shared_lines(
-                TranscriptCell::Assistant {
-                    content,
-                    show_marker: true,
-                }
-                .display_lines(width),
+                TranscriptCell::Assistant { content }.display_lines(width),
             )],
             TurnPart::Thinking(thinking)
                 if render_active_thinking || thinking.kind == ThinkingKind::Summary =>

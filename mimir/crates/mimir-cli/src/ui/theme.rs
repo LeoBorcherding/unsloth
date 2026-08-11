@@ -237,12 +237,6 @@ pub(super) fn user_marker_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-pub(super) fn assistant_marker_style() -> Style {
-    Style::default()
-        .fg(color(ASSISTANT_MARKER_TOKEN))
-        .add_modifier(Modifier::BOLD)
-}
-
 pub(super) fn system_marker_style() -> Style {
     Style::default()
         .fg(accent_color())

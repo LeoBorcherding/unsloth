@@ -62,14 +62,11 @@ fn streaming_assistant_lines(
     width: u16,
     cache: &mut StreamingAssistantMessageCache,
 ) -> Vec<Line<'static>> {
-    TranscriptCell::Assistant {
-        content,
-        show_marker: true,
-    }
-    .display_line_segments_streaming(width, cache)
-    .into_iter()
-    .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
-    .collect()
+    TranscriptCell::Assistant { content }
+        .display_line_segments_streaming(width, cache)
+        .into_iter()
+        .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+        .collect()
 }
 
 fn stream_text(app: &mut App, index: usize, text: &str) {
@@ -269,7 +266,7 @@ fn adjacent_inline_agents_render_as_one_mixed_state_group() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("└─ ⠙ Explore  Inspect TUI"))
+            .any(|line| line.contains("└─ ∗ Explore  Inspect TUI"))
     );
     assert_eq!(
         rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
@@ -399,7 +396,7 @@ fn single_inline_agent_remains_standalone() {
 
     assert_eq!(
         rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
-        0
+        1
     );
     assert!(rendered[0].contains("Explore: Inspect TUI"));
     assert!(!rendered.iter().any(|line| line.contains("Waiting for")));
@@ -758,20 +755,19 @@ async fn transcript_cache_invalidates_styled_turn_lines_on_theme_change() {
     });
 
     let default_lines = all_viewport_lines(&app, 80, &mut cache);
-    let default_marker = default_lines
-        .iter()
-        .find_map(|line| span_fg(line, "◆︎ "))
-        .expect("assistant marker should render");
+    assert!(
+        default_lines
+            .iter()
+            .all(|line| !line_text(line).contains("◆︎"))
+    );
 
     theme::set_active_theme("github-light").expect("builtin theme should load");
     let themed_lines = all_viewport_lines(&app, 80, &mut cache);
-    let themed_marker = themed_lines
-        .iter()
-        .find_map(|line| span_fg(line, "◆︎ "))
-        .expect("assistant marker should render");
 
-    assert_eq!(themed_marker, theme::assistant_marker_style().fg.unwrap());
-    assert_ne!(themed_marker, default_marker);
+    assert_ne!(
+        themed_lines, default_lines,
+        "theme change should refresh cached styles"
+    );
 
     theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
 }
@@ -903,7 +899,7 @@ fn turn_lines_hide_committed_thinking() {
             .any(|line| line.contains("checking context"))
     );
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
-    assert_eq!(rendered, ["◆︎ done"]);
+    assert_eq!(rendered, ["done"]);
 }
 
 #[test]
@@ -922,7 +918,7 @@ fn turn_lines_drop_committed_thinking_between_text_parts() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["◆︎ before", "", "◆︎ after"]);
+    assert_eq!(rendered, ["before", "", "after"]);
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
     assert!(!rendered.iter().any(|line| line.contains("checking")));
 }
@@ -946,7 +942,7 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
     .collect::<Vec<_>>();
 
     assert!(!rendered.iter().any(|line| line.contains("Old thought")));
-    assert!(rendered.iter().any(|line| line == "◆︎ after old"));
+    assert!(rendered.iter().any(|line| line == "after old"));
     assert!(
         rendered
             .iter()
@@ -1010,11 +1006,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         let mut cache = StreamingAssistantMessageCache::default();
         let _ = streaming_assistant_lines(&content[..split], width, &mut cache);
         let live = streaming_assistant_lines(content, width, &mut cache);
-        let committed = TranscriptCell::Assistant {
-            content,
-            show_marker: true,
-        }
-        .display_lines(width);
+        let committed = TranscriptCell::Assistant { content }.display_lines(width);
 
         assert_eq!(
             live, committed,
@@ -1123,9 +1115,9 @@ fn turn_lines_preserves_text_tool_text_order() {
 
     assert!(before < tool);
     assert!(tool < after);
-    assert!(rendered[before].starts_with("◆︎ before"));
+    assert_eq!(rendered[before], "before");
     assert!(rendered[tool].starts_with("◆︎ shell"));
-    assert!(rendered[after].starts_with("◆︎ after"));
+    assert_eq!(rendered[after], "after");
     assert_eq!(rendered[tool - 1], "");
     assert_eq!(rendered[tool + 2], "");
 }
@@ -1376,7 +1368,7 @@ fn text_between_exploration_tools_breaks_groups() {
 
     let first_note = rendered
         .iter()
-        .position(|line| line == "◆︎ first note")
+        .position(|line| line == "first note")
         .expect("first text should render");
     let first_group = rendered
         .iter()
@@ -1384,7 +1376,7 @@ fn text_between_exploration_tools_breaks_groups() {
         .expect("read group should render after first text");
     let second_note = rendered
         .iter()
-        .position(|line| line == "◆︎ second note")
+        .position(|line| line == "second note")
         .expect("second text should render between groups");
     let second_group = rendered
         .iter()
@@ -1645,7 +1637,7 @@ fn turn_lines_render_work_duration_as_final_footer() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Final assistant text");
+    assert_eq!(rendered[0], "Final assistant text");
     assert_eq!(rendered[1], "");
     assert!(rendered[2].contains("Worked for "));
     assert!(!rendered[2].starts_with("◆︎"));

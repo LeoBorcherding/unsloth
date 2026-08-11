@@ -32,6 +32,13 @@ pub(super) enum ToolActivity {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivityCountKind {
+    Read,
+    SearchOrList,
+    Fetch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReadTarget {
     pub(super) path: String,
@@ -75,6 +82,17 @@ impl ToolActivity {
 
             Self::WebSearch { query } => vec![format!("Search web {query}")],
             Self::Edit | Self::Run | Self::Status => Vec::new(),
+        }
+    }
+
+    pub(super) const fn count_kind(&self) -> Option<ActivityCountKind> {
+        match self {
+            Self::Read { .. } => Some(ActivityCountKind::Read),
+            Self::Search { .. } | Self::List { .. } | Self::WebSearch { .. } => {
+                Some(ActivityCountKind::SearchOrList)
+            }
+            Self::WebFetch { .. } => Some(ActivityCountKind::Fetch),
+            Self::ViewImage { .. } | Self::Edit | Self::Run | Self::Status => None,
         }
     }
 
