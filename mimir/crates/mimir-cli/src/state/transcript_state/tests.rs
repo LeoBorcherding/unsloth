@@ -7,6 +7,21 @@ use crate::state::{PlanPreviewSection, ToolStatus};
 
 use super::*;
 
+fn update_live_subagent(
+    transcript: &mut TranscriptState,
+    parent_tool_call_id: Option<&str>,
+    output: &str,
+    run: &cersei_types::SubagentRunPresentation,
+) -> bool {
+    transcript
+        .update_live_subagent(
+            parent_tool_call_id,
+            output,
+            run,
+            SubagentAnimationOwner::Inline,
+        )
+        .changed
+}
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
@@ -222,12 +237,14 @@ fn done_background_agent_launch_remains_a_static_receipt() {
         cersei_types::SubagentRunStatus::Running,
     );
     run.background = true;
-    assert!(!transcript.update_live_subagent(
+    assert!(!update_live_subagent(
+        &mut transcript,
         Some("agent-call"),
         "↻3≤30 · 2 tool uses\n⎿ searching…",
-        &run
+        &run,
     ));
-    assert!(!transcript.update_live_subagent(
+    assert!(!update_live_subagent(
+        &mut transcript,
         Some("missing-call"),
         "ignored",
         &cersei_types::SubagentRunPresentation::new(
@@ -235,7 +252,7 @@ fn done_background_agent_launch_remains_a_static_receipt() {
             "explore",
             "Find auth files",
             cersei_types::SubagentRunStatus::Running,
-        )
+        ),
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
@@ -260,13 +277,23 @@ fn background_wait_progress_matches_the_preserved_run_id() {
     run.background = true;
     run.elapsed_ms = 100;
 
-    assert!(transcript.update_live_subagent(None, "searching…", &run));
+    assert!(update_live_subagent(
+        &mut transcript,
+        None,
+        "searching…",
+        &run
+    ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.presentation.subagent.as_ref(), Some(&run));
     assert_eq!(tool.output_full(), Some("searching…"));
 
     run.elapsed_ms = 200;
-    assert!(transcript.update_live_subagent(None, "testing…", &run));
+    assert!(update_live_subagent(
+        &mut transcript,
+        None,
+        "testing…",
+        &run
+    ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     let stored = tool
         .presentation
@@ -295,7 +322,12 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     run.background = true;
     run.elapsed_ms = 100;
     run.remaining_ms = 30_000;
-    assert!(transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run));
+    assert!(update_live_subagent(
+        &mut transcript,
+        None,
+        "3 turns · 2 tools\n⎿ searching…",
+        &run,
+    ));
     let generation = transcript.progressing_generation();
 
     let mut boundary_work = Vec::new();
@@ -303,8 +335,12 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
         run.elapsed_ms = tick * 100;
         run.remaining_ms = 30_000_u64.saturating_sub(tick * 2);
         let before = transcript.progressing_generation();
-        let changed =
-            transcript.update_live_subagent(None, "3 turns · 2 tools\n⎿ searching…", &run);
+        let changed = update_live_subagent(
+            &mut transcript,
+            None,
+            "3 turns · 2 tools\n⎿ searching…",
+            &run,
+        );
         if tick == 1 || tick == 10_000 {
             boundary_work.push((changed, transcript.progressing_generation() - before));
         }
@@ -323,7 +359,12 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     );
 
     run.tool_uses = 3;
-    assert!(transcript.update_live_subagent(None, "3 turns · 3 tools\n⎿ searching…", &run,));
+    assert!(update_live_subagent(
+        &mut transcript,
+        None,
+        "3 turns · 3 tools\n⎿ searching…",
+        &run,
+    ));
     assert_eq!(transcript.progressing_generation(), generation + 1);
 }
 
@@ -353,7 +394,8 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
     let launch_version = transcript.turn_render_version(0);
     let stable_version = transcript.turn_render_version(1);
 
-    assert!(transcript.update_live_subagent(
+    assert!(update_live_subagent(
+        &mut transcript,
         Some("agent-call"),
         "↻5≤30 · 4 tool uses\n⎿ testing…",
         &cersei_types::SubagentRunPresentation::new(
@@ -361,7 +403,7 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
             "explore",
             "Find auth files",
             cersei_types::SubagentRunStatus::Running,
-        )
+        ),
     ));
 
     let tool = tool_part(&transcript.turns[0].parts[0]);

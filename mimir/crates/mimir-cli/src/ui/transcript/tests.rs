@@ -624,11 +624,14 @@ fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
         Some("agent-call"),
         "3 turns · 2 tools · 12.4k tokens\n⎿ searching…",
         &run,
+        crate::state::SubagentAnimationOwner::Inline,
     );
     assert!(update.matched && update.changed);
 
     let mut cache = TranscriptRenderCache::default();
-    let first = all_viewport_lines(&app, 80, &mut cache);
+    let first_viewport = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+    assert!(first_viewport.inline_subagent_animation_visible());
+    let first = first_viewport.visible_lines;
     let live_renders = cache.progressing_segment_render_count();
     let second = all_viewport_lines(&app, 80, &mut cache);
     assert_eq!(cache.progressing_segment_render_count(), live_renders);
@@ -650,6 +653,10 @@ fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
     ))];
     replace_inline_subagent_placeholders(&mut deterministic, '⠙');
     assert_eq!(line_text(&deterministic[0]), "⠙ agent");
+
+    app.state.push_system("history above the live row");
+    let hidden = prepare_transcript_viewport(&app, 80, &mut cache, 0, 1);
+    assert!(!hidden.inline_subagent_animation_visible());
 }
 
 #[test]

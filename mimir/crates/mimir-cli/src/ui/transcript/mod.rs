@@ -32,6 +32,12 @@ pub(crate) fn prepare_transcript_viewport(
     viewport_height: u16,
 ) -> PreparedTranscriptViewport {
     let mut viewport = cache.viewport(app, width, scroll_offset, viewport_height);
+    viewport.inline_subagent_animation_visible = viewport.visible_lines.iter().any(|line| {
+        line.spans.iter().any(|span| {
+            span.content
+                .contains(tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER)
+        })
+    });
     animate_inline_subagent_placeholders(&mut viewport.visible_lines);
     viewport
 }

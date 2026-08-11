@@ -147,6 +147,14 @@ pub(crate) fn prepare_app_view(
         ))
     };
 
+    app.state.view.inline_subagent_animation_visible = !app.state.view.overlay.is_open()
+        && !app.state.mentions.is_active()
+        && matches!(
+            &content,
+            PreparedContent::Transcript(transcript)
+                if transcript.inline_subagent_animation_visible()
+        );
+
     PreparedAppFrame {
         areas,
         agents,

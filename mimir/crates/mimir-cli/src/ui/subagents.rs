@@ -624,7 +624,8 @@ fn duration(value: std::time::Duration) -> String {
 pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> char {
     const FRAMES: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
     let frame_count = u128::try_from(FRAMES.len()).expect("spinner frame count should fit u128");
-    let frame = usize::try_from((elapsed.as_millis() / 100) % frame_count)
+    let interval = crate::app::VISUAL_FRAME_INTERVAL.as_nanos();
+    let frame = usize::try_from((elapsed.as_nanos() / interval) % frame_count)
         .expect("spinner frame index should fit usize");
     FRAMES[frame]
 }
@@ -831,7 +832,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠹ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
                     "     ⎿  searching…",
                 ],
             ),
@@ -840,7 +841,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠹ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
                     "     ⎿  searching…",
                 ],
             ),

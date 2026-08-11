@@ -14,7 +14,7 @@ use super::conversation::turns_from_transcript_target;
 use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
-        ThinkingPart, ToolFinishRestoration, ToolInput, ToolStartedUpdate,
+        SubagentAnimationOwner, ThinkingPart, ToolFinishRestoration, ToolInput, ToolStartedUpdate,
         append_bounded_live_output, decode_tool_finish_restoration, find_preparing_tool_mut,
         find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
         turns_from_display_items_with_artifact_root, turns_from_messages,
@@ -40,6 +40,7 @@ fn update_live_subagent_tool(
     tool: &mut ToolCall,
     output: &str,
     run: &SubagentRunPresentation,
+    animation_owner: SubagentAnimationOwner,
 ) -> bool {
     if tool.presentation.display_kind != ToolDisplayKind::Agent {
         return false;
@@ -53,7 +54,8 @@ fn update_live_subagent_tool(
         tool.presentation.subagent = Some(run.clone());
     }
     let output_changed = tool.set_live_output(output.to_string());
-    presentation_changed || output_changed
+    let animation_owner_changed = tool.set_subagent_animation_owner(animation_owner);
+    presentation_changed || output_changed || animation_owner_changed
 }
 
 const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
@@ -542,11 +544,12 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn update_live_subagent_with_match(
+    pub(crate) fn update_live_subagent(
         &mut self,
         parent_tool_call_id: Option<&str>,
         output: &str,
         run: &SubagentRunPresentation,
+        animation_owner: SubagentAnimationOwner,
     ) -> LiveSubagentUpdate {
         fn find<'a>(
             parts: &'a mut [TurnPart],
@@ -560,7 +563,7 @@ impl TranscriptState {
             }
         }
         if let Some(tool) = find(&mut self.progressing.parts, parent_tool_call_id, run) {
-            let changed = update_live_subagent_tool(tool, output, run);
+            let changed = update_live_subagent_tool(tool, output, run, animation_owner);
             if changed {
                 self.mark_progressing_changed();
             }
@@ -572,7 +575,7 @@ impl TranscriptState {
 
         for index in (0..self.turns.len()).rev() {
             if let Some(tool) = find(&mut self.turns[index].parts, parent_tool_call_id, run) {
-                let changed = update_live_subagent_tool(tool, output, run);
+                let changed = update_live_subagent_tool(tool, output, run, animation_owner);
                 if changed {
                     self.mark_turn_render_changed(index);
                     self.mark_transcript_changed();
@@ -587,17 +590,6 @@ impl TranscriptState {
             matched: false,
             changed: false,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn update_live_subagent(
-        &mut self,
-        parent_tool_call_id: Option<&str>,
-        output: &str,
-        run: &SubagentRunPresentation,
-    ) -> bool {
-        self.update_live_subagent_with_match(parent_tool_call_id, output, run)
-            .changed
     }
 
     pub(crate) fn show_plan_ready(&mut self, event_id: &str, preview: PlanReadyPreview) {

@@ -1,6 +1,6 @@
 use ratatui::text::Line;
 
-use crate::state::{ToolCall, ToolStatus};
+use crate::state::{SubagentAnimationOwner, ToolCall, ToolStatus};
 use crate::ui::subagents::{display_agent_name, presentation_work_metrics};
 
 mod activity;
@@ -559,8 +559,7 @@ fn is_web_search_result_heading(line: &str) -> bool {
 }
 
 fn inline_subagent_owns_animation(tool: &ToolCall) -> bool {
-    tool.output_full()
-        .is_some_and(|output| output.contains('\n'))
+    tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
 }
 
 fn inline_subagent_animation_active(

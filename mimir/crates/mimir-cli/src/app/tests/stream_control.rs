@@ -648,8 +648,8 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
             .deadline()
             .expect("streaming parent should retain one frame deadline")
             .saturating_duration_since(before);
-        assert!(delay >= Duration::from_millis(90), "{delay:?}");
-        assert!(delay <= Duration::from_millis(110), "{delay:?}");
+        assert!(delay >= Duration::from_millis(15), "{delay:?}");
+        assert!(delay <= Duration::from_millis(25), "{delay:?}");
         if tick == 0 || tick == 9_999 {
             boundary_delays.push(delay);
         }

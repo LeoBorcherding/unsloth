@@ -1209,6 +1209,19 @@ fn foreground_inline_agent_ticks_while_parent_is_idle() {
         .saturating_duration_since(before);
     assert!(delay >= Duration::from_millis(900), "{delay:?}");
     assert!(delay <= Duration::from_millis(1_100), "{delay:?}");
+
+    app.state.view.inline_subagent_animation_visible = true;
+    app.state.mark_clean();
+    app.refresh_scheduled_state();
+    assert!(app.state.view.dirty);
+    let before = Instant::now();
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    let delay = schedule
+        .deadline()
+        .expect("visible inline animation should request a frame")
+        .saturating_duration_since(before);
+    assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }
 
 #[test]

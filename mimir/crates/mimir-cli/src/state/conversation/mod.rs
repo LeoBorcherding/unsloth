@@ -154,6 +154,13 @@ pub struct PlanPreviewSection {
     pub body: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SubagentAnimationOwner {
+    #[default]
+    None,
+    Inline,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
@@ -161,6 +168,8 @@ pub struct ToolCall {
     pub input: ToolInput,
     pub status: ToolStatus,
     pub output_full: Option<String>,
+
+    subagent_animation_owner: SubagentAnimationOwner,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
 
@@ -373,6 +382,7 @@ impl ToolCall {
             input: ToolInput::default(),
             status: ToolStatus::Preparing,
             output_full: None,
+            subagent_animation_owner: SubagentAnimationOwner::None,
 
             shell_execution: None,
 
@@ -412,6 +422,7 @@ impl ToolCall {
             input: update.input,
             status: ToolStatus::Running,
             output_full: None,
+            subagent_animation_owner: SubagentAnimationOwner::None,
 
             shell_execution: None,
 
@@ -435,9 +446,22 @@ impl ToolCall {
         self.name = update.name;
         self.input = update.input;
         self.status = ToolStatus::Running;
+        self.subagent_animation_owner = SubagentAnimationOwner::None;
 
         self.shell_execution = None;
         self.presentation = update.presentation;
+    }
+
+    pub(crate) fn set_subagent_animation_owner(&mut self, owner: SubagentAnimationOwner) -> bool {
+        if self.subagent_animation_owner == owner {
+            return false;
+        }
+        self.subagent_animation_owner = owner;
+        true
+    }
+
+    pub(crate) const fn subagent_animation_owner(&self) -> SubagentAnimationOwner {
+        self.subagent_animation_owner
     }
 
     pub(crate) fn finish_with_restoration(

@@ -45,8 +45,8 @@ use tokio_util::sync::CancellationToken;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
-// Streaming redraws are capped at 60 FPS.
-const STREAM_RENDER_INTERVAL: Duration = Duration::from_micros(16_667);
+// Visual redraws are capped at 60 FPS.
+pub(crate) const VISUAL_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
 const HIDDEN_SUBAGENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -826,7 +826,7 @@ impl App {
                     last_render_at = Some(rendered_at);
                     self.resize_redraw.mark_rendered(rendered_at);
                 } else if let Some(last) = last_render_at {
-                    schedule.request(last + STREAM_RENDER_INTERVAL);
+                    schedule.request(last + VISUAL_FRAME_INTERVAL);
                 }
             }
             self.schedule_visual_deadline(&mut schedule);
@@ -875,12 +875,13 @@ impl App {
             .autoscroll_direction()
             .is_some()
         {
-            schedule.request(now + STREAM_RENDER_INTERVAL);
+            schedule.request(now + VISUAL_FRAME_INTERVAL);
         } else if self.state.view.is_streaming
             || self.is_compressing_context()
             || self.subagent_animation_active
+            || self.state.view.inline_subagent_animation_visible
         {
-            schedule.request(now + Duration::from_millis(100));
+            schedule.request(now + VISUAL_FRAME_INTERVAL);
         } else if self.subagents.has_active_work() {
             schedule.request(now + HIDDEN_SUBAGENT_POLL_INTERVAL);
         }
@@ -900,7 +901,7 @@ impl App {
         if !self.session.is_streaming() && !self.state.view.is_streaming {
             return true;
         }
-        last_render_at.is_none_or(|last| last.elapsed() >= STREAM_RENDER_INTERVAL)
+        last_render_at.is_none_or(|last| last.elapsed() >= VISUAL_FRAME_INTERVAL)
     }
 
     async fn next_streaming_action(
@@ -1237,7 +1238,6 @@ impl App {
     fn refresh_inline_subagents(&mut self) -> bool {
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
-        let mut inline_animation_active = false;
         for snapshot in snapshots {
             let shown_in_widget = widget_visibility.shows(&snapshot.id);
             let outcome = snapshot
@@ -1253,20 +1253,24 @@ impl App {
                 shown_in_widget,
                 terminal_output,
             );
-            let update = self.state.update_live_subagent(
+            let animation_owner = if !shown_in_widget
+                && snapshot.status == crate::subagents::runs::SubagentStatus::Running
+            {
+                crate::state::SubagentAnimationOwner::Inline
+            } else {
+                crate::state::SubagentAnimationOwner::None
+            };
+            self.state.update_live_subagent(
                 snapshot.parent_tool_call_id.as_deref(),
                 &output,
                 &snapshot.presentation(),
+                animation_owner,
             );
-            inline_animation_active |= update.matched
-                && !shown_in_widget
-                && snapshot.status == crate::subagents::runs::SubagentStatus::Running;
         }
-        let animation_active = widget_visibility.animation_active || inline_animation_active;
-        if animation_active {
+        if widget_visibility.animation_active || self.state.view.inline_subagent_animation_visible {
             self.state.request_redraw();
         }
-        animation_active
+        widget_visibility.animation_active
     }
 
     fn tick_streaming_status(&mut self) {

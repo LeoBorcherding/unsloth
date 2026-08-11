@@ -135,10 +135,11 @@ impl AppState {
         parent_tool_call_id: Option<&str>,
         output: &str,
         run: &cersei_types::SubagentRunPresentation,
+        animation_owner: super::SubagentAnimationOwner,
     ) -> super::transcript_state::LiveSubagentUpdate {
         let update =
             self.transcript
-                .update_live_subagent_with_match(parent_tool_call_id, output, run);
+                .update_live_subagent(parent_tool_call_id, output, run, animation_owner);
         if update.changed {
             self.view.dirty = true;
         }

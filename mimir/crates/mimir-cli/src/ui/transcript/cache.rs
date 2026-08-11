@@ -70,6 +70,7 @@ pub(crate) struct PreparedTranscriptViewport {
     pub(crate) total_height: usize,
     pub(crate) first_line: usize,
     pub(crate) visible_lines: Vec<Line<'static>>,
+    pub(super) inline_subagent_animation_visible: bool,
     layout: Arc<ChainedTranscriptLayout>,
 }
 
@@ -89,6 +90,10 @@ impl PreparedTranscriptViewport {
             .iter()
             .map(|section| section.layout.selection_segments.as_ptr() as usize)
             .collect()
+    }
+
+    pub(crate) const fn inline_subagent_animation_visible(&self) -> bool {
+        self.inline_subagent_animation_visible
     }
 }
 
@@ -219,6 +224,7 @@ impl TranscriptRenderCache {
             total_height: layout.total_height(),
             first_line: scroll_offset.min(layout.total_height()),
             visible_lines: layout.visible_lines(scroll_offset, viewport_height),
+            inline_subagent_animation_visible: false,
             layout,
         }
     }

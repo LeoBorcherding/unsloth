@@ -179,10 +179,13 @@ fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
             .with_subagent(running),
     );
     running_tool.set_live_output("0 turns · 0 tools · 0 tokens\n⎿ working…".to_string());
-    let running_lines = tool_lines(&running_tool, 100, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+
+    assert!(
+        running_tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline)
+    );
+    let mut rendered_running = tool_lines(&running_tool, 100, ToolOutputMode::Preview);
+    crate::ui::transcript::replace_inline_subagent_placeholders(&mut rendered_running, '⠋');
+    let running_lines = rendered_running.iter().map(line_text).collect::<Vec<_>>();
     assert_eq!(
         running_lines[0],
         "⠋ Explore: Map runtime contracts · 0 turns · 0 tools · 0 tokens"
