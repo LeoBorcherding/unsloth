@@ -1,6 +1,6 @@
 //! Context analyzer: token breakdown by category.
 
-use cersei_types::{ContentBlock, Message, MessageContent, Role, ToolResultContent};
+use cersei_types::{ContentBlock, Message, MessageContent, RequestTokenAnchor, ToolResultContent};
 
 const CONTEXT_VIZ_BAR_WIDTH: usize = 40;
 const CONTEXT_VIZ_BAR_WIDTH_TOKENS: u64 = 40;
@@ -51,11 +51,65 @@ pub struct ContextAnalysis {
     pub conversation_history_tokens: u64,
     pub tool_results_tokens: u64,
     pub attachments_tokens: u64,
-    pub active_input_tokens: u64,
-    pub active_output_tokens: u64,
     pub total_tokens: u64,
     /// 0.0 (not compressible) to 1.0 (highly compressible).
     pub compressibility: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PromptTokenUsage {
+    pub used_prompt_tokens: u64,
+    pub confirmed_prompt_tokens: u64,
+    pub estimated_tail_tokens: i64,
+    pub provider_confirmed: bool,
+}
+
+/// Reconciles a fully assembled local prompt with the latest provider-confirmed request boundary.
+#[must_use]
+pub fn reconcile_prompt_tokens(messages: &[Message], local_prompt_tokens: u64) -> PromptTokenUsage {
+    reconcile_prompt_tokens_from_anchor(messages, local_prompt_tokens, |anchor| {
+        anchor.local_prompt_tokens
+    })
+}
+
+/// Reconciles a persisted message projection when request-level system and tool overhead is absent.
+#[must_use]
+pub fn reconcile_projected_prompt_tokens(messages: &[Message]) -> PromptTokenUsage {
+    let local_messages_tokens = analyze_context(None, None, messages).total_tokens;
+    reconcile_prompt_tokens_from_anchor(messages, local_messages_tokens, |anchor| {
+        anchor.local_messages_tokens
+    })
+}
+
+fn reconcile_prompt_tokens_from_anchor(
+    messages: &[Message],
+    local_tokens: u64,
+    anchor_tokens: impl FnOnce(&RequestTokenAnchor) -> u64,
+) -> PromptTokenUsage {
+    let anchor = messages.iter().rev().find_map(|message| match message {
+        Message::Assistant(assistant) => assistant.request_token_anchor.as_ref(),
+        Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+    });
+    let Some(anchor) = anchor else {
+        return PromptTokenUsage {
+            used_prompt_tokens: local_tokens,
+            confirmed_prompt_tokens: 0,
+            estimated_tail_tokens: i64::try_from(local_tokens).unwrap_or(i64::MAX),
+            provider_confirmed: false,
+        };
+    };
+    let delta = i128::from(local_tokens) - i128::from(anchor_tokens(anchor));
+    let used = (i128::from(anchor.confirmed_prompt_tokens) + delta).clamp(0, i128::from(u64::MAX));
+    PromptTokenUsage {
+        used_prompt_tokens: u64::try_from(used).unwrap_or(u64::MAX),
+        confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
+        estimated_tail_tokens: i64::try_from(delta).unwrap_or(if delta < 0 {
+            i64::MIN
+        } else {
+            i64::MAX
+        }),
+        provider_confirmed: true,
+    }
 }
 
 impl ContextAnalysis {
@@ -101,17 +155,12 @@ pub fn analyze_context(
     let mut conversation_tokens: u64 = 0;
     let mut tool_result_tokens: u64 = 0;
     let mut attachment_tokens: u64 = 0;
-    let mut active_input_tokens = system_prompt_tokens + tool_definitions_tokens;
-    let mut active_output_tokens: u64 = 0;
 
     for msg in messages {
         if let Message::ToolResult(tool_result) = msg {
             let (tokens, attachments) = estimate_tool_result_tokens(&tool_result.content);
             tool_result_tokens = tool_result_tokens.saturating_add(tokens);
             attachment_tokens = attachment_tokens.saturating_add(attachments);
-            active_input_tokens = active_input_tokens
-                .saturating_add(tokens)
-                .saturating_add(attachments);
             continue;
         }
 
@@ -122,12 +171,6 @@ pub fn analyze_context(
         };
         conversation_tokens = conversation_tokens.saturating_add(message_tokens);
         attachment_tokens = attachment_tokens.saturating_add(attachments);
-        active_input_tokens = active_input_tokens.saturating_add(attachments);
-        if matches!(msg.role(), Role::Assistant) {
-            active_output_tokens = active_output_tokens.saturating_add(message_tokens);
-        } else {
-            active_input_tokens = active_input_tokens.saturating_add(message_tokens);
-        }
     }
 
     let total = system_prompt_tokens
@@ -150,8 +193,6 @@ pub fn analyze_context(
         conversation_history_tokens: conversation_tokens,
         tool_results_tokens: tool_result_tokens,
         attachments_tokens: attachment_tokens,
-        active_input_tokens,
-        active_output_tokens,
         total_tokens: total,
         compressibility,
     }
@@ -317,8 +358,6 @@ mod tests {
             conversation_history_tokens: 300,
             tool_results_tokens: 400,
             attachments_tokens: 0,
-            active_input_tokens: 700,
-            active_output_tokens: 300,
             total_tokens: 1000,
             compressibility: 0.5,
         };
@@ -335,8 +374,6 @@ mod tests {
             conversation_history_tokens: 20000,
             tool_results_tokens: 10000,
             attachments_tokens: 0,
-            active_input_tokens: 18000,
-            active_output_tokens: 20000,
             total_tokens: 38000,
             compressibility: 0.5,
         };
@@ -356,6 +393,87 @@ mod tests {
         )];
         let analysis = analyze_context(None, None, &messages);
         assert_eq!(analysis.tool_results_tokens, 2_500);
+    }
+
+    #[test]
+    fn provider_anchor_reconciles_full_request_and_message_only_projection() {
+        let mut messages = vec![Message::user("prior task"), Message::assistant("answer")];
+        let anchored_messages = analyze_context(None, None, &messages).total_tokens;
+        let local_prompt_tokens = anchored_messages.saturating_add(40_000);
+        let Message::Assistant(assistant) = &mut messages[1] else {
+            unreachable!("fixture contains an assistant message");
+        };
+        assistant.request_token_anchor = Some(RequestTokenAnchor {
+            confirmed_prompt_tokens: 116_000,
+            local_prompt_tokens,
+            local_messages_tokens: anchored_messages,
+        });
+        messages.push(Message::user("next task with a locally estimated tail"));
+
+        let current_messages = analyze_context(None, None, &messages).total_tokens;
+        let message_delta = current_messages.saturating_sub(anchored_messages);
+        let full =
+            reconcile_prompt_tokens(&messages, local_prompt_tokens.saturating_add(message_delta));
+        let projected = reconcile_projected_prompt_tokens(&messages);
+
+        assert_eq!(full.used_prompt_tokens, 116_000 + message_delta);
+        assert_eq!(projected.used_prompt_tokens, full.used_prompt_tokens);
+        assert_eq!(full.confirmed_prompt_tokens, 116_000);
+        assert_eq!(full.estimated_tail_tokens, message_delta as i64);
+        assert!(full.provider_confirmed);
+    }
+
+    #[test]
+    fn reconciliation_tracks_frame_tool_image_reasoning_and_compaction_changes() {
+        let mut messages = sample_messages();
+        let anchored_messages = analyze_context(None, None, &messages).total_tokens;
+        let Message::Assistant(anchor_message) = messages.last_mut().expect("assistant anchor")
+        else {
+            unreachable!("sample ends with an assistant message");
+        };
+        anchor_message.request_token_anchor = Some(RequestTokenAnchor {
+            confirmed_prompt_tokens: 90_000,
+            local_prompt_tokens: anchored_messages + 5_000,
+            local_messages_tokens: anchored_messages,
+        });
+
+        messages.extend([
+            Message::assistant_blocks(vec![ContentBlock::Thinking {
+                thinking: "private reasoning tail".repeat(100),
+                signature: String::new(),
+                kind: cersei_types::ThinkingKind::Hidden,
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+            }]),
+            Message::tool_result("later-tool", "shell", "tool output tail".repeat(100), false),
+            Message::user_blocks(vec![ContentBlock::Image {
+                source: cersei_types::ImageSource::base64("image/png", "AA==", None),
+            }]),
+        ]);
+        let current_messages = analyze_context(None, None, &messages).total_tokens;
+        let tail = current_messages - anchored_messages;
+
+        let usage = reconcile_prompt_tokens(&messages, current_messages + 6_500);
+        assert_eq!(usage.used_prompt_tokens, 90_000 + tail + 1_500);
+        assert_eq!(usage.estimated_tail_tokens, (tail + 1_500) as i64);
+
+        let compacted = vec![messages[3].clone()];
+        let compacted_tokens = analyze_context(None, None, &compacted).total_tokens;
+        let usage = reconcile_projected_prompt_tokens(&compacted);
+        assert_eq!(
+            usage.used_prompt_tokens,
+            90_000 - (anchored_messages - compacted_tokens)
+        );
+        assert!(usage.estimated_tail_tokens < 0);
+    }
+
+    #[test]
+    fn missing_provider_usage_uses_the_complete_local_prompt() {
+        let usage = reconcile_prompt_tokens(&[Message::assistant("history")], 12_345);
+
+        assert_eq!(usage.used_prompt_tokens, 12_345);
+        assert_eq!(usage.confirmed_prompt_tokens, 0);
+        assert_eq!(usage.estimated_tail_tokens, 12_345);
+        assert!(!usage.provider_confirmed);
     }
 
     #[test]

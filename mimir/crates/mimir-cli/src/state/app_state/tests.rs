@@ -619,9 +619,12 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
 #[test]
 fn streaming_live_projection_preserves_context_until_next_snapshot() {
     let mut state = AppState::new();
-    state.stats.context_token_estimate = 190_000;
-    state.stats.context_input_token_estimate = 185_000;
-    state.stats.context_output_token_estimate = 5_000;
+    state.stats.context_usage = cersei_agent::context_analyzer::PromptTokenUsage {
+        used_prompt_tokens: 185_000,
+        confirmed_prompt_tokens: 180_000,
+        estimated_tail_tokens: 5_000,
+        provider_confirmed: true,
+    };
     state.stats.context_message_count = 99;
     state.stats.context_window = 200_000;
     state.stats.tool_result_chars = 500_000;
@@ -645,9 +648,9 @@ fn streaming_live_projection_preserves_context_until_next_snapshot() {
     state.begin_stream();
     state.apply_live_history_projection(&projection);
 
-    assert_eq!(state.stats.context_token_estimate, 190_000);
-    assert_eq!(state.stats.context_input_token_estimate, 185_000);
-    assert_eq!(state.stats.context_output_token_estimate, 5_000);
+    assert_eq!(state.stats.context_usage.used_prompt_tokens, 185_000);
+    assert_eq!(state.stats.context_usage.confirmed_prompt_tokens, 180_000);
+    assert_eq!(state.stats.context_usage.estimated_tail_tokens, 5_000);
     assert_eq!(state.stats.context_message_count, 99);
     assert_eq!(state.stats.context_window, 200_000);
     assert_eq!(state.stats.tool_result_chars, 500_000);
@@ -655,21 +658,24 @@ fn streaming_live_projection_preserves_context_until_next_snapshot() {
     state
         .stats
         .update_context_snapshot(&cersei_agent::events::ContextSnapshot {
-            token_estimate: 40_000,
-            input_token_estimate: 38_000,
-            output_token_estimate: 2_000,
+            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                used_prompt_tokens: 38_000,
+                confirmed_prompt_tokens: 36_000,
+                estimated_tail_tokens: 2_000,
+                provider_confirmed: true,
+            },
             context_window: 200_000,
             message_count: 12,
             tool_result_chars: 100,
             ..Default::default()
         });
-    assert_eq!(state.stats.context_input_token_estimate, 38_000);
+    assert_eq!(state.stats.context_usage.used_prompt_tokens, 38_000);
 }
 
 #[test]
 fn idle_live_projection_clears_stale_context_meter_estimate() {
     let mut state = AppState::new();
-    state.stats.context_input_token_estimate = 185_000;
+    state.stats.context_usage.used_prompt_tokens = 185_000;
     state.stats.context_window = 200_000;
     let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
         "session-a".to_string(),
@@ -681,7 +687,7 @@ fn idle_live_projection_clears_stale_context_meter_estimate() {
 
     state.apply_live_history_projection(&projection);
 
-    assert_eq!(state.stats.context_input_token_estimate, 0);
+    assert_eq!(state.stats.context_usage.used_prompt_tokens, 0);
     assert_eq!(state.stats.context_window, 200_000);
 }
 

@@ -1723,9 +1723,9 @@ fn assert_completed_automatic_checkpoint_events(events: &[SessionEvent]) {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Projection {
-                input_token_estimate,
+                usage,
                 ..
-            }) if *input_token_estimate > 0
+            }) if usage.used_prompt_tokens > 0
         )
     }));
 }

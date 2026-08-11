@@ -2,8 +2,8 @@ use cersei_agent::{
     AgentOutput,
     events::{
         ContextEvent, ContextSnapshot, LifecycleEvent, PlanEvent, RunEvent, SessionEvent,
-        StreamEvent, ToolEvent, ToolResultStats, TreeEvent, TreeNavigationOutcome, TurnEvent,
-        UsageEvent, WarningState,
+        StreamEvent, ToolEvent, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
+        WarningState,
     },
 };
 use serde_json::{Map, Value, json};
@@ -295,7 +295,8 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
 
         ContextEvent::Projection {
             projection,
-            input_token_estimate,
+            usage,
+            context_window,
         } => (
             "context_projection",
             json!({
@@ -306,7 +307,11 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "model_message_count": projection.model_messages.len(),
                 "assistant_turns": projection.transcript_counts.assistant_turns,
                 "tool_results": projection.transcript_counts.tool_results,
-                "input_token_estimate": input_token_estimate,
+                "used_prompt_tokens": usage.used_prompt_tokens,
+                "confirmed_prompt_tokens": usage.confirmed_prompt_tokens,
+                "estimated_tail_tokens": usage.estimated_tail_tokens,
+                "source": if usage.provider_confirmed { "provider_anchored" } else { "estimated" },
+                "context_window": context_window,
             }),
         ),
         ContextEvent::TokenWarning { pct_used, state } => (
@@ -416,34 +421,7 @@ fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
 }
 
 fn context_snapshot(snapshot: &ContextSnapshot) -> Value {
-    json!({
-        "turn": snapshot.turn,
-        "message_count": snapshot.message_count,
-        "token_estimate": snapshot.token_estimate,
-
-        "system_prompt_tokens": snapshot.system_prompt_tokens,
-        "tool_definitions_tokens": snapshot.tool_definitions_tokens,
-        "conversation_history_tokens": snapshot.conversation_history_tokens,
-        "tool_results_tokens": snapshot.tool_results_tokens,
-        "attachments_tokens": snapshot.attachments_tokens,
-        "input_token_estimate": snapshot.input_token_estimate,
-        "output_token_estimate": snapshot.output_token_estimate,
-        "context_window": snapshot.context_window,
-        "tool_result_chars": snapshot.tool_result_chars,
-        "tool_results_by_tool": snapshot
-            .tool_results_by_tool
-            .iter()
-            .map(tool_result_stats)
-            .collect::<Vec<_>>(),
-    })
-}
-
-fn tool_result_stats(stats: &ToolResultStats) -> Value {
-    json!({
-        "tool_name": stats.tool_name,
-        "count": stats.count,
-        "chars": stats.chars,
-    })
+    crate::events::context_snapshot_record(snapshot)
 }
 
 fn agent_output(output: &AgentOutput) -> Value {

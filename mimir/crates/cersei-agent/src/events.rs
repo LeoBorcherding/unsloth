@@ -251,7 +251,8 @@ pub enum ContextEvent {
     CheckpointMeasurement(HistoryCheckpointMeasurement),
     Projection {
         projection: Arc<SessionProjectionSnapshot>,
-        input_token_estimate: u64,
+        usage: crate::context_analyzer::PromptTokenUsage,
+        context_window: u64,
     },
     TokenWarning {
         pct_used: f64,
@@ -485,15 +486,13 @@ fn usize_to_u64(value: usize) -> u64 {
 pub struct ContextSnapshot {
     pub turn: u32,
     pub message_count: usize,
-    pub token_estimate: u64,
+    pub usage: crate::context_analyzer::PromptTokenUsage,
 
     pub system_prompt_tokens: u64,
     pub tool_definitions_tokens: u64,
     pub conversation_history_tokens: u64,
     pub tool_results_tokens: u64,
     pub attachments_tokens: u64,
-    pub input_token_estimate: u64,
-    pub output_token_estimate: u64,
     pub context_window: u64,
     pub tool_result_chars: usize,
     pub tool_results_by_tool: Vec<ToolResultStats>,

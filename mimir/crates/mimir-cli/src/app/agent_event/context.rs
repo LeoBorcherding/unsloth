@@ -19,9 +19,10 @@ impl App {
     pub(super) fn handle_context_projection(
         &mut self,
         projection: &SessionProjectionSnapshot,
-        input_token_estimate: u64,
+        usage: &cersei_agent::context_analyzer::PromptTokenUsage,
+        context_window: u64,
     ) {
-        self.apply_live_session_projection(projection, input_token_estimate);
+        self.apply_live_session_projection(projection, usage, context_window);
     }
 
     pub(super) fn handle_tree_navigation_finished(&mut self, outcome: &TreeNavigationOutcome) {

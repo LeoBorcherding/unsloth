@@ -88,8 +88,9 @@ impl App {
             }
             EventOutcome::ContextProjection {
                 projection,
-                input_token_estimate,
-            } => self.handle_context_projection(projection, input_token_estimate),
+                usage,
+                context_window,
+            } => self.handle_context_projection(projection, usage, context_window),
             EventOutcome::TreeNavigationFinished(outcome) => {
                 self.handle_tree_navigation_finished(outcome);
             }
@@ -326,15 +327,14 @@ mod tests {
             turn: 3,
             stop_reason: StopReason::EndTurn,
             usage: Usage {
-                input_tokens: 15_700,
+                input_tokens: 10_000,
                 output_tokens: 1_800,
                 reasoning_tokens: 0,
-                total_tokens: 17_500,
+                cache_read_tokens: 9_500,
+                total_tokens: 11_800,
                 cost_usd: None,
-                provider_usage: serde_json::json!({
-                    "cache_read_tokens": 9_500,
-                    "cache_prompt_tokens": 10_000,
-                }),
+                provider_usage: serde_json::Value::Null,
+                ..Default::default()
             },
         })));
 
@@ -357,63 +357,67 @@ mod tests {
             ContextSnapshot {
                 turn: 2,
                 message_count: 11,
-                token_estimate: 15_700,
+                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                    used_prompt_tokens: 15_700,
+                    confirmed_prompt_tokens: 13_200,
+                    estimated_tail_tokens: 2_500,
+                    provider_confirmed: true,
+                },
 
                 system_prompt_tokens: 8_000,
                 tool_definitions_tokens: 2_000,
                 conversation_history_tokens: 4_500,
                 tool_results_tokens: 1_200,
                 attachments_tokens: 0,
-                input_token_estimate: 13_200,
-                output_token_estimate: 2_500,
                 context_window: 200_000,
                 tool_result_chars: 49_800,
                 tool_results_by_tool: Vec::new(),
             },
         ))));
 
-        assert_eq!(app.state.stats.context_token_estimate, 15_700);
-        assert_eq!(app.state.stats.context_input_token_estimate, 13_200);
-        assert_eq!(app.state.stats.context_output_token_estimate, 2_500);
+        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 15_700);
+        assert_eq!(
+            app.state.stats.context_usage.confirmed_prompt_tokens,
+            13_200
+        );
+        assert_eq!(app.state.stats.context_usage.estimated_tail_tokens, 2_500);
         assert_eq!(app.state.stats.context_message_count, 11);
         assert_eq!(app.state.stats.context_window, 200_000);
         assert_eq!(app.state.stats.tool_result_chars, 49_800);
     }
 
     #[test]
-    fn completed_turn_usage_replaces_fallback_with_normalized_provider_input() {
+    fn completed_turn_usage_does_not_replace_active_context_snapshot() {
         let mut app = app();
         app.state.stats.context_window = 1_000;
-        app.state.stats.context_input_token_estimate = 999;
+        app.state.stats.context_usage.used_prompt_tokens = 999;
         app.handle_agent_event(Some(SessionEvent::Turn(
             cersei_agent::events::TurnEvent::Completed {
                 turn: 1,
                 stop_reason: cersei_types::StopReason::EndTurn,
                 usage: cersei_types::Usage {
-                    input_tokens: 600,
-                    provider_usage: serde_json::json!({
-                        "cache_read_tokens": 95,
-                        "cache_write_tokens": 5,
-                        "cache_prompt_tokens": 700
-                    }),
+                    input_tokens: 700,
                     ..Default::default()
                 },
             },
         )));
-        assert_eq!(app.state.stats.context_input_token_estimate, 700);
-        assert_eq!(app.state.stats.context_window, 1_000);
+        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 999);
 
         app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
             ContextSnapshot {
                 turn: 2,
                 message_count: 1,
-                token_estimate: 123,
-                input_token_estimate: 120,
+                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                    used_prompt_tokens: 720,
+                    confirmed_prompt_tokens: 700,
+                    estimated_tail_tokens: 20,
+                    provider_confirmed: true,
+                },
                 context_window: 1_000,
                 ..ContextSnapshot::default()
             },
         ))));
-        assert_eq!(app.state.stats.context_input_token_estimate, 120);
+        assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 720);
     }
 
     #[test]

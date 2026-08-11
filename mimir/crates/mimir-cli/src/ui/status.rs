@@ -428,7 +428,7 @@ fn active_context_meter(app: &App) -> ContextMeter {
             gauge_color: context_gauge_color(ContextSeverity::Normal),
         };
     }
-    let used = app.state.stats.context_input_token_estimate;
+    let used = app.state.stats.context_usage.used_prompt_tokens;
     let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
     let severity = context_severity(tenths);
 
@@ -612,7 +612,7 @@ mod tests {
     async fn composer_status_renders_context_gauge_and_right_metadata() {
         let mut app = App::new();
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
-        app.state.stats.context_input_token_estimate = 2_800;
+        app.state.stats.context_usage.used_prompt_tokens = 2_800;
         app.state.stats.context_window = 32_000;
         app.set_footer_git_branch_for_test(Some("main".to_string()));
         let area = Rect::new(0, 0, 140, 1);
@@ -696,7 +696,7 @@ mod tests {
             (900, error_color(), error_color()),
         ] {
             let mut app = App::new();
-            app.state.stats.context_input_token_estimate = input;
+            app.state.stats.context_usage.used_prompt_tokens = input;
             app.state.stats.context_window = 1_000;
             let area = Rect::new(0, 0, 60, 1);
             let mut buffer = Buffer::empty(area);

@@ -72,7 +72,8 @@ pub(crate) enum EventOutcome<'a> {
     HistoryCheckpointMeasurement(&'a HistoryCheckpointMeasurement),
     ContextProjection {
         projection: &'a cersei_memory::SessionProjectionSnapshot,
-        input_token_estimate: u64,
+        usage: &'a cersei_agent::context_analyzer::PromptTokenUsage,
+        context_window: u64,
     },
     TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
@@ -253,10 +254,12 @@ impl<'a> EventOutcome<'a> {
             }
             ContextEvent::Projection {
                 projection,
-                input_token_estimate,
+                usage,
+                context_window,
             } => Self::ContextProjection {
                 projection,
-                input_token_estimate: *input_token_estimate,
+                usage,
+                context_window: *context_window,
             },
             ContextEvent::TokenWarning { .. } => Self::TokenWarning,
         }
@@ -393,11 +396,12 @@ impl CumulativeUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             reasoning_tokens: self.reasoning_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
             total_tokens: self
                 .input_tokens
                 .saturating_add(self.output_tokens)
-                .saturating_add(self.cache_read_tokens)
-                .saturating_add(self.cache_write_tokens),
+                .saturating_add(self.reasoning_tokens),
             cost_usd: Some(self.cumulative_cost),
             provider_usage: serde_json::json!({
                 "cache_read_tokens": self.cache_read_tokens,
@@ -663,7 +667,9 @@ impl EventRunStats {
                 self.record_turn(Some(request.turn));
             }
             EventOutcome::ContextSnapshot(snapshot) => {
-                self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
+                self.max_token_estimate = self
+                    .max_token_estimate
+                    .max(snapshot.usage.used_prompt_tokens);
                 self.record_turn(Some(snapshot.turn));
             }
             EventOutcome::HistoryCheckpoint(_)
@@ -785,6 +791,30 @@ impl PlanEventState {
 }
 
 #[must_use]
+pub(crate) fn context_snapshot_record(snapshot: &ContextSnapshot) -> serde_json::Value {
+    serde_json::json!({
+        "turn": snapshot.turn,
+        "message_count": snapshot.message_count,
+        "used_prompt_tokens": snapshot.usage.used_prompt_tokens,
+        "confirmed_prompt_tokens": snapshot.usage.confirmed_prompt_tokens,
+        "estimated_tail_tokens": snapshot.usage.estimated_tail_tokens,
+        "source": if snapshot.usage.provider_confirmed { "provider_anchored" } else { "estimated" },
+        "system_prompt_tokens": snapshot.system_prompt_tokens,
+        "tool_definitions_tokens": snapshot.tool_definitions_tokens,
+        "conversation_history_tokens": snapshot.conversation_history_tokens,
+        "tool_results_tokens": snapshot.tool_results_tokens,
+        "attachments_tokens": snapshot.attachments_tokens,
+        "context_window": snapshot.context_window,
+        "tool_result_chars": snapshot.tool_result_chars,
+        "tool_results_by_tool": snapshot.tool_results_by_tool.iter().map(|stats| serde_json::json!({
+            "tool_name": stats.tool_name,
+            "count": stats.count,
+            "chars": stats.chars,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+#[must_use]
 pub(crate) fn evidence_anchor_count(details: &serde_json::Value) -> u64 {
     details
         .get("anchor_count")
@@ -876,6 +906,8 @@ mod tests {
                     total_tokens: 18,
                     cost_usd: None,
                     provider_usage: Value::Null,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
                 },
                 stop_reason: StopReason::EndTurn,
                 turns: 1,

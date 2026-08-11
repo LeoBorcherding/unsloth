@@ -409,6 +409,15 @@ pub struct UserMessage {
     pub details: Value,
 }
 
+/// Provider-confirmed token boundary for the exact request that produced an assistant message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestTokenAnchor {
+    pub confirmed_prompt_tokens: u64,
+    pub local_prompt_tokens: u64,
+    pub local_messages_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AssistantMessage {
     pub content: MessageContent,
@@ -416,6 +425,9 @@ pub struct AssistantMessage {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_token_anchor: Option<RequestTokenAnchor>,
     #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
     #[serde(
@@ -501,6 +513,9 @@ pub struct MessageMetadata {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_token_anchor: Option<RequestTokenAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
     /// Provider-specific metadata (cache tokens, provider message IDs, etc.).
@@ -540,6 +555,8 @@ impl Message {
             content: MessageContent::Text(content.into()),
             model: None,
             usage: None,
+
+            request_token_anchor: None,
             stop_reason: None,
             provider_data: Value::Null,
         })
@@ -551,6 +568,8 @@ impl Message {
             content: MessageContent::Blocks(blocks),
             model: None,
             usage: None,
+
+            request_token_anchor: None,
             stop_reason: None,
             provider_data: Value::Null,
         })
@@ -562,6 +581,8 @@ impl Message {
             content,
             model: metadata.model,
             usage: metadata.usage,
+
+            request_token_anchor: metadata.request_token_anchor,
             stop_reason: metadata.stop_reason,
             provider_data: metadata.provider_data,
         })
@@ -642,6 +663,8 @@ impl Message {
             Self::Assistant(message) => Some(MessageMetadata {
                 model: message.model.clone(),
                 usage: message.usage.clone(),
+
+                request_token_anchor: message.request_token_anchor.clone(),
                 stop_reason: message.stop_reason.clone(),
                 provider_data: message.provider_data.clone(),
             }),

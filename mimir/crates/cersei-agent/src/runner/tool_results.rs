@@ -11,7 +11,9 @@ use crate::{
 
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
-    context_events::{emit_agent_event, emit_required_agent_event},
+    context_events::{
+        emit_agent_event, emit_projected_context_snapshot, emit_required_agent_event,
+    },
     execution_state,
     guidance::GuidanceQueue,
     history,
@@ -127,6 +129,8 @@ pub(super) async fn record_tool_results(
         .ingest_visible_tool_result_round(&result_blocks, &state.tool_ctx.working_dir);
 
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
+
+    emit_projected_context_snapshot(agent, event_tx, 0).await;
     event_delivery_error.map_or(Ok(()), Err)
 }
 

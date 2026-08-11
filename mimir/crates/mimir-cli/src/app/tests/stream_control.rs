@@ -87,14 +87,20 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
     app.handle_agent_event(Some(SessionEvent::Context(
         cersei_agent::events::ContextEvent::Projection {
             projection,
-            input_token_estimate: 44_000,
+            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                used_prompt_tokens: 44_000,
+                confirmed_prompt_tokens: 40_000,
+                estimated_tail_tokens: 4_000,
+                provider_confirmed: true,
+            },
+            context_window: 128_000,
         },
     )));
 
     assert_eq!(agent.status_items()[0].step, "Preserve live status");
     assert_eq!(app.state.status.items()[0].step, "Preserve live status");
 
-    assert_eq!(app.state.stats.context_input_token_estimate, 44_000);
+    assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 44_000);
 }
 
 #[tokio::test]

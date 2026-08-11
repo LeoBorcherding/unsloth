@@ -63,7 +63,7 @@ async fn manual_compression_runs_immediately_while_idle() {
         .await
         .expect("completion should apply");
 
-    assert!(app.state.stats.context_input_token_estimate > 0);
+    assert!(app.state.stats.context_usage.used_prompt_tokens > 0);
 
     assert!(app.pending_compression.is_none());
     assert_eq!(app.state.view.status, "The context has been compressed!");

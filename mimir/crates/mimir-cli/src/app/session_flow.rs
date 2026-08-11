@@ -956,13 +956,17 @@ impl App {
     pub(super) fn apply_live_session_projection(
         &mut self,
         projection: &SessionProjectionSnapshot,
-        input_token_estimate: u64,
+        usage: &cersei_agent::context_analyzer::PromptTokenUsage,
+        context_window: u64,
     ) {
         if projection.session_id != self.session_config.id {
             return;
         }
         self.state.apply_live_history_projection(projection);
-        self.state.stats.context_input_token_estimate = input_token_estimate;
+        self.state.stats.context_usage = *usage;
+        if context_window > 0 {
+            self.state.stats.context_window = context_window;
+        }
         self.apply_projection_runtime_state(projection, false);
         self.refresh_status_from_session();
     }

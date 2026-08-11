@@ -27,7 +27,7 @@ pub enum HistoryCompressionOutcome {
     /// A hard checkpoint replaced the model projection.
     Applied {
         projection: std::sync::Arc<cersei_memory::SessionProjectionSnapshot>,
-        input_token_estimate: u64,
+        used_prompt_tokens: u64,
     },
     /// No completed run exists beyond the latest applicable checkpoint.
     NoCompletedHistory,

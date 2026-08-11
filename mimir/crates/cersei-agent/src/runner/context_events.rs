@@ -73,26 +73,36 @@ pub(super) async fn emit_context_snapshot(
     turn: u32,
     messages: &[Message],
     analysis: &ContextAnalysis,
+    prompt: crate::context_analyzer::PromptTokenUsage,
     model: &str,
 ) {
     let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
     let event = SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
         turn,
         message_count: messages.len(),
-        token_estimate: analysis.total_tokens,
-
+        usage: prompt,
         system_prompt_tokens: analysis.system_prompt_tokens,
         tool_definitions_tokens: analysis.tool_definitions_tokens,
         conversation_history_tokens: analysis.conversation_history_tokens,
         tool_results_tokens: analysis.tool_results_tokens,
         attachments_tokens: analysis.attachments_tokens,
-        input_token_estimate: analysis.active_input_tokens,
-        output_token_estimate: analysis.active_output_tokens,
         context_window: agent.provider.context_window(model),
         tool_result_chars,
         tool_results_by_tool,
     }));
     emit_agent_event(agent, event_tx, event).await;
+}
+
+pub(super) async fn emit_projected_context_snapshot(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+) {
+    let messages = agent.messages();
+    let analysis = crate::context_analyzer::analyze_context(None, None, &messages);
+    let prompt = crate::context_analyzer::reconcile_projected_prompt_tokens(&messages);
+    let model = agent.model.model.as_deref().unwrap_or_default();
+    emit_context_snapshot(agent, event_tx, turn, &messages, &analysis, prompt, model).await;
 }
 
 pub(super) fn request_context_analysis(request: &CompletionRequest) -> ContextAnalysis {
@@ -175,10 +185,11 @@ async fn emit_cost_update(
         input_tokens: cumulative.input_tokens,
         output_tokens: cumulative.output_tokens,
         reasoning_tokens: cumulative.reasoning_tokens,
-        cache_read_tokens: cumulative.cache_read_tokens(),
-        cache_write_tokens: cumulative.cache_write_tokens(),
-        cache_prompt_tokens: cumulative.cache_prompt_tokens(),
+        cache_read_tokens: cumulative.cache_read_tokens,
+        cache_write_tokens: cumulative.cache_write_tokens,
+        cache_prompt_tokens: cumulative.input_tokens,
     });
+
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -292,6 +303,8 @@ pub(super) async fn record_completed_model_turn(
     } else {
         record_model_response(agent, event_tx, model, response).await?
     };
+
+    emit_projected_context_snapshot(agent, event_tx, turn).await;
     emit_turn_complete(
         agent,
         event_tx,

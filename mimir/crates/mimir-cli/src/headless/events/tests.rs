@@ -287,15 +287,18 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
             message_count: 3,
-            token_estimate: 1_500,
+            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                used_prompt_tokens: 1_500,
+                confirmed_prompt_tokens: 1_200,
+                estimated_tail_tokens: 300,
+                provider_confirmed: true,
+            },
 
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
             tool_results_tokens: 100,
             attachments_tokens: 0,
-            input_token_estimate: 1_200,
-            output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
             tool_results_by_tool: Vec::new(),
@@ -460,15 +463,18 @@ fn event_records_include_context_breakdown_fields() {
         &SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
             message_count: 3,
-            token_estimate: 1_500,
+            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                used_prompt_tokens: 1_500,
+                confirmed_prompt_tokens: 1_200,
+                estimated_tail_tokens: 300,
+                provider_confirmed: true,
+            },
 
             system_prompt_tokens: 600,
             tool_definitions_tokens: 500,
             conversation_history_tokens: 300,
             tool_results_tokens: 100,
             attachments_tokens: 0,
-            input_token_estimate: 1_200,
-            output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
             tool_results_by_tool: Vec::new(),
@@ -610,7 +616,7 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     assert_eq!(summary["tool_calls"], 1);
     assert_eq!(summary["usage"]["input_tokens"], 104_000);
     assert_eq!(summary["usage"]["output_tokens"], 3_300);
-    assert_eq!(summary["usage"]["total_tokens"], 107_300);
+    assert_eq!(summary["usage"]["total_tokens"], 108_200);
     assert_eq!(summary["error"], "provider failed before completion");
 
     assert_eq!(summary["execution"]["terminalCause"], "provider_failure");

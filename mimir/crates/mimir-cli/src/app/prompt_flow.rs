@@ -553,9 +553,17 @@ impl App {
         match result {
             Ok(cersei_agent::HistoryCompressionOutcome::Applied {
                 projection,
-                input_token_estimate,
+                used_prompt_tokens,
             }) => {
-                self.apply_live_session_projection(&projection, input_token_estimate);
+                let usage = cersei_agent::context_analyzer::reconcile_projected_prompt_tokens(
+                    &projection.model_messages,
+                );
+                debug_assert_eq!(usage.used_prompt_tokens, used_prompt_tokens);
+                self.apply_live_session_projection(
+                    &projection,
+                    &usage,
+                    self.state.stats.context_window,
+                );
                 self.state.set_status("The context has been compressed!");
             }
             Ok(cersei_agent::HistoryCompressionOutcome::NoCompletedHistory) => {

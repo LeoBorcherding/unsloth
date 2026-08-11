@@ -359,7 +359,7 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Snapshot(snapshot))
-                if snapshot.token_estimate
+                if snapshot.usage.used_prompt_tokens
                     == snapshot.system_prompt_tokens
                         + snapshot.tool_definitions_tokens
                         + snapshot.conversation_history_tokens

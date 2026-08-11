@@ -321,6 +321,34 @@ fn model_request_replaces_stale_subagent_activity() {
 }
 
 #[test]
+fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
+    let runs = model_activity_runs();
+    runs.observe_event(
+        0,
+        "model-activity",
+        &SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(
+            cersei_agent::events::ContextSnapshot {
+                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                    used_prompt_tokens: 64_000,
+                    confirmed_prompt_tokens: 60_000,
+                    estimated_tail_tokens: 4_000,
+                    provider_confirmed: true,
+                },
+                context_window: 128_000,
+                ..Default::default()
+            },
+        )),
+    );
+
+    assert_eq!(
+        runs.snapshot("model-activity")
+            .expect("child snapshot")
+            .context_percent,
+        50.0
+    );
+}
+
+#[test]
 fn model_retry_replaces_request_activity() {
     let runs = model_activity_runs();
     observe_activity(&runs, &model_request_started());

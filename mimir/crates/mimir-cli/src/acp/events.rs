@@ -105,17 +105,21 @@ impl EventTranslator {
                 vec![SessionUpdate::Plan(plans::proposal_snapshot(plan))]
             }
             SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => {
-                self.context_used = snapshot.token_estimate;
+                self.context_used = snapshot.usage.used_prompt_tokens;
                 if snapshot.context_window > 0 {
                     self.context_size = snapshot.context_window;
                 }
                 self.usage()
             }
             SessionEvent::Context(ContextEvent::Projection {
-                input_token_estimate,
+                usage,
+                context_window,
                 ..
             }) => {
-                self.context_used = *input_token_estimate;
+                self.context_used = usage.used_prompt_tokens;
+                if *context_window > 0 {
+                    self.context_size = *context_window;
+                }
                 self.usage()
             }
             SessionEvent::Usage(UsageEvent::Cumulative {
@@ -185,7 +189,10 @@ mod tests {
         }));
         let updates = translator.translate(&SessionEvent::Context(ContextEvent::Snapshot(
             ContextSnapshot {
-                token_estimate: 12_345,
+                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                    used_prompt_tokens: 12_345,
+                    ..Default::default()
+                },
                 context_window: 200_000,
                 ..ContextSnapshot::default()
             },

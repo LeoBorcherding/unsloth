@@ -467,18 +467,7 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 "stop_sequence" => Some(StopReason::StopSequence),
                 _ => None,
             });
-            let usage = json["usage"].as_object().map(|u| Usage {
-                input_tokens: u
-                    .get("input_tokens")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
-                output_tokens: u
-                    .get("output_tokens")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
-                provider_usage: anthropic_provider_usage(u),
-                ..Default::default()
-            });
+            let usage = json["usage"].as_object().map(anthropic_usage);
             Some(StreamEvent::MessageDelta { stop_reason, usage })
         }
         "message_stop" => Some(StreamEvent::MessageStop),
@@ -512,19 +501,39 @@ fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
     let usage = json["message"]["usage"].as_object()?;
     Some(StreamEvent::MessageDelta {
         stop_reason: None,
-        usage: Some(Usage {
-            input_tokens: usage
-                .get("input_tokens")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-            output_tokens: usage
-                .get("output_tokens")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-            provider_usage: anthropic_provider_usage(usage),
-            ..Default::default()
-        }),
+        usage: Some(anthropic_usage(usage)),
     })
+}
+
+fn anthropic_usage(usage: &serde_json::Map<String, serde_json::Value>) -> Usage {
+    let uncached = usage
+        .get("input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let cache_read_tokens = usage
+        .get("cache_read_input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let cache_write_tokens = usage
+        .get("cache_creation_input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = usage
+        .get("output_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let input_tokens = uncached
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens);
+    Usage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens: input_tokens.saturating_add(output_tokens),
+        provider_usage: anthropic_provider_usage(usage),
+        ..Default::default()
+    }
 }
 
 fn anthropic_provider_usage(
@@ -736,11 +745,10 @@ data: {"message":{"id":"msg-1","model":"claude","usage":{"input_tokens":10,"outp
         else {
             panic!("expected usage delta");
         };
-        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.input_tokens, 20);
         assert_eq!(usage.output_tokens, 1);
-        assert_eq!(usage.cache_read_tokens(), 7);
-        assert_eq!(usage.cache_write_tokens(), 3);
-        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 20);
+        assert_eq!(usage.cache_read_tokens, 7);
+        assert_eq!(usage.cache_write_tokens, 3);
         assert_eq!(
             usage.provider_usage["anthropic"]["cache_read_input_tokens"],
             7

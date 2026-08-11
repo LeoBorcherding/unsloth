@@ -1,5 +1,5 @@
 use cersei_provider::{CompletionResponse, CompletionStream, StreamAccumulator};
-use cersei_types::{CerseiError, Result, StopReason};
+use cersei_types::{CerseiError, RequestTokenAnchor, Result, StopReason};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -32,31 +32,11 @@ pub(super) fn request_input_tokens(
     request_bundle: &request::CompletionRequestBundle,
     analysis: &ContextAnalysis,
 ) -> u64 {
-    let Some((assistant_index, observed)) = request_bundle
-        .request
-        .messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, message)| match message {
-            cersei_types::Message::Assistant(assistant) => assistant
-                .usage
-                .as_ref()
-                .map(cersei_types::Usage::observed_input_tokens)
-                .filter(|tokens| *tokens > 0)
-                .map(|tokens| (index, tokens)),
-            cersei_types::Message::User(_)
-            | cersei_types::Message::System(_)
-            | cersei_types::Message::ToolResult(_) => None,
-        })
-    else {
-        return analysis.total_tokens;
-    };
-
-    let mut prefix = request_bundle.request.clone();
-    prefix.messages.truncate(assistant_index);
-    let prefix_estimate = super::context_events::request_context_analysis(&prefix).total_tokens;
-    observed.saturating_add(analysis.total_tokens.saturating_sub(prefix_estimate))
+    crate::context_analyzer::reconcile_prompt_tokens(
+        &request_bundle.request.messages,
+        analysis.total_tokens,
+    )
+    .used_prompt_tokens
 }
 
 pub(super) fn request_needs_checkpoint(
@@ -107,7 +87,11 @@ async fn activate_request_frame(
     context_outcome: &mut super::context::ContextFrameOutcome,
     guidance_names: Vec<String>,
 ) {
-    let analysis = authoritative_request_analysis(request_bundle, analysis);
+    let prompt = crate::context_analyzer::reconcile_prompt_tokens(
+        &request_bundle.request.messages,
+        analysis.total_tokens,
+    );
+    let analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
@@ -117,6 +101,7 @@ async fn activate_request_frame(
         turn,
         &request_bundle.request.messages,
         &analysis,
+        prompt,
         &request_bundle.model,
     )
     .await;
@@ -143,17 +128,11 @@ async fn activate_request_frame(
 }
 
 fn authoritative_request_analysis(
-    request_bundle: &request::CompletionRequestBundle,
+    used_prompt_tokens: u64,
     analysis: &ContextAnalysis,
 ) -> ContextAnalysis {
-    let authoritative = request_input_tokens(request_bundle, analysis);
     let mut adjusted = analysis.clone();
-    let observed_delta = authoritative.saturating_sub(adjusted.total_tokens);
-    adjusted.conversation_history_tokens = adjusted
-        .conversation_history_tokens
-        .saturating_add(observed_delta);
-    adjusted.active_input_tokens = adjusted.active_input_tokens.saturating_add(observed_delta);
-    adjusted.total_tokens = adjusted.total_tokens.saturating_add(observed_delta);
+    adjusted.total_tokens = used_prompt_tokens;
     adjusted
 }
 
@@ -641,7 +620,10 @@ async fn advance_model_turn(
     )
     .await?
     {
-        ModelAttemptOutcome::Complete(response) => Ok(Some(response)),
+        ModelAttemptOutcome::Complete(mut response) => {
+            attach_request_token_anchor(&mut response, &state.request_bundle, &state.analysis);
+            Ok(Some(response))
+        }
         ModelAttemptOutcome::RebuildForCutoff => {
             retry::promote_to_finalization(
                 execution,
@@ -1118,6 +1100,28 @@ async fn rebuild_retry_request(
     state.analysis = rebuilt_analysis;
     state.context_outcome = rebuilt_outcome;
     Ok(())
+}
+
+fn attach_request_token_anchor(
+    response: &mut CompletionResponse,
+    request_bundle: &request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+) {
+    if response.usage.input_tokens == 0 {
+        return;
+    }
+    if let cersei_types::Message::Assistant(message) = &mut response.message {
+        message.request_token_anchor = Some(RequestTokenAnchor {
+            confirmed_prompt_tokens: response.usage.input_tokens,
+            local_prompt_tokens: analysis.total_tokens,
+            local_messages_tokens: crate::context_analyzer::analyze_context(
+                None,
+                None,
+                &request_bundle.request.messages,
+            )
+            .total_tokens,
+        });
+    }
 }
 
 fn acceptance_pack_ids(guidance_names: &[String]) -> Vec<String> {

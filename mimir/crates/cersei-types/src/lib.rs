@@ -31,9 +31,9 @@ pub use execution::{ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCaus
 pub use message::{
     AssistantMessage, ContentBlock, IMAGE_SOURCE_TYPE_BASE64, IMAGE_SOURCE_TYPE_LOCAL_PATH,
     IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource, Message, MessageContent,
-    MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata, Role,
-    SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind, ToolResultContent,
-    ToolResultMessage, UserMessage,
+    MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata,
+    RequestTokenAnchor, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind,
+    ToolResultContent, ToolResultMessage, UserMessage,
 };
 #[doc(inline)]
 pub use mode::{
@@ -270,11 +270,9 @@ mod tests {
             output_tokens: 40,
             reasoning_tokens: 12,
             cost_usd: Some(0.10),
-            provider_usage: json!({
-                "cache_read_tokens": 10,
-                "cache_write_tokens": 2,
-                "cache_prompt_tokens": 50,
-            }),
+            cache_read_tokens: 10,
+            cache_write_tokens: 2,
+            provider_usage: json!({"provider": "first"}),
             ..Default::default()
         };
 
@@ -283,11 +281,9 @@ mod tests {
             output_tokens: 3,
             reasoning_tokens: 5,
             cost_usd: Some(0.02),
-            provider_usage: json!({
-                "cache_read_tokens": 4,
-                "cache_write_tokens": 1,
-                "cache_prompt_tokens": 25,
-            }),
+            cache_read_tokens: 4,
+            cache_write_tokens: 1,
+            provider_usage: json!({"provider": "second"}),
             ..Default::default()
         });
 
@@ -296,10 +292,27 @@ mod tests {
         assert_eq!(usage.reasoning_tokens, 17);
         assert_eq!(usage.total_tokens, 167);
         assert_eq!(usage.total(), 167);
-        assert_eq!(usage.cache_read_tokens(), 14);
-        assert_eq!(usage.cache_write_tokens(), 3);
-        assert_eq!(usage.cache_prompt_tokens(), 75);
+        assert_eq!(usage.cache_read_tokens, 14);
+        assert_eq!(usage.cache_write_tokens, 3);
         assert!((usage.cost_usd.unwrap_or_default() - 0.12).abs() < f64::EPSILON);
+    }
+    #[test]
+    fn request_token_anchor_round_trips_with_assistant_metadata() {
+        let message = Message::assistant_with_metadata(
+            MessageContent::Text("answer".to_string()),
+            MessageMetadata {
+                request_token_anchor: Some(RequestTokenAnchor {
+                    confirmed_prompt_tokens: 120_000,
+                    local_prompt_tokens: 118_000,
+                    local_messages_tokens: 80_000,
+                }),
+                ..MessageMetadata::default()
+            },
+        );
+
+        let encoded = serde_json::to_value(&message).expect("anchor should serialize");
+        let decoded: Message = serde_json::from_value(encoded).expect("anchor should deserialize");
+        assert_eq!(decoded.metadata(), message.metadata());
     }
 
     #[test]

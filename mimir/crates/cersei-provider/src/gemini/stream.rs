@@ -86,6 +86,9 @@ struct GeminiStreamState {
     block_index: usize,
     total_input_tokens: u64,
     total_output_tokens: u64,
+
+    reasoning_tokens: u64,
+    provider_total_tokens: u64,
     cache_read_tokens: u64,
     usage_metadata: serde_json::Value,
     saw_function_calls: bool,
@@ -106,6 +109,15 @@ async fn handle_chunk(
             .get("candidatesTokenCount")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(state.total_output_tokens);
+
+        state.reasoning_tokens = metadata
+            .get("thoughtsTokenCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(state.reasoning_tokens);
+        state.provider_total_tokens = metadata
+            .get("totalTokenCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(state.provider_total_tokens);
         state.cache_read_tokens = metadata
             .get("cachedContentTokenCount")
             .and_then(serde_json::Value::as_u64)
@@ -140,10 +152,18 @@ async fn handle_chunk(
                     .send(StreamEvent::MessageDelta {
                         stop_reason: Some(stop),
                         usage: Some(Usage {
-                            input_tokens: state
-                                .total_input_tokens
-                                .saturating_sub(state.cache_read_tokens),
+                            input_tokens: state.total_input_tokens,
                             output_tokens: state.total_output_tokens,
+                            reasoning_tokens: state.reasoning_tokens,
+                            cache_read_tokens: state.cache_read_tokens,
+                            total_tokens: if state.provider_total_tokens > 0 {
+                                state.provider_total_tokens
+                            } else {
+                                state
+                                    .total_input_tokens
+                                    .saturating_add(state.total_output_tokens)
+                                    .saturating_add(state.reasoning_tokens)
+                            },
                             provider_usage: gemini_usage_metadata(state),
                             ..Default::default()
                         }),
@@ -351,6 +371,8 @@ mod tests {
                 "usageMetadata": {
                     "promptTokenCount": 10,
                     "candidatesTokenCount": 4,
+                    "thoughtsTokenCount": 3,
+                    "totalTokenCount": 17,
                     "cachedContentTokenCount": 6
                 },
                 "candidates": [{
@@ -368,10 +390,12 @@ mod tests {
         else {
             panic!("usage delta should be emitted");
         };
-        assert_eq!(usage.input_tokens, 4);
-        assert_eq!(usage.observed_input_tokens(), 10);
+        assert_eq!(usage.input_tokens, 10);
         assert_eq!(usage.output_tokens, 4);
-        assert_eq!(usage.cache_read_tokens(), 6);
+
+        assert_eq!(usage.reasoning_tokens, 3);
+        assert_eq!(usage.total_tokens, 17);
+        assert_eq!(usage.cache_read_tokens, 6);
         assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);
         assert_eq!(usage.provider_usage["gemini"]["cachedContentTokenCount"], 6);
     }

@@ -1,4 +1,4 @@
-use cersei_agent::events::ContextSnapshot;
+use cersei_agent::{context_analyzer::PromptTokenUsage, events::ContextSnapshot};
 use cersei_types::Usage;
 
 #[derive(Debug, Clone)]
@@ -13,9 +13,7 @@ pub struct StatsState {
     pub last_cache_write_tokens: u64,
     pub last_cache_prompt_tokens: u64,
     pub cost_usd: f64,
-    pub context_token_estimate: u64,
-    pub context_input_token_estimate: u64,
-    pub context_output_token_estimate: u64,
+    pub context_usage: PromptTokenUsage,
     pub context_message_count: usize,
     pub context_window: u64,
     pub tool_result_chars: usize,
@@ -58,38 +56,33 @@ impl StatsState {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             reasoning_tokens: usage.reasoning_tokens,
-            cache_read_tokens: usage.cache_read_tokens(),
-            cache_write_tokens: usage.cache_write_tokens(),
-            cache_prompt_tokens: usage.cache_prompt_tokens(),
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_prompt_tokens: usage.input_tokens,
             cost_usd: usage.cost_usd.unwrap_or(0.0),
         });
     }
 
     pub fn record_turn_usage(&mut self, usage: &Usage) {
-        self.last_cache_read_tokens = usage.cache_read_tokens();
-        self.last_cache_write_tokens = usage.cache_write_tokens();
-        self.last_cache_prompt_tokens = usage.cache_prompt_tokens();
-        let observed_input = usage.observed_input_tokens();
-        if observed_input > 0 {
-            self.context_token_estimate = observed_input;
-            self.context_input_token_estimate = observed_input;
-            self.context_output_token_estimate = 0;
-        }
+        self.last_cache_read_tokens = usage.cache_read_tokens;
+        self.last_cache_write_tokens = usage.cache_write_tokens;
+        self.last_cache_prompt_tokens = usage.input_tokens;
     }
 
     pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
-        self.context_token_estimate = snapshot.token_estimate;
-        self.context_input_token_estimate = snapshot.input_token_estimate;
-        self.context_output_token_estimate = snapshot.output_token_estimate;
+        self.context_usage = snapshot.usage;
         self.context_message_count = snapshot.message_count;
         self.context_window = snapshot.context_window;
         self.tool_result_chars = snapshot.tool_result_chars;
     }
 
     pub const fn reset_context_estimate(&mut self) {
-        self.context_token_estimate = 0;
-        self.context_input_token_estimate = 0;
-        self.context_output_token_estimate = 0;
+        self.context_usage = PromptTokenUsage {
+            used_prompt_tokens: 0,
+            confirmed_prompt_tokens: 0,
+            estimated_tail_tokens: 0,
+            provider_confirmed: false,
+        };
         self.context_message_count = 0;
         self.tool_result_chars = 0;
     }
@@ -117,9 +110,12 @@ impl Default for StatsState {
             last_cache_write_tokens: 0,
             last_cache_prompt_tokens: 0,
             cost_usd: 0.0,
-            context_token_estimate: 0,
-            context_input_token_estimate: 0,
-            context_output_token_estimate: 0,
+            context_usage: PromptTokenUsage {
+                used_prompt_tokens: 0,
+                confirmed_prompt_tokens: 0,
+                estimated_tail_tokens: 0,
+                provider_confirmed: false,
+            },
             context_message_count: 0,
             context_window: 0,
             tool_result_chars: 0,
@@ -173,10 +169,8 @@ mod tests {
         });
 
         stats.record_turn_usage(&Usage {
-            provider_usage: serde_json::json!({
-                "cache_read_tokens": 95,
-                "cache_prompt_tokens": 100,
-            }),
+            input_tokens: 100,
+            cache_read_tokens: 95,
             ..Default::default()
         });
 

@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(
             compression_message(&HistoryCompressionOutcome::Applied {
                 projection: projection.into(),
-                input_token_estimate: 1,
+                used_prompt_tokens: 1,
             }),
             "Context compressed."
         );

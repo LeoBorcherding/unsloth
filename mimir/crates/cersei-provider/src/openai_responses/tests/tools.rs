@@ -70,12 +70,12 @@ async fn parses_text_thinking_tool_usage_and_stop() {
         ContentBlock::ToolCall { id, name, arguments, .. }
             if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
     ));
-    assert_eq!(response.usage.input_tokens, 2);
-    assert_eq!(response.usage.output_tokens, 20);
+    assert_eq!(response.usage.input_tokens, 10);
+    assert_eq!(response.usage.output_tokens, 16);
     assert_eq!(response.usage.reasoning_tokens, 4);
     assert_eq!(response.usage.provider_usage["cache_prompt_tokens"], 10);
-    assert_eq!(response.usage.cache_read_tokens(), 8);
-    assert_eq!(response.usage.cache_write_tokens(), 0);
+    assert_eq!(response.usage.cache_read_tokens, 8);
+    assert_eq!(response.usage.cache_write_tokens, 0);
     assert_eq!(response.stop_reason, StopReason::ToolUse);
 }
 

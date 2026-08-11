@@ -8,7 +8,7 @@ fn connected_provider_initializes_context_window_before_first_turn() {
 
     app.set_connected_provider(text_only_connection(), false);
 
-    assert_eq!(app.state.stats.context_input_token_estimate, 0);
+    assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 0);
     assert_eq!(app.state.stats.context_window, 128_000);
 }
 

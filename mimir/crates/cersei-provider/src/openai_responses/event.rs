@@ -672,22 +672,23 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
     }
     let prompt_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
     let cache_read_tokens = response_cache_read_tokens(usage);
-    let input_tokens = prompt_tokens.saturating_sub(cache_read_tokens);
-    let output_tokens = usage["output_tokens"].as_u64().unwrap_or(0);
+    let output_with_reasoning = usage["output_tokens"].as_u64().unwrap_or(0);
     let total_tokens = usage["total_tokens"]
         .as_u64()
-        .unwrap_or(prompt_tokens + output_tokens);
+        .unwrap_or(prompt_tokens + output_with_reasoning);
     let reasoning_tokens = usage["output_tokens_details"]["reasoning_tokens"]
         .as_u64()
         .unwrap_or(0);
+    let output_tokens = output_with_reasoning.saturating_sub(reasoning_tokens);
     let provider_usage = responses_provider_usage(usage, cache_read_tokens);
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: None,
             usage: Some(Usage {
-                input_tokens,
+                input_tokens: prompt_tokens,
                 output_tokens,
                 reasoning_tokens,
+                cache_read_tokens,
                 total_tokens,
                 provider_usage,
                 ..Default::default()

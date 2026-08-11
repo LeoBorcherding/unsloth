@@ -421,7 +421,7 @@ impl HistoryProcessor {
         };
         let snapshot = load_snapshot(memory, agent.session_id()).await?;
         if !crate::history_compression::checkpoint_input_pressure(
-            projected_input_tokens(&snapshot),
+            projected_prompt_tokens(&snapshot),
             agent
                 .provider
                 .context_window(agent.model.model.as_deref().unwrap_or_default()),
@@ -468,7 +468,7 @@ impl HistoryProcessor {
         )
         .total_tokens;
         if !crate::history_compression::checkpoint_input_pressure(
-            projected_input_tokens(&snapshot).saturating_add(prospective_tokens),
+            projected_prompt_tokens(&snapshot).saturating_add(prospective_tokens),
             agent
                 .provider
                 .context_window(agent.model.model.as_deref().unwrap_or_default()),
@@ -883,46 +883,34 @@ fn finish_applied_checkpoint(
         diagnostics,
         true,
     );
-    let input_token_estimate = projected_input_tokens(&projection);
+    let usage = projected_prompt_usage(&projection);
+    let context_window = agent
+        .provider
+        .context_window(agent.model.model.as_deref().unwrap_or_default());
     emit(
         agent,
         event_tx,
         &SessionEvent::Context(ContextEvent::Projection {
             projection: Arc::clone(&projection),
-            input_token_estimate,
+            usage,
+            context_window,
         }),
     );
 
     crate::HistoryCompressionOutcome::Applied {
         projection,
-        input_token_estimate,
+        used_prompt_tokens: usage.used_prompt_tokens,
     }
 }
 
-fn projected_input_tokens(snapshot: &SessionProjectionSnapshot) -> u64 {
-    let analysis = crate::context_analyzer::analyze_context(None, None, &snapshot.model_messages);
-    let Some((assistant_index, observed)) =
-        snapshot.model_messages.iter().enumerate().rev().find_map(
-            |(index, message)| match message {
-                Message::Assistant(assistant) => assistant
-                    .usage
-                    .as_ref()
-                    .map(cersei_types::Usage::observed_input_tokens)
-                    .filter(|tokens| *tokens > 0)
-                    .map(|tokens| (index, tokens)),
-                Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
-            },
-        )
-    else {
-        return analysis.total_tokens;
-    };
-    let prefix = crate::context_analyzer::analyze_context(
-        None,
-        None,
-        &snapshot.model_messages[..assistant_index],
-    )
-    .total_tokens;
-    observed.saturating_add(analysis.total_tokens.saturating_sub(prefix))
+fn projected_prompt_usage(
+    snapshot: &SessionProjectionSnapshot,
+) -> crate::context_analyzer::PromptTokenUsage {
+    crate::context_analyzer::reconcile_projected_prompt_tokens(&snapshot.model_messages)
+}
+
+fn projected_prompt_tokens(snapshot: &SessionProjectionSnapshot) -> u64 {
+    projected_prompt_usage(snapshot).used_prompt_tokens
 }
 
 fn checkpoint_eligible(

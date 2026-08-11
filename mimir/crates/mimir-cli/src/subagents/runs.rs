@@ -1227,7 +1227,7 @@ impl SubagentRuns {
             }
             SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(snapshot)) => {
                 record.snapshot.context_percent =
-                    context_percent(snapshot.token_estimate, snapshot.context_window);
+                    context_percent(snapshot.usage.used_prompt_tokens, snapshot.context_window);
             }
             SessionEvent::Context(cersei_agent::ContextEvent::Checkpoint(checkpoint)) => {
                 if checkpoint.phase == cersei_agent::HistoryCheckpointPhase::Applied {

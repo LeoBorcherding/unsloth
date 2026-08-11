@@ -249,22 +249,23 @@ async fn handle_chunk(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         let cache_tokens = cache_tokens_from_usage(usage);
-        let cache_activity_tokens = cache_tokens.read.saturating_add(cache_tokens.write);
-        let input_tokens = prompt_tokens.saturating_sub(cache_activity_tokens);
-        let output_tokens = usage
+        let output_with_reasoning = usage
             .get("completion_tokens")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
-        let total_tokens = prompt_tokens.saturating_add(output_tokens);
         let reasoning_tokens = openai_reasoning_tokens(usage);
+        let output_tokens = output_with_reasoning.saturating_sub(reasoning_tokens);
+        let total_tokens = prompt_tokens.saturating_add(output_with_reasoning);
         let provider_usage = openai_provider_usage(usage, cache_tokens);
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
                 usage: Some(Usage {
-                    input_tokens,
+                    input_tokens: prompt_tokens,
                     output_tokens,
                     reasoning_tokens,
+                    cache_read_tokens: cache_tokens.read,
+                    cache_write_tokens: cache_tokens.write,
                     total_tokens,
                     provider_usage,
                     ..Default::default()
@@ -493,8 +494,8 @@ mod tests {
                         "completion_tokens_details": {"reasoning_tokens": 6}
                     }
                 }),
-                input_tokens: 1,
-                output_tokens: 15,
+                input_tokens: 10,
+                output_tokens: 9,
                 reasoning_tokens: 6,
                 total_tokens: 25,
                 cache_prompt_tokens: 10,
@@ -514,7 +515,7 @@ mod tests {
                         "prompt_tokens_details": {"cache_write_tokens": 3}
                     }
                 }),
-                input_tokens: 12,
+                input_tokens: 20,
                 output_tokens: 1,
                 reasoning_tokens: 0,
                 total_tokens: 21,
@@ -551,14 +552,12 @@ mod tests {
                 case.label
             );
             assert_eq!(
-                usage.cache_read_tokens(),
-                case.cache_read_tokens,
+                usage.cache_read_tokens, case.cache_read_tokens,
                 "{}",
                 case.label
             );
             assert_eq!(
-                usage.cache_write_tokens(),
-                case.cache_write_tokens,
+                usage.cache_write_tokens, case.cache_write_tokens,
                 "{}",
                 case.label
             );

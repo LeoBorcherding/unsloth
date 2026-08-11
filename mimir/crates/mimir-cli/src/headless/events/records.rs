@@ -165,22 +165,11 @@ pub(in crate::headless) fn event_record(
             "turn": turn,
             "model": model,
         }),
-        EventOutcome::ContextSnapshot(snapshot) => json!({
-            "event": "context_snapshot",
-            "turn": snapshot.turn,
-            "message_count": snapshot.message_count,
-            "token_estimate": snapshot.token_estimate,
-
-            "system_prompt_tokens": snapshot.system_prompt_tokens,
-            "tool_definitions_tokens": snapshot.tool_definitions_tokens,
-            "conversation_history_tokens": snapshot.conversation_history_tokens,
-            "tool_results_tokens": snapshot.tool_results_tokens,
-            "attachments_tokens": snapshot.attachments_tokens,
-            "input_token_estimate": snapshot.input_token_estimate,
-            "output_token_estimate": snapshot.output_token_estimate,
-            "context_window": snapshot.context_window,
-            "tool_result_chars": snapshot.tool_result_chars,
-        }),
+        EventOutcome::ContextSnapshot(snapshot) => {
+            let mut record = crate::events::context_snapshot_record(snapshot);
+            record["event"] = json!("context_snapshot");
+            record
+        }
         EventOutcome::HistoryCheckpoint(checkpoint) => json!({
             "event": "history_checkpoint",
             "trigger": format!("{:?}", checkpoint.trigger),
@@ -201,7 +190,8 @@ pub(in crate::headless) fn event_record(
         }),
         EventOutcome::ContextProjection {
             projection,
-            input_token_estimate,
+            usage,
+            context_window,
         } => json!({
             "event": "context_projection",
             "session_id": &projection.session_id,
@@ -209,7 +199,11 @@ pub(in crate::headless) fn event_record(
             "active_leaf": format!("{:?}", projection.active_leaf),
             "projected_entry_count": projection.projected_entries.len(),
             "model_message_count": projection.model_messages.len(),
-            "input_token_estimate": input_token_estimate,
+            "used_prompt_tokens": usage.used_prompt_tokens,
+            "confirmed_prompt_tokens": usage.confirmed_prompt_tokens,
+            "estimated_tail_tokens": usage.estimated_tail_tokens,
+            "source": if usage.provider_confirmed { "provider_anchored" } else { "estimated" },
+            "context_window": context_window,
         }),
         EventOutcome::TreeNavigationFinished(outcome) => match outcome {
             cersei_agent::events::TreeNavigationOutcome::Succeeded {

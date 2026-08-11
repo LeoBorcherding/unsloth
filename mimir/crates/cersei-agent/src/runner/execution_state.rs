@@ -294,27 +294,18 @@ fn coarse_duration(milliseconds: u64) -> String {
 }
 
 fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
-    let observed = messages.iter().rev().find_map(|message| match message {
-        Message::Assistant(assistant) => assistant
-            .usage
-            .as_ref()
-            .map(cersei_types::Usage::observed_input_tokens)
-            .filter(|tokens| *tokens > 0),
-        Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
-    });
+    let used =
+        crate::context_analyzer::reconcile_projected_prompt_tokens(messages).used_prompt_tokens;
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
     let context_window = agent.provider.context_window(model);
-    match (observed, context_window) {
-        (Some(tokens), window) if window > 0 => {
-            let percent = tokens.saturating_mul(100) / window;
-            let _ = writeln!(
-                text,
-                "- Context: latest provider input {tokens}/{window} tokens ({percent}%)"
-            );
-        }
-        _ => {
-            let _ = writeln!(text, "- Context: {} message(s) assembled", messages.len());
-        }
+    if used > 0 && context_window > 0 {
+        let percent = used.saturating_mul(100) / context_window;
+        let _ = writeln!(
+            text,
+            "- Context: reconciled prompt {used}/{context_window} tokens ({percent}%)"
+        );
+    } else {
+        let _ = writeln!(text, "- Context: {} message(s) assembled", messages.len());
     }
 }
 

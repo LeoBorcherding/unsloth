@@ -285,6 +285,8 @@ impl StreamAccumulator {
             MessageMetadata {
                 model: self.model,
                 usage: Some(self.usage.clone()),
+
+                request_token_anchor: None,
                 stop_reason: self.stop_reason.clone(),
                 provider_data,
             },

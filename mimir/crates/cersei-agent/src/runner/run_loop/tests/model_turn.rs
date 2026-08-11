@@ -57,6 +57,18 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         Some(SessionEvent::Run(RunEvent::Complete(_)))
     ));
 
+    let persisted_anchor = agent
+        .messages()
+        .into_iter()
+        .rev()
+        .find_map(|message| match message {
+            Message::Assistant(assistant) => assistant.request_token_anchor,
+            Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+        })
+        .expect("completed provider response should persist a request anchor");
+    assert_eq!(persisted_anchor.confirmed_prompt_tokens, 116_000);
+    assert!(persisted_anchor.local_prompt_tokens > persisted_anchor.local_messages_tokens);
+
     // Preparation starts after completed-run persistence and is synchronized by the next run.
     let second_events = collect_stream_events(Arc::clone(&agent), "automatic next task").await;
     assert_completed_automatic_checkpoint_events(&second_events);
@@ -220,7 +232,7 @@ async fn max_tokens_continuation_is_request_local_system_text() {
 
 #[tokio::test]
 async fn model_request_events_include_context_snapshot_and_token_estimate() {
-    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let provider = CapturingProvider::with_input_tokens([StopReason::EndTurn], 100_000);
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
@@ -230,11 +242,23 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
 
     let events = collect_stream_events(agent, "hello").await;
 
+
+    let snapshots = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => Some(snapshot),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(snapshots.len() >= 3, "user, request, and assistant mutations emit usage");
+    assert!(snapshots.windows(2).all(|pair| {
+        pair[1].usage.used_prompt_tokens >= pair[0].usage.used_prompt_tokens
+    }));
     assert!(events.iter().any(|event| {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Snapshot(snapshot))
-                if snapshot.token_estimate > 0
+                if snapshot.usage.used_prompt_tokens > 0
                     && snapshot.system_prompt_tokens > 0
                     && snapshot.conversation_history_tokens > 0
                     && snapshot.system_prompt_tokens
@@ -242,10 +266,7 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
                         + snapshot.conversation_history_tokens
                         + snapshot.tool_results_tokens
                         + snapshot.attachments_tokens
-                        == snapshot.token_estimate
-                    && snapshot.input_token_estimate > 0
-                    && snapshot.input_token_estimate + snapshot.output_token_estimate
-                        == snapshot.token_estimate
+                        == snapshot.usage.used_prompt_tokens
                     && snapshot.message_count > 0
                     && snapshot.context_window > 0
         )
@@ -278,8 +299,16 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
             MessageMetadata {
                 usage: Some(Usage {
                     input_tokens: 200_000,
+
+                    total_tokens: 200_000,
                     ..Usage::default()
                 }),
+                request_token_anchor: Some(cersei_types::RequestTokenAnchor {
+                    confirmed_prompt_tokens: 200_000,
+                    local_prompt_tokens: 1,
+                    local_messages_tokens: 1,
+                }),
+
                 ..MessageMetadata::default()
             },
         ),

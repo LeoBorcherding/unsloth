@@ -19,8 +19,8 @@ use cersei_types::{PromptIntent, TaskIntent};
 use super::{
     cancel::{self, ActiveRunGuard},
     context_events::{
-        current_cumulative_cost_usd, current_message_count, emit_agent_event, emit_status,
-        emit_turn_start, record_model_turn,
+        current_cumulative_cost_usd, current_message_count, emit_agent_event,
+        emit_projected_context_snapshot, emit_status, emit_turn_start, record_model_turn,
     },
     guidance::GuidanceQueue,
     history,
@@ -877,6 +877,8 @@ async fn load_context_for_run(
         )
         .await?;
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
+
+    emit_projected_context_snapshot(agent, event_tx, 0).await;
     Ok((input, status_boundary))
 }
 

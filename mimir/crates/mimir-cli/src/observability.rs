@@ -246,15 +246,18 @@ mod tests {
             cersei_agent::events::ContextEvent::Snapshot(ContextSnapshot {
                 turn: 1,
                 message_count: 4,
-                token_estimate: 120,
+                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                    used_prompt_tokens: 120,
+                    confirmed_prompt_tokens: 100,
+                    estimated_tail_tokens: 20,
+                    provider_confirmed: true,
+                },
 
                 system_prompt_tokens: 50,
                 tool_definitions_tokens: 30,
                 conversation_history_tokens: 25,
                 tool_results_tokens: 15,
                 attachments_tokens: 0,
-                input_token_estimate: 100,
-                output_token_estimate: 20,
                 context_window: 200_000,
                 tool_result_chars: 32,
                 tool_results_by_tool: vec![ToolResultStats {
