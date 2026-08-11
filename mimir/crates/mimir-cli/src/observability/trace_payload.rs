@@ -505,7 +505,7 @@ fn tool_details_capture(details: &Value) -> Value {
 }
 
 fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Value>) {
-    const DETAIL_FIELDS: [&str; 19] = [
+    const DETAIL_FIELDS: [&str; 22] = [
         "source",
         "tool",
         "format",
@@ -521,6 +521,9 @@ fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Va
         "profile_kind",
         "start_line",
         "end_line",
+        "requestedYieldTimeMs",
+        "effectiveYieldTimeMs",
+        "waitOutcome",
         "requestedTimeoutSeconds",
         "grantedTimeoutSeconds",
         "deadlineLimited",

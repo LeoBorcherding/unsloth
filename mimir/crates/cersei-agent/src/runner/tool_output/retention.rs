@@ -151,7 +151,7 @@ fn retained_shell_facts(
                 .to_string(),
             exit_code: None,
             timed_out: false,
-            timeout_seconds: tool_input
+            requested_timeout_seconds: tool_input
                 .get("timeout_seconds")
                 .and_then(serde_json::Value::as_u64),
             cwd: None,
@@ -162,12 +162,16 @@ fn retained_shell_facts(
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok()),
             status: None,
+
+            wait_outcome: None,
+            requested_yield_time_ms: None,
+            effective_yield_time_ms: None,
         });
     Some(RetainedShellFacts {
         command: typed.command,
         exit_code: typed.exit_code,
         timed_out: typed.timed_out,
-        timeout_seconds: typed.timeout_seconds,
+        timeout_seconds: typed.requested_timeout_seconds,
         cwd: typed.cwd,
         new_cwd: typed.new_cwd,
         duration_ms: typed

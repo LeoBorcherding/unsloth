@@ -9,7 +9,7 @@ use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycl
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use cersei_tools::ask_user::{AskUserQuestion, AskUserResponse};
 use cersei_tools::status_update::StatusItem;
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei_tools::{ShellExecutionMetadata, ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{ContentBlock, Message, Role, ThinkingKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -161,6 +161,8 @@ pub struct ToolCall {
     pub input: ToolInput,
     pub status: ToolStatus,
     pub output_full: Option<String>,
+
+    pub shell_execution: Option<ShellExecutionMetadata>,
 
     live_output_omitted_bytes: usize,
     pub output_profile: Option<ToolOutputProfile>,
@@ -372,6 +374,8 @@ impl ToolCall {
             status: ToolStatus::Preparing,
             output_full: None,
 
+            shell_execution: None,
+
             live_output_omitted_bytes: 0,
             output_profile: None,
             presentation,
@@ -409,6 +413,8 @@ impl ToolCall {
             status: ToolStatus::Running,
             output_full: None,
 
+            shell_execution: None,
+
             live_output_omitted_bytes: 0,
             output_profile: None,
             presentation: update.presentation,
@@ -429,6 +435,8 @@ impl ToolCall {
         self.name = update.name;
         self.input = update.input;
         self.status = ToolStatus::Running;
+
+        self.shell_execution = None;
         self.presentation = update.presentation;
     }
 
@@ -445,6 +453,13 @@ impl ToolCall {
             ToolStatus::Done
         };
         self.output_full = Some(restoration.output);
+
+        self.shell_execution = ShellExecutionMetadata::from_details(&tool.details);
+        if let Some(shell) = &self.shell_execution
+            && self.input.command.is_none()
+        {
+            self.input.command = Some(shell.command.clone());
+        }
 
         self.live_output_omitted_bytes = 0;
         self.output_profile = Some(tool.output_profile.clone());

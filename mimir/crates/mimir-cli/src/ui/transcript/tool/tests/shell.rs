@@ -394,8 +394,11 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Waited for retained terminal: 4242"),
-        ("terminate", "◆︎ Terminated retained terminal: 4242"),
+        ("inspect", "◆︎ Waited for background terminal: session 4242"),
+        (
+            "terminate",
+            "◆︎ Terminated background terminal: session 4242",
+        ),
     ] {
         let tool = tool_with_input_kind(
             cersei_tools::tool_names::SHELL,
@@ -412,14 +415,115 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
         assert!(!rendered[0].contains("Ran command"));
     }
 }
+#[test]
+fn terminal_waits_show_command_effective_wait_and_process_outcome() {
+    let mut running = tool_with_input_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        serde_json::json!({ "action": "inspect", "session_id": 4242 }),
+        Some("(Background terminal still running; no new output)"),
+    );
+    running.input.command = Some("rg TODO".to_string());
+    running.shell_execution = Some(cersei_tools::ShellExecutionMetadata {
+        command: "rg TODO".to_string(),
+        exit_code: None,
+        timed_out: false,
+        requested_timeout_seconds: Some(600),
+        cwd: None,
+        new_cwd: None,
+        duration_ms: Some(300_001),
+        session_id: Some(4242),
+        status: Some(cersei_tools::RetainedTerminalStatus::Running),
+        wait_outcome: Some(cersei_tools::ShellWaitOutcome::WaitExpired),
+        requested_yield_time_ms: Some(600_000),
+        effective_yield_time_ms: Some(300_000),
+    });
+    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(rendered[0], "◆︎ Waited 5m for background terminal: rg TODO");
+    assert!(rendered.iter().any(|line| line.contains("still running")));
+
+    let shell = running
+        .shell_execution
+        .as_mut()
+        .expect("shell execution metadata");
+    shell.status = Some(cersei_tools::RetainedTerminalStatus::Terminated);
+    shell.timed_out = true;
+    shell.duration_ms = Some(600_000);
+    shell.wait_outcome = Some(cersei_tools::ShellWaitOutcome::ProcessExited);
+    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered[0],
+        "◆︎ Background terminal timed out after 10m: rg TODO"
+    );
+
+    running.status = ToolStatus::Error;
+    let shell = running
+        .shell_execution
+        .as_mut()
+        .expect("shell execution metadata");
+    shell.status = Some(cersei_tools::RetainedTerminalStatus::Failed);
+    shell.timed_out = false;
+    shell.duration_ms = Some(1_500);
+    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered[0],
+        "◆︎ Background terminal failed after 2s: rg TODO"
+    );
+
+    running.status = ToolStatus::Done;
+    let shell = running
+        .shell_execution
+        .as_mut()
+        .expect("shell execution metadata");
+    shell.status = Some(cersei_tools::RetainedTerminalStatus::Running);
+    shell.wait_outcome = Some(cersei_tools::ShellWaitOutcome::Cancelled);
+    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(rendered[0], "◆︎ Background terminal wait cancelled: rg TODO");
+
+    let mut failed_run = tool_with_input_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        serde_json::json!({ "action": "run", "command": "rg TODO" }),
+        Some("no matches"),
+    );
+    failed_run.status = ToolStatus::Error;
+    failed_run.shell_execution = running.shell_execution.clone();
+    let shell = failed_run
+        .shell_execution
+        .as_mut()
+        .expect("shell execution metadata");
+    shell.status = Some(cersei_tools::RetainedTerminalStatus::Failed);
+    shell.duration_ms = Some(1_500);
+    let rendered = tool_lines(&failed_run, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(rendered[0], "◆︎ Command failed after 2s");
+    assert!(!rendered[0].contains("Exploration failed"));
+}
 
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        ("inspect", "◆︎ Retained terminal wait interrupted: 4242"),
+        (
+            "inspect",
+            "◆︎ Background terminal wait interrupted: session 4242",
+        ),
         (
             "terminate",
-            "◆︎ Retained terminal termination interrupted: 4242",
+            "◆︎ Background terminal termination interrupted: session 4242",
         ),
     ] {
         let mut tool = tool_with_input_kind(

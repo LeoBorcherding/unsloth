@@ -302,6 +302,7 @@ fn standalone_shell_command(
     if grouping == ToolGrouping::Standalone
         && kind == cersei_tools::ToolDisplayKind::Shell
         && is_shell_tool_name(&tool.name)
+        && tool.input.shell_action.as_deref().unwrap_or("run") == "run"
     {
         return tool
             .input

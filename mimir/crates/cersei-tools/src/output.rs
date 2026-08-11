@@ -183,6 +183,38 @@ pub enum FileChangeLineKind {
     Removed,
 }
 
+/// Why a retained-terminal shell call stopped waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellWaitOutcome {
+    Yielded,
+    WaitExpired,
+    ProcessExited,
+    Cancelled,
+}
+
+impl ShellWaitOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Yielded => "yielded",
+            Self::WaitExpired => "wait_expired",
+            Self::ProcessExited => "process_exited",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "yielded" => Some(Self::Yielded),
+            "wait_expired" => Some(Self::WaitExpired),
+            "process_exited" => Some(Self::ProcessExited),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
 /// Typed execution facts emitted by the shell tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -193,7 +225,7 @@ pub struct ShellExecutionMetadata {
     #[serde(default)]
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_seconds: Option<u64>,
+    pub requested_timeout_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,6 +236,12 @@ pub struct ShellExecutionMetadata {
     pub session_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<crate::RetainedTerminalStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_outcome: Option<ShellWaitOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_yield_time_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_yield_time_ms: Option<u64>,
 }
 
 impl ShellExecutionMetadata {
@@ -222,7 +260,9 @@ impl ShellExecutionMetadata {
                 .get("timedOut")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            timeout_seconds: metadata.get("timeoutSeconds").and_then(Value::as_u64),
+            requested_timeout_seconds: metadata
+                .get("requestedTimeoutSeconds")
+                .and_then(Value::as_u64),
             cwd: metadata
                 .get("cwd")
                 .and_then(Value::as_str)
@@ -240,6 +280,12 @@ impl ShellExecutionMetadata {
                 .get("status")
                 .and_then(Value::as_str)
                 .and_then(crate::RetainedTerminalStatus::from_str),
+            wait_outcome: metadata
+                .get("waitOutcome")
+                .and_then(Value::as_str)
+                .and_then(ShellWaitOutcome::parse),
+            requested_yield_time_ms: metadata.get("requestedYieldTimeMs").and_then(Value::as_u64),
+            effective_yield_time_ms: metadata.get("effectiveYieldTimeMs").and_then(Value::as_u64),
         })
     }
 

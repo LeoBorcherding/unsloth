@@ -64,7 +64,7 @@ pub use output::{
     FileChangeContents, FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind,
     FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
     MAX_FILE_CHANGE_CONTENT_BYTES, RetrievalAnchor, RetrievalProfile, ShellExecutionMetadata,
-    ToolOutputProfile,
+    ShellWaitOutcome, ToolOutputProfile,
 };
 pub use result::{ToolResult, ToolRetryPolicy};
 

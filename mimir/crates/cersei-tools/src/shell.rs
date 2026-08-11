@@ -22,8 +22,8 @@ use crate::tool_primitives::shell::{
 };
 use crate::{
     PermissionLevel, RetainedTerminalStatus, ShellOutputDelta, ShellOutputEmitter,
-    ShellOutputStream, ShellState, Tool, ToolContext, ToolContract, ToolDisplayKind,
-    ToolDisplayLabels, ToolPresentation, ToolResult,
+    ShellOutputStream, ShellState, ShellWaitOutcome, Tool, ToolContext, ToolContract,
+    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolResult,
 };
 
 /// Model-facing shell tool.
@@ -38,6 +38,19 @@ const MAX_RUN_YIELD_MS: u64 = 30_000;
 const DEFAULT_INSPECT_YIELD_MS: u64 = 10_000;
 const MIN_INSPECT_YIELD_MS: u64 = 5_000;
 const MAX_INSPECT_YIELD_MS: u64 = 300_000;
+
+#[derive(Debug, Clone, Copy)]
+enum ShellWaitKind {
+    Run,
+    Inspect,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ShellWaitInfo {
+    kind: ShellWaitKind,
+    requested_ms: u64,
+    effective_ms: u64,
+}
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +118,9 @@ impl Tool for ShellTool {
                 },
                 "yield_time_ms": {
                     "type": "integer",
-                    "description": "Wait for completion/output before yielding. Run defaults to 10000 ms; inspect defaults to 10000 ms and long-polls when no output is unread."
+                    "minimum": 0,
+                    "maximum": 300_000,
+                    "description": "Wait before yielding. Run uses 250-30000 ms (default 10000); inspect uses 5000-300000 ms (default 10000), collects output for the full effective wait, and returns early when the process exits."
                 }
             }
         })
@@ -123,7 +138,7 @@ impl Tool for ShellTool {
                 r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
                 r#"{"action":"terminate","session_id":1234}"#,
             ],
-            "Keep the returned session_id. Inspect without a cursor to receive only unread output; a no-output inspection waits for output or completion. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
+            "Keep the returned session_id. Inspect without a cursor to atomically drain only unread output. Inspection waits for its effective 5-300 second window while collecting output and returns early when the process exits; responses report requested and effective waits. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
         )
     }
 
@@ -141,7 +156,7 @@ impl Tool for ShellTool {
 }
 
 pub(crate) fn shell_contract_usage() -> String {
-    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within yield_time_ms returns its final result; otherwise it returns a short numeric session_id. Inspect long-polls and atomically drains only unread output, so the model never manages byte cursors. Treat every response's terminal status as authoritative: it always distinguishes running from terminal state. Terminate stops the retained process tree. Total timeout_seconds remains independent of the initial yield window.".to_string();
+    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
     }
@@ -186,12 +201,9 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         Err(result) => return result,
     };
 
-    let yield_time = Duration::from_millis(
-        input
-            .yield_time_ms
-            .unwrap_or(DEFAULT_RUN_YIELD_MS)
-            .clamp(MIN_RUN_YIELD_MS, MAX_RUN_YIELD_MS),
-    );
+    let requested_yield_ms = input.yield_time_ms.unwrap_or(DEFAULT_RUN_YIELD_MS);
+    let effective_yield_ms = requested_yield_ms.clamp(MIN_RUN_YIELD_MS, MAX_RUN_YIELD_MS);
+    let yield_time = Duration::from_millis(effective_yield_ms);
     let deadline = Instant::now() + yield_time;
     loop {
         let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
@@ -215,7 +227,18 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
             }
         }
     }
-    drain_session(ctx, session_id, Duration::ZERO, true).await
+    drain_session(
+        ctx,
+        session_id,
+        Duration::ZERO,
+        true,
+        Some(ShellWaitInfo {
+            kind: ShellWaitKind::Run,
+            requested_ms: requested_yield_ms,
+            effective_ms: effective_yield_ms,
+        }),
+    )
+    .await
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -432,17 +455,25 @@ async fn inspect_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     let Some(session_id) = input.session_id else {
         return ToolResult::error("session_id is required for action=inspect");
     };
-    let wait = Duration::from_millis(
-        input
-            .yield_time_ms
-            .unwrap_or(DEFAULT_INSPECT_YIELD_MS)
-            .clamp(MIN_INSPECT_YIELD_MS, MAX_INSPECT_YIELD_MS),
-    );
-
-    let wait = ctx
-        .invocation_deadline
-        .map_or(wait, |deadline| wait.min(deadline.remaining()));
-    drain_session(ctx, session_id, wait, false).await
+    let requested_ms = input.yield_time_ms.unwrap_or(DEFAULT_INSPECT_YIELD_MS);
+    let bounded_wait =
+        Duration::from_millis(requested_ms.clamp(MIN_INSPECT_YIELD_MS, MAX_INSPECT_YIELD_MS));
+    let wait = ctx.invocation_deadline.map_or(bounded_wait, |deadline| {
+        bounded_wait.min(deadline.remaining())
+    });
+    let effective_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    drain_session(
+        ctx,
+        session_id,
+        wait,
+        false,
+        Some(ShellWaitInfo {
+            kind: ShellWaitKind::Inspect,
+            requested_ms,
+            effective_ms,
+        }),
+    )
+    .await
 }
 
 async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
@@ -462,7 +493,7 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
             "user_terminated",
         );
     }
-    drain_session(ctx, session_id, Duration::ZERO, false).await
+    drain_session(ctx, session_id, Duration::ZERO, false, None).await
 }
 
 async fn drain_session(
@@ -470,72 +501,95 @@ async fn drain_session(
     session_id: u32,
     wait: Duration,
     initial_response: bool,
+    wait_info: Option<ShellWaitInfo>,
 ) -> ToolResult {
     let Some(drain_lock) = ctx.tool_runtime.terminal_drain_lock(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    let _drain = drain_lock.lock().await;
     let deadline = Instant::now() + wait;
-    loop {
-        let Some(signal) = ctx.tool_runtime.terminal_output_signal(session_id) else {
-            return ToolResult::error(format!("Unknown retained session: {session_id}"));
-        };
-        let notified = signal.notified();
-        let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
-            return ToolResult::error(format!("Unknown retained session: {session_id}"));
-        };
-        let output_ready = terminal_output_ready(&terminal);
-        if output_ready
-            || terminal.status != RetainedTerminalStatus::Running
-            || Instant::now() >= deadline
-        {
-            break;
-        }
+    let deadline_aware = wait_info.is_some_and(|info| matches!(info.kind, ShellWaitKind::Inspect));
+    let mut early_wait_outcome = None;
+    let drain_guard = if deadline_aware {
         tokio::select! {
-            () = notified => {}
-            () = tokio::time::sleep_until(deadline.into()) => break,
-            () = ctx.cancel_token.cancelled() => break,
+            guard = drain_lock.lock() => Some(guard),
+            () = tokio::time::sleep_until(deadline.into()) => {
+                early_wait_outcome = Some(ShellWaitOutcome::WaitExpired);
+                None
+            }
+            () = ctx.cancel_token.cancelled() => {
+                early_wait_outcome = Some(ShellWaitOutcome::Cancelled);
+                None
+            }
+        }
+    } else {
+        Some(drain_lock.lock().await)
+    };
+
+    if drain_guard.is_some() {
+        loop {
+            let Some(signal) = ctx.tool_runtime.terminal_output_signal(session_id) else {
+                return ToolResult::error(format!("Unknown retained session: {session_id}"));
+            };
+            let notified = signal.notified();
+            let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
+                return ToolResult::error(format!("Unknown retained session: {session_id}"));
+            };
+            if terminal.status != RetainedTerminalStatus::Running || Instant::now() >= deadline {
+                break;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep_until(deadline.into()) => break,
+                () = ctx.cancel_token.cancelled() => break,
+            }
         }
     }
 
-    let Some(initial) = ctx.tool_runtime.retained_terminal(session_id) else {
-        return ToolResult::error(format!("Unknown retained session: {session_id}"));
-    };
-    let log_len = terminal_log_len(&initial);
-    let read_budget = MAX_TERMINAL_READ_BYTES.saturating_add(3);
-    let Some((window_terminal, start, read_len)) =
-        ctx.tool_runtime
-            .terminal_output_window(session_id, log_len, read_budget)
-    else {
-        return ToolResult::error(format!("Unknown retained session: {session_id}"));
-    };
-    let (output, consumed) = match read_terminal_output(
-        &window_terminal.log_path,
-        start,
-        read_len,
-        window_terminal.status != RetainedTerminalStatus::Running,
-        MAX_TERMINAL_READ_BYTES,
-    ) {
-        Ok(output) => output,
-        Err(error) => {
-            return ToolResult::error(format!("Failed to read retained output: {error}"));
+    let output = if drain_guard.is_some() {
+        match drain_available_output(ctx, session_id) {
+            Ok(output) => output,
+            Err(error) => return ToolResult::error(error),
         }
+    } else {
+        String::new()
     };
-    if !ctx
-        .tool_runtime
-        .advance_terminal_output(session_id, start, consumed)
-    {
-        return ToolResult::error(format!(
-            "Retained session {session_id} changed during inspection"
-        ));
-    }
 
+    terminal_result(
+        ctx,
+        session_id,
+        output,
+        initial_response,
+        wait_info,
+        early_wait_outcome,
+    )
+}
+
+fn terminal_result(
+    ctx: &ToolContext,
+    session_id: u32,
+    output: String,
+    initial_response: bool,
+    wait_info: Option<ShellWaitInfo>,
+    early_wait_outcome: Option<ShellWaitOutcome>,
+) -> ToolResult {
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    let current_log_len = terminal_log_len(&terminal);
-    let has_unread_output = terminal.read_offset < current_log_len;
+    let has_unread_output = terminal.read_offset < terminal_log_len(&terminal);
     let status = terminal.status.as_str();
+    let wait_outcome = if terminal.status == RetainedTerminalStatus::Running {
+        early_wait_outcome.unwrap_or_else(|| {
+            if ctx.cancel_token.is_cancelled() {
+                ShellWaitOutcome::Cancelled
+            } else if wait_info.is_some_and(|info| matches!(info.kind, ShellWaitKind::Inspect)) {
+                ShellWaitOutcome::WaitExpired
+            } else {
+                ShellWaitOutcome::Yielded
+            }
+        })
+    } else {
+        ShellWaitOutcome::ProcessExited
+    };
     let duration_ms = terminal
         .duration_ms
         .unwrap_or_else(|| unix_time_millis().saturating_sub(terminal.started_at_ms));
@@ -544,17 +598,14 @@ async fn drain_session(
         || terminal.status == RetainedTerminalStatus::Running
         || retain_completed_output)
         .then_some(session_id);
-    let rendered_output = if output.is_empty() {
-        "(No new terminal output)".to_string()
-    } else {
-        output
-    };
-    let content = if initial_response && terminal.status == RetainedTerminalStatus::Running {
-        format!("Process running with session ID {session_id}\n{rendered_output}")
-    } else {
-        rendered_output
-    };
-    let metadata = serde_json::json!({
+    let content = terminal_result_content(
+        &terminal,
+        session_id,
+        output,
+        initial_response,
+        wait_outcome,
+    );
+    let mut metadata = serde_json::json!({
         "command": terminal.command,
         "cwd": terminal.cwd,
         "newCwd": terminal.shell_state.new_cwd,
@@ -567,12 +618,23 @@ async fn drain_session(
         "terminationReason": terminal.termination_reason,
         "hasUnreadOutput": has_unread_output,
         "timedOut": terminal.termination_reason.as_deref() == Some("timeout"),
-        "timeoutSeconds": terminal.timeout.requested_seconds,
         "requestedTimeoutSeconds": terminal.timeout.requested_seconds,
         "grantedTimeoutSeconds": terminal.timeout.granted_ms as f64 / 1000.0,
         "deadlineLimited": terminal.timeout.deadline_limited,
     });
-
+    if let Some(wait_info) = wait_info
+        && let Some(map) = metadata.as_object_mut()
+    {
+        map.insert(
+            "requestedYieldTimeMs".to_string(),
+            wait_info.requested_ms.into(),
+        );
+        map.insert(
+            "effectiveYieldTimeMs".to_string(),
+            wait_info.effective_ms.into(),
+        );
+        map.insert("waitOutcome".to_string(), wait_outcome.as_str().into());
+    }
     if initial_response && terminal.status != RetainedTerminalStatus::Running && !has_unread_output
     {
         let _ = ctx.tool_runtime.remove_retained_terminal(session_id);
@@ -586,26 +648,84 @@ async fn drain_session(
         ToolResult::success(content)
     };
     result.with_shell_metadata(metadata).with_model_guidance(format!(
-        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- exit_code: {:?}\n- duration_ms: {duration_ms}\n- termination_reason: {:?}\n- has_unread_output: {has_unread_output}",
-        retained_session_id, terminal.exit_code, terminal.termination_reason
+        "Retained terminal status:\n- session_id: {:?}\n- status: {status}\n- wait_outcome: {}\n- requested_yield_time_ms: {:?}\n- effective_yield_time_ms: {:?}\n- exit_code: {:?}\n- process_duration_ms: {duration_ms}\n- termination_reason: {:?}\n- has_unread_output: {has_unread_output}",
+        retained_session_id,
+        wait_outcome.as_str(),
+        wait_info.map(|wait| wait.requested_ms),
+        wait_info.map(|wait| wait.effective_ms),
+        terminal.exit_code,
+        terminal.termination_reason
     ))
 }
 
-fn terminal_output_ready(terminal: &RetainedTerminal) -> bool {
-    let log_len = terminal_log_len(terminal);
-    let start = terminal.read_offset.min(log_len);
-    let len = log_len
-        .saturating_sub(start)
-        .min(MAX_TERMINAL_READ_BYTES.saturating_add(3));
-    len > 0
-        && read_terminal_output(
-            &terminal.log_path,
-            start,
-            len,
-            false,
-            MAX_TERMINAL_READ_BYTES,
-        )
-        .is_ok_and(|(_, consumed)| consumed > 0)
+fn terminal_result_content(
+    terminal: &RetainedTerminal,
+    session_id: u32,
+    output: String,
+    initial_response: bool,
+    wait_outcome: ShellWaitOutcome,
+) -> String {
+    let rendered_output = if output.is_empty() {
+        match (terminal.status, wait_outcome) {
+            (RetainedTerminalStatus::Running, ShellWaitOutcome::WaitExpired) => {
+                "(Background terminal still running; no new output)".to_string()
+            }
+            (RetainedTerminalStatus::Running, ShellWaitOutcome::Cancelled) => {
+                "(Inspection cancelled; background terminal still running; no new output)"
+                    .to_string()
+            }
+            (RetainedTerminalStatus::Completed, _) => {
+                "(Background terminal completed with no new output)".to_string()
+            }
+            (RetainedTerminalStatus::Terminated, _)
+                if terminal.termination_reason.as_deref() == Some("timeout") =>
+            {
+                "(Background terminal timed out with no new output)".to_string()
+            }
+            (RetainedTerminalStatus::Terminated, _) => {
+                "(Background terminal terminated with no new output)".to_string()
+            }
+            _ => "(No new terminal output)".to_string(),
+        }
+    } else {
+        output
+    };
+    if initial_response && terminal.status == RetainedTerminalStatus::Running {
+        format!("Process running with session ID {session_id}\n{rendered_output}")
+    } else {
+        rendered_output
+    }
+}
+
+fn drain_available_output(ctx: &ToolContext, session_id: u32) -> Result<String, String> {
+    let Some(initial) = ctx.tool_runtime.retained_terminal(session_id) else {
+        return Err(format!("Unknown retained session: {session_id}"));
+    };
+    let log_len = terminal_log_len(&initial);
+    let read_budget = MAX_TERMINAL_READ_BYTES.saturating_add(3);
+    let Some((window_terminal, start, read_len)) =
+        ctx.tool_runtime
+            .terminal_output_window(session_id, log_len, read_budget)
+    else {
+        return Err(format!("Unknown retained session: {session_id}"));
+    };
+    let (output, consumed) = read_terminal_output(
+        &window_terminal.log_path,
+        start,
+        read_len,
+        window_terminal.status != RetainedTerminalStatus::Running,
+        MAX_TERMINAL_READ_BYTES,
+    )
+    .map_err(|error| format!("Failed to read retained output: {error}"))?;
+    if !ctx
+        .tool_runtime
+        .advance_terminal_output(session_id, start, consumed)
+    {
+        return Err(format!(
+            "Retained session {session_id} changed during inspection"
+        ));
+    }
+    Ok(output)
 }
 
 fn terminal_log_len(terminal: &RetainedTerminal) -> u64 {
@@ -1058,7 +1178,7 @@ mod tests {
             )
             .await;
         assert_eq!(repeated.metadata.as_ref().unwrap()["status"], "completed");
-        assert!(repeated.content.contains("No new terminal output"));
+        assert!(repeated.content.contains("completed with no new output"));
     }
 
     #[cfg(unix)]
@@ -1099,12 +1219,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn inspect_long_polls_until_partial_line_becomes_drainable() {
-        let ctx = test_ctx("partial-line-long-poll");
+    async fn inspect_collects_output_for_the_full_wait_window() {
+        let ctx = test_ctx("full-window-long-poll");
         let started = ShellTool
             .execute(
                 serde_json::json!({
-                    "command": "printf partial; sleep 6; printf '\nfinished\n'",
+                    "command": "sleep 1; printf 'tick\n'; sleep 5; printf 'finished\n'",
                     "yield_time_ms": 250
                 }),
                 &ctx,
@@ -1113,7 +1233,6 @@ mod tests {
         let session_id = started.metadata.as_ref().unwrap()["sessionId"]
             .as_u64()
             .expect("numeric session") as u32;
-        assert!(!started.content.contains("partial"));
 
         let before = Instant::now();
         let waiting = ShellTool
@@ -1128,22 +1247,30 @@ mod tests {
             .await;
         assert!(before.elapsed() >= Duration::from_millis(4_500));
         assert_eq!(waiting.metadata.as_ref().unwrap()["status"], "running");
-        assert!(waiting.content.contains("No new terminal output"));
 
-        let mut output = String::new();
-        loop {
-            let result = ShellTool
-                .execute(
-                    serde_json::json!({"action": "inspect", "session_id": session_id}),
-                    &ctx,
-                )
-                .await;
-            output.push_str(&result.content);
-            if result.metadata.as_ref().unwrap()["status"] != "running" {
-                break;
-            }
-        }
-        assert!(output.contains("partial\nfinished"));
+        let wait_metadata = waiting.metadata.as_ref().unwrap();
+        assert_eq!(wait_metadata["requestedYieldTimeMs"], 5_000);
+        assert_eq!(wait_metadata["effectiveYieldTimeMs"], 5_000);
+        assert_eq!(wait_metadata["waitOutcome"], "wait_expired");
+        assert!(waiting.content.contains("tick"));
+
+        let completed = ShellTool
+            .execute(
+                serde_json::json!({
+                    "action": "inspect",
+                    "session_id": session_id,
+                    "yield_time_ms": 5_000
+                }),
+                &ctx,
+            )
+            .await;
+        assert_eq!(completed.metadata.as_ref().unwrap()["status"], "completed");
+
+        assert_eq!(
+            completed.metadata.as_ref().unwrap()["waitOutcome"],
+            "process_exited"
+        );
+        assert!(completed.content.contains("finished"));
     }
 
     #[cfg(unix)]
@@ -1250,6 +1377,11 @@ mod tests {
             .expect("inspection task");
         assert_eq!(result.metadata.as_ref().unwrap()["status"], "running");
 
+        assert_eq!(
+            result.metadata.as_ref().unwrap()["waitOutcome"],
+            "cancelled"
+        );
+
         let terminated = ShellTool
             .execute(
                 serde_json::json!({"action": "terminate", "session_id": session_id}),
@@ -1260,6 +1392,108 @@ mod tests {
             terminated.metadata.as_ref().unwrap()["status"],
             "terminated"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_inspectors_return_when_process_exits() {
+        let ctx = test_ctx("concurrent-inspection-exit");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 1", "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("numeric session") as u32;
+
+        let first_ctx = ctx.clone();
+        let first = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({
+                        "action": "inspect",
+                        "session_id": session_id,
+                        "yield_time_ms": 300_000
+                    }),
+                    &first_ctx,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let second_ctx = ctx.clone();
+        let second = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({
+                        "action": "inspect",
+                        "session_id": session_id,
+                        "yield_time_ms": 300_000
+                    }),
+                    &second_ctx,
+                )
+                .await
+        });
+
+        for inspection in [first, second] {
+            let result = tokio::time::timeout(Duration::from_secs(3), inspection)
+                .await
+                .expect("inspection should return on process exit")
+                .expect("inspection task");
+            assert_eq!(result.metadata.as_ref().unwrap()["status"], "completed");
+            assert_eq!(
+                result.metadata.as_ref().unwrap()["waitOutcome"],
+                "process_exited"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inspection_cancellation_includes_drain_lock_wait() {
+        let ctx = test_ctx("cancel-drain-lock-wait");
+        let started = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 30", "yield_time_ms": 250}),
+                &ctx,
+            )
+            .await;
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .expect("numeric session") as u32;
+        let drain_lock = ctx
+            .tool_runtime
+            .terminal_drain_lock(session_id)
+            .expect("terminal drain lock");
+        let _held = drain_lock.lock().await;
+
+        let inspect_ctx = ctx.clone();
+        let cancel = inspect_ctx.cancel_token.clone();
+        let inspection = tokio::spawn(async move {
+            ShellTool
+                .execute(
+                    serde_json::json!({
+                        "action": "inspect",
+                        "session_id": session_id,
+                        "yield_time_ms": 300_000
+                    }),
+                    &inspect_ctx,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), inspection)
+            .await
+            .expect("lock wait should cancel promptly")
+            .expect("inspection task");
+        assert_eq!(result.metadata.as_ref().unwrap()["status"], "running");
+        assert_eq!(
+            result.metadata.as_ref().unwrap()["waitOutcome"],
+            "cancelled"
+        );
+        ctx.tool_runtime.terminate_shell_processes().await;
     }
 
     #[cfg(unix)]

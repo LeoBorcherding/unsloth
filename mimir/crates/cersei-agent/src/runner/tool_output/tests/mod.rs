@@ -61,7 +61,7 @@ fn test_agent_without_artifacts() -> Agent {
 fn shell_result(raw: String, exit_code: i32) -> ToolResult {
     ToolResult::error(raw).with_shell_metadata(serde_json::json!({
         "command": "cargo test -p demo",
-        "timeoutSeconds": 120,
+        "requestedTimeoutSeconds": 120,
         "cwd": "/repo",
         "newCwd": "/repo",
         "exitCode": exit_code,

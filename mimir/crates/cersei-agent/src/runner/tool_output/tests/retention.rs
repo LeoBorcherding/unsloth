@@ -43,7 +43,7 @@ fn typed_shell_metadata_round_trips_through_tool_details() {
         "command": "cargo check",
         "exitCode": 0,
         "timedOut": false,
-        "timeoutSeconds": 60,
+        "requestedTimeoutSeconds": 60,
         "cwd": "/repo",
         "newCwd": "/repo/crates",
         "duration_ms": 42,

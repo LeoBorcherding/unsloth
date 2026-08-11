@@ -25,7 +25,10 @@ impl ShellActivity {
 }
 
 pub(super) fn shell_activity(tool: &ToolCall, kind: ToolDisplayKind) -> Option<ShellActivity> {
-    if kind != ToolDisplayKind::Shell || !is_shell_tool_name(&tool.name) {
+    if kind != ToolDisplayKind::Shell
+        || !is_shell_tool_name(&tool.name)
+        || tool.input.shell_action.as_deref().unwrap_or("run") != "run"
+    {
         return None;
     }
     let command = tool.input.command.as_deref()?;

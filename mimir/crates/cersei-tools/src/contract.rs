@@ -328,7 +328,7 @@ mod tests {
                     r#"{"action":"inspect","session_id":1234,"yield_time_ms":10000}"#,
                     r#"{"action":"terminate","session_id":1234}"#,
                 ],
-                "Keep the returned session_id. Inspect without a cursor to receive only unread output; a no-output inspection waits for output or completion. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
+                "Keep the returned session_id. Inspect without a cursor to atomically drain only unread output. Inspection waits for its effective 5-300 second window while collecting output and returns early when the process exits; responses report requested and effective waits. Terminate sessions that are no longer needed. Session teardown cleans up retained process trees and logs.",
             ),
             (
                 "edit_file",
@@ -436,7 +436,7 @@ mod tests {
     }
 
     fn expected_shell_usage() -> String {
-        let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within yield_time_ms returns its final result; otherwise it returns a short numeric session_id. Inspect long-polls and atomically drains only unread output, so the model never manages byte cursors. Treat every response's terminal status as authoritative: it always distinguishes running from terminal state. Terminate stops the retained process tree. Total timeout_seconds remains independent of the initial yield window.".to_string();
+        let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
         if cfg!(windows) {
             usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
         }

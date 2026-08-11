@@ -355,6 +355,9 @@ fn shell_metadata(details: &Value) -> Value {
         "exitCode",
         "timedOut",
         "duration_ms",
+        "requestedYieldTimeMs",
+        "effectiveYieldTimeMs",
+        "waitOutcome",
         "requestedTimeoutSeconds",
         "grantedTimeoutSeconds",
         "deadlineLimited",
@@ -406,12 +409,20 @@ mod tests {
         let projected = shell_metadata(&json!({
             "exitCode": 0,
             "terminationReason": "completed",
+
+            "requestedYieldTimeMs": 600_000,
+            "effectiveYieldTimeMs": 300_000,
+            "waitOutcome": "wait_expired",
             "envChangedKeys": ["API_TOKEN", "PATH"],
             "envRemoved": ["OLD_VALUE"]
         }));
 
         assert_eq!(projected["exitCode"], 0);
         assert_eq!(projected["terminationReason"], "completed");
+
+        assert_eq!(projected["requestedYieldTimeMs"], 600_000);
+        assert_eq!(projected["effectiveYieldTimeMs"], 300_000);
+        assert_eq!(projected["waitOutcome"], "wait_expired");
         assert_eq!(projected["envChangedKeys"], json!(["API_TOKEN", "PATH"]));
         assert_eq!(projected["envRemoved"], json!(["OLD_VALUE"]));
         assert!(!projected.to_string().contains("secret"));

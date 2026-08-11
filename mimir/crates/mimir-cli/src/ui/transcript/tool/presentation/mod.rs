@@ -123,7 +123,11 @@ pub(super) fn tool_transcript_view(
 
     let heading = match kind {
         ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => {
-            ToolHeading::plain(exploration_title(tool.status))
+            ToolHeading::plain(if shell_process_failed(tool) {
+                process_failure_title(tool)
+            } else {
+                exploration_title(tool.status).to_string()
+            })
         }
         ToolDisplayKind::Mcp if tool.input.mcp_invocation.is_some() => mcp_heading(tool),
         ToolDisplayKind::Mcp | ToolDisplayKind::Generic => {
@@ -162,27 +166,122 @@ pub(super) fn tool_transcript_view(
 fn shell_heading(tool: &ToolCall) -> ToolHeading {
     let action = tool.input.shell_action.as_deref().unwrap_or("run");
     let title = match (action, tool.status) {
-        ("inspect", ToolStatus::Preparing | ToolStatus::Running) => "Waiting for retained terminal",
-        ("inspect", ToolStatus::Done) => "Waited for retained terminal",
-        ("inspect", ToolStatus::Error) => "Retained terminal wait failed",
-        ("inspect", ToolStatus::Interrupted) => "Retained terminal wait interrupted",
-        ("terminate", ToolStatus::Preparing | ToolStatus::Running) => {
-            "Terminating retained terminal"
+        ("inspect", ToolStatus::Preparing | ToolStatus::Running) => {
+            "Waiting for background terminal".to_string()
         }
-        ("terminate", ToolStatus::Done) => "Terminated retained terminal",
-        ("terminate", ToolStatus::Error) => "Retained terminal termination failed",
-        ("terminate", ToolStatus::Interrupted) => "Retained terminal termination interrupted",
-        _ => lifecycle_label(tool).unwrap_or(&tool.name),
+        ("inspect", status) if !matches!(status, ToolStatus::Preparing | ToolStatus::Running) => {
+            inspect_terminal_title(tool)
+        }
+
+        ("run", ToolStatus::Error) if shell_process_failed(tool) => process_failure_title(tool),
+        ("terminate", ToolStatus::Preparing | ToolStatus::Running) => {
+            "Terminating background terminal".to_string()
+        }
+        ("terminate", ToolStatus::Done) => "Terminated background terminal".to_string(),
+        ("terminate", ToolStatus::Error) => "Background terminal termination failed".to_string(),
+        ("terminate", ToolStatus::Interrupted) => {
+            "Background terminal termination interrupted".to_string()
+        }
+        _ => lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
     };
     let heading = ToolHeading::plain(title);
     if matches!(action, "inspect" | "terminate") {
-        heading.with_colon_summary(
+        heading.with_colon_summary(tool.input.command.clone().or_else(|| {
             tool.input
                 .session_id
-                .map(|session_id| session_id.to_string()),
-        )
+                .map(|session_id| format!("session {session_id}"))
+        }))
     } else {
         heading.with_colon_summary(non_empty_summary(tool))
+    }
+}
+
+fn inspect_terminal_title(tool: &ToolCall) -> String {
+    let Some(shell) = tool.shell_execution.as_ref() else {
+        return match tool.status {
+            ToolStatus::Done => "Waited for background terminal".to_string(),
+            ToolStatus::Interrupted => "Background terminal wait interrupted".to_string(),
+            ToolStatus::Error => "Background terminal wait failed".to_string(),
+            ToolStatus::Preparing | ToolStatus::Running => {
+                "Waiting for background terminal".to_string()
+            }
+        };
+    };
+
+    if shell.status == Some(cersei_tools::RetainedTerminalStatus::Running)
+        && shell.wait_outcome == Some(cersei_tools::ShellWaitOutcome::Cancelled)
+    {
+        return "Background terminal wait cancelled".to_string();
+    }
+
+    match shell.status {
+        Some(cersei_tools::RetainedTerminalStatus::Running) => {
+            let waited = shell.effective_yield_time_ms.or(tool.duration_ms);
+            waited.map_or_else(
+                || "Waited for background terminal".to_string(),
+                |duration| {
+                    format!(
+                        "Waited {} for background terminal",
+                        compact_duration(duration)
+                    )
+                },
+            )
+        }
+        Some(cersei_tools::RetainedTerminalStatus::Completed) => {
+            terminal_state_title("Background terminal completed", shell.duration_ms)
+        }
+        Some(cersei_tools::RetainedTerminalStatus::Failed) => {
+            terminal_state_title("Background terminal failed", shell.duration_ms)
+        }
+        Some(cersei_tools::RetainedTerminalStatus::Terminated) if shell.timed_out => {
+            terminal_state_title("Background terminal timed out", shell.duration_ms)
+        }
+        Some(cersei_tools::RetainedTerminalStatus::Terminated) => {
+            terminal_state_title("Background terminal terminated", shell.duration_ms)
+        }
+        None => match tool.status {
+            ToolStatus::Error => "Background terminal wait failed".to_string(),
+            ToolStatus::Interrupted => "Background terminal wait interrupted".to_string(),
+            ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => {
+                "Waited for background terminal".to_string()
+            }
+        },
+    }
+}
+
+fn shell_process_failed(tool: &ToolCall) -> bool {
+    tool.shell_execution
+        .as_ref()
+        .is_some_and(|shell| shell.status == Some(cersei_tools::RetainedTerminalStatus::Failed))
+}
+
+fn process_failure_title(tool: &ToolCall) -> String {
+    terminal_state_title(
+        "Command failed",
+        tool.shell_execution
+            .as_ref()
+            .and_then(|shell| shell.duration_ms),
+    )
+}
+
+fn terminal_state_title(title: &str, duration_ms: Option<u64>) -> String {
+    duration_ms.map_or_else(
+        || title.to_string(),
+        |duration| format!("{title} after {}", compact_duration(duration)),
+    )
+}
+
+fn compact_duration(duration_ms: u64) -> String {
+    let seconds = duration_ms.saturating_add(500) / 1_000;
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    if seconds == 0 {
+        format!("{minutes}m")
+    } else {
+        format!("{minutes}m {seconds}s")
     }
 }
 
