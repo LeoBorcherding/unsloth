@@ -1145,6 +1145,8 @@ fn active_agents_widget_ticks_while_parent_is_idle() {
 #[test]
 fn foreground_inline_agent_ticks_while_parent_is_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.git_branch_refresh_in_flight = true;
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     let mut snapshot = completed_subagent_snapshot("foreground-agent", "Animate inline row");
     snapshot.status = crate::subagents::runs::SubagentStatus::Running;
@@ -1153,9 +1155,15 @@ fn foreground_inline_agent_ticks_while_parent_is_idle() {
 
     app.refresh_scheduled_state();
     assert!(!app.subagent_animation_active);
+    let before = Instant::now();
     let mut schedule = frame_schedule::FrameSchedule::default();
     app.schedule_visual_deadline(&mut schedule);
-    assert!(schedule.deadline().is_some());
+    let delay = schedule
+        .deadline()
+        .expect("hidden active run should be polled")
+        .saturating_duration_since(before);
+    assert!(delay >= Duration::from_millis(900), "{delay:?}");
+    assert!(delay <= Duration::from_millis(1_100), "{delay:?}");
 }
 
 #[test]

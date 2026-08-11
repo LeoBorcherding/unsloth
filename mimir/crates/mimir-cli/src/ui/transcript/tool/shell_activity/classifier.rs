@@ -40,9 +40,7 @@ fn has_windows_command_extension(command: &str) -> bool {
 
 pub(super) fn activity_from_command(command: &str) -> Option<ShellActivity> {
     let activities = activities_from_command(command, &ShellState::default())?;
-    (!activities.is_empty()).then(|| ShellActivity {
-        activities: coalesce_activities(activities),
-    })
+    (!activities.is_empty()).then(|| ShellActivity { activities })
 }
 
 fn activities_from_command(command: &str, initial_state: &ShellState) -> Option<Vec<ToolActivity>> {
@@ -852,31 +850,6 @@ fn search_paths(paths: Vec<&str>, state: &ShellState) -> Vec<String> {
     paths
 }
 
-fn coalesce_activities(activities: Vec<ToolActivity>) -> Vec<ToolActivity> {
-    let mut coalesced: Vec<ToolActivity> = Vec::new();
-    for activity in activities {
-        if coalesced.last().is_some_and(|last| last == &activity) {
-            continue;
-        }
-        if let (
-            Some(ToolActivity::Read {
-                files: existing, ..
-            }),
-            ToolActivity::Read { files, .. },
-        ) = (coalesced.last_mut(), &activity)
-        {
-            for file in files {
-                if !existing.iter().any(|existing_file| existing_file == file) {
-                    existing.push(file.clone());
-                }
-            }
-            continue;
-        }
-        coalesced.push(activity);
-    }
-    coalesced
-}
-
 fn read_activity_from_paths(paths: Vec<String>) -> ToolActivity {
     ToolActivity::Read {
         files: paths.into_iter().map(ReadTarget::path).collect(),
@@ -992,14 +965,14 @@ mod tests {
                 Some(&["Read crates/mimir-cli/Cargo.toml"]),
             ),
             (
-                "dedupes adjacent matches",
+                "preserves adjacent matches",
                 "ls crates && ls crates",
-                Some(&["List crates"]),
+                Some(&["List crates", "List crates"]),
             ),
             (
-                "coalesces adjacent reads",
+                "preserves adjacent reads",
                 "cat a.txt && head -n 5 b.txt && cat b.txt",
-                Some(&["Read a.txt, b.txt"]),
+                Some(&["Read a.txt", "Read b.txt", "Read b.txt"]),
             ),
             (
                 "accepts safe find",
@@ -1025,7 +998,7 @@ mod tests {
             (
                 "reads common variants",
                 "cat -n Cargo.toml && batcat --theme TwoDark README.md",
-                Some(&["Read Cargo.toml, README.md"]),
+                Some(&["Read Cargo.toml", "Read README.md"]),
             ),
             (
                 "accepts common search commands",
@@ -1070,7 +1043,8 @@ mod tests {
         assert_eq!(
             summaries(r#"cat "a|b.txt"; cat c\&d.txt && rg "x;y" src || true"#),
             Some(vec![
-                "Read a|b.txt, c&d.txt".to_string(),
+                "Read a|b.txt".to_string(),
+                "Read c&d.txt".to_string(),
                 "Search x;y in src".to_string(),
             ])
         );

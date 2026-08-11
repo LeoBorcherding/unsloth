@@ -42,30 +42,12 @@ fn update_live_subagent_tool(
         .presentation
         .subagent
         .as_ref()
-        .is_none_or(|current| !subagent_semantic_progress_eq(current, run));
+        .is_none_or(|current| !current.same_semantic_progress(run));
     if presentation_changed {
         tool.presentation.subagent = Some(run.clone());
     }
     let output_changed = tool.set_live_output(output.to_string());
     presentation_changed || output_changed
-}
-
-fn subagent_semantic_progress_eq(
-    current: &SubagentRunPresentation,
-    next: &SubagentRunPresentation,
-) -> bool {
-    current.agent_id == next.agent_id
-        && current.agent == next.agent
-        && current.description == next.description
-        && current.status == next.status
-        && current.background == next.background
-        && current.turns == next.turns
-        && current.timeout_ms == next.timeout_ms
-        && current.phase == next.phase
-        && current.tool_uses == next.tool_uses
-        && current.tokens == next.tokens
-        && current.context_percent == next.context_percent
-        && current.compactions == next.compactions
 }
 
 const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;

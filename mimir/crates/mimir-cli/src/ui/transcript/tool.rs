@@ -11,7 +11,7 @@ mod render;
 mod shell_activity;
 mod visibility;
 
-use activity::{ActivityCountKind, ToolActivity};
+use activity::ToolActivity;
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::{
@@ -39,7 +39,7 @@ const FETCH_PREVIEW_MAX_ROWS: usize = 3;
 
 struct CategorizedActivitySummary {
     summary: ActivitySummary,
-    kind: Option<ActivityCountKind>,
+    fetch: bool,
 }
 
 pub(super) fn tool_lines(
@@ -455,13 +455,13 @@ fn activity_summaries(
     activities
         .iter()
         .flat_map(|activity| {
-            let kind = activity.count_kind();
+            let fetch = matches!(activity, ToolActivity::WebFetch { .. });
             activity
                 .summaries()
                 .into_iter()
                 .map(move |text| CategorizedActivitySummary {
                     summary: ActivitySummary { text, status },
-                    kind,
+                    fetch,
                 })
         })
         .collect()
@@ -471,11 +471,12 @@ fn preview_activity_summaries(summaries: Vec<CategorizedActivitySummary>) -> Vec
     let mut visible = Vec::with_capacity(summaries.len());
     let mut visible_done_fetches = 0usize;
     let mut hidden_done_fetches = 0usize;
+    let mut overflow_index = None;
 
     for entry in summaries {
-        let collapsible_fetch = entry.kind == Some(ActivityCountKind::Fetch)
-            && entry.summary.status == ToolStatus::Done;
+        let collapsible_fetch = entry.fetch && entry.summary.status == ToolStatus::Done;
         if collapsible_fetch && visible_done_fetches >= FETCH_PREVIEW_MAX_ROWS {
+            overflow_index.get_or_insert(visible.len());
             hidden_done_fetches += 1;
             continue;
         }
@@ -485,18 +486,21 @@ fn preview_activity_summaries(summaries: Vec<CategorizedActivitySummary>) -> Vec
         visible.push(entry.summary);
     }
 
-    if hidden_done_fetches > 0 {
-        visible.push(ActivitySummary {
-            text: format!(
-                "+ {hidden_done_fetches} more {}",
-                if hidden_done_fetches == 1 {
-                    "fetch"
-                } else {
-                    "fetches"
-                }
-            ),
-            status: ToolStatus::Done,
-        });
+    if let Some(index) = overflow_index {
+        visible.insert(
+            index,
+            ActivitySummary {
+                text: format!(
+                    "+ {hidden_done_fetches} more {}",
+                    if hidden_done_fetches == 1 {
+                        "fetch"
+                    } else {
+                        "fetches"
+                    }
+                ),
+                status: ToolStatus::Done,
+            },
+        );
     }
     visible
 }
@@ -588,6 +592,13 @@ fn exploration_header_status(status: ToolStatus) -> ToolStatus {
 mod activity_preview_tests {
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ActivityCountKind {
+        Read,
+        SearchOrList,
+        Fetch,
+    }
+
     fn entry(
         text: &str,
         status: ToolStatus,
@@ -598,7 +609,7 @@ mod activity_preview_tests {
                 text: text.to_string(),
                 status,
             },
-            kind: Some(kind),
+            fetch: kind == ActivityCountKind::Fetch,
         }
     }
 
@@ -617,6 +628,11 @@ mod activity_preview_tests {
             entry("Fetch three", ToolStatus::Done, ActivityCountKind::Fetch),
             entry("List e", ToolStatus::Done, ActivityCountKind::SearchOrList),
             entry("Fetch four", ToolStatus::Done, ActivityCountKind::Fetch),
+            entry(
+                "Read after overflow",
+                ToolStatus::Done,
+                ActivityCountKind::Read,
+            ),
             entry("Fetch five", ToolStatus::Done, ActivityCountKind::Fetch),
         ]);
         let text = preview
@@ -634,6 +650,7 @@ mod activity_preview_tests {
                 "Fetch three",
                 "List e",
                 "+ 2 more fetches",
+                "Read after overflow",
             ]
         );
     }
@@ -696,7 +713,7 @@ mod activity_preview_tests {
         assert!(text.iter().any(|row| row == "Read active"));
         assert!(text.iter().any(|row| row == "Fetch active"));
         assert!(text.iter().any(|row| row == "Fetch failed"));
-        assert_eq!(text.last().map(String::as_str), Some("+ 1 more fetch"));
+        assert_eq!(text.get(3).map(String::as_str), Some("+ 1 more fetch"));
     }
 }
 

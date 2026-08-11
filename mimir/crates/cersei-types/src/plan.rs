@@ -212,6 +212,23 @@ impl SubagentRunPresentation {
             elapsed_ms: 0,
         }
     }
+
+    /// Returns whether two snapshots have the same transcript-visible semantic progress.
+    #[must_use]
+    pub fn same_semantic_progress(&self, other: &Self) -> bool {
+        self.agent_id == other.agent_id
+            && self.agent == other.agent
+            && self.description == other.description
+            && self.status == other.status
+            && self.background == other.background
+            && self.turns == other.turns
+            && self.timeout_ms == other.timeout_ms
+            && self.phase == other.phase
+            && self.tool_uses == other.tool_uses
+            && self.tokens == other.tokens
+            && self.context_percent == other.context_percent
+            && self.compactions == other.compactions
+    }
 }
 
 /// A background subagent completion persisted with a prompt command.

@@ -608,3 +608,28 @@ fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
     app.schedule_visual_deadline(&mut schedule);
     assert!(schedule.deadline().is_some());
 }
+
+#[test]
+fn long_parent_shell_ticks_keep_transcript_generations_stable() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.git_branch_refresh_in_flight = true;
+    app.state
+        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "long-shell",
+            "shell",
+            &serde_json::json!({"command": "sleep 600"}),
+            ToolPresentation::new(ToolDisplayKind::Shell),
+        ));
+    app.state.begin_stream();
+    let transcript_generation = app.state.transcript_generation();
+    let progressing_generation = app.state.progressing_generation();
+
+    for _ in 0..10_000 {
+        app.state.mark_clean();
+        app.refresh_scheduled_state();
+        assert!(app.state.view.dirty);
+    }
+
+    assert_eq!(app.state.transcript_generation(), transcript_generation);
+    assert_eq!(app.state.progressing_generation(), progressing_generation);
+}

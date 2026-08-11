@@ -562,13 +562,7 @@ pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool
     if shown_in_widget {
         format!("{activity}…")
     } else {
-        let metrics = format!(
-            "{} turns · {} tools · {} token{}",
-            snapshot.turns,
-            snapshot.tool_uses,
-            compact_count(snapshot.tokens),
-            if snapshot.tokens == 1 { "" } else { "s" }
-        );
+        let metrics = presentation_work_metrics(&snapshot.presentation());
         format!("{metrics}\n⎿ {activity}…")
     }
 }

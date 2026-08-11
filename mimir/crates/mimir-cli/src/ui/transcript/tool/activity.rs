@@ -32,13 +32,6 @@ pub(super) enum ToolActivity {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActivityCountKind {
-    Read,
-    SearchOrList,
-    Fetch,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReadTarget {
     pub(super) path: String,
@@ -82,17 +75,6 @@ impl ToolActivity {
 
             Self::WebSearch { query } => vec![format!("Search web {query}")],
             Self::Edit | Self::Run | Self::Status => Vec::new(),
-        }
-    }
-
-    pub(super) const fn count_kind(&self) -> Option<ActivityCountKind> {
-        match self {
-            Self::Read { .. } => Some(ActivityCountKind::Read),
-            Self::Search { .. } | Self::List { .. } | Self::WebSearch { .. } => {
-                Some(ActivityCountKind::SearchOrList)
-            }
-            Self::WebFetch { .. } => Some(ActivityCountKind::Fetch),
-            Self::ViewImage { .. } | Self::Edit | Self::Run | Self::Status => None,
         }
     }
 
@@ -232,7 +214,7 @@ fn read_targets_summary(files: &[ReadTarget]) -> String {
         [file] => read_target_summary(file),
         files => files
             .iter()
-            .map(|file| display_path(&file.path).to_string())
+            .map(read_target_summary)
             .collect::<Vec<_>>()
             .join(", "),
     }
@@ -278,4 +260,30 @@ pub(super) fn display_path(path: &str) -> &str {
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_read_summary_preserves_each_range() {
+        let activity = ToolActivity::Read {
+            files: vec![
+                ReadTarget {
+                    path: "/repo/src/a.rs".to_string(),
+                    start_line: Some(1),
+                    end_line: Some(5),
+                },
+                ReadTarget {
+                    path: "/repo/src/b.rs".to_string(),
+                    start_line: Some(8),
+                    end_line: Some(9),
+                },
+            ],
+            compacted: false,
+        };
+
+        assert_eq!(activity.summaries(), ["Read a.rs:1-5, b.rs:8-9"]);
+    }
 }
