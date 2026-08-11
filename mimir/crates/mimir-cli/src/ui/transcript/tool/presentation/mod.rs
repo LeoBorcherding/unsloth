@@ -51,6 +51,10 @@ impl ToolHeading {
         self.with_summary(ToolHeadingSummary::colon(summary))
     }
 
+    fn with_dot_summary(self, summary: Option<String>) -> Self {
+        self.with_summary(ToolHeadingSummary::dot(summary))
+    }
+
     fn with_inline_text_summary(self, summary: Option<String>) -> Self {
         self.with_summary(ToolHeadingSummary::inline(summary))
     }
@@ -72,6 +76,8 @@ pub(super) enum ToolHeadingTitleStyle {
 
 pub(super) enum ToolHeadingSummary {
     Colon(String),
+
+    Dot(String),
     Inline(String),
     Quoted(String),
     McpInvocation(McpInvocation),
@@ -80,6 +86,10 @@ pub(super) enum ToolHeadingSummary {
 impl ToolHeadingSummary {
     fn colon(summary: Option<String>) -> Option<Self> {
         summary.map(Self::Colon)
+    }
+
+    fn dot(summary: Option<String>) -> Option<Self> {
+        summary.map(Self::Dot)
     }
 
     fn inline(summary: Option<String>) -> Option<Self> {
@@ -186,11 +196,7 @@ fn shell_heading(tool: &ToolCall) -> ToolHeading {
     };
     let heading = ToolHeading::plain(title);
     if matches!(action, "inspect" | "terminate") {
-        heading.with_colon_summary(tool.input.command.clone().or_else(|| {
-            tool.input
-                .session_id
-                .map(|session_id| format!("session {session_id}"))
-        }))
+        heading.with_dot_summary(terminal_command_summary(tool))
     } else {
         heading.with_colon_summary(non_empty_summary(tool))
     }
@@ -216,16 +222,7 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
 
     match shell.status {
         Some(cersei_tools::RetainedTerminalStatus::Running) => {
-            let waited = shell.effective_yield_time_ms.or(tool.duration_ms);
-            waited.map_or_else(
-                || "Waited for background terminal".to_string(),
-                |duration| {
-                    format!(
-                        "Waited {} for background terminal",
-                        compact_duration(duration)
-                    )
-                },
-            )
+            "Waited for background terminal".to_string()
         }
         Some(cersei_tools::RetainedTerminalStatus::Completed) => {
             terminal_state_title("Background terminal completed", shell.duration_ms)
@@ -247,6 +244,21 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
             }
         },
     }
+}
+
+fn terminal_command_summary(tool: &ToolCall) -> Option<String> {
+    tool.input
+        .command
+        .as_deref()
+        .filter(|command| !command.trim().is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            tool.shell_execution
+                .as_ref()
+                .map(|shell| shell.command.trim())
+                .filter(|command| !command.is_empty())
+                .map(ToString::to_string)
+        })
 }
 
 fn shell_process_failed(tool: &ToolCall) -> bool {

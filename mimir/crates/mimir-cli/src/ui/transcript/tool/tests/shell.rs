@@ -394,11 +394,8 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Waited for background terminal: session 4242"),
-        (
-            "terminate",
-            "◆︎ Terminated background terminal: session 4242",
-        ),
+        ("inspect", "◆︎ Waited for background terminal"),
+        ("terminate", "◆︎ Terminated background terminal"),
     ] {
         let tool = tool_with_input_kind(
             cersei_tools::tool_names::SHELL,
@@ -416,6 +413,31 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     }
 }
 #[test]
+fn active_terminal_wait_shows_command_not_session_id() {
+    let mut tool = tool_with_input_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        serde_json::json!({
+            "action": "inspect",
+            "session_id": 4242,
+            "command": "cargo test --workspace"
+        }),
+        None,
+    );
+    tool.status = ToolStatus::Running;
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered,
+        ["◆︎ Waiting for background terminal · cargo test --workspace"]
+    );
+    assert!(!rendered[0].contains("4242"));
+}
+
+#[test]
 fn terminal_waits_show_command_effective_wait_and_process_outcome() {
     let mut running = tool_with_input_kind(
         cersei_tools::tool_names::SHELL,
@@ -423,7 +445,6 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         serde_json::json!({ "action": "inspect", "session_id": 4242 }),
         Some("(Background terminal still running; no new output)"),
     );
-    running.input.command = Some("rg TODO".to_string());
     running.shell_execution = Some(cersei_tools::ShellExecutionMetadata {
         command: "rg TODO".to_string(),
         exit_code: None,
@@ -442,7 +463,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Waited 5m for background terminal: rg TODO");
+    assert_eq!(rendered[0], "◆︎ Waited for background terminal · rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
 
     let shell = running
@@ -459,7 +480,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .collect::<Vec<_>>();
     assert_eq!(
         rendered[0],
-        "◆︎ Background terminal timed out after 10m: rg TODO"
+        "◆︎ Background terminal timed out after 10m · rg TODO"
     );
 
     running.status = ToolStatus::Error;
@@ -476,7 +497,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .collect::<Vec<_>>();
     assert_eq!(
         rendered[0],
-        "◆︎ Background terminal failed after 2s: rg TODO"
+        "◆︎ Background terminal failed after 2s · rg TODO"
     );
 
     running.status = ToolStatus::Done;
@@ -490,7 +511,10 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Background terminal wait cancelled: rg TODO");
+    assert_eq!(
+        rendered[0],
+        "◆︎ Background terminal wait cancelled · rg TODO"
+    );
 
     let mut failed_run = tool_with_input_kind(
         cersei_tools::tool_names::SHELL,
@@ -517,14 +541,8 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        (
-            "inspect",
-            "◆︎ Background terminal wait interrupted: session 4242",
-        ),
-        (
-            "terminate",
-            "◆︎ Background terminal termination interrupted: session 4242",
-        ),
+        ("inspect", "◆︎ Background terminal wait interrupted"),
+        ("terminate", "◆︎ Background terminal termination interrupted"),
     ] {
         let mut tool = tool_with_input_kind(
             cersei_tools::tool_names::SHELL,

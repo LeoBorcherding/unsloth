@@ -143,6 +143,14 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingS
                 theme::tool_activity_detail_style(),
             ));
         }
+        ToolHeadingSummary::Dot(summary) => {
+            spans.push(Span::styled(" · ", theme::muted_style()));
+            spans.push(Span::styled(
+                summary.clone(),
+                theme::tool_activity_detail_style(),
+            ));
+        }
+
         ToolHeadingSummary::Inline(summary) => {
             spans.push(Span::styled(" ", theme::muted_style()));
             spans.push(Span::styled(
