@@ -960,7 +960,7 @@ async fn recover_context_overflow(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "a refused retry persists the failed attempt before finalization"
+    reason = "retry refusal transitions one active request into finalization"
 )]
 async fn handle_retry_refusal(
     agent: &Agent,
@@ -986,8 +986,6 @@ async fn handle_retry_refusal(
         .await?;
         return Err(error);
     }
-
-    let _ = retry::persist_retry_failed_attempt(agent, &failed_response).await?;
     retry::enter_finalization(
         &mut state.request_kind,
         &mut state.request_guidance,

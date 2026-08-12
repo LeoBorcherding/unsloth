@@ -85,10 +85,32 @@ impl App {
                 self.state.set_status("Command rejected");
             }
 
-            OverlayEffect::BeginTreeAction(target) => {
-                self.state.view.overlay = Overlay::None;
-                self.state.start_tree_action(target);
-                self.state.set_status("Tree action");
+            OverlayEffect::NavigateTree(selection) => {
+                let already_at_point = matches!(
+                    &self.state.view.overlay,
+                    Overlay::Tree(tree) if tree.selected_is_active_point()
+                );
+                if already_at_point {
+                    self.state.view.overlay = Overlay::None;
+                    self.state.set_status("Already at this point");
+                } else {
+                    if let Overlay::Tree(tree) = &mut self.state.view.overlay {
+                        tree.mode = crate::state::TreeMode::Busy;
+                        tree.error = None;
+                    }
+                    self.start_tree_navigation(selection);
+                }
+            }
+            OverlayEffect::ForkTree(target) => {
+                if let Overlay::Tree(tree) = &mut self.state.view.overlay {
+                    tree.mode = crate::state::TreeMode::Busy;
+                }
+                self.start_tree_fork(target).await;
+            }
+            OverlayEffect::CancelTreeOperation => {
+                if !self.cancel_tree_fork() {
+                    self.state.cancel_stream();
+                }
             }
             OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login(),

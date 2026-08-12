@@ -293,7 +293,6 @@ fn model_retry_scheduled() -> SessionEvent {
             delay: Duration::from_secs(4),
             retry_after: None,
             reason: "provider idle".to_string(),
-            removed_from_active_context: true,
         },
     ))
 }

@@ -442,7 +442,7 @@ fn pending_prompt_commands_ignore_cancelled_commands() {
 }
 
 #[test]
-fn tree_rows_include_child_counts_and_active_path() {
+fn tree_rows_include_semantic_content_and_active_path() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
         message_entry("02", Some("01"), Message::assistant("root answer")),
@@ -456,19 +456,23 @@ fn tree_rows_include_child_counts_and_active_path() {
 
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].entry_id, "01");
-    assert_eq!(rows[0].child_count, 2);
     assert!(rows[0].on_active_path);
-    assert!(!rows[0].is_active_leaf);
-    assert_eq!(rows[0].prompt_text.as_deref(), Some("root prompt"));
-
+    assert_eq!(
+        rows[0].content,
+        SessionTreeRowContent::User {
+            text: "root prompt".to_string()
+        }
+    );
     assert_eq!(rows[1].entry_id, "02");
-    assert_eq!(rows[1].kind, SessionTreeRowKind::Assistant);
-
+    assert_eq!(rows[1].content.kind(), SessionTreeRowKind::Assistant);
     assert_eq!(rows[2].entry_id, "03");
-    assert_eq!(rows[2].depth, 2);
-    assert!(rows[2].is_active_leaf);
-    assert_eq!(rows[2].prompt_text.as_deref(), Some("active branch prompt"));
-
+    assert!(rows[2].on_active_path);
+    assert_eq!(
+        rows[2].content,
+        SessionTreeRowContent::User {
+            text: "active branch prompt".to_string()
+        }
+    );
     assert_eq!(rows[3].entry_id, "04");
     assert!(!rows[3].on_active_path);
 }
@@ -499,11 +503,9 @@ fn tree_rows_collapse_hidden_selected_mode_parent() {
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].entry_id, "01");
-    assert_eq!(rows[0].child_count, 1);
     assert_eq!(rows[1].entry_id, "03");
     assert_eq!(rows[1].parent_id.as_deref(), Some("01"));
-    assert_eq!(rows[1].depth, 1);
-    assert!(rows[1].is_active_leaf);
+    assert!(rows[1].on_active_path);
 }
 
 #[test]
@@ -581,8 +583,8 @@ fn selected_mode_is_branch_state_without_model_projection() {
             .collect::<Vec<_>>(),
         vec!["01", "02"]
     );
-    assert_eq!(rows[1].depth, 1);
-    assert!(rows[1].is_active_leaf);
+    assert_eq!(rows[1].parent_id.as_deref(), Some("01"));
+    assert!(rows[1].on_active_path);
 }
 
 #[test]
@@ -625,7 +627,6 @@ fn file_context_is_branch_state_without_model_projection() {
         vec!["01", "02"]
     );
     assert_eq!(rows[1].parent_id.as_deref(), Some("01"));
-    assert_eq!(rows[1].depth, 1);
 }
 
 #[test]

@@ -224,6 +224,8 @@ pub struct App {
 
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
 
+    pending_tree_fork: Option<PendingTreeFork>,
+
     catalog_refresh: Option<CatalogRefreshTask>,
 }
 
@@ -267,6 +269,13 @@ struct PendingSessionAgentAttach {
 #[derive(Debug)]
 struct ChatGptOAuthRequest {
     request_id: u64,
+    cancellation: CancellationToken,
+}
+
+#[derive(Debug)]
+struct PendingTreeFork {
+    request_id: u64,
+    source_session_id: String,
     cancellation: CancellationToken,
 }
 
@@ -503,6 +512,8 @@ impl App {
             pending_clipboard_paste: None,
 
             pending_chatgpt_oauth: None,
+
+            pending_tree_fork: None,
 
             catalog_refresh: None,
         };
@@ -1135,6 +1146,14 @@ impl App {
             } => {
                 self.handle_tree_snapshot_loaded(request_id, &session_id, result);
             }
+            AppEvent::TreeForkFinished {
+                request_id,
+                source_session_id,
+                result,
+            } => {
+                self.handle_tree_fork_finished(request_id, &source_session_id, *result)
+                    .await?;
+            }
             AppEvent::NewSession => {
                 self.disarm_quit();
                 self.start_new_session()?;
@@ -1148,6 +1167,7 @@ impl App {
             }
             AppEvent::Quit => {
                 self.cancel_pending_compression();
+                self.cancel_pending_tree_fork_for_transition();
                 self.subagents.reset(self.session_config.id.clone());
                 self.state.quit();
             }

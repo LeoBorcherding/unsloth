@@ -942,7 +942,6 @@ pub(super) async fn wait_before_assistant_retry(
     retry_count: u32,
     max_retries: u32,
     error: &CerseiError,
-    removed_from_active_context: bool,
 ) -> std::result::Result<(), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(ModelAttemptError::Cancelled { graceful: false });
@@ -956,7 +955,6 @@ pub(super) async fn wait_before_assistant_retry(
         retry_count,
         max_retries,
         retry_delay_ms = delay.as_millis(),
-        removed_from_active_context,
         "model attempt failed; retrying assistant turn"
     );
     emit_agent_event(
@@ -969,7 +967,6 @@ pub(super) async fn wait_before_assistant_retry(
                 delay,
                 retry_after: error.retry_after(),
                 reason: error.to_string(),
-                removed_from_active_context,
             },
         )),
     )

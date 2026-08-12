@@ -26,16 +26,18 @@ impl App {
         stream_kind: Option<ActiveStreamKind>,
         message: &str,
     ) {
-        let is_agent_turn =
-            stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn;
-        if is_agent_turn {
-            self.state.end_parent_agent_execution();
-            self.active_agent_turn_interruption = AgentTurnInterruption::None;
-            if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
-                return;
-            }
-            self.mark_agent_turn_cancelled();
+        let stream_kind = stream_kind.unwrap_or(ActiveStreamKind::AgentTurn);
+        if stream_kind == ActiveStreamKind::TreeNavigation {
+            self.fail_tree_navigation(message);
+            return;
         }
+
+        self.state.end_parent_agent_execution();
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
+            return;
+        }
+        self.mark_agent_turn_cancelled();
         self.restore_plan_review_after_refinement_failure();
         self.state.fail_stream(message);
     }
@@ -72,12 +74,20 @@ impl App {
     }
 
     fn complete_tree_navigation_run(&mut self, output: &cersei_agent::AgentOutput) {
-        let status = match output.stop_reason {
-            cersei_types::StopReason::Cancelled => "Operation aborted",
-            cersei_types::StopReason::Deadline => "Deadline reached",
-            _ => "Ready",
+        let (status, overlay_error) = match output.stop_reason {
+            cersei_types::StopReason::Cancelled => {
+                ("Operation aborted", Some("Tree navigation cancelled"))
+            }
+            cersei_types::StopReason::Deadline => (
+                "Deadline reached",
+                Some("Tree navigation reached its deadline"),
+            ),
+            _ => ("Ready", None),
         };
         self.state.view.finish_stream(status);
+        if let Some(error) = overlay_error {
+            self.restore_tree_overlay_after_operation(error);
+        }
     }
 
     fn restore_plan_review_after_refinement_failure(&mut self) {

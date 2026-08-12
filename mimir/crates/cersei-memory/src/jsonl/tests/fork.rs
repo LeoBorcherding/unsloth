@@ -443,6 +443,132 @@ async fn queued_prompt_command_selection_restores_the_command_text() {
         Some(command.text.as_str())
     );
 }
+
+#[tokio::test]
+async fn cancelled_prompt_user_selection_rewinds_before_the_command_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let assistant = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::assistant("Earlier context"),
+        None,
+    )
+    .await
+    .unwrap();
+    let text = "[Image #1] inspect this screenshot";
+    let command = crate::SessionPromptCommand {
+        command_id: "prompt-cancelled".to_string(),
+        status: crate::PromptCommandStatus::Cancelled,
+        text: text.to_string(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: Vec::new(),
+        images: Vec::new(),
+        prompt_intent: cersei_types::PromptIntent::Fresh,
+        task_intent: cersei_types::TaskIntent::AutoRoute,
+    };
+    let command_entry = first_test_entry_id(
+        memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Target(SessionLeafTarget::entry(&assistant)),
+                &[SessionAppendItem::PromptCommand(command)],
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let user = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::user(text),
+        Some(&command_entry),
+    )
+    .await
+    .unwrap();
+
+    let selection = memory
+        .resolve_session_selection("session-a", &user)
+        .await
+        .unwrap();
+
+    assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(assistant));
+    assert_eq!(selection.editor_text.as_deref(), Some(text));
+}
+#[tokio::test]
+async fn queued_follow_up_user_selection_rewinds_before_the_queue_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let user =
+        write_test_message_entry(&memory, "session-a", Message::user("Initial request"), None)
+            .await
+            .unwrap();
+    let assistant = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::assistant("Still working"),
+        Some(&user),
+    )
+    .await
+    .unwrap();
+    let command = crate::SessionPromptCommand {
+        command_id: "prompt-live".to_string(),
+        status: crate::PromptCommandStatus::Queued,
+        text: "Steer the active task".to_string(),
+        references: Vec::new(),
+        skills: Vec::new(),
+        subagents: Vec::new(),
+        subagent_completions: Vec::new(),
+        images: Vec::new(),
+        prompt_intent: cersei_types::PromptIntent::RealtimeFollowUp,
+        task_intent: cersei_types::TaskIntent::AutoRoute,
+    };
+    let queued = first_test_entry_id(
+        memory
+            .append_entries(
+                "session-a",
+                SessionAppendParent::Target(SessionLeafTarget::entry(&assistant)),
+                &[SessionAppendItem::PromptCommand(command.clone())],
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let echoed_user = write_test_message_entry(
+        &memory,
+        "session-a",
+        Message::user(command.text.clone()),
+        Some(&queued),
+    )
+    .await
+    .unwrap();
+
+    let selection = memory
+        .resolve_session_selection("session-a", &echoed_user)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        selection.target_leaf,
+        SessionLeafTarget::Entry(assistant),
+        "editing a queued follow-up must branch before its queue marker"
+    );
+    assert_eq!(
+        selection.editor_text.as_deref(),
+        Some(command.text.as_str())
+    );
+    let projection = memory
+        .project_session("session-a", selection.target_leaf)
+        .await
+        .unwrap();
+    assert!(
+        projection.pending_prompt_commands.is_empty(),
+        "the selected prompt must not remain queued and auto-run"
+    );
+}
+
 #[tokio::test]
 async fn fork_writes_selected_path_and_exact_origin() {
     let temp = tempfile::tempdir().unwrap();

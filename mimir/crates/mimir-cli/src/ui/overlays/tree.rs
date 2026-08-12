@@ -14,49 +14,53 @@ use super::super::{
     layout::pad_to_width,
     text::width::truncate_to_width_with_ellipsis,
     theme::{
-        accent_color, error_color, info_color, info_highlight_color, link_color, modal_bg,
-        subtle_color, success_color, text_color, warning_color,
+        accent_color, info_color, info_highlight_color, link_color, modal_bg, subtle_color,
+        success_color, text_color, warning_color,
     },
 };
 use super::shell::{
     DialogLayout, dialog_layout, empty_list_line, render_dialog_header, render_modal_frame,
     render_selectable_list, selected_row_style,
 };
-
-const TREE_DIALOG_WIDTH: u16 = 92;
-const TREE_DIALOG_HEIGHT: u16 = 21;
-const TREE_VISIBLE_ROWS: u16 = 14;
 const TREE_HEADER_LABEL: &str = "Session Tree";
-
 pub(super) fn render_tree_overlay(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
-    let layout = tree_dialog_layout(area);
+    let layout = tree_dialog_layout(tree, area);
     render_modal_frame(layout.modal, buf);
 
     render_dialog_header(TREE_HEADER_LABEL, layout.header, buf);
     render_tree_list(tree, layout.list, buf);
-    render_tree_panel(layout.input, buf);
+    render_tree_panel(tree, layout.input, buf);
     render_footer(tree, layout.footer, buf);
 }
 
-fn tree_dialog_layout(area: Rect) -> DialogLayout {
-    dialog_layout(
-        area,
-        TREE_DIALOG_WIDTH,
-        TREE_DIALOG_HEIGHT,
-        TREE_VISIBLE_ROWS,
-    )
+fn tree_dialog_layout(tree: &TreeOverlay, area: Rect) -> DialogLayout {
+    let width = area
+        .width
+        .saturating_sub(8)
+        .clamp(44, tree.mode.dialog_max_width())
+        .min(area.width);
+    let available_rows = area.height.saturating_sub(7).max(1);
+    let content_rows = u16::try_from(tree.dialog_content_rows()).unwrap_or(u16::MAX);
+    let visible_rows = content_rows.clamp(3, 18).min(available_rows);
+    let height = visible_rows.saturating_add(7).min(area.height);
+    dialog_layout(area, width, height, visible_rows)
 }
 
 fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
-    let lines = if let Some(error) = tree.error.as_deref() {
-        vec![Line::from(Span::styled(
-            pad_to_width(error.to_string(), area.width),
-            Style::default().fg(error_color()).bg(modal_bg()),
-        ))]
-    } else if tree.is_loading() {
+    if tree.mode.shows_actions() {
+        render_tree_actions(tree, area, buf);
+        return;
+    }
+
+    let lines = if tree.is_loading() {
         vec![empty_list_line("Loading session tree...", area.width)]
     } else if tree.visible_len() == 0 {
-        vec![empty_list_line("No entries in this session", area.width)]
+        let message = if tree.search.is_empty() {
+            "No entries in this session"
+        } else {
+            "No rows match this search"
+        };
+        vec![empty_list_line(message, area.width)]
     } else {
         let window = tree_visible_window(tree.selected, tree.visible_len(), area.height);
         window
@@ -79,8 +83,43 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     );
 }
 
+fn render_tree_actions(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
+    let lines = TreeOverlay::actions()
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let marker = if index == tree.action_selected {
+                "›"
+            } else {
+                " "
+            };
+            let line = format!("{marker} {}  {}", action.label(), action.description());
+            Line::from(Span::styled(
+                pad_to_width(
+                    truncate_to_width_with_ellipsis(&line, usize::from(area.width)),
+                    area.width,
+                ),
+                if index == tree.action_selected {
+                    selected_row_style().fg(accent_color())
+                } else {
+                    Style::default().fg(text_color()).bg(modal_bg())
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    render_selectable_list(
+        lines,
+        Some(tree.action_selected),
+        "",
+        area,
+        Style::default().fg(text_color()).bg(modal_bg()),
+        selected_row_style().fg(accent_color()),
+        buf,
+    );
+}
+
 fn selected_tree_row(tree: &TreeOverlay, visible_height: u16) -> Option<usize> {
-    if tree.error.is_some() || tree.is_loading() || tree.visible_len() == 0 {
+    if tree.is_loading() || tree.visible_len() == 0 {
         return None;
     }
     let window = tree_visible_window(tree.selected, tree.visible_len(), visible_height);
@@ -99,10 +138,11 @@ fn tree_visible_window(selected: usize, len: usize, visible_height: u16) -> Rang
     start..start.saturating_add(visible_height)
 }
 
-fn render_tree_panel(area: Rect, buf: &mut Buffer) {
+fn render_tree_panel(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     buf.set_style(area, Style::default().fg(text_color()).bg(modal_bg()));
+    let text = tree.panel_text();
     Paragraph::new(Span::styled(
-        "Enter opens inline actions",
+        truncate_to_width_with_ellipsis(&text, usize::from(area.width)),
         Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
     .render(area, buf);
@@ -111,15 +151,14 @@ fn render_tree_panel(area: Rect, buf: &mut Buffer) {
 fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     let help = if tree.is_loading() {
         "loading"
-    } else if tree.error.is_some() {
-        "esc close"
     } else {
-        "up/down move · left/right fold · enter actions · esc close"
+        tree.mode.help()
     };
     Paragraph::new(Span::styled(
         help,
         Style::default().fg(subtle_color()).bg(modal_bg()),
     ))
+    .wrap(ratatui::widgets::Wrap { trim: false })
     .render(area, buf);
 }
 
@@ -143,6 +182,7 @@ fn tree_row_line(
         Style::default().fg(subtle_color()).bg(modal_bg()),
         &mut used_width,
     );
+
     push_span(
         &mut spans,
         tree.visible_prefix(visible_index),
@@ -153,7 +193,7 @@ fn tree_row_line(
         &mut spans,
         row_label(tree, row),
         Style::default()
-            .fg(kind_color(row.kind))
+            .fg(kind_color(row.content.kind()))
             .bg(modal_bg())
             .add_modifier(Modifier::BOLD),
         &mut used_width,
@@ -166,7 +206,27 @@ fn tree_row_line(
     );
 
     let remaining = usize::from(row_width).saturating_sub(used_width);
-    let snippet = truncate_to_width_with_ellipsis(&row.snippet, remaining);
+
+    if tree.selected == visible_index && used_width >= usize::from(row_width) {
+        let prefix = "… ";
+        let label = row_label(tree, row);
+        let reserved = prefix.len().saturating_add(label.len()).saturating_add(1);
+        let body_width = usize::from(row_width).saturating_sub(reserved);
+        let body = right_biased_text(&row_display_text(row), body_width);
+        return Line::from(vec![
+            Span::styled(prefix, selected_marker_style(tree, visible_index)),
+            Span::styled(
+                label,
+                Style::default()
+                    .fg(kind_color(row.content.kind()))
+                    .bg(modal_bg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ", Style::default().bg(modal_bg())),
+            Span::styled(body, Style::default().fg(text_color()).bg(modal_bg())),
+        ]);
+    }
+    let snippet = truncate_to_width_with_ellipsis(&row_display_text(row), remaining);
     push_span(
         &mut spans,
         snippet,
@@ -182,6 +242,66 @@ fn tree_row_line(
         );
     }
     Line::from(spans)
+}
+fn right_biased_text(text: &str, max_width: usize) -> String {
+    if usize::from(text.cell_width()) <= max_width {
+        return text.to_string();
+    }
+    if max_width <= 3 {
+        return ".".repeat(max_width);
+    }
+    let tail_width = max_width - 3;
+    let mut tail = String::new();
+    let mut width = 0usize;
+    for character in text.chars().rev() {
+        let character = character.to_string();
+        let character_width = usize::from(character.as_str().cell_width());
+        if width.saturating_add(character_width) > tail_width {
+            break;
+        }
+        tail.insert_str(0, &character);
+        width = width.saturating_add(character_width);
+    }
+    format!("...{tail}")
+}
+
+fn row_display_text(row: &cersei_memory::SessionTreeRow) -> String {
+    let cersei_memory::SessionTreeRowContent::Tool { invocations, .. } = &row.content else {
+        return row.content.display_text();
+    };
+    invocations
+        .iter()
+        .map(tool_invocation_display_text)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn tool_invocation_display_text(invocation: &cersei_memory::SessionTreeToolInvocation) -> String {
+    let Some(object) = invocation.arguments.as_object() else {
+        return invocation.name.clone();
+    };
+    let preferred = ["command", "path", "file_path", "query", "pattern", "url"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(serde_json::Value::as_str));
+    if let Some(value) = preferred {
+        return value.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let summary = object
+        .iter()
+        .take(2)
+        .map(|(key, value)| {
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_string);
+            format!("{key}={value}")
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if summary.is_empty() {
+        invocation.name.clone()
+    } else {
+        summary
+    }
 }
 
 fn push_span(
@@ -211,20 +331,32 @@ fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
     };
     Style::default().fg(color).bg(modal_bg())
 }
-
-fn row_label(tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String {
-    match row.kind {
-        cersei_memory::SessionTreeRowKind::User => "user:".to_string(),
-        cersei_memory::SessionTreeRowKind::Assistant => tree.tool_name(&row.entry_id).map_or_else(
-            || "assistant:".to_string(),
-            |tool_name| format!("[{tool_name}]:"),
-        ),
-        cersei_memory::SessionTreeRowKind::Tool => {
-            format!("[{}]:", tree.tool_name(&row.entry_id).unwrap_or("tool"))
+fn row_label(_tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String {
+    match &row.content {
+        cersei_memory::SessionTreeRowContent::User { .. } => "user:".to_string(),
+        cersei_memory::SessionTreeRowContent::Assistant { is_error, .. } => {
+            if *is_error { "[error]:" } else { "assistant:" }.to_string()
         }
-        cersei_memory::SessionTreeRowKind::System => "[system]:".to_string(),
-        cersei_memory::SessionTreeRowKind::Compaction => "[compact]:".to_string(),
-        cersei_memory::SessionTreeRowKind::BranchSummary => "[branch summary]:".to_string(),
+        cersei_memory::SessionTreeRowContent::Tool {
+            invocations,
+            pending,
+        } => {
+            let name = if invocations.len() == 1 {
+                invocations[0].name.clone()
+            } else {
+                format!("{} tools", invocations.len())
+            };
+            if *pending {
+                format!("[{name}…]:")
+            } else {
+                format!("[{name}]:")
+            }
+        }
+        cersei_memory::SessionTreeRowContent::System { .. } => "[system]:".to_string(),
+        cersei_memory::SessionTreeRowContent::Compaction { .. } => "[compact]:".to_string(),
+        cersei_memory::SessionTreeRowContent::BranchSummary { .. } => {
+            "[branch summary]:".to_string()
+        }
     }
 }
 
@@ -268,6 +400,44 @@ mod tests {
         assert_eq!(tree_visible_window(19, 20, 5), 15..20);
         assert_eq!(tree_visible_window(2, 3, 10), 0..3);
         assert_eq!(tree_visible_window(0, 0, 5), 0..0);
+    }
+
+    #[test]
+    fn tree_dialog_is_content_sized_and_actions_are_narrower() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                SessionEntry::new_message(
+                    "user".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("hello"),
+                ),
+                SessionEntry::new_message(
+                    "assistant".to_string(),
+                    Some("user".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    Message::assistant("hi"),
+                ),
+            ],
+            path: None,
+        };
+        let mut tree = tree_from(
+            &transcript,
+            &SessionLeafTarget::Entry("assistant".to_string()),
+        );
+        let area = Rect::new(0, 0, 160, 50);
+
+        let browse = tree_dialog_layout(&tree, area);
+        assert_eq!(browse.modal.width, 92);
+        assert_eq!(browse.modal.height, 10);
+        assert_eq!(browse.list.height, 3);
+
+        tree.open_actions();
+        let actions = tree_dialog_layout(&tree, area);
+        assert_eq!(actions.modal.width, 76);
+        assert_eq!(actions.modal.height, 11);
+        assert_eq!(actions.list.height, 4);
     }
     #[test]
     fn tree_row_shows_connector_and_selected_marker() {
@@ -317,7 +487,8 @@ mod tests {
 
         assert!(line_text(&selected).starts_with("›"));
         assert!(line_text(&selected).contains("│  assistant: single child"));
-        assert!(line_text(&folded_side).contains("└⊞ user: side branch"));
+        assert!(!line_text(&selected).contains('●'));
+        assert!(line_text(&folded_side).contains("└⊟ user: side branch"));
     }
 
     #[test]
@@ -349,7 +520,11 @@ mod tests {
             48,
         ));
 
-        assert!(text.contains("[shell]: ok"));
+        assert!(text.contains("[shell]:"), "{text:?}");
+        assert!(
+            !text.contains(" ok"),
+            "result output must stay out of the tree: {text:?}"
+        );
         assert!(!text.contains("[tool]"));
     }
 
@@ -437,7 +612,8 @@ mod tests {
             64,
         ));
 
-        assert!(text.contains("[search_contents_by_grep]:"));
+        assert!(text.contains("[search_contents_by_grep…]:"), "{text:?}");
+        assert!(text.contains("dream"), "{text:?}");
         assert!(!text.contains("assistant:"));
         assert!(!text.contains("[tool]:"));
     }

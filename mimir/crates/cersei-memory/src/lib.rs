@@ -33,7 +33,7 @@ pub use session_tree::{
     SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
     SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
     SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
-    SessionTreeRowKind, SessionTreeSnapshot,
+    SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot, SessionTreeToolInvocation,
 };
 
 /// Strip YAML frontmatter from content.

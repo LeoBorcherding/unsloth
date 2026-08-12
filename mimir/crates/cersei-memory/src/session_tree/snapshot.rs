@@ -136,7 +136,8 @@ impl SessionTreeSnapshot {
         let rows = tree_rows_from_entries(entries, active_path);
         let selected_entry_id = rows
             .iter()
-            .find(|row| row.is_active_leaf)
+            .rev()
+            .find(|row| row.on_active_path)
             .map(|row| row.entry_id.clone());
         Self {
             session_id: session_id.into(),

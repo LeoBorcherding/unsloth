@@ -1,35 +1,96 @@
-//! Session tree browser row projection.
+//! Semantic session-tree browser projection.
 
-use cersei_types::{ContentBlock, Message, Result, Role, StopReason};
 use std::collections::{HashMap, HashSet};
 
-use super::leaf::SessionLeafTarget;
-use super::schema::SessionEntry;
-use super::transcript::SessionTranscript;
+use cersei_types::{ContentBlock, Message, Result, StopReason};
 
-/// A row in the session tree browser.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "tree rows are compact UI snapshot DTOs with independent visibility flags"
-)]
+use super::{
+    SessionCompactionTrigger, leaf::SessionLeafTarget, schema::SessionEntry,
+    transcript::SessionTranscript,
+};
+
+/// A selectable semantic point in the persisted session tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTreeRow {
     pub entry_id: String,
     pub parent_id: Option<String>,
-    pub depth: usize,
-    pub kind: SessionTreeRowKind,
     pub on_active_path: bool,
-    pub is_active_leaf: bool,
-    pub child_count: usize,
-    pub timestamp: String,
-    pub snippet: String,
-    pub prompt_text: Option<String>,
-    pub tool_name: Option<String>,
-    pub hidden_by_default: bool,
-    pub folded_by_default: bool,
+    pub content: SessionTreeRowContent,
 }
 
-/// Display kind for a session tree row.
+/// Semantic content rendered and searched by the session browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionTreeRowContent {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        is_error: bool,
+    },
+    Tool {
+        invocations: Vec<SessionTreeToolInvocation>,
+        pending: bool,
+    },
+    System {
+        text: String,
+    },
+    Compaction {
+        trigger: SessionCompactionTrigger,
+        message_count: usize,
+    },
+    BranchSummary {
+        text: String,
+    },
+}
+/// One invocation represented by a semantic tool row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTreeToolInvocation {
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+impl SessionTreeRowContent {
+    #[must_use]
+    pub const fn kind(&self) -> SessionTreeRowKind {
+        match self {
+            Self::User { .. } => SessionTreeRowKind::User,
+            Self::Assistant { .. } => SessionTreeRowKind::Assistant,
+            Self::Tool { .. } => SessionTreeRowKind::Tool,
+            Self::System { .. } => SessionTreeRowKind::System,
+            Self::Compaction { .. } => SessionTreeRowKind::Compaction,
+            Self::BranchSummary { .. } => SessionTreeRowKind::BranchSummary,
+        }
+    }
+
+    #[must_use]
+    pub fn display_text(&self) -> String {
+        match self {
+            Self::User { text }
+            | Self::Assistant { text, .. }
+            | Self::System { text }
+            | Self::BranchSummary { text } => text.clone(),
+            Self::Tool { invocations, .. } => invocations
+                .iter()
+                .map(|invocation| {
+                    let arguments = invocation.arguments.to_string();
+                    if arguments == "null" || arguments == "{}" {
+                        invocation.name.clone()
+                    } else {
+                        format!("{} {arguments}", invocation.name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" · "),
+            Self::Compaction {
+                trigger,
+                message_count,
+            } => format!("{trigger:?} compaction ({message_count} messages)"),
+        }
+    }
+}
+
+/// Coarse semantic category used for browser filtering and color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTreeRowKind {
     User,
@@ -40,42 +101,8 @@ pub enum SessionTreeRowKind {
     BranchSummary,
 }
 
-impl SessionTreeRowKind {
-    pub(crate) fn from_entry(entry: &SessionEntry) -> Option<Self> {
-        if let Some(message) = entry.message() {
-            return Some(match message.role() {
-                Role::User => Self::User,
-                Role::Assistant => Self::Assistant,
-                Role::ToolResult => Self::Tool,
-                Role::System => Self::System,
-            });
-        }
-        entry
-            .compaction()
-            .map(|_| Self::Compaction)
-            .or_else(|| entry.branch_summary().map(|_| Self::BranchSummary))
-    }
-
-    /// Returns the compact badge shown in tree navigation.
-    #[must_use]
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::User => "[user]",
-            Self::Assistant => "[assistant]",
-            Self::Tool => "[tool]",
-            Self::System => "[system]",
-            Self::Compaction => "[compact]",
-            Self::BranchSummary => "[summary]",
-        }
-    }
-}
-
 impl SessionTranscript {
-    /// Returns tree rows for branch browsing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the selected active path is invalid.
+    /// Returns semantic rows in stable persisted/source order.
     pub fn tree_rows(&self, target: &SessionLeafTarget) -> Result<Vec<SessionTreeRow>> {
         let active_path = self.active_path_entries(target)?;
         Ok(tree_rows_from_entries(&self.entries, &active_path))
@@ -86,319 +113,186 @@ pub(crate) fn tree_rows_from_entries(
     entries: &[SessionEntry],
     active_path: &[&SessionEntry],
 ) -> Vec<SessionTreeRow> {
-    let active_leaf_id = active_path
-        .iter()
-        .rev()
-        .find(|entry| SessionTreeRowKind::from_entry(entry).is_some())
-        .map(|entry| entry.id());
     let active_ids = active_path
         .iter()
-        .map(|entry| entry.id().to_string())
+        .map(|entry| entry.id())
         .collect::<HashSet<_>>();
-    let tool_names_by_entry_id = tool_names_by_entry_id(entries);
-    let visible_links = visible_tree_links(entries);
-    let mut rows = Vec::new();
-
-    for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
-        let Some(kind) = SessionTreeRowKind::from_entry(entry) else {
-            continue;
-        };
-        let parent_id = visible_links.parent_ids.get(entry.id()).cloned().flatten();
-        let on_active_path = active_ids.contains(entry.id());
-        let prompt_text = entry.user_prompt_text();
-        rows.push(SessionTreeRow {
-            entry_id: entry.id().to_string(),
-            parent_id,
-            depth: visible_links
-                .depths
-                .get(entry.id())
-                .copied()
-                .unwrap_or_default(),
-            kind,
-            on_active_path,
-            is_active_leaf: active_leaf_id == Some(entry.id()),
-            child_count: visible_links
-                .child_counts
-                .get(entry.id())
-                .copied()
-                .unwrap_or_default(),
-            timestamp: entry.timestamp().to_string(),
-            snippet: entry.snippet(),
-            prompt_text,
-            tool_name: tool_names_by_entry_id.get(entry.id()).cloned(),
-            hidden_by_default: assistant_hidden_by_default(entry, on_active_path),
-            folded_by_default: false,
-        });
-    }
-
-    rows = active_branch_first_rows(&rows);
-    mark_default_folded_rows(&mut rows);
-    rows
-}
-
-struct VisibleTreeLinks {
-    parent_ids: HashMap<String, Option<String>>,
-    depths: HashMap<String, usize>,
-    child_counts: HashMap<String, usize>,
-}
-
-fn visible_tree_links(entries: &[SessionEntry]) -> VisibleTreeLinks {
-    let mut parent_ids = HashMap::new();
-    let mut depths = HashMap::new();
-    let mut child_counts = HashMap::new();
-    let mut visible_self_or_ancestor: HashMap<String, Option<String>> = HashMap::new();
-
-    for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
-        let parent_id = entry
-            .parent_id()
-            .and_then(|id| visible_self_or_ancestor.get(id).cloned().flatten());
-
-        if SessionTreeRowKind::from_entry(entry).is_some() {
-            let depth = parent_id
-                .as_deref()
-                .and_then(|id| depths.get(id).copied())
-                .map_or(0, |depth| depth + 1);
-            if let Some(parent_id) = &parent_id {
-                *child_counts.entry(parent_id.clone()).or_default() += 1;
-            }
-            parent_ids.insert(entry.id().to_string(), parent_id);
-            depths.insert(entry.id().to_string(), depth);
-            visible_self_or_ancestor.insert(entry.id().to_string(), Some(entry.id().to_string()));
-        } else {
-            visible_self_or_ancestor.insert(entry.id().to_string(), parent_id);
-        }
-    }
-
-    VisibleTreeLinks {
-        parent_ids,
-        depths,
-        child_counts,
-    }
-}
-
-fn tool_names_by_entry_id(entries: &[SessionEntry]) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    for entry in entries {
-        let Some(message) = entry.message() else {
-            continue;
-        };
-        match message.role() {
-            Role::ToolResult => {
-                if let Some(tool_result) = message.as_tool_result()
-                    && !tool_result.tool_name.trim().is_empty()
-                {
-                    names.insert(entry.id().to_string(), tool_result.tool_name.clone());
-                }
-            }
-            Role::Assistant => {
-                if let Some(label) = assistant_tool_label(message) {
-                    names.insert(entry.id().to_string(), label);
-                }
-            }
-            Role::User | Role::System => {}
-        }
-    }
-    names
-}
-
-fn assistant_tool_label(message: &Message) -> Option<String> {
-    let mut names = Vec::<String>::new();
-    for block in message.content_blocks() {
-        let ContentBlock::ToolCall { name, .. } = block else {
-            continue;
-        };
-        if name.trim().is_empty() || names.iter().any(|seen| seen == &name) {
-            continue;
-        }
-        names.push(name);
-        if names.len() > 1 {
-            return Some("tools".to_string());
-        }
-    }
-    names.pop()
-}
-
-fn assistant_hidden_by_default(entry: &SessionEntry, on_active_path: bool) -> bool {
-    if on_active_path {
-        return false;
-    }
-    let Some(message_value) = entry.message() else {
-        return false;
-    };
-    let Message::Assistant(message) = message_value else {
-        return false;
-    };
-    let has_text = !message_value.display_text().trim().is_empty();
-    let abnormal_stop = message
-        .stop_reason
-        .as_ref()
-        .is_some_and(|reason| !matches!(reason, StopReason::EndTurn | StopReason::ToolUse));
-    !has_text && !abnormal_stop && assistant_has_tool_call(message_value)
-}
-
-fn assistant_has_tool_call(message: &Message) -> bool {
-    message
-        .content_blocks()
+    let active_semantic_id = active_path
         .iter()
-        .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
-}
-
-fn active_branch_first_rows(rows: &[SessionTreeRow]) -> Vec<SessionTreeRow> {
-    let index_by_id = rows
+        .rev()
+        .find(|entry| entry.is_tree_selectable())
+        .map(|entry| entry.id());
+    let entries_by_id = entries
         .iter()
-        .enumerate()
-        .map(|(index, row)| (row.entry_id.as_str(), index))
+        .map(|entry| (entry.id(), entry))
         .collect::<HashMap<_, _>>();
-    let mut children_by_parent = HashMap::<Option<&str>, Vec<&str>>::new();
-    for row in rows {
-        children_by_parent
-            .entry(row.parent_id.as_deref())
-            .or_default()
-            .push(row.entry_id.as_str());
-    }
 
-    let mut ordered_indices = Vec::with_capacity(rows.len());
-    let mut stack = Vec::<&str>::new();
-    if let Some(root_ids) = children_by_parent.get(&None) {
-        push_children_active_first(&mut stack, root_ids, rows, &index_by_id);
-    }
-    while let Some(entry_id) = stack.pop() {
-        let Some(index) = index_by_id.get(entry_id).copied() else {
-            continue;
-        };
-        ordered_indices.push(index);
-        if let Some(children) = children_by_parent.get(&Some(entry_id)) {
-            push_children_active_first(&mut stack, children, rows, &index_by_id);
+    let mut content_by_id = HashMap::<&str, SessionTreeRowContent>::new();
+    for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
+        if let Some(content) = semantic_content(entry, active_semantic_id, &entries_by_id) {
+            content_by_id.insert(entry.id(), content);
         }
     }
 
-    ordered_indices
-        .into_iter()
-        .filter_map(|index| rows.get(index).cloned())
+    let semantic_ids = content_by_id.keys().copied().collect::<HashSet<_>>();
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let content = content_by_id.remove(entry.id())?;
+            Some(SessionTreeRow {
+                entry_id: entry.id().to_string(),
+                parent_id: nearest_semantic_parent(entry, &entries_by_id, &semantic_ids),
+                on_active_path: active_ids.contains(entry.id()),
+                content,
+            })
+        })
         .collect()
 }
 
-fn push_children_active_first<'a>(
-    stack: &mut Vec<&'a str>,
-    children: &[&'a str],
-    rows: &[SessionTreeRow],
-    index_by_id: &HashMap<&'a str, usize>,
-) {
-    let (active_children, inactive_children): (Vec<_>, Vec<_>) = children.iter().partition(|id| {
-        index_by_id
-            .get(**id)
-            .and_then(|index| rows.get(*index))
-            .is_some_and(|row| row.on_active_path)
-    });
-    let ordered = active_children
-        .into_iter()
-        .chain(inactive_children)
-        .copied()
+fn semantic_content(
+    entry: &SessionEntry,
+    active_semantic_id: Option<&str>,
+    entries_by_id: &HashMap<&str, &SessionEntry>,
+) -> Option<SessionTreeRowContent> {
+    if let Some(message) = entry.message() {
+        return match message {
+            Message::User(_) => Some(SessionTreeRowContent::User {
+                text: normalized_text(&message.display_text()),
+            }),
+            Message::System(_) => Some(SessionTreeRowContent::System {
+                text: normalized_text(&message.display_text()),
+            }),
+            Message::Assistant(assistant) => {
+                let text = normalized_text(&message.display_text());
+                let is_error = assistant.stop_reason.as_ref().is_some_and(|reason| {
+                    !matches!(reason, StopReason::EndTurn | StopReason::ToolUse)
+                });
+                if !text.is_empty() || is_error {
+                    Some(SessionTreeRowContent::Assistant { text, is_error })
+                } else if active_semantic_id == Some(entry.id()) {
+                    pending_tool_content(message)
+                } else {
+                    None
+                }
+            }
+            Message::ToolResult(result) => {
+                let invocation = ancestor_invocation(entry, &result.tool_call_id, entries_by_id);
+                Some(SessionTreeRowContent::Tool {
+                    invocations: vec![SessionTreeToolInvocation {
+                        name: normalized_tool_name(
+                            invocation
+                                .as_ref()
+                                .map(|(_, name, _)| name.as_str())
+                                .unwrap_or(result.tool_name.as_str()),
+                        ),
+                        arguments: invocation
+                            .map(|(_, _, arguments)| arguments)
+                            .unwrap_or(serde_json::Value::Null),
+                    }],
+                    pending: false,
+                })
+            }
+        };
+    }
+    if let Some(compaction) = entry.compaction() {
+        return Some(SessionTreeRowContent::Compaction {
+            trigger: compaction.trigger,
+            message_count: compaction.messages.len(),
+        });
+    }
+    entry
+        .branch_summary()
+        .map(|summary| SessionTreeRowContent::BranchSummary {
+            text: normalized_text(summary.summary),
+        })
+}
+
+fn pending_tool_content(message: &Message) -> Option<SessionTreeRowContent> {
+    let invocations = message
+        .get_tool_call_blocks()
+        .iter()
+        .filter_map(|block| {
+            let ContentBlock::ToolCall {
+                name, arguments, ..
+            } = block
+            else {
+                return None;
+            };
+            Some(SessionTreeToolInvocation {
+                name: normalized_tool_name(name),
+                arguments: arguments.clone(),
+            })
+        })
         .collect::<Vec<_>>();
-    for entry_id in ordered.into_iter().rev() {
-        stack.push(entry_id);
-    }
+    (!invocations.is_empty()).then_some(SessionTreeRowContent::Tool {
+        invocations,
+        pending: true,
+    })
 }
 
-fn mark_default_folded_rows(rows: &mut [SessionTreeRow]) {
-    let folded_ids = {
-        let hidden_entry_ids = rows
-            .iter()
-            .filter(|row| row.hidden_by_default)
-            .map(|row| row.entry_id.as_str())
-            .collect::<HashSet<_>>();
-        let parent_by_id = rows
-            .iter()
-            .map(|row| (row.entry_id.as_str(), row.parent_id.as_deref()))
-            .collect::<HashMap<_, _>>();
-        let unhidden_indices = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                (!hidden_entry_ids.contains(row.entry_id.as_str())).then_some(index)
-            })
-            .collect::<Vec<_>>();
-        let unhidden_parent_by_id = visible_parent_by_id(rows, &unhidden_indices, &parent_by_id);
-        let child_counts = foldable_child_counts_from_parent_map(&unhidden_parent_by_id);
-        rows.iter()
-            .filter(|row| !row.on_active_path)
-            .filter(|row| {
-                child_counts
-                    .get(row.entry_id.as_str())
-                    .copied()
-                    .unwrap_or_default()
-                    > 0
-            })
-            .map(|row| row.entry_id.clone())
-            .collect::<HashSet<_>>()
-    };
-    for row in rows.iter_mut() {
-        row.folded_by_default = folded_ids.contains(&row.entry_id);
-    }
-}
-
-fn nearest_visible_ancestor<'a>(
-    row: &'a SessionTreeRow,
-    visible_ids: &HashSet<&'a str>,
-    parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> Option<&'a str> {
-    let mut remaining = parent_by_id.len();
-    let mut parent_id = row.parent_id.as_deref();
+fn ancestor_invocation(
+    result_entry: &SessionEntry,
+    call_id: &str,
+    entries_by_id: &HashMap<&str, &SessionEntry>,
+) -> Option<(String, String, serde_json::Value)> {
+    let mut parent_id = result_entry.parent_id();
+    let mut remaining = entries_by_id.len();
     while let Some(id) = parent_id {
-        if visible_ids.contains(id) {
-            return Some(id);
+        let entry = entries_by_id.get(id)?;
+        if let Some(message) = entry.message() {
+            for block in message.get_tool_call_blocks() {
+                if let ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    ..
+                } = block
+                    && id == call_id
+                {
+                    return Some((id.clone(), name.clone(), arguments.clone()));
+                }
+            }
         }
         if remaining == 0 {
             return None;
         }
         remaining -= 1;
-        parent_id = parent_by_id.get(id).copied().flatten();
+        parent_id = entry.parent_id();
     }
     None
 }
 
-fn visible_parent_by_id<'a>(
-    rows: &'a [SessionTreeRow],
-    visible_indices: &[usize],
-    parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, Option<&'a str>> {
-    let visible_ids = visible_indices
-        .iter()
-        .map(|index| rows[*index].entry_id.as_str())
-        .collect::<HashSet<_>>();
-    visible_indices
-        .iter()
-        .map(|index| {
-            let row = &rows[*index];
-            (
-                row.entry_id.as_str(),
-                nearest_visible_ancestor(row, &visible_ids, parent_by_id),
-            )
-        })
-        .collect()
-}
-
-fn child_counts_from_parent_map<'a>(
-    visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, usize> {
-    let mut child_counts = HashMap::<&str, usize>::new();
-    for parent_id in visible_parent_by_id.values().copied().flatten() {
-        *child_counts.entry(parent_id).or_default() += 1;
+fn nearest_semantic_parent(
+    entry: &SessionEntry,
+    entries_by_id: &HashMap<&str, &SessionEntry>,
+    semantic_ids: &HashSet<&str>,
+) -> Option<String> {
+    let mut parent_id = entry.parent_id();
+    let mut remaining = entries_by_id.len();
+    while let Some(id) = parent_id {
+        if semantic_ids.contains(id) {
+            return Some(id.to_string());
+        }
+        let parent = entries_by_id.get(id)?;
+        if remaining == 0 {
+            return None;
+        }
+        remaining -= 1;
+        parent_id = parent.parent_id();
     }
-    child_counts
+    None
 }
 
-fn foldable_child_counts_from_parent_map<'a>(
-    visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, usize> {
-    let child_counts = child_counts_from_parent_map(visible_parent_by_id);
-    child_counts
-        .iter()
-        .filter_map(|(entry_id, child_count)| {
-            let parent_id = visible_parent_by_id.get(entry_id).copied().flatten();
-            let parent_branches =
-                parent_id.is_some_and(|id| child_counts.get(id).copied().unwrap_or_default() > 1);
-            (parent_id.is_none() || parent_branches).then_some((*entry_id, *child_count))
-        })
-        .collect()
+fn normalized_tool_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        "tool".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn normalized_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

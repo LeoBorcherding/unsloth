@@ -34,10 +34,16 @@ impl App {
                 editor_text,
             } => {
                 self.apply_session_projection(projection);
-                if let Some(editor_text) =
-                    editor_text.as_deref().or(stream_rewind_prompt.as_deref())
+                if self.state.input_is_empty()
+                    && let Some(editor_text) =
+                        editor_text.as_deref().or(stream_rewind_prompt.as_deref())
                 {
                     self.state.restore_prompt_text(editor_text);
+                }
+                if !was_stream_rewind
+                    && matches!(self.state.view.overlay, crate::state::Overlay::Tree(_))
+                {
+                    self.state.view.overlay = crate::state::Overlay::None;
                 }
                 let status = if was_stream_rewind {
                     "Stream rewound"
@@ -49,10 +55,11 @@ impl App {
             }
             TreeNavigationOutcome::Cancelled => {
                 self.state.view.finish_stream("Operation aborted");
+                self.restore_tree_overlay_after_operation("Tree navigation cancelled");
                 self.state.set_status("Operation aborted");
             }
             TreeNavigationOutcome::Failed(message) => {
-                self.state.fail_stream(message);
+                self.fail_tree_navigation(message);
             }
         }
     }

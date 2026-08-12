@@ -349,8 +349,6 @@ pub struct ModelRetryScheduled {
     pub delay: Duration,
     pub retry_after: Option<Duration>,
     pub reason: String,
-
-    pub removed_from_active_context: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -13,7 +13,7 @@ use crate::session_tree::{
     CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
     SessionEntry, SessionEntryPayload, SessionFileContextRecord, SessionForkOrigin, SessionHeader,
     SessionLeafTarget, SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot,
-    SessionRevision, SessionSelection, SessionTranscript, SessionTreeRowKind, SessionTreeSnapshot,
+    SessionRevision, SessionSelection, SessionTranscript, SessionTreeSnapshot,
     TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
     parse_entry_line as parse_session_entry_line, parse_tree,
     summary::parse_header_line as parse_session_header_line,
@@ -1098,11 +1098,11 @@ impl CachedSession {
                 "Session tree selection references missing entry '{selected_entry_id}'"
             ))
         })?;
-        if SessionTreeRowKind::from_entry(entry).is_some() {
+        if entry.is_tree_selectable() {
             let editor_text = entry.user_prompt_text();
             let target_leaf = editor_text.as_ref().map_or_else(
                 || SessionLeafTarget::Entry(entry.id().to_string()),
-                |_| SessionLeafTarget::from_entry_id(entry.parent_id().map(ToString::to_string)),
+                |text| self.editable_user_target(entry, text),
             );
             return Ok(SessionSelection {
                 selected_entry_id: entry.id().to_string(),
@@ -1121,6 +1121,30 @@ impl CachedSession {
             target_leaf: SessionLeafTarget::Entry(entry.id().to_string()),
             editor_text: None,
         })
+    }
+    fn editable_user_target(&self, entry: &SessionEntry, text: &str) -> SessionLeafTarget {
+        let direct_parent = entry.parent_id().map(ToString::to_string);
+        let mut current = entry
+            .parent_id()
+            .and_then(|parent_id| self.entry(parent_id));
+
+        while let Some(ancestor) = current {
+            if ancestor.user_prompt_text().is_some() {
+                break;
+            }
+            if let Some(command) = ancestor.prompt_command()
+                && command.text == text
+            {
+                return SessionLeafTarget::from_entry_id(
+                    ancestor.parent_id().map(ToString::to_string),
+                );
+            }
+            current = ancestor
+                .parent_id()
+                .and_then(|parent_id| self.entry(parent_id));
+        }
+
+        SessionLeafTarget::from_entry_id(direct_parent)
     }
 
     fn resolve_stream_rewind(&self, active_entry_id: &str) -> Result<SessionSelection> {

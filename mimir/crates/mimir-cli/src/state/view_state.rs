@@ -5,16 +5,14 @@ use ratatui::layout::Rect;
 use crate::commands::CommandPalette;
 
 use super::overlay::Overlay;
-use super::{PlanControlFocus, PlanState, TextSelection, TranscriptState, TreeActionChooser};
+use super::{PlanControlFocus, PlanState, TextSelection, TranscriptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputSurface {
     Overlay,
+
     UserRequest,
-    TreeAction {
-        prompt_empty: bool,
-        custom_selected: bool,
-    },
+    TreeOverlay,
     PlanReview {
         plan_view_open: bool,
         prompt_empty: bool,
@@ -152,21 +150,15 @@ impl ViewState {
         plan: &PlanState,
         transcript: &TranscriptState,
         prompt_empty: bool,
-        tree_action: Option<&TreeActionChooser>,
     ) -> InputSurface {
+        if matches!(self.overlay, Overlay::Tree(_)) {
+            return InputSurface::TreeOverlay;
+        }
         if self.overlay.is_open() {
             return InputSurface::Overlay;
         }
         if transcript.active_user_request().is_some() {
             return InputSurface::UserRequest;
-        }
-        if let Some(action) = tree_action
-            && !self.is_streaming
-        {
-            return InputSurface::TreeAction {
-                prompt_empty,
-                custom_selected: action.selected_is_custom_summary(),
-            };
         }
         if !self.is_streaming && plan.review_is_pending() {
             return InputSurface::PlanReview {
@@ -194,12 +186,7 @@ mod tests {
     use crate::commands::CommandPalette;
     use crate::plan::PlanDocument;
 
-    use crate::state::TreeActionTarget;
-
-    use super::{
-        InputSurface, Overlay, PlanControlFocus, PlanState, TranscriptState, TreeActionChooser,
-        ViewState,
-    };
+    use super::{InputSurface, Overlay, PlanControlFocus, PlanState, TranscriptState, ViewState};
 
     fn plan_document() -> PlanDocument {
         PlanDocument::new(
@@ -217,7 +204,7 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::Prompt
         );
     }
@@ -232,13 +219,13 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::Overlay
         );
 
         view.overlay = Overlay::None;
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::PlanReview {
                 plan_view_open: false,
                 prompt_empty: true,
@@ -269,26 +256,21 @@ mod tests {
         ));
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::UserRequest
         );
     }
 
-    fn input_surface_prioritizes_tree_action_over_plan_review() {
-        let view = ViewState::default();
+    fn input_surface_prioritizes_tree_overlay_over_plan_review() {
+        let mut view = ViewState::default();
+        view.overlay = Overlay::Tree(Box::new(crate::state::TreeOverlay::with_error("test")));
         let mut plan = PlanState::new();
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();
-        let tree_action = TreeActionChooser::new(TreeActionTarget {
-            selected_entry_id: "user-1".to_string(),
-        });
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, Some(&tree_action)),
-            InputSurface::TreeAction {
-                prompt_empty: true,
-                custom_selected: false
-            }
+            view.input_surface(&plan, &transcript, true),
+            InputSurface::TreeOverlay
         );
     }
 
@@ -301,7 +283,7 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::PlanView {
                 prompt_empty: true,
                 focus: PlanControlFocus::Actions,
@@ -311,7 +293,7 @@ mod tests {
 
         view.finish_stream("Ready");
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::PlanReview {
                 plan_view_open: true,
                 prompt_empty: true,
@@ -327,13 +309,13 @@ mod tests {
         transcript.open_latest_assistant();
 
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::TranscriptExpansion
         );
 
         plan.open_view();
         assert_eq!(
-            view.input_surface(&plan, &transcript, true, None),
+            view.input_surface(&plan, &transcript, true),
             InputSurface::PlanView {
                 prompt_empty: true,
                 focus: PlanControlFocus::Actions,
@@ -358,8 +340,8 @@ mod tests {
                 input_surface_prioritizes_user_request_over_plan_review,
             ),
             (
-                "input_surface_prioritizes_tree_action_over_plan_review",
-                input_surface_prioritizes_tree_action_over_plan_review,
+                "input_surface_prioritizes_tree_overlay_over_plan_review",
+                input_surface_prioritizes_tree_overlay_over_plan_review,
             ),
             (
                 "input_surface_keeps_streaming_plan_review_on_plan_view_surface",

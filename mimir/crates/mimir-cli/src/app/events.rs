@@ -163,10 +163,23 @@ pub enum AppEvent {
         session_id: String,
         result: Result<Arc<cersei_memory::SessionTreeSnapshot>, String>,
     },
+    TreeForkFinished {
+        request_id: u64,
+        source_session_id: String,
+        result: Box<Result<TreeForkResult, String>>,
+    },
     NewSession,
     OpenTree,
     Cancel,
     Quit,
+}
+
+#[derive(Debug)]
+pub struct TreeForkResult {
+    pub target_session_id: String,
+    pub projection: Arc<cersei_memory::SessionProjectionSnapshot>,
+    pub editor_text: Option<String>,
+    pub copied_plan_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]

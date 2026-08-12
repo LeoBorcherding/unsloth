@@ -17,7 +17,7 @@ use crate::state::{
 
 use super::{
     AgentRebuildState, App, PendingSessionAgentAttach, PendingSessionResume, QUIT_CONFIRM_STATUS,
-    events::{AppEvent, RebuiltAgent},
+    events::{AppEvent, RebuiltAgent, TreeForkResult},
 };
 
 const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -523,6 +523,7 @@ impl App {
     pub(super) fn start_new_session(&mut self) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups_for_transition();
         self.cancel_pending_agent_rebuild();
+        self.cancel_pending_tree_fork_for_transition();
 
         self.clear_stream_control();
         self.pending_session_resume = None;
@@ -674,6 +675,7 @@ impl App {
     ) -> color_eyre::Result<()> {
         self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
+        self.cancel_pending_tree_fork_for_transition();
 
         self.clear_stream_control();
         self.session.hard_cancel();
@@ -809,8 +811,12 @@ impl App {
 
     pub(super) fn start_tree_navigation(&mut self, selection: TreeNavigationSelection) {
         if !self.session.has_agent() {
-            self.state
-                .push_system("No agent is connected yet. Type / and choose /model.");
+            if !self
+                .restore_tree_overlay_after_operation("Connect a model before navigating the tree")
+            {
+                self.state
+                    .push_system("No agent is connected yet. Type / and choose /model.");
+            }
             self.state.set_status("No agent attached");
             return;
         }
@@ -822,109 +828,160 @@ impl App {
             summary: selection.summary,
         };
         if let Err(error) = self.session.navigate_tree(request) {
-            self.state.fail_stream(error.to_string());
+            if !self.restore_tree_overlay_after_operation(error.to_string()) {
+                self.state.fail_stream(error.to_string());
+            }
             return;
         }
 
-        self.state.view.overlay = Overlay::None;
         self.state.begin_tree_navigation();
     }
 
+    pub(super) fn restore_tree_overlay_after_operation(
+        &mut self,
+        message: impl Into<String>,
+    ) -> bool {
+        let Overlay::Tree(tree) = &mut self.state.view.overlay else {
+            return false;
+        };
+        tree.fail_operation(message);
+        self.state.request_redraw();
+        true
+    }
+
+    pub(super) fn fail_tree_navigation(&mut self, message: &str) {
+        self.state.view.finish_stream("Error");
+        if self.restore_tree_overlay_after_operation(message) {
+            self.state.set_status("Tree navigation failed");
+        } else {
+            self.state.fail_stream(message);
+        }
+    }
+
+    pub(super) async fn start_tree_fork(&mut self, selection: TreeActionTarget) {
+        if let Some(pending) = self.pending_tree_fork.take() {
+            pending.cancellation.cancel();
+        }
+        self.cancel_pending_follow_ups().await;
+        self.cancel_pending_agent_rebuild();
+        self.clear_stream_control();
+        self.state.end_parent_agent_execution();
+        self.pending_mcp_command = None;
+        self.cancel_pending_compression();
+
+        let request_id = self.next_background_request_id();
+        let source_session_id = self.session_config.id.clone();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        self.pending_tree_fork = Some(super::PendingTreeFork {
+            request_id,
+            source_session_id: source_session_id.clone(),
+            cancellation: cancellation.clone(),
+        });
+        let memory = self.memory.clone();
+        let plan_store = self.plan_store.clone();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = create_tree_fork(
+                &memory,
+                &plan_store,
+                &source_session_id,
+                &selection,
+                &cancellation,
+            )
+            .await
+            .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(AppEvent::TreeForkFinished {
+                request_id,
+                source_session_id,
+                result: Box::new(result),
+            }));
+        });
+    }
+
+    pub(super) fn cancel_pending_tree_fork_for_transition(&mut self) {
+        if let Some(pending) = self.pending_tree_fork.take() {
+            pending.cancellation.cancel();
+        }
+    }
+
+    pub(super) fn cancel_tree_fork(&mut self) -> bool {
+        let Some(pending) = self.pending_tree_fork.as_ref() else {
+            return false;
+        };
+        pending.cancellation.cancel();
+        self.restore_tree_overlay_after_operation("Tree fork cancelled");
+        self.state.set_status("Operation aborted");
+        true
+    }
+
+    pub(super) async fn handle_tree_fork_finished(
+        &mut self,
+        request_id: u64,
+        source_session_id: &str,
+        result: Result<TreeForkResult, String>,
+    ) -> color_eyre::Result<()> {
+        let Some(pending) = self.pending_tree_fork.as_ref() else {
+            if let Ok(result) = result {
+                cleanup_tree_fork_result(&self.memory, &result).await;
+            }
+            return Ok(());
+        };
+        if pending.request_id != request_id
+            || pending.source_session_id != source_session_id
+            || self.session_config.id != source_session_id
+        {
+            if let Ok(result) = result {
+                cleanup_tree_fork_result(&self.memory, &result).await;
+            }
+            return Ok(());
+        }
+        let pending = self
+            .pending_tree_fork
+            .take()
+            .expect("matched tree fork must remain pending");
+        if pending.cancellation.is_cancelled() {
+            if let Ok(result) = result {
+                cleanup_tree_fork_result(&self.memory, &result).await;
+            }
+            return Ok(());
+        }
+        match result {
+            Ok(result) => self.apply_tree_fork_result(result),
+            Err(error) => {
+                self.restore_tree_overlay_after_operation(&error);
+                self.state.set_status("Tree fork failed");
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(super) async fn fork_tree_session(
         &mut self,
         selection: TreeActionTarget,
     ) -> color_eyre::Result<()> {
-        self.cancel_pending_follow_ups().await;
-        self.cancel_pending_agent_rebuild();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let result = create_tree_fork(
+            &self.memory,
+            &self.plan_store,
+            &self.session_config.id,
+            &selection,
+            &cancellation,
+        )
+        .await?;
+        self.apply_tree_fork_result(result)
+    }
 
-        self.clear_stream_control();
-        self.session.hard_cancel();
-
-        self.state.end_parent_agent_execution();
-        self.pending_mcp_command = None;
-
-        self.cancel_pending_compression();
+    fn apply_tree_fork_result(&mut self, result: TreeForkResult) -> color_eyre::Result<()> {
         self.session.clear_plan_artifact();
-
-        let source_session_id = self.session_config.id.clone();
-        let target_session_id = cersei_memory::new_session_id();
-        let resolved = self
-            .memory
-            .resolve_session_selection(&source_session_id, &selection.selected_entry_id)
-            .await?;
-        let target_leaf = resolved.target_leaf.clone();
-        let editor_text = resolved.editor_text;
-        let source_projection = self
-            .memory
-            .project_session(&source_session_id, target_leaf.clone())
-            .await?;
-        let source_plan = if let Some(lifecycle) = source_projection.plan_lifecycle.as_ref() {
-            let snapshot = self
-                .plan_store
-                .artifact_snapshot(&source_session_id, &lifecycle.artifact);
-            let document = crate::plan::PlanStore::load_artifact(&snapshot)?.ok_or_else(|| {
-                color_eyre::eyre::eyre!(
-                    "active plan artifact '{}' is missing",
-                    snapshot.path().display()
-                )
-            })?;
-            Some((lifecycle.clone(), document))
-        } else {
-            None
-        };
-        self.memory
-            .fork(
-                &source_session_id,
-                &selection.selected_entry_id,
-                &target_session_id,
-                target_leaf.clone(),
-            )
-            .await?;
-
-        if let Some((mut lifecycle, source_document)) = source_plan {
-            let forked_document = match self.plan_store.copy_for_session(
-                &target_session_id,
-                &source_document,
-                &lifecycle.artifact.display_name,
-            ) {
-                Ok(document) => document,
-                Err(error) => {
-                    let _ = self.memory.delete_session(&target_session_id).await;
-                    return Err(error);
-                }
-            };
-            lifecycle.artifact = cersei_types::PlanArtifactIdentity::new(
-                forked_document.slug.clone(),
-                forked_document.slug.clone(),
-                lifecycle.artifact.display_name,
-            );
-            if let Err(error) = self
-                .memory
-                .append_entries(
-                    &target_session_id,
-                    cersei_memory::SessionAppendParent::Active,
-                    &[cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)],
-                )
-                .await
-            {
-                let _ = std::fs::remove_file(&forked_document.path);
-                let _ = self.memory.delete_session(&target_session_id).await;
-                return Err(error.into());
-            }
-        }
-
-        self.session_config.id = target_session_id;
+        self.session_config.id = result.target_session_id;
         self.subagents.reset(self.session_config.id.clone());
         self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
-        let projection = self
-            .memory
-            .project_session(&self.session_config.id, SessionLeafTarget::Default)
-            .await?;
-        self.apply_session_projection(&projection);
+        self.apply_session_projection(&result.projection);
 
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.attach_agent_for_projection(&provider, &projection)?;
+            self.attach_agent_for_projection(&provider, &result.projection)?;
             "Forked session"
         } else {
             self.session.detach_agent();
@@ -932,7 +989,9 @@ impl App {
         };
 
         self.state.view.overlay = Overlay::None;
-        if let Some(prompt) = editor_text {
+        if self.state.input_is_empty()
+            && let Some(prompt) = result.editor_text
+        {
             self.state.restore_prompt_text(&prompt);
         }
         self.state.set_status(status);
@@ -1031,4 +1090,95 @@ impl App {
             input
         }
     }
+}
+
+async fn create_tree_fork(
+    memory: &cersei_memory::JsonlSessionStore,
+    plan_store: &crate::plan::PlanStore,
+    source_session_id: &str,
+    selection: &TreeActionTarget,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> color_eyre::Result<TreeForkResult> {
+    color_eyre::eyre::ensure!(!cancellation.is_cancelled(), "Tree fork cancelled");
+    let target_session_id = cersei_memory::new_session_id();
+    let resolved = memory
+        .resolve_session_selection(source_session_id, &selection.selected_entry_id)
+        .await?;
+    let target_leaf = resolved.target_leaf.clone();
+    let source_projection = memory
+        .project_session(source_session_id, target_leaf.clone())
+        .await?;
+    let source_plan = if let Some(lifecycle) = source_projection.plan_lifecycle.as_ref() {
+        let snapshot = plan_store.artifact_snapshot(source_session_id, &lifecycle.artifact);
+        let document = crate::plan::PlanStore::load_artifact(&snapshot)?.ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "active plan artifact '{}' is missing",
+                snapshot.path().display()
+            )
+        })?;
+        Some((lifecycle.clone(), document))
+    } else {
+        None
+    };
+    color_eyre::eyre::ensure!(!cancellation.is_cancelled(), "Tree fork cancelled");
+
+    memory
+        .fork(
+            source_session_id,
+            &selection.selected_entry_id,
+            &target_session_id,
+            target_leaf,
+        )
+        .await?;
+    let mut copied_plan_path = None;
+    let operation = async {
+        if let Some((mut lifecycle, source_document)) = source_plan {
+            let forked_document = plan_store.copy_for_session(
+                &target_session_id,
+                &source_document,
+                &lifecycle.artifact.display_name,
+            )?;
+            copied_plan_path = Some(forked_document.path.clone());
+            lifecycle.artifact = cersei_types::PlanArtifactIdentity::new(
+                forked_document.slug.clone(),
+                forked_document.slug.clone(),
+                lifecycle.artifact.display_name,
+            );
+            memory
+                .append_entries(
+                    &target_session_id,
+                    cersei_memory::SessionAppendParent::Active,
+                    &[cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)],
+                )
+                .await?;
+        }
+        color_eyre::eyre::ensure!(!cancellation.is_cancelled(), "Tree fork cancelled");
+        let projection = memory
+            .project_session(&target_session_id, SessionLeafTarget::Default)
+            .await?;
+        Ok::<_, color_eyre::Report>(TreeForkResult {
+            target_session_id: target_session_id.clone(),
+            projection,
+            editor_text: resolved.editor_text,
+            copied_plan_path: copied_plan_path.clone(),
+        })
+    }
+    .await;
+    if operation.is_err() {
+        if let Some(path) = copied_plan_path {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = memory.delete_session(&target_session_id).await;
+    }
+    operation
+}
+
+async fn cleanup_tree_fork_result(
+    memory: &cersei_memory::JsonlSessionStore,
+    result: &TreeForkResult,
+) {
+    if let Some(path) = result.copied_plan_path.as_ref() {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = memory.delete_session(&result.target_session_id).await;
 }

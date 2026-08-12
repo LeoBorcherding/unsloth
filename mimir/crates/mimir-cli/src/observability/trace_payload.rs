@@ -407,8 +407,6 @@ fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
                 "delayMs": retry.delay.as_millis(),
                 "retryAfterMs": retry.retry_after.map(|delay| delay.as_millis()),
                 "reason": retry.reason,
-
-                "removedFromActiveContext": retry.removed_from_active_context,
             }),
         ),
 

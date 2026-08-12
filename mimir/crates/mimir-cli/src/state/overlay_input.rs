@@ -2,11 +2,12 @@ use crate::commands::{
     CommandId, CommandPalette, TuiCommand, command_for_item, parse_inline_command,
 };
 use crate::session::SessionListItem;
+use crate::state::overlay::TreeOverlayActionChoice;
 use crate::state::{
     AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
     ModelOverlayAction, ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay,
-    SettingsChange, SettingsOverlay, TextEdit, TextEditKey, TextEditModifiers, TreeActionTarget,
-    TreeOverlay,
+    SettingsChange, SettingsOverlay, TextEdit, TextEditKey, TextEditModifiers, TreeMode,
+    TreeNavigationSelection, TreeOverlay,
 };
 use cersei_tools::web_search::WebSearchProvider;
 
@@ -19,6 +20,9 @@ pub(crate) enum OverlayInputAction {
     EditText(TextEdit),
     MoveLeft,
     MoveRight,
+
+    PageDown,
+    PageUp,
     Next,
     Previous,
 }
@@ -52,7 +56,9 @@ pub(crate) enum OverlayEffect {
         message: String,
     },
     RefreshSubagents,
-    BeginTreeAction(TreeActionTarget),
+    NavigateTree(TreeNavigationSelection),
+    ForkTree(crate::state::TreeActionTarget),
+    CancelTreeOperation,
 
     StartChatGptBrowserOAuth,
     SubmitChatGptBrowserOAuth {
@@ -228,6 +234,7 @@ fn handle_agents_key(agents: &mut AgentsOverlay, action: OverlayInputAction) -> 
             agents.apply_message_edit(edit);
             OverlayEffect::None
         }
+        OverlayInputAction::PageDown | OverlayInputAction::PageUp => OverlayEffect::None,
     }
 }
 
@@ -244,6 +251,59 @@ fn agents_effect(action: AgentsAction) -> OverlayEffect {
 }
 
 fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> OverlayEffect {
+    match tree.mode {
+        TreeMode::Browse => handle_tree_browse_key(tree, action),
+        TreeMode::Search => match action {
+            OverlayInputAction::Back => {
+                tree.back();
+                OverlayEffect::None
+            }
+            OverlayInputAction::Activate => {
+                tree.mode = TreeMode::Browse;
+                OverlayEffect::None
+            }
+            OverlayInputAction::EditText(edit) => {
+                tree.apply_search_edit(edit);
+                OverlayEffect::None
+            }
+            _ => OverlayEffect::None,
+        },
+        TreeMode::Actions => match action {
+            OverlayInputAction::Back => {
+                tree.back();
+                OverlayEffect::None
+            }
+            OverlayInputAction::Previous | OverlayInputAction::BackTab => {
+                tree.select_previous_action();
+                OverlayEffect::None
+            }
+            OverlayInputAction::Next | OverlayInputAction::Tab => {
+                tree.select_next_action();
+                OverlayEffect::None
+            }
+            OverlayInputAction::Activate => activate_tree_action(tree),
+            _ => OverlayEffect::None,
+        },
+        TreeMode::CustomSummary => match action {
+            OverlayInputAction::Back => {
+                tree.back();
+                OverlayEffect::None
+            }
+            OverlayInputAction::Activate => commit_tree_navigation(tree),
+            OverlayInputAction::EditText(edit) => {
+                tree.apply_custom_summary_edit(edit);
+                OverlayEffect::None
+            }
+            _ => OverlayEffect::None,
+        },
+        TreeMode::Busy => match action {
+            OverlayInputAction::Back => OverlayEffect::CancelTreeOperation,
+            _ => OverlayEffect::None,
+        },
+    }
+}
+
+fn handle_tree_browse_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> OverlayEffect {
     match action {
         OverlayInputAction::Back => OverlayEffect::Close,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
@@ -254,19 +314,56 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
             tree.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => tree
-            .action_target()
-            .map_or(OverlayEffect::None, OverlayEffect::BeginTreeAction),
-        OverlayInputAction::EditText(_) => OverlayEffect::None,
+        OverlayInputAction::PageUp => {
+            tree.page_up(10);
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageDown => {
+            tree.page_down(10);
+            OverlayEffect::None
+        }
+        OverlayInputAction::Activate => {
+            tree.open_actions();
+            OverlayEffect::None
+        }
+        OverlayInputAction::EditText(edit) => match edit.plain_character() {
+            Some('/') => {
+                tree.begin_search();
+                OverlayEffect::None
+            }
+            Some('f' | 'F') => {
+                tree.cycle_filter();
+                OverlayEffect::None
+            }
+            _ => OverlayEffect::None,
+        },
         OverlayInputAction::MoveLeft => {
-            tree.fold_selected();
+            tree.fold_or_select_previous_branch();
             OverlayEffect::None
         }
         OverlayInputAction::MoveRight => {
-            tree.unfold_selected();
+            tree.unfold_or_select_next_branch();
             OverlayEffect::None
         }
     }
+}
+
+fn activate_tree_action(tree: &mut TreeOverlay) -> OverlayEffect {
+    if tree.selected_action() == TreeOverlayActionChoice::CustomSummary {
+        tree.begin_custom_summary();
+        return OverlayEffect::None;
+    }
+    if tree.selected_action() == TreeOverlayActionChoice::ForkSession {
+        return tree
+            .action_target()
+            .map_or(OverlayEffect::None, OverlayEffect::ForkTree);
+    }
+    commit_tree_navigation(tree)
+}
+
+fn commit_tree_navigation(tree: &TreeOverlay) -> OverlayEffect {
+    tree.navigation_selection()
+        .map_or(OverlayEffect::None, OverlayEffect::NavigateTree)
 }
 
 fn handle_settings_key(
@@ -291,7 +388,9 @@ fn handle_settings_key(
             let change = settings.increase_selected();
             settings_effect(settings, change)
         }
-        OverlayInputAction::EditText(_) => OverlayEffect::None,
+        OverlayInputAction::EditText(_)
+        | OverlayInputAction::PageDown
+        | OverlayInputAction::PageUp => OverlayEffect::None,
     }
 }
 
@@ -335,7 +434,10 @@ fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> Ove
             model.apply_filter_edit(edit);
             OverlayEffect::None
         }
-        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => OverlayEffect::None,
+        OverlayInputAction::MoveLeft
+        | OverlayInputAction::MoveRight
+        | OverlayInputAction::PageDown
+        | OverlayInputAction::PageUp => OverlayEffect::None,
     }
 }
 
@@ -749,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_activation_begins_inline_action_target() {
+    fn tree_activation_opens_overlay_actions() {
         let transcript = SessionTranscript {
             header: None,
             entries: vec![SessionEntry::new_message(
@@ -767,11 +869,14 @@ mod tests {
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
+        assert_eq!(effect, OverlayEffect::None);
+        let Overlay::Tree(tree) = overlay else {
+            panic!("expected tree overlay");
+        };
+        assert_eq!(tree.mode, TreeMode::Actions);
         assert_eq!(
-            effect,
-            OverlayEffect::BeginTreeAction(TreeActionTarget {
-                selected_entry_id: "entry".to_string()
-            })
+            tree.selected_row().map(|row| row.entry_id.as_str()),
+            Some("entry")
         );
     }
 }

@@ -9,7 +9,6 @@ mod input;
 mod layout;
 mod plan_controls;
 mod transcript_controls;
-mod tree_actions;
 mod user_request;
 
 pub(crate) use editor::{PromptRenderCache, PromptVerticalDirection, prompt_vertical_target};
@@ -23,9 +22,6 @@ use plan_controls::{
     plan_view_control_is_visible, render_plan_review_area, render_plan_view_control_area,
 };
 use transcript_controls::render_transcript_controls;
-use tree_actions::{
-    render_tree_action_area, tree_action_area_height, tree_action_chooser_is_visible,
-};
 use user_request::{
     render_user_request_action_chooser, user_request_action_chooser_is_visible,
     user_request_area_height,
@@ -53,8 +49,6 @@ pub(super) fn prompt_area_height_cached(
 ) -> u16 {
     if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width, cache)
-    } else if tree_action_chooser_is_visible(app) {
-        tree_action_area_height(app, prompt_width, cache)
     } else if plan_action_chooser_is_visible(app) {
         plan_review_area_height(app, prompt_width, cache)
     } else if plan_view_control_is_visible(app) {
@@ -75,7 +69,6 @@ pub(super) const fn prompt_area_width(root_width: u16, prompt_full_width: bool) 
 pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
     app.state.transcript.transcript_expansion_is_open()
         || user_request_action_chooser_is_visible(app)
-        || tree_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
         || plan_view_control_is_visible(app)
 }
@@ -107,11 +100,6 @@ pub(super) fn render_prompt_area_cached(
             cache,
             buf,
         );
-        return;
-    }
-
-    if tree_action_chooser_is_visible(app) {
-        render_tree_action_area(app, area, cache, buf);
         return;
     }
 

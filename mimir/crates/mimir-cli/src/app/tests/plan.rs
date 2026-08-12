@@ -1852,7 +1852,7 @@ fn plan_prompt_without_agent_does_not_mark_submit_pending() {
 }
 
 #[tokio::test]
-async fn fork_flow_reowns_persisted_plan_artifact() {
+async fn fork_flow_reowns_saved_plan_artifact() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
@@ -1873,7 +1873,7 @@ async fn fork_flow_reowns_persisted_plan_artifact() {
         .save_submitted(&session_config.id, &submitted_plan("Forked Plan"))
         .expect("source plan should save");
     let source_lifecycle = source_document.lifecycle(
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        cersei_memory::PlanLifecycleStatus::SavedStopped,
         Some("submit-plan".to_string()),
     );
     memory

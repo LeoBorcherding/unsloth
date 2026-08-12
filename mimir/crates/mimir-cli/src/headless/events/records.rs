@@ -237,8 +237,6 @@ pub(in crate::headless) fn event_record(
             "max_attempts": retry.max_attempts,
             "delay_ms": retry.delay.as_millis(),
             "retry_after_ms": retry.retry_after.map(|delay| delay.as_millis()),
-
-            "removed_from_active_context": retry.removed_from_active_context,
         }),
 
         EventOutcome::ExecutionStarted(snapshot) => json!({

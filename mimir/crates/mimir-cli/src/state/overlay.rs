@@ -17,7 +17,10 @@ pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
 pub use self::settings::{SettingsChange, SettingsOverlay};
-pub use self::tree::{TreeActionTarget, TreeNavigationSelection, TreeOverlay};
+pub use self::tree::{
+    TreeActionChoice as TreeOverlayActionChoice, TreeActionTarget, TreeMode,
+    TreeNavigationSelection, TreeOverlay,
+};
 
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
@@ -53,7 +56,8 @@ impl Overlay {
                 true
             }
             Self::Agents(agents) => agents.insert_paste_text(text),
-            Self::Settings(_) | Self::Tree(_) | Self::None => false,
+            Self::Tree(tree) => tree.insert_paste_text(text),
+            Self::Settings(_) | Self::None => false,
         }
     }
 }

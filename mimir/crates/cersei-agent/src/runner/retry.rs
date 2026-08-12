@@ -1,5 +1,3 @@
-use cersei_memory::{SessionAppendItem, SessionAppendParent};
-use cersei_provider::CompletionResponse;
 use cersei_types::{CerseiError, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -82,7 +80,6 @@ pub(super) async fn handle_failed_provider_attempt(
         RetryRequest::Unchanged => *silent_attempt_retried = true,
         RetryRequest::Rebuild => *retry_count = retry_plan.attempt,
     }
-    let removed_from_active_context = persist_retry_failed_attempt(agent, &failed_response).await?;
     wait_for_retry(
         agent,
         event_tx,
@@ -91,7 +88,6 @@ pub(super) async fn handle_failed_provider_attempt(
         graceful_cancel,
         retry_plan,
         &error,
-        removed_from_active_context,
     )
     .await?;
     Ok(retry_plan.request)
@@ -109,7 +105,6 @@ async fn wait_for_retry(
     graceful_cancel: &CancellationToken,
     retry_plan: RetryPlan,
     error: &CerseiError,
-    removed_from_active_context: bool,
 ) -> Result<()> {
     match request::wait_before_assistant_retry(
         agent,
@@ -120,7 +115,6 @@ async fn wait_for_retry(
         retry_plan.attempt,
         retry_plan.max_retries,
         error,
-        removed_from_active_context,
     )
     .await
     {
@@ -134,30 +128,6 @@ async fn wait_for_retry(
             | request::ModelAttemptError::Failed { error, .. },
         ) => Err(error),
     }
-}
-
-pub(super) async fn persist_retry_failed_attempt(
-    agent: &Agent,
-    response: &CompletionResponse,
-) -> Result<bool> {
-    let (Some(memory), Some(session_id)) =
-        (&agent.integrations.memory, &agent.conversation.session_id)
-    else {
-        return Ok(false);
-    };
-    let active_leaf = memory.active_leaf_target(session_id).await?;
-    memory
-        .append_entries(
-            session_id,
-            SessionAppendParent::Active,
-            &[SessionAppendItem::Message(response.message.clone())],
-        )
-        .await
-        .map_err(CerseiError::from)?;
-    memory
-        .set_active_leaf_target(session_id, active_leaf)
-        .await?;
-    Ok(true)
 }
 
 pub(super) fn retry_refusal_reason(

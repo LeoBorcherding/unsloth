@@ -666,14 +666,24 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     let follow_up_rows = tree
         .rows
         .iter()
-        .filter(|row| row.prompt_text.as_deref() == Some("steer this"))
+        .filter(|row| {
+            matches!(
+                &row.content,
+                cersei_memory::SessionTreeRowContent::User { text } if text == "steer this"
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(follow_up_rows.len(), 1);
     let follow_up_row = follow_up_rows[0];
     let root_row = tree
         .rows
         .iter()
-        .find(|row| row.prompt_text.as_deref() == Some("long task"))
+        .find(|row| {
+            matches!(
+                &row.content,
+                cersei_memory::SessionTreeRowContent::User { text } if text == "long task"
+            )
+        })
         .expect("prior prompt should remain in the tree");
     assert_eq!(
         tree.rows
@@ -686,7 +696,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert!(
         tree.rows
             .iter()
-            .all(|row| row.kind != cersei_memory::SessionTreeRowKind::BranchSummary),
+            .all(|row| row.content.kind() != cersei_memory::SessionTreeRowKind::BranchSummary),
         "live steering should not create a branch summary"
     );
     assert_eq!(root_row.parent_id, None);
@@ -707,7 +717,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         .iter()
         .find(|row| Some(row.entry_id.as_str()) == tree.selected_entry_id.as_deref())
         .expect("selected active row should exist");
-    assert!(selected_row.is_active_leaf);
+    assert!(selected_row.on_active_path);
     let selected_index = tree
         .rows
         .iter()

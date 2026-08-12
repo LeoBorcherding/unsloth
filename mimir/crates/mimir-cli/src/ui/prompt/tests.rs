@@ -5,7 +5,7 @@ use crate::{
     commands::CommandPalette,
     state::{
         InputMode, LARGE_PASTE_CHAR_THRESHOLD, Overlay, TextEdit, TextEditKey, TextEditModifiers,
-        ToolStartedUpdate, TreeActionTarget,
+        ToolStartedUpdate,
     },
 };
 use cersei_agent::RunReferenceKind;
@@ -580,52 +580,6 @@ async fn plan_view_control_renders_above_prompt_editor() {
     assert!(row_is_blank(&buffer, area, 4));
     assert!(row_text(&buffer, area, 6).contains('>'));
     assert!(row_text(&buffer, area, 6).contains("Ask anything…"));
-}
-
-#[tokio::test]
-async fn tree_action_choices_render_inline_in_prompt_area() {
-    let mut app = App::new();
-    app.state.start_tree_action(TreeActionTarget {
-        selected_entry_id: "user-1".to_string(),
-    });
-    let area = Rect::new(0, 0, 100, 7);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!(row_is_blank(&buffer, area, 0));
-    assert_eq!(row_text(&buffer, area, 1).trim(), "Tree action");
-    assert!(row_is_blank(&buffer, area, 2));
-    let continue_row = row_text(&buffer, area, 3);
-    assert!(continue_row.starts_with("→ 1. Continue here"));
-    assert!(continue_row.contains("Continue from selected point."));
-    assert!(row_text(&buffer, area, 4).starts_with("  2. Summarize branch"));
-    assert!(row_text(&buffer, area, 5).starts_with("  3. Custom summary"));
-    assert!(row_text(&buffer, area, 6).starts_with("  4. Fork session"));
-}
-
-#[tokio::test]
-async fn tree_custom_summary_renders_prompt_editor_below_choices() {
-    let mut app = App::new();
-    app.state.start_tree_action(TreeActionTarget {
-        selected_entry_id: "user-1".to_string(),
-    });
-    app.state
-        .pending_tree_action_mut()
-        .expect("tree action should be pending")
-        .select_index(2);
-    let area = Rect::new(0, 0, 100, 10);
-    let mut buffer = Buffer::empty(area);
-
-    let mut cache = PromptRenderCache::default();
-
-    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
-
-    assert!(row_text(&buffer, area, 5).starts_with("→ 3. Custom summary"));
-    assert!(row_text(&buffer, area, 8).contains('>'));
-    assert!(row_text(&buffer, area, 8).contains("Ask anything…"));
 }
 
 #[tokio::test]

@@ -26,9 +26,10 @@ impl App {
                 let status = if self.take_stream_rewind_prompt().is_some() {
                     "Operation aborted"
                 } else {
-                    "Ready"
+                    "Tree navigation stopped"
                 };
                 self.state.view.finish_stream(status);
+                self.restore_tree_overlay_after_operation(status);
             }
         }
     }

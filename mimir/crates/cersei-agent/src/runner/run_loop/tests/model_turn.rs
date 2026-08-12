@@ -505,14 +505,13 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
         matches!(
             event,
             SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
-                if retry.attempt == 1 && retry.max_attempts == 1 && !retry.removed_from_active_context
+                if retry.attempt == 1 && retry.max_attempts == 1
         )
     }));
     let retries = handler_retries.lock().unwrap();
     assert_eq!(retries.len(), 1);
     assert_eq!(retries[0].attempt, 1);
     assert_eq!(retries[0].max_attempts, 1);
-    assert!(!retries[0].removed_from_active_context);
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -557,28 +556,25 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
     {
         let retries = retries.lock().unwrap();
         assert_eq!(retries.len(), 1);
-        assert!(
-            retries
-                .iter()
-                .all(|retry| retry.max_attempts == 1 && retry.removed_from_active_context)
-        );
+        assert!(retries.iter().all(|retry| retry.max_attempts == 1));
     }
 
-    let stored = memory
-        .load("retry-budget-exhausted")
+    let transcript = memory
+        .load_transcript("retry-budget-exhausted")
         .await
-        .expect("history should load after exhausted retry");
+        .expect("raw transcript should load after exhausted retry");
+    let stored = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::message)
+        .collect::<Vec<_>>();
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[0].display_text(), "retry until exhausted");
-    let Message::Assistant(assistant) = &stored[1] else {
+    let Message::Assistant(assistant) = stored[1] else {
         panic!("expected final failed assistant message");
     };
     assert_eq!(assistant.stop_reason, Some(StopReason::Error));
-    assert!(
-        stored[1]
-            .display_text()
-            .contains("transient provider outage")
-    );
+    assert!(stored[1].display_text().contains("transient provider outage"));
 }
 
 #[tokio::test]

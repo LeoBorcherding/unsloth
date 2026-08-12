@@ -4,7 +4,6 @@ use cersei_types::{
     ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
     PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
     PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, SessionBranchState, TaskIntent,
-    text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -463,49 +462,20 @@ impl SessionEntry {
         }
     }
 
+    /// Returns whether this persisted entry is a legal tree navigation point.
+    #[must_use]
+    pub(crate) fn is_tree_selectable(&self) -> bool {
+        matches!(
+            self.payload,
+            SessionEntryPayload::Message(_)
+                | SessionEntryPayload::Compaction(_)
+                | SessionEntryPayload::BranchSummary(_)
+        )
+    }
+
     pub(crate) fn is_branch_entry(&self) -> bool {
         !matches!(self.payload, SessionEntryPayload::ActiveLeaf(_))
     }
-
-    pub(super) fn snippet(&self) -> String {
-        const SNIPPET_CHARS: usize = 96;
-        let raw = match &self.payload {
-            SessionEntryPayload::Message(message) => message.display_text(),
-            SessionEntryPayload::Compaction(compaction) => format!(
-                "{:?} compaction ({} messages)",
-                compaction.trigger,
-                compaction.messages.len()
-            ),
-            SessionEntryPayload::BranchSummary(summary) => summary.summary.clone(),
-            SessionEntryPayload::FileContext(context) => format!("file context: {}", context.path),
-            SessionEntryPayload::BranchState(state) => {
-                format!("model: {}/{}", state.provider, state.model)
-            }
-
-            SessionEntryPayload::SelectedMode(selection) => {
-                format!("selected mode: {}", selection.label())
-            }
-            SessionEntryPayload::PromptCommand(command) => {
-                format!("prompt command: {}", command.text)
-            }
-            SessionEntryPayload::RunLifecycle(lifecycle) => {
-                format!("run {}: {:?}", lifecycle.run_id, lifecycle.status)
-            }
-            SessionEntryPayload::PlanLifecycle(lifecycle) => {
-                format!(
-                    "plan {}: {:?}",
-                    lifecycle.artifact.display_name, lifecycle.status
-                )
-            }
-            SessionEntryPayload::ActiveLeaf(target_leaf_id) => target_leaf_id.as_ref().map_or_else(
-                || "active leaf: root".to_string(),
-                |id| format!("active leaf: {id}"),
-            ),
-        };
-        let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        truncate_chars(&single_line, SNIPPET_CHARS)
-    }
-
     /// Returns editable user prompt text for tree navigation.
     #[must_use]
     pub fn user_prompt_text(&self) -> Option<String> {
@@ -722,8 +692,4 @@ pub struct SessionCompactionRef<'a> {
     pub source_revision: &'a SessionRevision,
     pub source_boundary: &'a str,
     pub messages: &'a [Message],
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    truncate_end_with_marker(text, max_chars, "...")
 }

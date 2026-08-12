@@ -57,7 +57,7 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
         matches!(
             event,
             SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
-                if retry.attempt == 1 && retry.removed_from_active_context
+                if retry.attempt == 1
         )
     })
     .await;
@@ -67,13 +67,18 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
     assert_eq!(captured.requests().len(), 1);
-    let stored = memory
-        .load("stream-cancel-retry-wait")
+    let transcript = memory
+        .load_transcript("stream-cancel-retry-wait")
         .await
-        .expect("history should load after cancel");
+        .expect("raw transcript should load after cancel");
+    let stored = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::message)
+        .collect::<Vec<_>>();
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[0].display_text(), "cancel during retry");
-    assert_cancelled_assistant(&stored[1], "");
+    assert_cancelled_assistant(stored[1], "");
 }
 
 #[tokio::test(start_paused = true)]

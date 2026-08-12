@@ -10,7 +10,6 @@ mod stats_state;
 mod status;
 mod text_editor;
 mod transcript_state;
-mod tree_action;
 mod view_state;
 
 mod overlay;
@@ -42,7 +41,7 @@ pub(crate) use overlay::{
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
     ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay,
-    TreeActionTarget, TreeNavigationSelection, TreeOverlay,
+    TreeActionTarget, TreeMode, TreeNavigationSelection, TreeOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};
@@ -62,7 +61,6 @@ pub(crate) use text_editor::{TextEdit, TextEditKey, TextEditModifiers, normalize
 #[cfg(test)]
 pub(crate) use transcript_state::OptimisticUserTurn;
 pub use transcript_state::{ActiveRequest, TranscriptExpansion, TranscriptState};
-pub use tree_action::{TreeActionChoice, TreeActionChooser};
 pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;
 

@@ -181,7 +181,11 @@ async fn live_projection_keeps_full_display_while_model_and_tree_stay_bounded() 
         .iter()
         .map(display_item_text_len)
         .sum();
-    let tree_snippet_chars: usize = tree.rows.iter().map(|row| row.snippet.len()).sum();
+    let tree_snippet_chars: usize = tree
+        .rows
+        .iter()
+        .map(|row| row.content.display_text().len())
+        .sum();
 
     assert!(model_chars < BOUNDED_MODEL_CHARS);
     assert!(display_chars >= LARGE_OUTPUT_CHARS);
@@ -617,7 +621,13 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
     let rows = snapshot
         .rows
         .iter()
-        .map(|row| (row.kind, row.snippet.as_str(), row.parent_id.as_deref()))
+        .map(|row| {
+            (
+                row.content.kind(),
+                row.content.display_text(),
+                row.parent_id.as_deref(),
+            )
+        })
         .collect::<Vec<_>>();
 
     assert_eq!(snapshot.rows.len(), 4);
@@ -625,7 +635,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
         snapshot
             .rows
             .iter()
-            .filter(|row| row.snippet.contains("Live Prompting"))
+            .filter(|row| row.content.display_text().contains("Live Prompting"))
             .count(),
         1
     );
@@ -634,7 +644,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
     assert_eq!(rows[2].1, "Live Prompting — steer the agent mid-task");
     assert_eq!(rows[2].2, Some(snapshot.rows[1].entry_id.as_str()));
     assert_eq!(rows[3].1, "steered");
-    assert!(snapshot.rows[3].is_active_leaf);
+    assert!(snapshot.rows[3].on_active_path);
     assert_eq!(
         snapshot.selected_entry_id.as_deref(),
         Some(snapshot.rows[3].entry_id.as_str())

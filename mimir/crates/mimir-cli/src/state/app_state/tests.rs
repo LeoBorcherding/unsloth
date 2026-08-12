@@ -11,7 +11,7 @@ use cersei_types::{
 use super::AppState;
 use crate::state::{
     CumulativeUsage, InputSurface, SubmittedPrompt, ThinkingPart, ToolCall, ToolStartedUpdate,
-    ToolStatus, TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole, finished_tool_for_test,
+    ToolStatus, TranscriptExpansion, TurnPart, TurnRole, finished_tool_for_test,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -221,77 +221,6 @@ fn cancel_stream_clears_active_user_request_and_draft() {
     assert!(state.view.is_streaming);
     assert_eq!(state.view.status, "Cancelling");
     assert!(state.transcript.turns.is_empty());
-}
-
-#[test]
-fn tree_action_cancel_restores_prompt_draft() {
-    let mut state = AppState::new();
-    state.insert_str("draft prompt");
-
-    state.start_tree_action(TreeActionTarget {
-        selected_entry_id: "user-1".to_string(),
-    });
-
-    assert_eq!(
-        state.input_surface(),
-        InputSurface::TreeAction {
-            prompt_empty: true,
-            custom_selected: false
-        }
-    );
-    assert!(state.prompt.is_empty());
-
-    state.cancel_tree_action();
-
-    assert_eq!(state.input_surface(), InputSurface::Prompt);
-    assert_eq!(state.prompt.text(), "draft prompt");
-}
-
-#[test]
-fn tree_action_accepts_selected_fork_without_restoring_custom_prompt() {
-    let mut state = AppState::new();
-    state.start_tree_action(TreeActionTarget {
-        selected_entry_id: "assistant-1".to_string(),
-    });
-    state
-        .pending_tree_action_mut()
-        .expect("tree action should be pending")
-        .select_index(3);
-    state.insert_str("ignored custom text");
-
-    let selection = state
-        .finish_tree_action_fork()
-        .expect("fork selection should be available");
-
-    assert_eq!(state.selected_tree_action(), None);
-    assert!(state.prompt.is_empty());
-    assert_eq!(selection.selected_entry_id, "assistant-1");
-}
-
-#[test]
-fn tree_action_custom_summary_consumes_prompt_text() {
-    let mut state = AppState::new();
-    state.start_tree_action(TreeActionTarget {
-        selected_entry_id: "assistant-1".to_string(),
-    });
-    state
-        .pending_tree_action_mut()
-        .expect("tree action should be pending")
-        .select_index(2);
-    state.insert_str("focus on decisions");
-
-    let selection = state
-        .finish_tree_action_navigation()
-        .expect("navigation selection should be available");
-
-    assert_eq!(state.selected_tree_action(), None);
-    assert!(state.prompt.is_empty());
-    assert_eq!(
-        selection.summary,
-        cersei_agent::TreeSummaryMode::Summarize {
-            custom_instructions: Some("focus on decisions".to_string())
-        }
-    );
 }
 
 #[test]

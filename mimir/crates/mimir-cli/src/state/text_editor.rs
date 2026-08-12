@@ -71,6 +71,13 @@ impl TextEdit {
         matches!(self.key, TextEditKey::Backspace)
     }
 
+    pub(crate) const fn plain_character(self) -> Option<char> {
+        match (self.key, self.modifiers.ctrl, self.modifiers.alt) {
+            (TextEditKey::Char(character), false, false) => Some(character),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn is_tab(self) -> bool {
         matches!(self.key, TextEditKey::Tab)
     }
