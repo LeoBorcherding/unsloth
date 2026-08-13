@@ -77,7 +77,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. After completion, integrate and verify the result."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. When no independent work remains, end the current turn instead of emitting waiting updates or calling unrelated tools solely to stay active. After completion, integrate and verify the result."
         )
     }
 }
@@ -319,7 +319,10 @@ impl Tool for AgentTool {
             }
         };
         cancellation_guard.disarm();
-        outcome_result(outcome, presentation, None)
+        let resolution_note = format!(
+            "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."
+        );
+        outcome_result(outcome, presentation, Some(&resolution_note))
     }
 }
 
@@ -782,6 +785,9 @@ mod tests {
         assert!(receipt.contains("do not poll or sleep"));
         assert!(receipt.contains("one `get_subagent_result` call"));
         assert!(receipt.contains("After completion, integrate and verify the result"));
+
+        assert!(receipt.contains("end the current turn"));
+        assert!(receipt.contains("instead of emitting waiting updates"));
         assert!(!receipt.contains("background mode was the wrong choice"));
         assert!(!receipt.contains("clear leverage"));
     }
@@ -813,6 +819,31 @@ mod tests {
             Some("Agent failed to start")
         );
         assert_eq!(background.preview, ToolPreviewPolicy::Compact);
+    }
+
+    #[test]
+    fn foreground_completion_exposes_the_exact_continuation_handle() {
+        let run_id = "agent-2026-test";
+        let note = format!(
+            "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."
+        );
+        let result = outcome_result(
+            Ok(test_outcome(
+                SubagentStatus::Completed,
+                Some("Complete child report"),
+                None,
+            )),
+            AgentTool::execution_presentation(false),
+            Some(&note),
+        );
+
+        assert!(
+            result
+                .content
+                .starts_with(&format!("Subagent {run_id} completed."))
+        );
+        assert!(result.content.contains("Reuse this exact terminal handle"));
+        assert!(result.content.ends_with("Complete child report"));
     }
 
     #[test]

@@ -107,18 +107,25 @@ async fn run_prepared_headless(
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     output.write_start()?;
     host.start(RunInput::new(prompt), execution_window.as_ref())?;
+    let mut subagent_follow_up_started = false;
 
     loop {
         drain_session_events(host, &mut state, &mut output, args.mode).await?;
-        state.pin_primary_result();
+        if subagent_follow_up_started && args.output != OutputFormat::Text {
+            state.refresh_primary_result();
+        } else {
+            state.pin_primary_result();
+        }
 
         if args.mode == SessionMode::Plan {
             host.finish_plan_turn().await?;
             break;
         }
-        if !continue_after_subagent_work(host, execution_window.as_ref()).await? {
+        let Some(started) = continue_after_subagent_work(host, execution_window.as_ref()).await?
+        else {
             break;
-        }
+        };
+        subagent_follow_up_started = started;
     }
 
     let summary = summary_record(&session_config, args.mode, &connection, &state);
@@ -154,16 +161,17 @@ async fn drain_session_events(
 async fn continue_after_subagent_work(
     host: &mut SessionHost,
     execution_window: Option<&ExecutionWindow>,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     match host.next_subagent_follow_up(execution_window).await {
         SessionHostFollowUp::Ready(completions) => {
-            if !completions.is_empty() {
+            let started = !completions.is_empty();
+            if started {
                 host.start(
                     RunInput::subagent_completion_follow_up(completions),
                     execution_window,
                 )?;
             }
-            Ok(true)
+            Ok(Some(started))
         }
         SessionHostFollowUp::Deferred(completions) => {
             if !completions.is_empty() {
@@ -171,9 +179,9 @@ async fn continue_after_subagent_work(
                     .append_prompt_command(SessionHost::queued_subagent_follow_up(completions))
                     .await?;
             }
-            Ok(false)
+            Ok(None)
         }
-        SessionHostFollowUp::Finished => Ok(false),
+        SessionHostFollowUp::Finished => Ok(None),
     }
 }
 

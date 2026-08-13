@@ -754,6 +754,51 @@ async fn pinned_primary_success_survives_late_error() {
 }
 
 #[tokio::test]
+async fn refreshed_primary_result_promotes_a_successful_subagent_follow_up() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "refreshed-primary");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut state = RunState::new();
+
+    apply_event(
+        &mut state,
+        &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
+            "agents running",
+            1,
+            10,
+        )))),
+        &session,
+        &plan_store,
+        &memory,
+        SessionMode::Build,
+    )
+    .await;
+    state.pin_primary_result();
+    apply_event(
+        &mut state,
+        &SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
+            "integrated result",
+            1,
+            20,
+        )))),
+        &session,
+        &plan_store,
+        &memory,
+        SessionMode::Build,
+    )
+    .await;
+    state.refresh_primary_result();
+
+    assert_eq!(state.final_text(), "integrated result");
+    assert_eq!(
+        state.output().expect("follow-up output").text(),
+        "integrated result"
+    );
+    assert_eq!(state.total_turns(), 2);
+}
+
+#[tokio::test]
 async fn unpinned_state_retains_latest_terminal_behavior() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "unpinned");

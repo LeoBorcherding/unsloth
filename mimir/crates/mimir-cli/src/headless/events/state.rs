@@ -39,6 +39,10 @@ impl RunState {
         self.run.pin_primary_result();
     }
 
+    pub(in crate::headless) fn refresh_primary_result(&mut self) {
+        self.run.refresh_primary_result();
+    }
+
     pub(in crate::headless) const fn primary_result_is_pinned(&self) -> bool {
         self.run.primary_result_is_pinned()
     }

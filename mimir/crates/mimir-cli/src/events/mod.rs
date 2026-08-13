@@ -452,6 +452,14 @@ impl EventRunState {
         }
     }
 
+    pub(crate) fn refresh_primary_result(&mut self) {
+        self.pinned_primary = Some(PinnedTerminalResult {
+            streamed_text: self.text.clone(),
+            output: self.output.clone(),
+            error: self.error.clone(),
+        });
+    }
+
     #[must_use]
     pub(crate) const fn primary_result_is_pinned(&self) -> bool {
         self.pinned_primary.is_some()
