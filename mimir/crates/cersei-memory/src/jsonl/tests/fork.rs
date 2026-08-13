@@ -56,6 +56,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,
+        auxiliary_usage: Default::default(),
     };
     let mut completed_run = started_run.clone();
     completed_run.status = RunLifecycleStatus::Completed;
@@ -103,6 +104,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
             trigger: SessionCompactionTrigger::Manual,
             source_revision: revision,
             source_boundary: outcome.entry_ids[5].clone(),
+            usage: cersei_types::Usage::default(),
             messages: vec![Message::user("checkpoint context")],
         },
         None,
@@ -118,6 +120,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
             target_leaf_id: Some(compaction_id.clone()),
             message_count: 2,
             custom_prompt: None,
+            usage: Default::default(),
         },
         SessionLeafTarget::Entry(compaction_id.clone()),
     )
@@ -754,6 +757,7 @@ async fn fork_preserves_compaction_entry() {
             trigger: SessionCompactionTrigger::Automatic,
             source_revision: revision,
             source_boundary: kept.clone(),
+            usage: cersei_types::Usage::default(),
             messages: vec![
                 Message::user("summary of old request"),
                 Message::user("kept request"),
@@ -814,6 +818,7 @@ async fn fork_preserves_summary_with_external_source_metadata() {
             target_leaf_id: Some(root.clone()),
             message_count: 1,
             custom_prompt: None,
+            usage: Default::default(),
         },
         SessionLeafTarget::Entry(root),
     )

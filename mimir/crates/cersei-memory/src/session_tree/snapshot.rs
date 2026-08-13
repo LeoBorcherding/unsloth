@@ -51,7 +51,7 @@ pub struct SessionProjectionSnapshot {
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub workspace_runtime_state: WorkspaceRuntimeState,
     pub transcript_counts: SessionTranscriptCounts,
-    pub cumulative_usage: Usage,
+    pub usage: Usage,
 }
 
 /// Checkpoint data for the newest completed run.
@@ -167,6 +167,7 @@ impl SessionProjectionSnapshot {
             generation,
             active_leaf,
             &active_path,
+            session_usage(&transcript.entries),
         ))
     }
 
@@ -177,6 +178,7 @@ impl SessionProjectionSnapshot {
         generation: u64,
         active_leaf: SessionLeafTarget,
         active_path: &[&SessionEntry],
+        usage: Usage,
     ) -> Self {
         let projected_entries = project_entries(active_path);
         let model_messages = projected_entries
@@ -189,7 +191,6 @@ impl SessionProjectionSnapshot {
             .cloned()
             .collect::<Vec<_>>();
         let transcript_counts = SessionTranscriptCounts::from_messages(&raw_messages);
-        let cumulative_usage = cumulative_usage(&raw_messages);
         let display_items = display_items_from_path(active_path);
         let selected_mode = active_selected_mode_from_path(active_path);
         let branch_state = active_branch_state_from_path(active_path);
@@ -223,7 +224,7 @@ impl SessionProjectionSnapshot {
             file_context_records,
             workspace_runtime_state,
             transcript_counts,
-            cumulative_usage,
+            usage,
         }
     }
 }
@@ -395,15 +396,25 @@ impl SessionProjectionSnapshot {
     }
 }
 
-fn cumulative_usage(messages: &[Message]) -> Usage {
-    let mut cumulative = Usage::default();
-    for usage in messages.iter().filter_map(|message| match message {
-        Message::Assistant(assistant) => assistant.usage.as_ref(),
-        Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
-    }) {
-        cumulative.merge(usage);
+pub(crate) fn session_usage(entries: &[SessionEntry]) -> Usage {
+    let mut usage = Usage::default();
+    for entry in entries {
+        if let Some(Message::Assistant(assistant)) = entry.message()
+            && let Some(message_usage) = &assistant.usage
+        {
+            usage.merge(message_usage);
+        }
+        if let Some(lifecycle) = entry.run_lifecycle() {
+            usage.merge(&lifecycle.auxiliary_usage);
+        }
+        if let Some(summary) = entry.branch_summary() {
+            usage.merge(summary.usage);
+        }
+        if let Some(compaction) = entry.compaction() {
+            usage.merge(compaction.usage);
+        }
     }
-    cumulative
+    usage
 }
 
 impl SessionTranscriptCounts {

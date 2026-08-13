@@ -352,7 +352,7 @@ impl Tool for AgentTool {
         let resolution_note = format!(
             "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."
         );
-        outcome_result(outcome, presentation, Some(&resolution_note))
+        outcome_result(outcome, presentation, Some(&resolution_note), true)
     }
 }
 
@@ -419,8 +419,13 @@ impl Tool for GetSubagentResultTool {
         if !input.wait {
             return match self.runs.outcome(&agent_id) {
                 Ok(Some(outcome)) => {
-                    self.runs.claim_completion(&agent_id);
-                    outcome_result(Ok(outcome), Self::result_presentation(), None)
+                    let include_usage = self.runs.claim_completion(&agent_id);
+                    outcome_result(
+                        Ok(outcome),
+                        Self::result_presentation(),
+                        None,
+                        include_usage,
+                    )
                 }
                 Ok(None) => {
                     let snapshot = self.runs.snapshot(&agent_id);
@@ -444,10 +449,13 @@ impl Tool for GetSubagentResultTool {
         }
         tokio::select! {
             result = self.runs.wait(&agent_id) => {
-                if result.is_ok() {
-                    self.runs.claim_completion(&agent_id);
-                }
-                outcome_result(result, self.presentation_for_id(&agent_id), None)
+                let include_usage = result.is_ok() && self.runs.claim_completion(&agent_id);
+                outcome_result(
+                    result,
+                    self.presentation_for_id(&agent_id),
+                    None,
+                    include_usage,
+                )
             }
             () = invocation_deadline(ctx.invocation_deadline) => {
                 ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
@@ -544,6 +552,7 @@ fn outcome_result(
     outcome: Result<super::runs::SubagentOutcome, String>,
     presentation: ToolPresentation,
     resolution_note: Option<&str>,
+    include_usage: bool,
 ) -> ToolResult {
     match outcome {
         Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
@@ -559,6 +568,7 @@ fn outcome_result(
                 .with_summary(summary)
                 .with_subagent(outcome.snapshot.presentation());
             let report = outcome.report;
+            let usage = outcome.usage;
             let result = render_latest_result(outcome.result.unwrap_or_default(), report.as_ref());
             let result = with_attempt_history(result, &outcome.attempt_history);
             let result = resolution_note.map_or(result.clone(), |note| {
@@ -568,22 +578,40 @@ fn outcome_result(
                     format!("{note}\n\n{result}")
                 }
             });
-            let result = ToolResult::success(result).with_presentation(presentation);
+            let mut metadata = serde_json::Map::new();
             if let Some(report) = report {
-                result.with_metadata(serde_json::json!({"subagent_report": report}))
-            } else {
+                metadata.insert("subagent_report".to_string(), serde_json::json!(report));
+            }
+            if include_usage {
+                metadata.insert(
+                    cersei_types::SUBAGENT_USAGE_METADATA_KEY.to_string(),
+                    serde_json::json!(usage),
+                );
+            }
+            let result = ToolResult::success(result).with_presentation(presentation);
+            if metadata.is_empty() {
                 result
+            } else {
+                result.with_metadata(serde_json::Value::Object(metadata))
             }
         }
         Ok(outcome) => {
             let presentation = presentation
                 .with_summary(&outcome.snapshot.description)
                 .with_subagent(outcome.snapshot.presentation());
+            let usage = outcome.usage;
             let error = outcome
                 .error
                 .unwrap_or_else(|| "No additional error detail was returned.".to_string());
             let error = with_attempt_history(error, &outcome.attempt_history);
-            ToolResult::error(error).with_presentation(presentation)
+            let result = ToolResult::error(error).with_presentation(presentation);
+            if include_usage {
+                result.with_metadata(serde_json::json!({
+                    cersei_types::SUBAGENT_USAGE_METADATA_KEY: usage,
+                }))
+            } else {
+                result
+            }
         }
         Err(error) => contract_error(error).with_presentation(presentation),
     }
@@ -911,6 +939,7 @@ mod tests {
             )),
             AgentTool::execution_presentation(false),
             Some(&note),
+            true,
         );
 
         assert!(
@@ -920,6 +949,15 @@ mod tests {
         );
         assert!(result.content.contains("Reuse this exact terminal handle"));
         assert!(result.content.ends_with("Complete child report"));
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get(cersei_types::SUBAGENT_USAGE_METADATA_KEY))
+                .and_then(|usage| usage.get("input_tokens"))
+                .and_then(serde_json::Value::as_u64),
+            Some(20)
+        );
     }
 
     #[test]
@@ -932,6 +970,7 @@ mod tests {
             )),
             GetSubagentResultTool::result_presentation(),
             None,
+            true,
         );
         let mut failed_outcome = test_outcome(
             SubagentStatus::Failed,
@@ -948,6 +987,7 @@ mod tests {
             Ok(failed_outcome),
             GetSubagentResultTool::result_presentation(),
             None,
+            true,
         );
 
         assert_eq!(completed.content, "Complete child report\nwith evidence");
@@ -996,6 +1036,7 @@ mod tests {
             Ok(outcome),
             GetSubagentResultTool::result_presentation(),
             None,
+            true,
         );
 
         assert!(
@@ -1042,6 +1083,7 @@ mod tests {
             Ok(outcome),
             GetSubagentResultTool::result_presentation(),
             None,
+            true,
         );
         let summary = result
             .presentation
@@ -1077,6 +1119,12 @@ mod tests {
                 compactions: 0,
                 elapsed: std::time::Duration::from_secs(2),
                 activity: "reading".to_string(),
+            },
+            usage: cersei_types::Usage {
+                input_tokens: 20,
+                output_tokens: 5,
+                total_tokens: 25,
+                ..Default::default()
             },
             result: result.map(ToOwned::to_owned),
             error: error.map(ToOwned::to_owned),

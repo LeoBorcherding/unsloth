@@ -672,6 +672,7 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
     }
     let prompt_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
     let cache_read_tokens = response_cache_read_tokens(usage);
+    let cache_write_tokens = response_cache_write_tokens(usage);
     let output_with_reasoning = usage["output_tokens"].as_u64().unwrap_or(0);
     let total_tokens = usage["total_tokens"]
         .as_u64()
@@ -680,7 +681,7 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
         .as_u64()
         .unwrap_or(0);
     let output_tokens = output_with_reasoning.saturating_sub(reasoning_tokens);
-    let provider_usage = responses_provider_usage(usage, cache_read_tokens);
+    let provider_usage = responses_provider_usage(usage, cache_read_tokens, cache_write_tokens);
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: None,
@@ -689,9 +690,9 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
                 output_tokens,
                 reasoning_tokens,
                 cache_read_tokens,
+                cache_write_tokens,
                 total_tokens,
                 provider_usage,
-                ..Default::default()
             }),
         })
         .await;
@@ -700,6 +701,7 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
 pub(super) fn responses_provider_usage(
     usage: &serde_json::Value,
     cache_read_tokens: u64,
+    cache_write_tokens: u64,
 ) -> serde_json::Value {
     let mut provider_usage = serde_json::Map::new();
     if let Some(prompt_tokens) = positive_usage_token(usage.get("input_tokens")) {
@@ -707,6 +709,9 @@ pub(super) fn responses_provider_usage(
     }
     if cache_read_tokens > 0 {
         provider_usage.insert("cache_read_tokens".to_string(), cache_read_tokens.into());
+    }
+    if cache_write_tokens > 0 {
+        provider_usage.insert("cache_write_tokens".to_string(), cache_write_tokens.into());
     }
     provider_usage.insert("openai".to_string(), usage.clone());
     serde_json::Value::Object(provider_usage)
@@ -717,6 +722,15 @@ pub(super) fn response_cache_read_tokens(usage: &serde_json::Value) -> u64 {
         usage
             .get("input_tokens_details")
             .and_then(|details| details.get("cached_tokens")),
+    )
+    .unwrap_or(0)
+}
+
+pub(super) fn response_cache_write_tokens(usage: &serde_json::Value) -> u64 {
+    positive_usage_token(
+        usage
+            .get("input_tokens_details")
+            .and_then(|details| details.get("cache_write_tokens")),
     )
     .unwrap_or(0)
 }

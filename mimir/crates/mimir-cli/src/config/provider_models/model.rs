@@ -507,6 +507,7 @@ pub(super) fn parse_cache_hints(value: &Value) -> Result<ProviderCacheHintPolicy
             "sessionId",
             "systemCacheControl",
             "localCachePrompt",
+            "promptCacheBreakpoint",
         ],
         "cacheHints",
     )?;
@@ -534,6 +535,11 @@ pub(super) fn parse_cache_hints(value: &Value) -> Result<ProviderCacheHintPolicy
         local_cache_prompt: enabled
             && hints
                 .get("localCachePrompt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        prompt_cache_breakpoint: enabled
+            && hints
+                .get("promptCacheBreakpoint")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
     })

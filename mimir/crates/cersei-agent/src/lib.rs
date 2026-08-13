@@ -2,11 +2,11 @@
 
 mod branch_summary;
 mod builder;
+mod cache_affinity;
 
 pub mod context_analyzer;
 pub mod contract;
 mod conversation;
-mod cost;
 pub mod effort;
 pub mod events;
 pub mod execution;
@@ -153,6 +153,7 @@ impl HostShutdownOutcome {
 
 pub struct Agent {
     provider: Arc<dyn Provider>,
+    execution_provider_id: String,
     router: Option<turn_mode::router::ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
     model: ModelSettings,
@@ -214,7 +215,6 @@ struct RuntimeSettings {
     available_skills: Vec<contract::SkillSummary>,
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
-    cache_environment: Vec<(String, String)>,
     subagent_report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
 
     terminal_tool_names: std::collections::BTreeSet<String>,
@@ -228,8 +228,10 @@ struct AgentIntegrations {
 
 struct ConversationState {
     session_id: Option<String>,
+    cache_scope_id: String,
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
+    auxiliary_usage: Arc<parking_lot::Mutex<Usage>>,
 }
 
 impl Agent {
@@ -251,6 +253,10 @@ impl Agent {
             .session_id
             .as_deref()
             .expect("agent session id is assigned during build")
+    }
+
+    fn cache_scope_id(&self) -> &str {
+        &self.conversation.cache_scope_id
     }
 
     /// Return the current session access mode.
@@ -463,7 +469,7 @@ impl Agent {
             .messages
             .lock()
             .clone_from(&projection.model_messages);
-        *self.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
+        *self.conversation.cumulative_usage.lock() = projection.usage.clone();
         self.restore_status_state(&projection.model_messages);
         self.restore_plan_lifecycle(projection);
         self.runtime
@@ -653,10 +659,23 @@ impl Agent {
         runner::execute_tool_once(self, tool_name.into(), input, Some(output_emitter))
     }
 
-    /// Get cumulative usage/cost.
+    /// Get total token usage for this session, including auxiliary model calls.
     #[must_use]
     pub fn usage(&self) -> Usage {
         self.conversation.cumulative_usage.lock().clone()
+    }
+
+    pub(crate) fn record_usage(&self, usage: &Usage) {
+        self.conversation.cumulative_usage.lock().merge(usage);
+    }
+
+    pub(crate) fn auxiliary_usage(&self) -> Usage {
+        self.conversation.auxiliary_usage.lock().clone()
+    }
+
+    pub(crate) fn record_auxiliary_usage(&self, usage: &Usage) {
+        self.conversation.auxiliary_usage.lock().merge(usage);
+        self.record_usage(usage);
     }
 
     /// Cancel active work and clean up host-owned transient runtime state within `timeout`.

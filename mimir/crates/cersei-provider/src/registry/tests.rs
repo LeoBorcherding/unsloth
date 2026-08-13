@@ -53,7 +53,7 @@ fn builtin_cache_hint_policies_are_conservative() {
             "anthropic",
             crate::ProviderCacheHintPolicy::anthropic_messages(),
         ),
-        ("openai", crate::ProviderCacheHintPolicy::openai_responses()),
+        ("openai", crate::ProviderCacheHintPolicy::openai_api()),
         (
             "openrouter",
             crate::ProviderCacheHintPolicy::sticky_session(),

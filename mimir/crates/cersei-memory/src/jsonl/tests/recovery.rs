@@ -218,6 +218,7 @@ async fn summarized_leaf_move_finalize_failure_commits_neither_move_nor_summary(
                 target_leaf_id: None,
                 message_count: 2,
                 custom_prompt: None,
+                usage: Default::default(),
             }),
         )
         .await
@@ -572,8 +573,8 @@ async fn rejects_previous_mimir_version_explicitly() {
         .await
         .expect_err("previous Mimir version must be rejected");
 
-    assert!(error.to_string().contains("version 6 is not supported"));
-    assert!(error.to_string().contains("expected Mimir version 7"));
+    assert!(error.to_string().contains("version 7 is not supported"));
+    assert!(error.to_string().contains("expected Mimir version 8"));
 }
 #[tokio::test]
 async fn session_write_lock_releases_and_recovers_across_stores() {

@@ -28,9 +28,16 @@ pub(crate) fn input_items(
     };
 
     if conversion.include_system_prompt
-        && let Some(system) = &request.system
+        && let Some(system) = &request.instructions.stable
     {
-        input.push(message_item(instruction_role, "input_text", system));
+        let mut item = message_item(instruction_role, "input_text", system);
+        if request.options.prompt_cache_breakpoint
+            && let Some(content) = item["content"].as_array_mut()
+            && let Some(block) = content.first_mut()
+        {
+            block["prompt_cache_breakpoint"] = serde_json::json!({ "mode": "explicit" });
+        }
+        input.push(item);
     }
 
     for message in &request.messages {
@@ -52,7 +59,7 @@ pub(crate) fn input_items(
         }
     }
 
-    if let Some(context) = request.request_context_text() {
+    if let Some(context) = request.request_local_instructions() {
         input.push(message_item(instruction_role, "input_text", &context));
     }
     input

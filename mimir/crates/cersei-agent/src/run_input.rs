@@ -11,7 +11,7 @@ use cersei_types::{
 const MAX_ACTIVE_SUBAGENT_CONTEXT: usize = 8;
 
 /// Input for one agent run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunInput {
     visible_text: String,
     references: Vec<RunReference>,

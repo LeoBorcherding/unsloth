@@ -149,7 +149,10 @@ impl StreamAccumulator {
                     self.usage.merge(&u);
                 }
             }
-            StreamEvent::MessageStop | StreamEvent::Ping | StreamEvent::Error { .. } => {}
+            StreamEvent::MessageStop
+            | StreamEvent::Ping
+            | StreamEvent::CacheDecision(_)
+            | StreamEvent::Error { .. } => {}
         }
     }
 

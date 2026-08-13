@@ -165,13 +165,13 @@ async fn status_reminder_joins_the_existing_request_after_two_substantive_batche
     let reminders = requests
         .iter()
         .filter(|request| {
-            request.system.as_deref().is_some_and(|system| {
+            request.instructions.request_local.as_deref().is_some_and(|system| {
                 system.contains("Never replace an otherwise-ready final response")
             })
         })
         .count();
     assert_eq!(reminders, 1);
-    assert!(requests[2].system.as_deref().is_some_and(|system| {
+    assert!(requests[2].instructions.request_local.as_deref().is_some_and(|system| {
         system.contains("Never replace an otherwise-ready final response")
     }));
 }

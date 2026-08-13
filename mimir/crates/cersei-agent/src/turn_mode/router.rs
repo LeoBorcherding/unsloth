@@ -6,7 +6,7 @@ use cersei_tools::{
     status_update::StatusItemStatus,
 };
 use cersei_types::{
-    BuildSubmode, Message, Result, SelectedMode, TurnMode, text::truncate_middle_with_marker,
+    BuildSubmode, Message, Result, SelectedMode, TurnMode, Usage, text::truncate_middle_with_marker,
 };
 use std::{fmt::Write as _, sync::Arc};
 
@@ -115,6 +115,13 @@ pub struct ModeRouter {
     provider: Arc<dyn Provider>,
     model: String,
     options: ProviderOptions,
+    cache_scope_id: String,
+    session_id: String,
+}
+
+pub(crate) struct ModeRoutingResult {
+    pub mode: TurnMode,
+    pub usage: Usage,
 }
 
 impl ModeRouter {
@@ -129,7 +136,15 @@ impl ModeRouter {
             provider,
             model: model.into(),
             options,
+            cache_scope_id: String::new(),
+            session_id: String::new(),
         }
+    }
+
+    pub(crate) fn with_cache_identity(mut self, scope_id: String, session_id: String) -> Self {
+        self.cache_scope_id = scope_id;
+        self.session_id = session_id;
+        self
     }
 
     /// Returns the classifier provider name.
@@ -154,26 +169,47 @@ impl ModeRouter {
         messages: &[Message],
         context: &RoutingContext,
         brainstorm_enabled: bool,
-    ) -> Result<TurnMode> {
+    ) -> Result<ModeRoutingResult> {
+        let stable_instructions = router_system_prompt(brainstorm_enabled);
+        let stable_hash = crate::cache_affinity::shape_hash(&stable_instructions);
+        let tool_hash = crate::cache_affinity::shape_hash("[]");
+        let policy = self.provider.cache_hint_policy();
+        let mut options = self.options.clone();
+        options.cache_affinity = crate::cache_affinity::for_request(
+            crate::cache_affinity::CacheIdentity {
+                scope_id: &self.cache_scope_id,
+                session_id: &self.session_id,
+                provider_id: self.provider.name(),
+                model: &self.model,
+                lane: "classifier",
+                stable_prompt_hash: &stable_hash,
+                tool_schema_hash: &tool_hash,
+            },
+            policy,
+        );
+        options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
+        options.local_cache_prompt = policy.local_cache_prompt;
         let response = crate::collect_completion(
             self.provider.as_ref(),
             CompletionRequest {
                 model: self.model.clone(),
                 messages: vec![Message::user(router_user_message(input, messages, context))],
-                system: Some(router_system_prompt(brainstorm_enabled)),
-                request_context: None,
+                instructions: cersei_provider::CompletionInstructions {
+                    stable: Some(stable_instructions),
+                    request_local: None,
+                },
                 tools: Vec::new(),
                 max_tokens: ROUTER_MAX_TOKENS,
                 temperature: Some(0.0),
                 stop_sequences: Vec::new(),
-                options: self.options.clone(),
+                options,
             },
         )
         .await?;
-        Ok(parse_router_response(
-            &response.message.display_text(),
-            brainstorm_enabled,
-        ))
+        Ok(ModeRoutingResult {
+            mode: parse_router_response(&response.message.display_text(), brainstorm_enabled),
+            usage: response.usage,
+        })
     }
 }
 

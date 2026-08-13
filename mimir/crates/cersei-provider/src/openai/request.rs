@@ -4,7 +4,7 @@ use crate::body_params::apply_body_params;
 use crate::registry::{ReasoningEffort, ThinkingLevelMap};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
-use crate::{Auth, CompletionRequest};
+use crate::{Auth, CompletionRequest, ToolChoice};
 use cersei_types::{ContentBlock, Message, MessageContent};
 
 #[cfg(test)]
@@ -35,7 +35,7 @@ pub(crate) fn build_body_with_params(
 ) -> serde_json::Value {
     let mut api_messages = Vec::new();
 
-    if let Some(system) = &request.system {
+    if let Some(system) = &request.instructions.stable {
         api_messages.push(serde_json::json!({
             "role": "system",
             "content": system,
@@ -93,9 +93,9 @@ pub(crate) fn build_body_with_params(
             }
         }
     }
-    if let Some(context) = request.request_context_text() {
+    if let Some(context) = request.request_local_instructions() {
         api_messages.push(serde_json::json!({
-            "role": "system",
+            "role": "user",
             "content": context,
         }));
     }
@@ -156,6 +156,9 @@ fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
         })
         .collect::<Vec<_>>();
     body["tools"] = serde_json::Value::Array(tools);
+    if request.options.tool_choice == ToolChoice::None {
+        body["tool_choice"] = serde_json::json!("none");
+    }
 }
 
 const CHAT_COMPLETIONS_RESERVED_BODY_PARAMS: &[&str] = &[
@@ -166,6 +169,10 @@ const CHAT_COMPLETIONS_RESERVED_BODY_PARAMS: &[&str] = &[
     "stream",
     "stream_options",
     "tools",
+    "tool_choice",
+    "prompt_cache_key",
+    "session_id",
+    "cache_prompt",
 ];
 
 fn apply_thinking_options(
@@ -184,20 +191,20 @@ fn apply_thinking_options(
 }
 
 fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) {
-    let cache_family = request
+    let prompt_cache_key = request
         .options
-        .cache_hints
-        .cache_family
+        .cache_affinity
+        .prompt_cache_key
         .as_deref()
-        .filter(|family| !family.trim().is_empty());
+        .filter(|key| !key.trim().is_empty());
 
-    if let Some(cache_family) = cache_family {
-        body["prompt_cache_key"] = serde_json::json!(cache_family);
+    if let Some(prompt_cache_key) = prompt_cache_key {
+        body["prompt_cache_key"] = serde_json::json!(prompt_cache_key);
     }
 
     if let Some(session_id) = request
         .options
-        .cache_hints
+        .cache_affinity
         .provider_session_id
         .as_deref()
         .filter(|session_id| !session_id.trim().is_empty())
@@ -205,7 +212,7 @@ fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) 
         body["session_id"] = serde_json::json!(session_id);
     }
 
-    if request.options.cache_hints.local_cache_prompt == Some(true) {
+    if request.options.local_cache_prompt {
         body["cache_prompt"] = serde_json::json!(true);
     }
 }
@@ -452,12 +459,13 @@ mod tests {
     fn request_local_context_is_sent_after_conversation_messages() {
         let mut request = CompletionRequest::new("gpt-5.5");
         request.messages.push(Message::user("hello"));
-        request.request_context = Some("<execution_state>now</execution_state>".to_string());
+        request.instructions.request_local =
+            Some("<execution_state>now</execution_state>".to_string());
 
         let body = build_body(&request, "gpt-5.5", false, None, false);
 
         assert_eq!(body["messages"][0]["role"], "user");
-        assert_eq!(body["messages"][1]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "user");
         assert!(
             body["messages"][1]["content"]
                 .as_str()
@@ -660,6 +668,15 @@ mod tests {
         params.insert("min_p".to_string(), serde_json::json!(0.0));
         params.insert("model".to_string(), serde_json::json!("wrong"));
         params.insert("max_tokens".to_string(), serde_json::json!(1));
+        params.insert(
+            "prompt_cache_key".to_string(),
+            serde_json::json!("unconfigured-cache-key"),
+        );
+        params.insert(
+            "session_id".to_string(),
+            serde_json::json!("unconfigured-session"),
+        );
+        params.insert("cache_prompt".to_string(), serde_json::json!(true));
 
         let body = build_body_with_params(&request, "local", false, None, false, &params);
 
@@ -669,26 +686,45 @@ mod tests {
         assert_eq!(body["top_p"], 0.95);
         assert_eq!(body["top_k"], 20);
         assert_eq!(body["min_p"], 0.0);
+        assert!(body.get("prompt_cache_key").is_none());
+        assert!(body.get("session_id").is_none());
+        assert!(body.get("cache_prompt").is_none());
     }
 
     #[test]
     fn cache_hints_keep_cache_identity_separate_from_session_affinity() {
         let mut request = CompletionRequest::new("local");
-        request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
-        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
-        request.options.cache_hints.local_cache_prompt = Some(true);
+        request.options.cache_affinity.prompt_cache_key = Some("mimir-main-abc123".to_string());
+        request.options.cache_affinity.provider_session_id = Some("mimir-session".to_string());
+        request.options.local_cache_prompt = true;
 
         let body = build_body(&request, "local", true, None, false);
 
-        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
+        assert_eq!(body["prompt_cache_key"], "mimir-main-abc123");
         assert_eq!(body["session_id"], "mimir-session");
         assert_eq!(body["cache_prompt"], true);
     }
 
     #[test]
+    fn disabled_tool_invocation_keeps_the_declared_schema() {
+        let mut request = CompletionRequest::new("local");
+        request.tools.push(cersei_types::ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+        });
+        request.options.tool_choice = ToolChoice::None;
+
+        let body = build_body(&request, "local", false, None, false);
+
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    }
+
+    #[test]
     fn session_only_cache_hints_do_not_emit_prompt_cache_key() {
         let mut request = CompletionRequest::new("local");
-        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+        request.options.cache_affinity.provider_session_id = Some("mimir-session".to_string());
 
         let body = build_body(&request, "local", true, None, false);
 

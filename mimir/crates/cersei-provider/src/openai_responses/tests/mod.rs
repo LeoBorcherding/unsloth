@@ -15,7 +15,7 @@ use support::{collect_response, event_stream};
 #[test]
 fn builds_responses_request_body() {
     let mut request = CompletionRequest::new("gpt-5.4");
-    request.system = Some("You are terse.".to_string());
+    request.instructions.stable = Some("You are terse.".to_string());
     request.messages.push(Message::user("Hello"));
     request.max_tokens = 2048;
     request.temperature = Some(0.2);
@@ -60,9 +60,25 @@ fn builds_responses_request_body() {
 }
 
 #[test]
+fn disabled_tool_invocation_keeps_the_declared_schema() {
+    let mut request = CompletionRequest::new("gpt-5.4");
+    request.tools.push(ToolDefinition {
+        name: "read_file".to_string(),
+        description: "Read a file".to_string(),
+        input_schema: serde_json::json!({"type": "object"}),
+    });
+    request.options.tool_choice = ToolChoice::None;
+
+    let body = build_body(&request, "gpt-5.4", true, None, &serde_json::Map::new());
+
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(body["tools"][0]["name"], "read_file");
+}
+
+#[test]
 fn catalog_thinking_capability_selects_the_responses_instruction_role() {
     let mut request = CompletionRequest::new("catalog-thinking");
-    request.system = Some("Follow the instructions.".to_string());
+    request.instructions.stable = Some("Follow the instructions.".to_string());
 
     let mut thinking_catalog_model = crate::registry::ModelSpec::new("catalog-thinking");
     thinking_catalog_model.capabilities.thinking = true;
@@ -181,8 +197,9 @@ fn responses_cache_hint_wire_fields_matrix() {
 
     for (label, cache_family, provider_session_id, expected_cache_key) in cases {
         let mut request = CompletionRequest::new("gpt-5.4");
-        request.options.cache_hints.cache_family = cache_family.map(str::to_string);
-        request.options.cache_hints.provider_session_id = provider_session_id.map(str::to_string);
+        request.options.cache_affinity.prompt_cache_key = cache_family.map(str::to_string);
+        request.options.cache_affinity.provider_session_id =
+            provider_session_id.map(str::to_string);
 
         let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
         assert_eq!(
@@ -195,9 +212,46 @@ fn responses_cache_hint_wire_fields_matrix() {
 }
 
 #[test]
+fn enabled_policy_marks_only_the_stable_instruction_breakpoint_for_model_aliases() {
+    let mut request = CompletionRequest::new("private-model-alias");
+    request.instructions.stable = Some("stable contract".to_string());
+    request.instructions.request_local = Some("current mode".to_string());
+    request.messages.push(Message::user("current task"));
+    request.options.cache_affinity.prompt_cache_key = Some("session-affinity".to_string());
+    request.options.prompt_cache_breakpoint = true;
+
+    let body = build_body(
+        &request,
+        "private-model-alias",
+        true,
+        None,
+        &serde_json::Map::new(),
+    );
+    let input = body["input"].as_array().expect("input should be an array");
+
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(
+        input[0]["content"][0]["prompt_cache_breakpoint"]["mode"],
+        "explicit"
+    );
+    assert!(
+        input[1]["content"][0]
+            .get("prompt_cache_breakpoint")
+            .is_none()
+    );
+    assert!(
+        input[2]["content"][0]
+            .get("prompt_cache_breakpoint")
+            .is_none()
+    );
+    assert_eq!(body["prompt_cache_key"], "session-affinity");
+    assert!(body.get("prompt_cache_options").is_none());
+}
+
+#[test]
 fn responses_request_includes_session_affinity_headers() {
     let mut request = CompletionRequest::new("gpt-5.4");
-    request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+    request.options.cache_affinity.provider_session_id = Some("mimir-session".to_string());
 
     let req = apply_responses_session_headers(
         reqwest::Client::new().post("https://api.openai.com/v1/responses"),
@@ -207,14 +261,15 @@ fn responses_request_includes_session_affinity_headers() {
     .expect("request should build");
 
     assert_eq!(req.headers()["session_id"], "mimir-session");
-    assert_eq!(req.headers()["x-client-request-id"], "mimir-session");
+    assert_ne!(req.headers()["x-client-request-id"], "mimir-session");
+    assert!(uuid::Uuid::parse_str(req.headers()["x-client-request-id"].to_str().unwrap()).is_ok());
 }
 
 #[test]
 fn responses_request_appends_request_local_context_to_input_tail() {
     let mut request = CompletionRequest::new("gpt-5.4");
     request.messages.push(Message::user("hello"));
-    request.request_context = Some("<execution_state>now</execution_state>".to_string());
+    request.instructions.request_local = Some("<execution_state>now</execution_state>".to_string());
 
     let body = build_body(&request, "gpt-5.4", false, None, &serde_json::Map::new());
 

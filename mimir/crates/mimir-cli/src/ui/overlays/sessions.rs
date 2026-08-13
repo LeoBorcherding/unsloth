@@ -180,7 +180,7 @@ mod tests {
             [
                 serde_json::json!({
                     "type": "session",
-                    "version": 7,
+                    "version": 8,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": std::env::current_dir()
@@ -212,6 +212,7 @@ mod tests {
                             "activeLeaf": {"type": "entry", "entryId": "answer"}
                         },
                         "sourceBoundary": "answer",
+                        "usage": cersei_types::Usage::default(),
                         "messages": [Message::user("History processor: private checkpoint")]
                     }
                 }),

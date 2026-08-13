@@ -332,6 +332,10 @@ fn model_request_started() -> SessionEvent {
         workspace_revision: 0,
         current_validation_count: 0,
         stale_validation_count: 0,
+        stable_instructions_hash: "stable".to_string(),
+        tool_schema_hash: "tools".to_string(),
+        prompt_cache_key_hash: Some("cache-key".to_string()),
+        provider_session_id_hash: Some("provider-session".to_string()),
     })
 }
 
@@ -1630,6 +1634,8 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let first = wait_outcome(&runs, &run_id).await;
     assert_eq!(first.snapshot.attempt, 1);
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(first.usage.input_tokens, 10);
+    assert_eq!(first.usage.output_tokens, 5);
 
     let mut continuation = launch("inspect refreshed path", true, 10);
     continuation.attempt.brief.known_findings =
@@ -1648,6 +1654,8 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let second = wait_outcome(&runs, &run_id).await;
     assert_eq!(second.snapshot.attempt, 2);
     assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.usage.input_tokens, 10);
+    assert_eq!(second.usage.output_tokens, 5);
     assert_eq!(second.attempt_history.len(), 1);
     assert_eq!(second.attempt_history[0].attempt, 1);
 
@@ -1662,6 +1670,43 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     assert!(second_text.contains("Complete inspect refreshed path"));
     assert!(second_text.contains("The first pass located the owning module"));
     assert!(second_text.contains("The parent changed the target to the restore path"));
+}
+
+#[tokio::test]
+async fn continuation_carries_usage_from_an_unclaimed_background_attempt() {
+    let runs = SubagentRuns::new("continuation-usage-session", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let run_id = runs
+        .launch(launch("background first attempt", true, 10))
+        .expect("first attempt should launch");
+    while observed_provider.call_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+    let first = wait_outcome(&runs, &run_id).await;
+    assert_eq!(first.usage.input_tokens, 10);
+    assert!(runs.completion_is_pending(&run_id));
+
+    runs.continue_handle(
+        &run_id,
+        continuation_request(launch("foreground continuation", false, 10)),
+    )
+    .expect("unclaimed terminal handle should continue");
+    while observed_provider.call_count() < 2 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+
+    let second = wait_outcome(&runs, &run_id).await;
+    assert_eq!(second.usage.input_tokens, 20);
+    assert_eq!(second.usage.output_tokens, 10);
+    assert!(!runs.completion_is_pending(&run_id));
 }
 
 #[tokio::test]
@@ -1809,6 +1854,8 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
     let run_id = runs.launch(child).expect("plan child should launch");
     let outcome = wait_outcome(&runs, &run_id).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.usage.input_tokens, 20);
+    assert_eq!(outcome.usage.output_tokens, 10);
     let requests = observed_provider.requests();
     let text = requests[0]
         .messages
@@ -1868,10 +1915,16 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
 
     let requests = observed_provider.requests();
     assert_eq!(requests.len(), 1);
-    let system = requests[0]
-        .system
-        .as_deref()
-        .expect("child request should have a system prompt");
+    let request = &requests[0];
+    let system = format!(
+        "{}\n{}",
+        request.instructions.stable.as_deref().unwrap_or_default(),
+        request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default()
+    );
     assert!(system.contains("You are operating in [INVESTIGATE] mode."));
     assert!(!system.contains("[CODE] - Code Mode"));
     let role = system

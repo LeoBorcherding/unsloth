@@ -268,7 +268,6 @@ async fn handle_chunk(
                     cache_write_tokens: cache_tokens.write,
                     total_tokens,
                     provider_usage,
-                    ..Default::default()
                 }),
             })
             .await;

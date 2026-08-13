@@ -1,7 +1,7 @@
 use cersei_tools::Tool;
 
 use crate::{SessionMode, plan_worker::PlanWorker};
-use cersei_types::{SelectedMode, TurnMode};
+use cersei_types::SelectedMode;
 /// Selects the canonical model-visible tool policy for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelRequestKind {
@@ -21,6 +21,10 @@ pub fn model_visible_tool(
         return false;
     }
 
+    if selection.session_mode() == SessionMode::Build {
+        return tool.use_scope().visible_in_build_mode();
+    }
+
     if request_kind == ModelRequestKind::Finalization {
         return selection.session_mode() == SessionMode::Plan
             && matches!(
@@ -34,10 +38,23 @@ pub fn model_visible_tool(
         return PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
-    match selection.mode() {
-        TurnMode::Build(_) => tool.use_scope().visible_in_build_mode(),
-        TurnMode::Plan => false,
+    false
+}
+
+/// Returns whether a model-originated invocation is allowed for this request.
+#[must_use]
+pub fn model_tool_invocation_allowed(
+    selection: &SelectedMode,
+    tool: &dyn Tool,
+    has_existing_plan: bool,
+    request_kind: ModelRequestKind,
+) -> bool {
+    if selection.session_mode() == SessionMode::Build
+        && request_kind == ModelRequestKind::Finalization
+    {
+        return false;
     }
+    model_visible_tool(selection, tool, has_existing_plan, request_kind)
 }
 
 #[cfg(test)]
@@ -116,10 +133,7 @@ mod tests {
                         };
                         let expected = available
                             && match (mode, request_kind) {
-                                (TurnMode::Build(_), ModelRequestKind::Ordinary) => {
-                                    scope == ToolUseScope::AllModes
-                                }
-                                (TurnMode::Build(_), ModelRequestKind::Finalization) => false,
+                                (TurnMode::Build(_), _) => scope == ToolUseScope::AllModes,
                                 (TurnMode::Plan, _) => true,
                             };
 
@@ -208,5 +222,29 @@ mod tests {
                 "mode={mode:?}, name={name}, has_existing_plan={has_existing_plan}, request_kind={request_kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn build_finalization_keeps_the_schema_but_rejects_invocations() {
+        let tool = NamedTool {
+            name: tool_names::READ_FILE,
+            available: true,
+            scope: ToolUseScope::AllModes,
+            permission: PermissionLevel::ReadOnly,
+        };
+        let selection = selected(TurnMode::Build(BuildSubmode::Code));
+
+        assert!(model_visible_tool(
+            &selection,
+            &tool,
+            false,
+            ModelRequestKind::Finalization,
+        ));
+        assert!(!model_tool_invocation_allowed(
+            &selection,
+            &tool,
+            false,
+            ModelRequestKind::Finalization,
+        ));
     }
 }

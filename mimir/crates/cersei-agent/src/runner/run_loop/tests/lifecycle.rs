@@ -47,6 +47,49 @@ async fn dangling_started_run_is_reconciled_as_interrupted_without_wall_clock_ma
     assert_eq!(lifecycle.model_calls, 0);
 }
 
+#[tokio::test]
+async fn restored_auxiliary_usage_is_not_persisted_again_alongside_the_next_main_turn() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut prior = test_run_lifecycle(
+        "prior-run",
+        cersei_memory::RunLifecycleStatus::Completed,
+    );
+    prior.auxiliary_usage = Usage {
+        input_tokens: 30,
+        output_tokens: 2,
+        total_tokens: 32,
+        ..Default::default()
+    };
+    memory
+        .append_entries(
+            "restored-usage",
+            cersei_memory::SessionAppendParent::Active,
+            &[cersei_memory::SessionAppendItem::RunLifecycle(prior)],
+        )
+        .await
+        .expect("prior usage should append");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("restored-usage")
+            .build()
+            .expect("agent should build"),
+    );
+
+    let _events = collect_stream_events(agent, "continue").await;
+    let projection = memory
+        .project_session(
+            "restored-usage",
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("usage should project");
+
+    assert_eq!(projection.usage.input_tokens, 40);
+    assert_eq!(projection.usage.output_tokens, 7);
+}
+
 #[test]
 fn prompt_command_terminal_status_matches_run_result() {
     let output = AgentOutput {
@@ -174,7 +217,7 @@ async fn typed_file_change_advances_phase_event_and_next_request_context() {
     assert_eq!(requests.len(), 2);
     assert!(
         requests[1]
-            .request_context
+            .instructions.request_local
             .as_deref()
             .is_some_and(|context| {
                 context.contains("phase implement")
@@ -184,35 +227,24 @@ async fn typed_file_change_advances_phase_event_and_next_request_context() {
 }
 
 #[tokio::test]
-async fn usage_events_do_not_invent_model_cost() {
+async fn usage_events_report_session_total() {
     let agent = Arc::new(
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
             .model("claude-sonnet-4-6")
-            .session_id("cost-session")
+            .session_id("usage-session")
             .build()
             .expect("agent should build"),
     );
 
     let events = collect_stream_events(agent, "hello").await;
-    let Some((turn_cost, cumulative_cost, input_tokens, output_tokens, reasoning_tokens)) =
+    let Some((request, total)) =
         events.iter().find_map(|event| {
             if let SessionEvent::Usage(UsageEvent::Cumulative {
-                turn_cost,
-                cumulative_cost,
-                input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                ..
+                request, cumulative, ..
             }) = event
             {
-                Some((
-                    *turn_cost,
-                    *cumulative_cost,
-                    *input_tokens,
-                    *output_tokens,
-                    *reasoning_tokens,
-                ))
+                Some((request.clone(), cumulative.clone()))
             } else {
                 None
             }
@@ -221,11 +253,10 @@ async fn usage_events_do_not_invent_model_cost() {
         panic!("cumulative usage event should be emitted");
     };
 
-    assert_eq!(input_tokens, 10);
-    assert_eq!(output_tokens, 5);
-    assert_eq!(reasoning_tokens, 0);
-    assert!(turn_cost.abs() < f64::EPSILON);
-    assert!(cumulative_cost.abs() < f64::EPSILON);
+    assert_eq!(total.input_tokens, 10);
+    assert_eq!(total.output_tokens, 5);
+    assert_eq!(total.reasoning_tokens, 0);
+    assert_eq!(request.input_tokens, 10);
 }
 
 #[tokio::test]

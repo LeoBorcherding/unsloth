@@ -41,6 +41,7 @@ async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
                 trigger: cersei_memory::SessionCompactionTrigger::Manual,
                 source_revision: hidden_revision,
                 source_boundary: hidden_entry_id,
+                usage: cersei_types::Usage::default(),
                 messages: vec![cersei_types::Message::user(format!(
                     "History processor:\n## RAW ARTIFACTS\n{:?}",
                     hidden_artifact.path
@@ -78,6 +79,7 @@ async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
                 trigger: cersei_memory::SessionCompactionTrigger::Manual,
                 source_revision: latest_revision,
                 source_boundary: latest_entry_id,
+                usage: cersei_types::Usage::default(),
                 messages: vec![cersei_types::Message::user(format!(
                     "History processor:\n## RAW ARTIFACTS\n{:?}\n{:?}",
                     active_artifact.path, direct_artifact.path

@@ -523,7 +523,7 @@ fn write_fixture(acp: &AcpProcess, cwd: &Path, id: &str) -> PathBuf {
     let path = directory.join(format!("{id}.jsonl"));
     let lines = [
         json!({
-            "type": "session", "version": 7, "id": id,
+            "type": "session", "version": 8, "id": id,
             "timestamp": "2026-06-08T10:00:00Z", "cwd": cwd,
         }),
         json!({

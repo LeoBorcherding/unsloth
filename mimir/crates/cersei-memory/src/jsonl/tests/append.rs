@@ -533,6 +533,7 @@ async fn applied_compaction_round_trips_identically_hot_and_cold() {
             trigger: SessionCompactionTrigger::Manual,
             source_revision: revision,
             source_boundary: root.clone(),
+            usage: cersei_types::Usage::default(),
             messages: vec![Message::user("checkpoint summary")],
         },
         Some(&root),

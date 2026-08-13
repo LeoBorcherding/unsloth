@@ -543,6 +543,7 @@ mod tests {
                         cersei_memory::SessionRevisionLeaf::Root,
                     ),
                     source_boundary: "run-boundary".to_string(),
+                    usage: cersei_types::Usage::default(),
                     messages: vec![cersei_types::Message::user(
                         "History processor:\nprivate model context",
                     )],

@@ -98,7 +98,7 @@ const PROFILES: &[ProviderProfile] = &[
         api_format: ApiFormat::OpenAiResponses,
         credential_kind: CredentialKind::ApiKey,
         auth: AuthRequirement::Required,
-        cache_hints: ProviderCacheHintPolicy::openai_responses(),
+        cache_hints: ProviderCacheHintPolicy::openai_api(),
     },
     ProviderProfile {
         id: "chatgpt",

@@ -44,6 +44,7 @@ async fn manual_compression_runs_immediately_while_idle() {
                         consumed_ms: 1_000,
                         model_calls: 1,
                         tool_calls: 0,
+                        auxiliary_usage: cersei_types::Usage::default(),
                     },
                 ),
             ],

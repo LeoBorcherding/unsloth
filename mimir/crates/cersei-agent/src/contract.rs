@@ -161,24 +161,32 @@ pub struct SkillSummary {
 /// Rendered contract and provider tool definitions.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AgentContract {
-    pub system_prompt: String,
-    pub stable_system_prompt: String,
-    pub request_context: Option<String>,
+    pub stable_instructions: String,
+    pub request_local_instructions: Option<String>,
     pub tools: Vec<ToolDefinition>,
-    pub cache_identity: ContractCacheIdentity,
+    pub request_shape: ContractRequestShape,
 }
 
-/// Stable prompt fingerprints used for automatic prompt-cache family selection.
+#[cfg(test)]
+impl AgentContract {
+    fn combined_instructions(&self) -> String {
+        match self.request_local_instructions.as_deref() {
+            Some(request_local) => format!("{}\n\n{request_local}", self.stable_instructions),
+            None => self.stable_instructions.clone(),
+        }
+    }
+}
+
+/// Redacted request-shape fingerprints used for diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ContractCacheIdentity {
+pub struct ContractRequestShape {
     pub stable_prompt_hash: String,
     pub tool_schema_hash: String,
 }
 
-struct RenderedSystemPrompt {
-    full_prompt: String,
-    stable_prefix: String,
-    request_context: Option<String>,
+struct RenderedInstructions {
+    stable: String,
+    request_local: Option<String>,
 }
 
 /// Renders the exact model-facing contract.
@@ -188,39 +196,37 @@ pub fn render_agent_contract(
     mut tool_contracts: Vec<ToolContract>,
 ) -> AgentContract {
     tool_contracts.sort_by(|a, b| a.name.cmp(&b.name));
-    let rendered = render_system_prompt(opts, &tool_contracts);
+    let rendered = render_instructions(opts, &tool_contracts);
     let tools = tool_contracts
         .iter()
         .map(ToolContract::to_definition)
         .collect::<Vec<_>>();
     let tool_json = serde_json::to_string(&tools).unwrap_or_default();
     AgentContract {
-        system_prompt: rendered.full_prompt,
-        stable_system_prompt: rendered.stable_prefix.clone(),
-
-        request_context: rendered.request_context,
+        stable_instructions: rendered.stable.clone(),
+        request_local_instructions: rendered.request_local,
         tools,
-        cache_identity: ContractCacheIdentity {
-            stable_prompt_hash: stable_hash(&rendered.stable_prefix),
+        request_shape: ContractRequestShape {
+            stable_prompt_hash: stable_hash(&rendered.stable),
             tool_schema_hash: stable_hash(&tool_json),
         },
     }
 }
 
-fn render_system_prompt(
+fn render_instructions(
     opts: &AgentContractOptions,
     tools: &[ToolContract],
-) -> RenderedSystemPrompt {
+) -> RenderedInstructions {
     if opts.mode_selection.session_mode() == SessionMode::Build {
-        return render_build_system_prompt(opts, tools);
+        return render_build_instructions(opts, tools);
     }
-    render_plan_system_prompt(opts, tools)
+    render_plan_instructions(opts, tools)
 }
 
-fn render_plan_system_prompt(
+fn render_plan_instructions(
     opts: &AgentContractOptions,
     tools: &[ToolContract],
-) -> RenderedSystemPrompt {
+) -> RenderedInstructions {
     let mut stable_blocks = Vec::new();
     let mut dynamic_blocks = Vec::new();
     let selection = opts.mode_selection;
@@ -275,48 +281,32 @@ fn render_plan_system_prompt(
         "dynamic_context",
         &dynamic_context_block(opts),
     );
-    let stable_prefix = stable_blocks.join("\n\n");
-    let mut blocks = stable_blocks;
-    blocks.extend(dynamic_blocks);
-    RenderedSystemPrompt {
-        full_prompt: blocks.join("\n\n"),
-        stable_prefix,
-        request_context: request_context_block(opts),
+    dynamic_blocks.extend(request_local_blocks(opts));
+    RenderedInstructions {
+        stable: stable_blocks.join("\n\n"),
+        request_local: (!dynamic_blocks.is_empty()).then(|| dynamic_blocks.join("\n\n")),
     }
 }
 
-fn render_build_system_prompt(
+fn render_build_instructions(
     opts: &AgentContractOptions,
     tools: &[ToolContract],
-) -> RenderedSystemPrompt {
+) -> RenderedInstructions {
     let selection = opts.mode_selection;
     let build_context = build_prompt_context(tools);
-    let stable_blocks = build_stable_prompt_blocks(opts, tools, selection, build_context);
-    let dynamic_blocks = build_dynamic_prompt_blocks(opts);
-
-    let stable_prefix = stable_blocks.join("\n\n");
-    let mut blocks = stable_blocks;
-    blocks.extend(dynamic_blocks);
-    RenderedSystemPrompt {
-        full_prompt: blocks.join("\n\n"),
-        stable_prefix,
-        request_context: request_context_block(opts),
+    let stable_blocks = build_stable_prompt_blocks(opts, tools);
+    let dynamic_blocks = build_request_local_prompt_blocks(opts, selection, build_context);
+    RenderedInstructions {
+        stable: stable_blocks.join("\n\n"),
+        request_local: (!dynamic_blocks.is_empty()).then(|| dynamic_blocks.join("\n\n")),
     }
 }
 
-fn build_stable_prompt_blocks(
-    opts: &AgentContractOptions,
-    tools: &[ToolContract],
-    selection: SelectedMode,
-    build_context: BuildPromptContext,
-) -> Vec<String> {
+fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract]) -> Vec<String> {
     let mut stable_blocks = Vec::new();
     push_prompt_block(
         &mut stable_blocks,
-        &format!(
-            "## ENVIRONMENT\n{}",
-            build_environment_block(opts, selection)
-        ),
+        &format!("## ENVIRONMENT\n{}", build_environment_block(opts)),
     );
     push_prompt_block(&mut stable_blocks, &role_prompt_block(opts));
     push_prompt_block(
@@ -334,18 +324,6 @@ fn build_stable_prompt_blocks(
     push_prompt_block(
         &mut stable_blocks,
         &guidelines_section_block(&static_guidelines_block(opts)),
-    );
-    push_prompt_block(
-        &mut stable_blocks,
-        &turn_mode_prompts::selection_contract(&selection),
-    );
-    push_prompt_block(
-        &mut stable_blocks,
-        &turn_mode_prompts::build_interaction_modes_contract(
-            &selection,
-            opts.brainstorm_spec_path.as_deref(),
-            build_context,
-        ),
     );
     push_prompt_block(&mut stable_blocks, general_workflow_block());
     if !tools.is_empty() {
@@ -367,15 +345,34 @@ fn build_stable_prompt_blocks(
         &mut stable_blocks,
         &format!("### GIT CLEANUP\n{}", git_cleanup_block()),
     );
-    push_prompt_block(
-        &mut stable_blocks,
-        &format!("## RESPONSE FORMAT\n{}", response_format_block(selection)),
-    );
     stable_blocks
 }
 
-fn build_dynamic_prompt_blocks(opts: &AgentContractOptions) -> Vec<String> {
+fn build_request_local_prompt_blocks(
+    opts: &AgentContractOptions,
+    selection: SelectedMode,
+    build_context: BuildPromptContext,
+) -> Vec<String> {
     let mut dynamic_blocks = Vec::new();
+
+    push_xml_block(
+        &mut dynamic_blocks,
+        "active_build_mode",
+        &format!(
+            "{}\n\n{}",
+            turn_mode_prompts::selection_contract(&selection),
+            turn_mode_prompts::build_interaction_modes_contract(
+                &selection,
+                opts.brainstorm_spec_path.as_deref(),
+                build_context,
+            )
+        ),
+    );
+    push_xml_block(
+        &mut dynamic_blocks,
+        "response_format",
+        &response_format_block(selection),
+    );
 
     if !opts.request_guidance.is_empty() {
         push_xml_block(
@@ -390,6 +387,7 @@ fn build_dynamic_prompt_blocks(opts: &AgentContractOptions) -> Vec<String> {
         "dynamic_context",
         &dynamic_context_block(opts),
     );
+    dynamic_blocks.extend(request_local_blocks(opts));
     dynamic_blocks
 }
 
@@ -460,7 +458,7 @@ fn latest_first_block() -> &'static str {
      - Apply the follow-up while preserving valid completed work and the current plan/task context."
 }
 
-fn build_environment_block(opts: &AgentContractOptions, selection: SelectedMode) -> String {
+fn build_environment_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
         "You are Mimir, an autonomous programmer running in the user's workspace. You are working with a special interface.\n\
          This message starts the session, and only the messages that follow are part of the current session.",
@@ -471,11 +469,7 @@ fn build_environment_block(opts: &AgentContractOptions, selection: SelectedMode)
     if let Some(model) = &opts.model {
         let _ = write!(text, "\n- Model: {model}");
     }
-    if let Some(cwd) = &opts.working_directory {
-        let _ = write!(text, "\n- Working directory: {cwd}");
-    }
-    let _ = write!(text, "\n- Mode: {:?}", selection.session_mode());
-    let _ = write!(text, "\n- Active mode: [{}]", selection.mode().mode_id());
+    text.push_str("\n- Mode: Build");
     text
 }
 
@@ -691,14 +685,19 @@ fn response_format_block(selection: SelectedMode) -> String {
     }
 }
 
-fn request_context_block(opts: &AgentContractOptions) -> Option<String> {
+fn request_local_blocks(opts: &AgentContractOptions) -> Vec<String> {
     let mut blocks = Vec::new();
+    push_xml_block(
+        &mut blocks,
+        "working_directory",
+        opts.working_directory.as_deref().unwrap_or_default(),
+    );
     push_xml_block(
         &mut blocks,
         "execution_state",
         opts.execution_state.as_deref().unwrap_or_default(),
     );
-    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    blocks
 }
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
@@ -771,8 +770,8 @@ mod tests {
                 Vec::new(),
             );
 
-            assert!(!contract.system_prompt.contains("## GIT STATUS"));
-            assert!(!contract.system_prompt.contains("Git branch:"));
+            assert!(!contract.combined_instructions().contains("## GIT STATUS"));
+            assert!(!contract.combined_instructions().contains("Git branch:"));
         }
     }
 
@@ -787,10 +786,10 @@ mod tests {
                 },
                 Vec::new(),
             );
-            let prompt = &contract.system_prompt;
+            let prompt = &contract.combined_instructions();
             let active = prompt.find("### ACTIVE MODE").expect("active mode");
             let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
-            let response = prompt.find("## RESPONSE FORMAT").expect("response format");
+            let response = prompt.find("<response_format>").expect("response format");
 
             assert!(active < workflow && workflow < response);
             assert!(prompt.contains(&format!(
@@ -801,6 +800,47 @@ mod tests {
             assert!(prompt.contains(&format!("[{}] - {}", spec.mode.mode_id(), spec.title)));
             assert!(prompt.contains(spec.router_trigger));
             assert!(prompt.contains(spec.response_rule));
+        }
+    }
+
+    #[test]
+    fn build_submodes_share_the_exact_stable_prefix_and_tool_schema() {
+        let tools = vec![tool("read_file"), tool("shell"), tool("update_status")];
+        let baseline = render_agent_contract(
+            &AgentContractOptions {
+                mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+                ..Default::default()
+            },
+            tools.clone(),
+        );
+
+        for submode in [
+            BuildSubmode::Chat,
+            BuildSubmode::Investigate,
+            BuildSubmode::Brainstorm,
+            BuildSubmode::RunVerify,
+        ] {
+            let contract = render_agent_contract(
+                &AgentContractOptions {
+                    mode_selection: selected(TurnMode::Build(submode)),
+                    ..Default::default()
+                },
+                tools.clone(),
+            );
+            assert_eq!(contract.stable_instructions, baseline.stable_instructions);
+            assert_eq!(contract.tools, baseline.tools);
+            assert_eq!(
+                contract.request_shape.stable_prompt_hash,
+                baseline.request_shape.stable_prompt_hash
+            );
+            assert_eq!(
+                contract.request_shape.tool_schema_hash,
+                baseline.request_shape.tool_schema_hash
+            );
+            assert_ne!(
+                contract.request_local_instructions,
+                baseline.request_local_instructions
+            );
         }
     }
 
@@ -817,17 +857,23 @@ mod tests {
 
         let contract = render_agent_contract(&opts, Vec::new());
         let role = contract
-            .system_prompt
+            .combined_instructions()
             .find("### YOUR ROLE\nInvestigate the requested subsystem.")
             .expect("role block should render");
         let guidelines = contract
-            .system_prompt
+            .combined_instructions()
             .find("### USER GUIDELINES")
             .expect("guideline block should render");
 
         assert!(role < guidelines);
-        assert!(contract.stable_system_prompt.contains("### YOUR ROLE"));
-        assert_eq!(contract.system_prompt.matches("### YOUR ROLE").count(), 1);
+        assert!(contract.stable_instructions.contains("### YOUR ROLE"));
+        assert_eq!(
+            contract
+                .combined_instructions()
+                .matches("### YOUR ROLE")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -845,24 +891,44 @@ mod tests {
             ],
         );
 
-        assert!(contract.system_prompt.contains("include_anchors=true"));
-        assert!(contract.system_prompt.contains("exact current anchors"));
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
+                .contains("include_anchors=true")
+        );
+        assert!(
+            contract
+                .combined_instructions()
+                .contains("exact current anchors")
+        );
+        assert!(
+            contract
+                .combined_instructions()
                 .contains("Copy current full Anchor§line values exactly")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("Never invent anchor words or reuse stale anchors")
         );
-        assert!(!contract.system_prompt.contains("Anchored read example"));
-        assert!(!contract.system_prompt.contains("edit_file replace example"));
-        assert!(!contract.system_prompt.contains("Beacon§let old = true;"));
         assert!(
             !contract
-                .system_prompt
+                .combined_instructions()
+                .contains("Anchored read example")
+        );
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("edit_file replace example")
+        );
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("Beacon§let old = true;")
+        );
+        assert!(
+            !contract
+                .combined_instructions()
                 .contains("Keep same-file edits non-overlapping")
         );
     }
@@ -884,12 +950,12 @@ mod tests {
 
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("Use create only for new files with complete final content")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("For existing source edits, use edit_file with visible anchors")
         );
     }
@@ -903,15 +969,23 @@ mod tests {
 
         let contract = render_agent_contract(&opts, Vec::new());
 
-        assert!(contract.system_prompt.contains("[CHAT]"));
-        assert!(!contract.system_prompt.contains("### TOOL USAGE RULES"));
-        assert!(!contract.system_prompt.contains("### SKILLS"));
+        assert!(contract.combined_instructions().contains("[CHAT]"));
         assert!(
             !contract
-                .system_prompt
+                .combined_instructions()
+                .contains("### TOOL USAGE RULES")
+        );
+        assert!(!contract.combined_instructions().contains("### SKILLS"));
+        assert!(
+            !contract
+                .combined_instructions()
                 .contains(cersei_tools::tool_names::SKILL)
         );
-        assert!(!contract.system_prompt.contains("## STATUS UPDATES"));
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("## STATUS UPDATES")
+        );
         assert!(contract.tools.is_empty());
     }
 
@@ -922,11 +996,15 @@ mod tests {
             ..Default::default()
         };
         let launch_only = render_agent_contract(&opts, vec![tool("agent")]);
-        assert!(!launch_only.system_prompt.contains("Subagents:"));
+        assert!(!launch_only.combined_instructions().contains("Subagents:"));
 
         let complete_surface =
             render_agent_contract(&opts, vec![tool("agent"), tool("get_subagent_result")]);
-        assert!(complete_surface.system_prompt.contains("Subagents:"));
+        assert!(
+            complete_surface
+                .combined_instructions()
+                .contains("Subagents:")
+        );
     }
 
     #[test]
@@ -949,8 +1027,16 @@ mod tests {
                 .first()
                 .is_some_and(|tool| { tool.description.contains("complete status snapshot") })
         );
-        assert!(!contract.system_prompt.contains("[CHAT] - Chat Mode"));
-        assert!(contract.system_prompt.contains("[CODE] - Code Mode"));
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("[CHAT] - Chat Mode")
+        );
+        assert!(
+            contract
+                .combined_instructions()
+                .contains("[CODE] - Code Mode")
+        );
     }
 
     #[test]
@@ -967,7 +1053,7 @@ mod tests {
 
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("Recent tool outcome guidance:\nsearch_contents_by_grep")
         );
         assert_eq!(opts.request_guidance[0].trace_name(), "tool_outcome");
@@ -985,17 +1071,17 @@ mod tests {
 
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("the current snapshot remains accurate")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("finish or continue normally")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("Never replace an otherwise-ready final response")
         );
         assert_eq!(opts.request_guidance[0].trace_name(), "status_reminder");
@@ -1012,32 +1098,52 @@ mod tests {
 
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("You are operating in [PLAN] mode.")
         );
-        assert!(contract.system_prompt.contains("## ROLE AND SCOPE"));
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
+                .contains("## ROLE AND SCOPE")
+        );
+        assert!(
+            contract
+                .combined_instructions()
                 .contains("## EVIDENCE-LED INVESTIGATION")
         );
-        assert!(contract.system_prompt.contains("## ADAPTIVE CLARIFICATION"));
-        assert!(contract.system_prompt.contains("## NEW PLAN PROPOSAL"));
-        assert!(contract.system_prompt.contains("## TERMINAL BEHAVIOR"));
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
+                .contains("## ADAPTIVE CLARIFICATION")
+        );
+        assert!(
+            contract
+                .combined_instructions()
+                .contains("## NEW PLAN PROPOSAL")
+        );
+        assert!(
+            contract
+                .combined_instructions()
+                .contains("## TERMINAL BEHAVIOR")
+        );
+        assert!(
+            contract
+                .combined_instructions()
                 .contains("There are no mandatory question rounds")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("`SessionPlanLifecycle` is the sole plan-status authority")
         );
-        assert!(!contract.system_prompt.contains("default to `[CODE]`"));
-        assert!(!contract.system_prompt.contains("submit_plan"));
-        assert!(!contract.system_prompt.contains("<COMMAND>"));
-        assert!(!contract.system_prompt.contains("<UPDATE>"));
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("default to `[CODE]`")
+        );
+        assert!(!contract.combined_instructions().contains("submit_plan"));
+        assert!(!contract.combined_instructions().contains("<COMMAND>"));
+        assert!(!contract.combined_instructions().contains("<UPDATE>"));
     }
 
     #[test]
@@ -1051,8 +1157,8 @@ mod tests {
 
         assert_eq!(contract.tools[0].name, "a_tool");
         assert_eq!(contract.tools[1].name, "z_tool");
-        assert!(!contract.system_prompt.contains("### a_tool"));
-        assert!(!contract.system_prompt.contains("### z_tool"));
+        assert!(!contract.combined_instructions().contains("### a_tool"));
+        assert!(!contract.combined_instructions().contains("### z_tool"));
     }
 
     #[test]
@@ -1069,18 +1175,26 @@ mod tests {
 
         let contract = render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::SKILL)]);
 
-        assert!(contract.system_prompt.contains("Never invent skill names"));
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
+                .contains("Never invent skill names")
+        );
+        assert!(
+            contract
+                .combined_instructions()
                 .contains("- find-docs: Find current documentation for APIs")
         );
         assert!(
             contract
-                .system_prompt
+                .combined_instructions()
                 .contains("\n  migrations, or debugging details. Prefer official docs")
         );
-        assert!(!contract.system_prompt.contains("/abs/path/to/SKILL.md"));
+        assert!(
+            !contract
+                .combined_instructions()
+                .contains("/abs/path/to/SKILL.md")
+        );
     }
 
     #[test]
@@ -1103,20 +1217,21 @@ mod tests {
                 tool(cersei_tools::tool_names::UPDATE_STATUS),
             ],
         );
-        let prompt = &contract.system_prompt;
-        assert!(prompt.starts_with(&contract.stable_system_prompt));
-        assert!(contract.stable_system_prompt.contains("## RESPONSE FORMAT"));
-        assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
-        assert!(!contract.stable_system_prompt.contains("<execution_state>"));
-        assert!(!prompt.contains("<execution_state>"));
+        let prompt = &contract.combined_instructions();
+        assert!(prompt.starts_with(&contract.stable_instructions));
+        assert!(!contract.stable_instructions.contains("<response_format>"));
+        assert!(!contract.stable_instructions.contains("<dynamic_context>"));
+        assert!(!contract.stable_instructions.contains("<execution_state>"));
+        assert!(prompt.contains("<execution_state>"));
 
         let request_context = contract
-            .request_context
+            .request_local_instructions
             .as_deref()
             .expect("execution state should render as request-local context");
         assert!(request_context.contains("<execution_state>"));
         assert!(request_context.contains("2m elapsed; 8m remaining; phase explore"));
         assert!(request_context.contains("2 model call(s); 7 tool call(s)"));
+        assert!(request_context.contains("<response_format>"));
         assert!(!request_context.contains("runtime_awareness"));
     }
 }

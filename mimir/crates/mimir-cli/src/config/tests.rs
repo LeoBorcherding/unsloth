@@ -430,6 +430,7 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
             session_id: true,
             system_cache_control: false,
             local_cache_prompt: true,
+            prompt_cache_breakpoint: false,
         }
     );
 }

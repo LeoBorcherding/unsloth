@@ -240,6 +240,10 @@ mod tests {
                 workspace_revision: 3,
                 current_validation_count: 1,
                 stale_validation_count: 2,
+                stable_instructions_hash: "stable".to_string(),
+                tool_schema_hash: "tools".to_string(),
+                prompt_cache_key_hash: Some("cache-key".to_string()),
+                provider_session_id_hash: Some("provider-session".to_string()),
             },
         ));
         recorder.record(&SessionEvent::Context(

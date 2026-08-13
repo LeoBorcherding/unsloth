@@ -131,7 +131,12 @@ impl Provider for OpenAiChatCompletions {
             request.model.clone()
         };
 
-        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
+        apply_cache_hint_policy(
+            &mut request.options.cache_affinity,
+            &mut request.options.local_cache_prompt,
+            &mut request.options.prompt_cache_breakpoint,
+            self.cache_hints,
+        );
         let body = request::build_body_with_params(
             &request,
             &model,

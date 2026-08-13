@@ -100,7 +100,6 @@ mod tests {
         };
         ToolBatchMetadata {
             turn: 1,
-            cumulative_cost_usd: 0.0,
             message_count: 1,
             origin,
             mode_selection,
@@ -1446,16 +1445,7 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        run_post_tool_batch_hooks(
-            &agent,
-            &results,
-            1,
-            0.0,
-            1,
-            None,
-            &state.tool_ctx.cancel_token,
-        )
-        .await;
+        run_post_tool_batch_hooks(&agent, &results, 1, 1, None, &state.tool_ctx.cancel_token).await;
 
         assert_eq!(post_calls.load(Ordering::SeqCst), 2);
         assert_eq!(batch_calls.load(Ordering::SeqCst), 1);

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, Cost, SessionUpdate, TextContent, UsageUpdate,
+    ContentBlock, ContentChunk, SessionUpdate, TextContent, UsageUpdate,
 };
 use cersei_agent::events::{
     ContextEvent, PlanEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent,
@@ -14,7 +14,6 @@ pub(crate) struct EventTranslator {
     cwd: PathBuf,
     context_used: u64,
     context_size: u64,
-    cumulative_cost: Option<f64>,
 
     tool_progress: HashMap<String, String>,
 }
@@ -25,7 +24,6 @@ impl EventTranslator {
             cwd: cwd.into(),
             context_used: 0,
             context_size,
-            cumulative_cost: None,
 
             tool_progress: HashMap::new(),
         }
@@ -122,16 +120,12 @@ impl EventTranslator {
                 }
                 self.usage()
             }
-            SessionEvent::Usage(UsageEvent::Cumulative {
-                cumulative_cost, ..
-            }) => {
-                self.cumulative_cost = cumulative_cost.is_finite().then_some(*cumulative_cost);
-                self.usage()
-            }
+            SessionEvent::Usage(UsageEvent::Cumulative { .. }) => self.usage(),
             SessionEvent::Context(_)
             | SessionEvent::Turn(_)
             | SessionEvent::Tree(_)
             | SessionEvent::Lifecycle(_)
+            | SessionEvent::Cache(_)
             | SessionEvent::Run(_) => Vec::new(),
         }
     }
@@ -140,12 +134,10 @@ impl EventTranslator {
         if self.context_size == 0 {
             return Vec::new();
         }
-        let mut update =
-            UsageUpdate::new(self.context_used.min(self.context_size), self.context_size);
-        if let Some(cost) = self.cumulative_cost {
-            update = update.cost(Cost::new(cost, "USD"));
-        }
-        vec![SessionUpdate::UsageUpdate(update)]
+        vec![SessionUpdate::UsageUpdate(UsageUpdate::new(
+            self.context_used.min(self.context_size),
+            self.context_size,
+        ))]
     }
 }
 
@@ -175,17 +167,15 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn usage_uses_latest_context_and_cumulative_usd() {
+    fn usage_uses_latest_context() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 200_000);
         translator.translate(&SessionEvent::Usage(UsageEvent::Cumulative {
-            turn_cost: 1.0,
-            cumulative_cost: 2.5,
-            input_tokens: 1,
-            output_tokens: 2,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_prompt_tokens: 0,
+            request: cersei_types::Usage::default(),
+            cumulative: cersei_types::Usage {
+                input_tokens: 1,
+                output_tokens: 2,
+                ..Default::default()
+            },
         }));
         let updates = translator.translate(&SessionEvent::Context(ContextEvent::Snapshot(
             ContextSnapshot {
@@ -198,7 +188,7 @@ mod tests {
             },
         )));
         assert!(
-            matches!(&updates[0], SessionUpdate::UsageUpdate(update) if update.used == 12_345 && update.cost.as_ref().is_some_and(|cost| cost.currency == "USD"))
+            matches!(&updates[0], SessionUpdate::UsageUpdate(update) if update.used == 12_345 && update.cost.is_none())
         );
     }
 

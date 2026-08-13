@@ -272,6 +272,7 @@ async fn navigate_with_summary(
         target_leaf_id,
         message_count: result.message_count,
         custom_prompt: custom_instructions,
+        usage: result.usage,
     };
     // Persistence is a short rollback-protected commit. Once it starts, let it finish so a
     // cancellation cannot report failure after durable state has moved.
@@ -559,7 +560,6 @@ mod tests {
                 .provider(main)
                 .shared_summary_provider(
                     Arc::new(summary),
-                    "summary-provider",
                     "summary-model",
                     None,
                     cersei_provider::ProviderOptions::default(),
@@ -639,6 +639,7 @@ mod tests {
             consumed_ms: u64::from(terminal) * 1_000,
             model_calls: u32::from(terminal),
             tool_calls: 0,
+            auxiliary_usage: Default::default(),
         }
     }
 

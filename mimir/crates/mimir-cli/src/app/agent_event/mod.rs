@@ -113,6 +113,7 @@ impl App {
             EventOutcome::ModelResponseStarted { .. } => self.state.view.clear_model_retry(),
             EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
             EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::CacheDecision(_)
             | EventOutcome::TokenWarning
             | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::Lifecycle(
@@ -314,14 +315,14 @@ mod tests {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
-            turn_cost: 0.4,
-            cumulative_cost: 1.2,
-            input_tokens: 104_000,
-            output_tokens: 3_300,
-            reasoning_tokens: 1_100,
-            cache_read_tokens: 21_000,
-            cache_write_tokens: 0,
-            cache_prompt_tokens: 100_000,
+            request: cersei_types::Usage::default(),
+            cumulative: cersei_types::Usage {
+                input_tokens: 104_000,
+                output_tokens: 3_300,
+                reasoning_tokens: 1_100,
+                cache_read_tokens: 21_000,
+                ..Default::default()
+            },
         })));
         app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::Completed {
             turn: 3,
@@ -332,7 +333,6 @@ mod tests {
                 reasoning_tokens: 0,
                 cache_read_tokens: 9_500,
                 total_tokens: 11_800,
-                cost_usd: None,
                 provider_usage: serde_json::Value::Null,
                 ..Default::default()
             },
@@ -342,11 +342,10 @@ mod tests {
         assert_eq!(app.state.stats.cumulative_output_tokens, 3_300);
         assert_eq!(app.state.stats.cumulative_reasoning_tokens, 1_100);
         assert_eq!(app.state.stats.cache_read_tokens, 21_000);
-        assert_eq!(app.state.stats.cache_prompt_tokens, 100_000);
+        assert_eq!(app.state.stats.cache_prompt_tokens, 104_000);
         assert_eq!(app.state.stats.last_cache_read_tokens, 9_500);
         assert_eq!(app.state.stats.last_cache_prompt_tokens, 10_000);
         assert_eq!(app.state.stats.last_cache_hit_rate_tenths(), Some(950));
-        assert!((app.state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
     }
 
     #[test]

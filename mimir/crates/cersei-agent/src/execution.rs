@@ -159,6 +159,7 @@ const VALIDATE_FLOOR: u8 = 2;
 /// Owns monotonic phase and count accounting for one execution window.
 #[derive(Debug)]
 pub struct ExecutionController {
+    provider_turn_id: String,
     started: Instant,
     started_at: String,
     total: Option<Duration>,
@@ -175,6 +176,7 @@ impl ExecutionController {
     pub fn new(window: Option<&ExecutionWindow>) -> Self {
         match window {
             Some(window) => Self {
+                provider_turn_id: uuid::Uuid::new_v4().to_string(),
                 started: window.started,
                 started_at: window.started_at.clone(),
                 total: Some(window.total),
@@ -184,6 +186,7 @@ impl ExecutionController {
                 tool_calls: AtomicU32::new(0),
             },
             None => Self {
+                provider_turn_id: uuid::Uuid::new_v4().to_string(),
                 started: Instant::now(),
                 started_at: utc_now(),
                 total: None,
@@ -193,6 +196,12 @@ impl ExecutionController {
                 tool_calls: AtomicU32::new(0),
             },
         }
+    }
+
+    /// Identity shared by provider calls belonging to this user run.
+    #[must_use]
+    pub(crate) fn provider_turn_id(&self) -> &str {
+        &self.provider_turn_id
     }
 
     /// Grants one provider attempt through the boundary for its request kind.
@@ -395,6 +404,7 @@ mod tests {
     fn controller(total: Option<Duration>) -> ExecutionController {
         let started = Instant::now();
         ExecutionController {
+            provider_turn_id: uuid::Uuid::new_v4().to_string(),
             started,
             started_at: "2026-07-12T00:00:00.000Z".to_string(),
             total,
@@ -530,6 +540,18 @@ mod tests {
         assert_eq!(snapshot.phase, ExecutionPhase::Unbounded);
         assert!(!snapshot.work_cutoff_reached);
         assert!(!snapshot.hard_deadline_reached);
+    }
+
+    #[test]
+    fn provider_turn_id_is_stable_within_a_run_and_fresh_between_runs() {
+        let first = ExecutionController::new(None);
+        let first_id = first.provider_turn_id().to_string();
+
+        assert_eq!(first.provider_turn_id(), first_id);
+        assert_ne!(
+            first.provider_turn_id(),
+            ExecutionController::new(None).provider_turn_id()
+        );
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use super::*;
 
-use super::super::event::{response_cache_read_tokens, responses_provider_usage};
+use super::super::event::{
+    response_cache_read_tokens, response_cache_write_tokens, responses_provider_usage,
+};
 
 #[test]
 fn responses_provider_usage_uses_documented_cached_tokens() {
@@ -8,14 +10,19 @@ fn responses_provider_usage_uses_documented_cached_tokens() {
         "input_tokens": 20,
         "output_tokens": 1,
         "input_tokens_details": {
-            "cached_tokens": 5
+            "cached_tokens": 5,
+            "cache_write_tokens": 3
         }
     });
-    let provider_usage = responses_provider_usage(&usage, response_cache_read_tokens(&usage));
+    let provider_usage = responses_provider_usage(
+        &usage,
+        response_cache_read_tokens(&usage),
+        response_cache_write_tokens(&usage),
+    );
 
     assert_eq!(provider_usage["cache_prompt_tokens"], 20);
     assert_eq!(provider_usage["cache_read_tokens"], 5);
-    assert!(provider_usage.get("cache_write_tokens").is_none());
+    assert_eq!(provider_usage["cache_write_tokens"], 3);
     assert_eq!(provider_usage["openai"]["input_tokens"], 20);
 }
 

@@ -257,6 +257,7 @@ pub(crate) struct SubagentAttemptSummary {
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentOutcome {
     pub snapshot: SubagentSnapshot,
+    pub usage: cersei_types::Usage,
     pub result: Option<String>,
     pub error: Option<String>,
     pub changed_files: Vec<String>,
@@ -379,6 +380,8 @@ struct RunRecord {
     error: Option<String>,
     changed_files: BTreeSet<String>,
     report: Option<cersei_types::SubagentReport>,
+    attempt_start_usage: cersei_types::Usage,
+    carried_usage: cersei_types::Usage,
 
     attempt_history: Vec<SubagentAttemptSummary>,
     retained: Option<RetainedChild>,
@@ -407,6 +410,7 @@ struct StoredSnapshot {
     phase: String,
     tool_uses: u32,
     tokens: u64,
+    usage: cersei_types::Usage,
     context_percent: f64,
     compactions: u32,
     queued_at: Instant,
@@ -633,6 +637,7 @@ impl SubagentRuns {
                         phase: "queued".to_string(),
                         tool_uses: 0,
                         tokens: 0,
+                        usage: cersei_types::Usage::default(),
                         context_percent: 0.0,
                         compactions: 0,
                         queued_at: Instant::now(),
@@ -646,6 +651,8 @@ impl SubagentRuns {
                     error: None,
                     changed_files: BTreeSet::new(),
                     report: None,
+                    attempt_start_usage: cersei_types::Usage::default(),
+                    carried_usage: cersei_types::Usage::default(),
 
                     attempt_history: Vec::new(),
                     retained: Some(RetainedChild {
@@ -709,6 +716,7 @@ impl SubagentRuns {
                 .expect("subagent state lock poisoned");
             let session_id = state.session_id.clone();
             let generation = state.generation;
+            let pending_completion = state.pending_completions.remove(run_id);
             let record = state
                 .records
                 .get_mut(run_id)
@@ -725,6 +733,12 @@ impl SubagentRuns {
             let mut launch = retained.launch.clone();
             launch.attempt = attempt.resolve(launch.timeout_ceiling)?;
             let agent = retained.agent.as_ref().map(Arc::clone);
+            record.attempt_start_usage = agent
+                .as_ref()
+                .map_or_else(cersei_types::Usage::default, |agent| agent.usage());
+            if pending_completion {
+                record.carried_usage.merge(&record.snapshot.usage);
+            }
             record.push_attempt_summary();
             record.snapshot.attempt = record.snapshot.attempt.saturating_add(1);
             record.snapshot.description = launch.attempt.description.clone();
@@ -756,7 +770,6 @@ impl SubagentRuns {
                 launch: launch.clone(),
                 agent: agent.as_ref().map(Arc::clone),
             });
-            state.pending_completions.remove(run_id);
             state.queued.push_back(run_id.to_string());
             let completions = state.admit_queued();
             (session_id, generation, launch, agent, completions)
@@ -1080,6 +1093,7 @@ impl SubagentRuns {
                     phase: snapshot.phase,
                     tool_uses: snapshot.tool_uses,
                     tokens: snapshot.tokens,
+                    usage: cersei_types::Usage::default(),
                     context_percent: snapshot.context_percent,
                     compactions: snapshot.compactions,
                     queued_at,
@@ -1093,6 +1107,8 @@ impl SubagentRuns {
                 error: None,
                 changed_files: BTreeSet::new(),
                 report: None,
+                attempt_start_usage: cersei_types::Usage::default(),
+                carried_usage: cersei_types::Usage::default(),
 
                 attempt_history: Vec::new(),
                 retained: None,
@@ -1250,6 +1266,23 @@ impl SubagentRuns {
                 &cancel,
             )
             .await;
+        let attempt_start_usage = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .records
+            .get(&run_id)
+            .map_or_else(cersei_types::Usage::default, |record| {
+                record.attempt_start_usage.clone()
+            });
+        let mut usage = agent.usage().saturating_difference(&attempt_start_usage);
+        self.update(generation, &run_id, |record| {
+            usage.merge(&record.carried_usage);
+            record.carried_usage = cersei_types::Usage::default();
+            record.snapshot.tokens = usage.total();
+            record.snapshot.usage = usage;
+        });
         let mut cleanup_failure = None;
         for attempt in 1..=2 {
             let cleanup = agent
@@ -1519,15 +1552,9 @@ impl SubagentRuns {
             SessionEvent::Tool(cersei_agent::ToolEvent::Progress { text, .. }) => {
                 record.snapshot.activity.clone_from(text);
             }
-            SessionEvent::Usage(cersei_agent::UsageEvent::Cumulative {
-                input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                ..
-            }) => {
-                record.snapshot.tokens = input_tokens
-                    .saturating_add(*output_tokens)
-                    .saturating_add(*reasoning_tokens);
+            SessionEvent::Usage(cersei_agent::UsageEvent::Cumulative { cumulative, .. }) => {
+                record.snapshot.usage.clone_from(cumulative);
+                record.snapshot.tokens = record.snapshot.usage.total();
             }
             SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(snapshot)) => {
                 record.snapshot.context_percent =
@@ -1684,7 +1711,6 @@ impl SubagentRuns {
 
         update(record);
         record.snapshot.finished_after = Some(elapsed);
-
         record.snapshot.finished_at = Some(Instant::now());
         record.start.take();
         record.changes.send_replace(());
@@ -1815,7 +1841,8 @@ pub(crate) fn completion_context(
     let mut completion =
         PromptCommandSubagentCompletion::from_run(outcome.snapshot.presentation(), preview)
             .with_changed_files(changed_files, omitted_changed_files)
-            .with_result_truncated(truncated);
+            .with_result_truncated(truncated)
+            .with_usage(outcome.usage.clone());
     if let Some(report) = outcome.report.clone() {
         completion = completion.with_report(report);
     }
@@ -1837,6 +1864,7 @@ impl RunRecord {
     fn outcome(&self) -> SubagentOutcome {
         SubagentOutcome {
             snapshot: self.snapshot.snapshot(),
+            usage: self.snapshot.usage.clone(),
             result: self.result.clone(),
             error: self.error.clone(),
             changed_files: self.changed_files.iter().cloned().collect(),

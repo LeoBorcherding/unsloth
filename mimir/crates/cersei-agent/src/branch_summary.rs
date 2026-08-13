@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use cersei_provider::{CompletionRequest, ProviderOptions};
 use cersei_tools::{FileChangeStatus, ToolOutputProfile};
-use cersei_types::{Message, Result, Role, text::truncate_middle_with_marker};
+use cersei_types::{Message, Result, Role, Usage, text::truncate_middle_with_marker};
 
 const TOOL_RESULT_CHAR_LIMIT: usize = 2_000;
 const REQUIRED_HEADINGS: [&str; 9] = [
@@ -25,6 +25,7 @@ pub(crate) struct BranchSummaryResult {
     pub(crate) message_count: usize,
     pub(crate) token_estimate: u64,
     pub(crate) file_operations: FileOperations,
+    pub(crate) usage: Usage,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,11 +77,13 @@ pub(crate) async fn summarize_branch(
         .complete(CompletionRequest {
             model: String::new(),
             messages: vec![Message::user(branch_request(&history, custom_instructions))],
-            system: Some(
-                "You summarize abandoned coding-agent branches as factual navigation context."
-                    .to_string(),
-            ),
-            request_context: None,
+            instructions: cersei_provider::CompletionInstructions {
+                stable: Some(
+                    "You summarize abandoned coding-agent branches as factual navigation context."
+                        .to_string(),
+                ),
+                request_local: None,
+            },
             tools: Vec::new(),
             max_tokens,
             temperature: Some(0.0),
@@ -91,6 +94,7 @@ pub(crate) async fn summarize_branch(
 
     Ok(BranchSummaryResult {
         summary: response.message.display_text(),
+        usage: response.usage,
         message_count: messages.len(),
         token_estimate: messages
             .iter()

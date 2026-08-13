@@ -54,7 +54,10 @@ pub use runtime_context::{
 #[doc(inline)]
 pub use session::{SessionBranchState, SessionInfo};
 #[doc(inline)]
-pub use stream::{StopReason, StreamEvent, ToolDefinition};
+pub use stream::{
+    CacheContinuation, CacheDecision, CacheResetReason, CacheTransport, StopReason, StreamEvent,
+    ToolDefinition,
+};
 #[doc(inline)]
 pub use subagents::{
     FindingConfidence, ImplementationChange, ImplementationReport, InvestigationFinding,
@@ -64,6 +67,9 @@ pub use subagents::{
 };
 #[doc(inline)]
 pub use usage::Usage;
+
+/// Internal tool-result metadata key used to account child-agent model usage exactly once.
+pub const SUBAGENT_USAGE_METADATA_KEY: &str = "mimir_subagent_usage";
 
 #[cfg(test)]
 mod tests {
@@ -274,7 +280,6 @@ mod tests {
             input_tokens: 100,
             output_tokens: 40,
             reasoning_tokens: 12,
-            cost_usd: Some(0.10),
             cache_read_tokens: 10,
             cache_write_tokens: 2,
             provider_usage: json!({"provider": "first"}),
@@ -285,7 +290,6 @@ mod tests {
             input_tokens: 7,
             output_tokens: 3,
             reasoning_tokens: 5,
-            cost_usd: Some(0.02),
             cache_read_tokens: 4,
             cache_write_tokens: 1,
             provider_usage: json!({"provider": "second"}),
@@ -299,7 +303,6 @@ mod tests {
         assert_eq!(usage.total(), 167);
         assert_eq!(usage.cache_read_tokens, 14);
         assert_eq!(usage.cache_write_tokens, 3);
-        assert!((usage.cost_usd.unwrap_or_default() - 0.12).abs() < f64::EPSILON);
     }
     #[test]
     fn request_token_anchor_round_trips_with_assistant_metadata() {

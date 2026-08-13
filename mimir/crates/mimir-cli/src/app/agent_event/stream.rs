@@ -137,7 +137,6 @@ impl App {
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
             cache_prompt_tokens: usage.cache_prompt_tokens,
-            cost_usd: usage.cumulative_cost,
         });
         self.state.request_redraw();
     }

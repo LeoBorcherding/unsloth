@@ -23,6 +23,7 @@ pub enum SessionEvent {
     Context(ContextEvent),
     Tree(TreeEvent),
     Usage(UsageEvent),
+    Cache(cersei_types::CacheDecision),
     Lifecycle(LifecycleEvent),
     Run(RunEvent),
 }
@@ -38,6 +39,7 @@ impl SessionEvent {
             Self::Context(_) => "context",
             Self::Tree(_) => "tree",
             Self::Usage(_) => "usage",
+            Self::Cache(_) => "cache",
             Self::Lifecycle(_) => "lifecycle",
             Self::Run(_) => "run",
         }
@@ -53,6 +55,7 @@ impl SessionEvent {
             Self::Context(event) => event.kind(),
             Self::Tree(event) => event.kind(),
             Self::Usage(event) => event.kind(),
+            Self::Cache(_) => "cache_decision",
             Self::Lifecycle(event) => event.kind(),
             Self::Run(event) => event.kind(),
         }
@@ -192,6 +195,10 @@ pub enum TurnEvent {
         workspace_revision: u64,
         current_validation_count: usize,
         stale_validation_count: usize,
+        stable_instructions_hash: String,
+        tool_schema_hash: String,
+        prompt_cache_key_hash: Option<String>,
+        provider_session_id_hash: Option<String>,
     },
     ModelResponseStarted {
         turn: u32,
@@ -321,16 +328,7 @@ impl LifecycleEvent {
 
 #[derive(Debug, Clone)]
 pub enum UsageEvent {
-    Cumulative {
-        turn_cost: f64,
-        cumulative_cost: f64,
-        input_tokens: u64,
-        output_tokens: u64,
-        reasoning_tokens: u64,
-        cache_read_tokens: u64,
-        cache_write_tokens: u64,
-        cache_prompt_tokens: u64,
-    },
+    Cumulative { request: Usage, cumulative: Usage },
 }
 
 impl UsageEvent {

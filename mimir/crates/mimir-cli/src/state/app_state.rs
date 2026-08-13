@@ -387,7 +387,7 @@ impl AppState {
             cersei_tools::status_update::latest_status_from_messages(&projection.model_messages)
                 .map(|snapshot| snapshot.items);
         self.stats
-            .update_cumulative_usage_from_usage(&projection.cumulative_usage);
+            .update_cumulative_usage_from_usage(&projection.usage);
         if history_replaced {
             self.status = StatusState::from_items(status_items.unwrap_or_default());
         } else if let Some(status_items) = status_items {

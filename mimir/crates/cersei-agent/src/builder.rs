@@ -16,7 +16,6 @@ pub struct AgentBuilder {
     provider: Option<Arc<dyn Provider>>,
 
     summary_provider: Option<Arc<dyn Provider>>,
-    summary_provider_id: Option<String>,
     summary_model: Option<String>,
     summary_max_output_tokens: Option<u32>,
     summary_options: cersei_provider::ProviderOptions,
@@ -36,7 +35,6 @@ struct BuilderRuntimeSettings {
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
-    cache_environment: Vec<(String, String)>,
     subagent_report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
 
     terminal_tool_names: std::collections::BTreeSet<String>,
@@ -51,6 +49,7 @@ struct BuilderIntegrations {
 #[derive(Default)]
 struct BuilderConversationState {
     session_id: Option<String>,
+    cache_scope_id: Option<String>,
     initial_messages: Option<Vec<Message>>,
 }
 
@@ -60,7 +59,6 @@ impl Default for AgentBuilder {
             provider: None,
 
             summary_provider: None,
-            summary_provider_id: None,
             summary_model: None,
             summary_max_output_tokens: None,
             summary_options: cersei_provider::ProviderOptions::default(),
@@ -82,7 +80,6 @@ impl Default for AgentBuilder {
                 cancel_token: None,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
-                cache_environment: Vec::new(),
                 subagent_report_sink: None,
 
                 terminal_tool_names: [
@@ -121,13 +118,11 @@ impl AgentBuilder {
     pub fn shared_summary_provider(
         mut self,
         provider: Arc<dyn Provider>,
-        provider_id: impl Into<String>,
         model: impl Into<String>,
         max_output_tokens: Option<u32>,
         options: cersei_provider::ProviderOptions,
     ) -> Self {
         self.summary_provider = Some(provider);
-        self.summary_provider_id = Some(provider_id.into());
         self.summary_model = Some(model.into());
         self.summary_max_output_tokens = max_output_tokens;
         self.summary_options = options;
@@ -280,6 +275,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses a shared logical prompt-cache scope independently of session persistence.
+    #[must_use]
+    pub fn cache_scope_id(mut self, id: impl Into<String>) -> Self {
+        self.conversation.cache_scope_id = Some(id.into());
+        self
+    }
+
     #[must_use]
     pub fn hook(mut self, h: impl Hook + 'static) -> Self {
         self.integrations.hooks.push(Arc::new(h));
@@ -332,19 +334,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Adds a stable cache-family environment bit.
-    #[must_use]
-    pub fn cache_environment_bit(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
-        self.runtime
-            .cache_environment
-            .push((key.into(), value.into()));
-        self
-    }
-
     /// Builds an agent from this configuration.
     ///
     /// # Errors
@@ -365,20 +354,9 @@ impl AgentBuilder {
         let summary_provider = self
             .summary_provider
             .unwrap_or_else(|| Arc::clone(&provider));
-        let summary_provider_id = self
-            .summary_provider_id
-            .unwrap_or_else(|| execution_provider_id.clone());
         let summary_model = self
             .summary_model
             .unwrap_or_else(|| execution_model.clone());
-        let summary = Arc::new(crate::summary_runtime::SummaryRuntime::new(
-            summary_provider,
-            summary_provider_id,
-            summary_model,
-            self.summary_max_output_tokens,
-            self.summary_options,
-        ));
-
         let working_dir = self
             .runtime
             .working_dir
@@ -390,6 +368,22 @@ impl AgentBuilder {
             .conversation
             .session_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let cache_scope_id = self
+            .conversation
+            .cache_scope_id
+            .unwrap_or_else(|| session_id.clone());
+        let cumulative_usage = Arc::new(parking_lot::Mutex::new(Usage::default()));
+        let summary = Arc::new(crate::summary_runtime::SummaryRuntime::new(
+            summary_provider,
+            summary_model,
+            self.summary_max_output_tokens,
+            self.summary_options,
+            cache_scope_id.clone(),
+            session_id.clone(),
+        ));
+        let router = self
+            .router
+            .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
         let artifact_filesystem = self
             .runtime
             .tool_output_artifact_dir
@@ -399,7 +393,8 @@ impl AgentBuilder {
 
         Ok(Agent {
             provider,
-            router: self.router,
+            execution_provider_id,
+            router,
             tools: self.tools,
             model: self.model,
             prompts: self.prompts,
@@ -426,7 +421,6 @@ impl AgentBuilder {
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
-                cache_environment: self.runtime.cache_environment,
                 subagent_report_sink: self.runtime.subagent_report_sink,
 
                 terminal_tool_names: self.runtime.terminal_tool_names,
@@ -438,10 +432,12 @@ impl AgentBuilder {
             },
             conversation: ConversationState {
                 session_id: Some(session_id),
+                cache_scope_id,
                 messages: Arc::new(parking_lot::Mutex::new(
                     self.conversation.initial_messages.unwrap_or_default(),
                 )),
-                cumulative_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
+                cumulative_usage,
+                auxiliary_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
             },
         })
     }

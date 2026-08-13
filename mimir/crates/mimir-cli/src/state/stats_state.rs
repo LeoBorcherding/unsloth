@@ -12,7 +12,6 @@ pub struct StatsState {
     pub last_cache_read_tokens: u64,
     pub last_cache_write_tokens: u64,
     pub last_cache_prompt_tokens: u64,
-    pub cost_usd: f64,
     pub context_usage: PromptTokenUsage,
     pub context_message_count: usize,
     pub context_window: u64,
@@ -29,7 +28,6 @@ pub struct CumulativeUsage {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cache_prompt_tokens: u64,
-    pub cost_usd: f64,
 }
 
 impl StatsState {
@@ -48,7 +46,6 @@ impl StatsState {
         self.cache_read_tokens = usage.cache_read_tokens;
         self.cache_write_tokens = usage.cache_write_tokens;
         self.cache_prompt_tokens = usage.cache_prompt_tokens;
-        self.cost_usd = usage.cost_usd;
     }
 
     pub fn update_cumulative_usage_from_usage(&mut self, usage: &Usage) {
@@ -59,7 +56,6 @@ impl StatsState {
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
             cache_prompt_tokens: usage.input_tokens,
-            cost_usd: usage.cost_usd.unwrap_or(0.0),
         });
     }
 
@@ -109,7 +105,6 @@ impl Default for StatsState {
             last_cache_read_tokens: 0,
             last_cache_write_tokens: 0,
             last_cache_prompt_tokens: 0,
-            cost_usd: 0.0,
             context_usage: PromptTokenUsage {
                 used_prompt_tokens: 0,
                 confirmed_prompt_tokens: 0,
@@ -165,7 +160,6 @@ mod tests {
             cache_read_tokens: 113_700,
             cache_write_tokens: 0,
             cache_prompt_tokens: 541_000,
-            cost_usd: 0.0,
         });
 
         stats.record_turn_usage(&Usage {

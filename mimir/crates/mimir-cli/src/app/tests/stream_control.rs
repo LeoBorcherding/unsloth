@@ -18,14 +18,12 @@ async fn only_parent_agent_runs_activate_task_metrics() {
     assert_eq!(metrics.step, "Continue implementation");
 
     app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
-        turn_cost: 0.1,
-        cumulative_cost: 0.1,
-        input_tokens: 110,
-        output_tokens: 25,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        cache_prompt_tokens: 0,
+        request: cersei_types::Usage::default(),
+        cumulative: cersei_types::Usage {
+            input_tokens: 110,
+            output_tokens: 25,
+            ..Default::default()
+        },
     })));
     let metrics = app
         .state

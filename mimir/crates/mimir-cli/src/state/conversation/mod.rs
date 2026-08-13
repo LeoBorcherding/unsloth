@@ -20,13 +20,13 @@ use super::HistoryCheckpointNotice;
 
 mod tool_input;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub role: TurnRole,
     pub parts: Vec<TurnPart>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
     reason = "transcript state keeps tool calls inline for straightforward mutation and matching"

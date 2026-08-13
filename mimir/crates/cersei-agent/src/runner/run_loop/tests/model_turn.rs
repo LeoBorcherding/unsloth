@@ -146,13 +146,13 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 
     let requests = captured.requests();
     let system = requests[0]
-        .system
+        .instructions.request_local
         .as_deref()
         .expect("accepted plan intent should be system text");
     assert!(system.contains("base"));
     assert!(system.contains("The user accepted the saved plan"));
     assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
-    assert!(system.contains("Active mode: [CODE]"));
+    assert!(system.contains("You are operating in [CODE] mode."));
     assert!(!system.contains("Selected-mode set"));
     assert!(agent.messages().iter().all(|message| {
         !message
@@ -219,7 +219,7 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     assert_eq!(requests.len(), 2);
     assert!(
         requests[1]
-            .system
+            .instructions.request_local
             .as_deref()
             .is_some_and(|system| system.contains("Continue from exactly where you stopped."))
     );
@@ -385,11 +385,15 @@ async fn provider_cutoff_preempts_late_overflow_and_rebuilds_finalization() {
     assert_eq!(request_kind, ModelRequestKind::Finalization);
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].tools.is_empty());
+    assert_eq!(requests[0].tools, requests[1].tools);
+    assert_eq!(
+        requests[1].options.tool_choice,
+        cersei_provider::ToolChoice::None
+    );
     assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
     assert!(
         requests[1]
-            .system
+            .instructions.request_local
             .as_deref()
             .is_some_and(|system| { system.contains("Finalize now in one concise response") })
     );
@@ -497,8 +501,8 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert_eq!(captured.requests().len(), 2);
 
     let requests = captured.requests();
-    let first_state = requests[0].request_context.as_deref().unwrap_or_default();
-    let retry_state = requests[1].request_context.as_deref().unwrap_or_default();
+    let first_state = requests[0].instructions.request_local.as_deref().unwrap_or_default();
+    let retry_state = requests[1].instructions.request_local.as_deref().unwrap_or_default();
     assert!(first_state.contains("0s elapsed"));
     assert_eq!(first_state, retry_state);
     assert!(events.iter().any(|event| {
@@ -695,7 +699,11 @@ async fn reserve_issues_one_tool_restricted_clamped_finalization_turn() {
     let requests = captured.requests();
     assert_eq!(requests.len(), 2, "only one finalization turn is allowed");
     assert!(!requests[0].tools.is_empty());
-    assert!(requests[1].tools.is_empty());
+    assert_eq!(requests[0].tools, requests[1].tools);
+    assert_eq!(
+        requests[1].options.tool_choice,
+        cersei_provider::ToolChoice::None
+    );
     assert!(
         !requests[1].messages.iter().any(|message| message
             .as_tool_result()
@@ -705,13 +713,13 @@ async fn reserve_issues_one_tool_restricted_clamped_finalization_turn() {
     assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
     assert!(
         requests[1]
-            .system
+            .instructions.request_local
             .as_deref()
             .is_some_and(|system| { system.contains("Finalize now in one concise response") })
     );
     assert!(
         requests[1]
-            .request_context
+            .instructions.request_local
             .as_deref()
             .is_some_and(|context| {
                 context.contains("phase reserve") && context.contains("9s remaining")
@@ -876,7 +884,6 @@ async fn tool_use_boundaries_execute_only_admitted_calls_and_stop_finalization()
             &mut ordinary,
             1,
             &response(),
-            &Usage::default(),
             ModelRequestKind::Ordinary,
             &ordinary_execution,
         )
@@ -899,7 +906,6 @@ async fn tool_use_boundaries_execute_only_admitted_calls_and_stop_finalization()
             &mut finalization,
             2,
             &response(),
-            &Usage::default(),
             ModelRequestKind::Finalization,
             &ordinary_execution,
         )
@@ -929,7 +935,6 @@ async fn tool_use_boundaries_execute_only_admitted_calls_and_stop_finalization()
             &mut cutoff,
             3,
             &response(),
-            &Usage::default(),
             ModelRequestKind::Ordinary,
             &cutoff_execution,
         )

@@ -235,7 +235,7 @@ impl SubagentRunPresentation {
 }
 
 /// A background subagent completion persisted with a prompt command.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptCommandSubagentCompletion {
@@ -246,6 +246,7 @@ pub struct PromptCommandSubagentCompletion {
     pub result_preview: String,
     pub result_truncated: bool,
     pub report: Option<crate::SubagentReport>,
+    pub usage: crate::Usage,
 }
 
 impl PromptCommandSubagentCompletion {
@@ -275,7 +276,14 @@ impl PromptCommandSubagentCompletion {
             result_preview: result_preview.into(),
             result_truncated: false,
             report: None,
+            usage: crate::Usage::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_usage(mut self, usage: crate::Usage) -> Self {
+        self.usage = usage;
+        self
     }
 
     /// Adds the bounded changed-file list and omitted-file count.

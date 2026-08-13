@@ -123,6 +123,7 @@ impl MimirAgentBuilder {
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
             session_id: self.session.id.clone(),
+            cache_scope_id: self.session.id.clone(),
         })
     }
 
@@ -161,6 +162,7 @@ impl MimirAgentBuilder {
             thinking_effort,
             artifact_dir,
             session_id: run_id,
+            cache_scope_id: self.session.id.clone(),
         })
     }
 
@@ -213,6 +215,7 @@ struct AgentBuild<'a> {
     artifact_dir: std::path::PathBuf,
 
     session_id: String,
+    cache_scope_id: String,
 }
 
 impl MimirAgentBuilder {
@@ -251,6 +254,7 @@ impl MimirAgentBuilder {
             artifact_dir,
 
             session_id,
+            cache_scope_id,
         } = request;
         let session = &self.session;
         #[cfg(test)]
@@ -330,7 +334,6 @@ impl MimirAgentBuilder {
             .execution_provider_id(connection.provider_id())
             .shared_summary_provider(
                 summary_provider,
-                summary_connection.provider_id(),
                 summary_connection.model(),
                 summary_connection.max_output_tokens(),
                 summary_options,
@@ -343,19 +346,8 @@ impl MimirAgentBuilder {
             .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
-            .session_id(session_id)
-            .cache_environment_bit("provider_id", connection.provider_id().to_string())
-            .cache_environment_bit(
-                "classifier_enabled",
-                classifier_router.is_some().to_string(),
-            )
-            .cache_environment_bit(
-                "summary_provider_id",
-                summary_connection.provider_id().to_string(),
-            )
-            .cache_environment_bit("summary_model", summary_connection.model().to_string())
-            .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
-            .cache_environment_bit("project_trusted", session.project_trusted.to_string());
+            .cache_scope_id(cache_scope_id)
+            .session_id(session_id);
 
         if let Some(sink) = report_sink {
             builder = builder.subagent_report_sink(sink);
@@ -371,20 +363,11 @@ impl MimirAgentBuilder {
         if let Some((classifier_connection, classifier_provider, classifier_options)) =
             classifier_router
         {
-            builder = builder
-                .mode_router(
-                    classifier_provider,
-                    classifier_connection.model().to_string(),
-                    classifier_options,
-                )
-                .cache_environment_bit(
-                    "classifier_provider_id",
-                    classifier_connection.provider_id().to_string(),
-                )
-                .cache_environment_bit(
-                    "classifier_model",
-                    classifier_connection.model().to_string(),
-                );
+            builder = builder.mode_router(
+                classifier_provider,
+                classifier_connection.model().to_string(),
+                classifier_options,
+            );
         }
 
         builder =

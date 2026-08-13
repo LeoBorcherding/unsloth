@@ -11,7 +11,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 
 use cersei_provider::{CompletionRequest, ProviderOptions};
 use cersei_types::{
-    CerseiError, Message, Result, SubagentReport, SubagentRunPresentation, SubagentRunStatus,
+    CerseiError, Message, Result, SubagentReport, SubagentRunPresentation, SubagentRunStatus, Usage,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -110,6 +110,7 @@ struct PreparedCheckpoint {
     source_boundary: String,
     observation_messages: Vec<Message>,
     facts: CheckpointFacts,
+    usage: Usage,
     kind: CheckpointKind,
     represented_observation_sequence: Option<u64>,
 }
@@ -161,13 +162,14 @@ async fn prepare_checkpoint(
     summary: &SummaryRuntime,
     cancellation: &CompressionCancellation,
 ) -> Result<PreparedCheckpoint> {
-    let facts = CheckpointFacts::from_snapshot(&snapshot, summary, cancellation).await?;
+    let (facts, usage) = CheckpointFacts::from_snapshot(&snapshot, summary, cancellation).await?;
     cancellation.check()?;
     Ok(PreparedCheckpoint {
         source_revision: snapshot.revision(),
         source_boundary: completed_run.source_boundary,
         observation_messages: completed_run.observation_messages,
         facts,
+        usage,
         kind: CheckpointKind::CompletedRun,
 
         represented_observation_sequence: None,
@@ -190,7 +192,7 @@ async fn prepare_active_checkpoint(
     let Some(cut_index) = active_tool_round_cut(raw_entries) else {
         return Ok(None);
     };
-    facts
+    let usage = facts
         .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
         .await?;
 
@@ -232,6 +234,7 @@ async fn prepare_active_checkpoint(
         source_boundary: raw_entries[cut_index].entry_id().to_string(),
         observation_messages,
         facts,
+        usage,
         kind: CheckpointKind::ActiveRun,
 
         represented_observation_sequence,
@@ -789,6 +792,7 @@ impl HistoryProcessor {
                 source_boundary,
                 observation_messages,
                 facts,
+                usage,
                 kind,
                 represented_observation_sequence,
             } = prepared;
@@ -812,6 +816,7 @@ impl HistoryProcessor {
                 trigger,
                 source_revision: source_revision.clone(),
                 source_boundary,
+                usage,
                 messages,
             });
 
@@ -1149,14 +1154,14 @@ impl CheckpointFacts {
         snapshot: &SessionProjectionSnapshot,
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Usage)> {
         let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
-        facts
+        let usage = facts
             .ingest_messages(raw_entries, summary, cancellation)
             .await?;
         facts.ingest_subagents(snapshot);
         facts.limit();
-        Ok(facts)
+        Ok((facts, usage))
     }
 
     async fn ingest_messages(
@@ -1164,7 +1169,7 @@ impl CheckpointFacts {
         entries: &[ProjectedSessionEntry],
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
-    ) -> Result<()> {
+    ) -> Result<Usage> {
         let jobs = entries
             .iter()
             .filter_map(|entry| {
@@ -1189,7 +1194,11 @@ impl CheckpointFacts {
             })
             .collect::<Vec<_>>();
         let summaries = summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
-        let mut summaries = summaries.into_iter();
+        let mut usage = Usage::default();
+        let mut summaries = summaries.into_iter().map(|(summary, call_usage)| {
+            usage.merge(&call_usage);
+            summary
+        });
 
         for entry in entries {
             let message = entry.message();
@@ -1229,7 +1238,7 @@ impl CheckpointFacts {
             }
         }
         cancellation.check()?;
-        Ok(())
+        Ok(usage)
     }
 
     fn merge_retained_follow_ups(&mut self, retained: &[RetainedFollowUp]) {
@@ -1838,16 +1847,16 @@ async fn summarize_jobs(
     jobs: Vec<(String, bool)>,
     timeout: Duration,
     cancellation: &CompressionCancellation,
-) -> Result<Vec<Option<String>>> {
+) -> Result<Vec<(Option<String>, Usage)>> {
     stream::iter(jobs.into_iter().map(|(text, eligible)| {
         let cancellation = cancellation.clone();
         async move {
             if eligible {
                 summarize_tool_response(Some(summary), &text, timeout, &cancellation)
                     .await
-                    .map(Some)
+                    .map(|(text, usage)| (Some(text), usage))
             } else {
-                Ok(None)
+                Ok((None, Usage::default()))
             }
         }
     }))
@@ -1861,21 +1870,23 @@ async fn summarize_tool_response(
     response: &str,
     timeout: Duration,
     cancellation: &CompressionCancellation,
-) -> Result<String> {
+) -> Result<(String, Usage)> {
     cancellation.check()?;
     if short_response(response) {
-        return Ok(response.to_string());
+        return Ok((response.to_string(), Usage::default()));
     }
     let fallback = deterministic_response_summary(response);
     let Some(summary) = summary else {
-        return Ok(fallback);
+        return Ok((fallback, Usage::default()));
     };
     let response = clip_summary_input(response, summary.input_char_budget(TOOL_SUMMARY_MAX_TOKENS));
     let request = CompletionRequest {
         model: String::new(),
         messages: vec![Message::user(format!("Response:\n{response}"))],
-        system: Some(TOOL_SUMMARY_SYSTEM_PROMPT.to_string()),
-        request_context: None,
+        instructions: cersei_provider::CompletionInstructions {
+            stable: Some(TOOL_SUMMARY_SYSTEM_PROMPT.to_string()),
+            request_local: None,
+        },
         tools: Vec::new(),
         max_tokens: TOOL_SUMMARY_MAX_TOKENS,
         temperature: Some(0.0),
@@ -1887,14 +1898,15 @@ async fn summarize_tool_response(
         result = tokio::time::timeout(timeout, summary.complete(request)) => result,
     };
     let Ok(Ok(completion)) = completion else {
-        return Ok(fallback);
+        return Ok((fallback, Usage::default()));
     };
     cancellation.check()?;
+    let usage = completion.usage;
     let summary = one_line(completion.message.display_text().trim());
     if summary.is_empty() {
-        Ok(fallback)
+        Ok((fallback, usage))
     } else {
-        Ok(bounded_one_line(&summary, TOOL_SUMMARY_MAX_CHARS))
+        Ok((bounded_one_line(&summary, TOOL_SUMMARY_MAX_CHARS), usage))
     }
 }
 
@@ -2173,7 +2185,11 @@ mod tests {
                 .expect("summary stream receiver");
             tx.send(StreamEvent::MessageDelta {
                 stop_reason: Some(StopReason::EndTurn),
-                usage: None,
+                usage: Some(Usage {
+                    input_tokens: 7,
+                    output_tokens: 3,
+                    ..Usage::default()
+                }),
             })
             .await
             .expect("summary stream receiver");
@@ -2198,10 +2214,11 @@ mod tests {
         (
             SummaryRuntime::new(
                 Arc::new(provider.clone()),
-                "summary-connection".to_string(),
                 "summary-model".to_string(),
                 Some(512),
                 ProviderOptions::default(),
+                "cache-scope".to_string(),
+                "session".to_string(),
             ),
             provider,
         )
@@ -2353,7 +2370,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
-            cumulative_usage: cersei_types::Usage::default(),
+            usage: Default::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -2436,7 +2453,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
-            cumulative_usage: cersei_types::Usage::default(),
+            usage: Default::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -2679,7 +2696,12 @@ mod tests {
         assert!(
             results
                 .iter()
-                .all(|result| result.as_deref() == Some("captured facts"))
+                .all(|(result, _)| result.as_deref() == Some("captured facts"))
+        );
+        assert!(
+            results
+                .iter()
+                .all(|(_, usage)| { usage.input_tokens == 7 && usage.output_tokens == 3 })
         );
         assert_eq!(
             provider.max_active.load(Ordering::SeqCst),
@@ -2708,10 +2730,11 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             Arc::new(provider.clone()),
-            "summary-connection".to_string(),
             "summary-model".to_string(),
             Some(512),
             ProviderOptions::default(),
+            "cache-scope".to_string(),
+            "session".to_string(),
         );
         let jobs = (0..8)
             .map(|index| (format!("job-{index} {}", "x".repeat(200)), true))
@@ -2719,7 +2742,7 @@ mod tests {
         let results = summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
             .await
             .expect("summaries should complete");
-        for (index, result) in results.iter().enumerate() {
+        for (index, (result, _)) in results.iter().enumerate() {
             assert!(
                 result
                     .as_deref()
@@ -2737,10 +2760,11 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             Arc::new(provider),
-            "summary-connection".to_string(),
             "summary-model".to_string(),
             Some(512),
             ProviderOptions::default(),
+            "cache-scope".to_string(),
+            "session".to_string(),
         );
         let response = "provider failure detail ".repeat(100);
         assert_eq!(
@@ -2752,7 +2776,7 @@ mod tests {
             )
             .await
             .expect("provider failures fall back"),
-            deterministic_response_summary(&response)
+            (deterministic_response_summary(&response), Usage::default())
         );
     }
 
@@ -2992,7 +3016,7 @@ mod tests {
             )
             .await
             .expect("timeout falls back"),
-            fallback
+            (fallback.clone(), Usage::default())
         );
         let (empty, _) = summary_capture(Duration::ZERO, "");
         assert_eq!(
@@ -3004,7 +3028,15 @@ mod tests {
             )
             .await
             .expect("empty falls back"),
-            fallback
+            (
+                fallback,
+                Usage {
+                    input_tokens: 7,
+                    output_tokens: 3,
+                    total_tokens: 10,
+                    ..Usage::default()
+                }
+            )
         );
         let token = CancellationToken::new();
         token.cancel();
@@ -3086,6 +3118,7 @@ mod tests {
                 cersei_memory::SessionRevisionLeaf::entry("source"),
             ),
             source_boundary: "source".to_string(),
+            usage: Usage::default(),
             messages: vec![summary.clone(), Message::assistant("raw observation")],
         };
         let entries = vec![
@@ -3306,7 +3339,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: cersei_memory::SessionTranscriptCounts::default(),
-            cumulative_usage: cersei_types::Usage::default(),
+            usage: Default::default(),
         })
     }
 
@@ -3348,6 +3381,7 @@ mod tests {
                 cersei_memory::SessionRevisionLeaf::entry("result-1"),
             ),
             source_boundary: "result-1".to_string(),
+            usage: prepared.usage,
             messages: checkpoint_messages.clone(),
         };
         checkpoint_messages
@@ -3721,7 +3755,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: cersei_types::WorkspaceRuntimeState::default(),
             transcript_counts: SessionTranscriptCounts::default(),
-            cumulative_usage: cersei_types::Usage::default(),
+            usage: Default::default(),
         });
         (snapshot, artifact)
     }
@@ -3776,6 +3810,7 @@ mod tests {
                 cersei_memory::SessionRevisionLeaf::entry("result-2"),
             ),
             source_boundary: "result-2".to_string(),
+            usage: cersei_types::Usage::default(),
             messages: Vec::new(),
         };
         let messages = vec![

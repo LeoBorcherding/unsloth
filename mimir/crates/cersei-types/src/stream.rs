@@ -32,6 +32,7 @@ pub struct ToolDefinition {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
+    CacheDecision(CacheDecision),
     MessageStart {
         id: String,
         model: String,
@@ -89,12 +90,45 @@ impl StreamEvent {
             Self::MessageDelta { stop_reason, .. } => stop_reason.is_some(),
             Self::MessageStop => true,
             Self::MessageStart { .. }
+            | Self::CacheDecision(_)
             | Self::ThinkingSignatureDelta { .. }
             | Self::ContentBlockStop { .. }
             | Self::Error { .. }
             | Self::Ping => false,
         }
     }
+}
+
+/// Redacted provider cache/transport decision for observability.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheDecision {
+    pub transport: CacheTransport,
+    pub websocket_reused: bool,
+    pub continuation: CacheContinuation,
+    pub reset_reason: Option<CacheResetReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheTransport {
+    Websocket,
+    Sse,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheContinuation {
+    Full,
+    Delta,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheResetReason {
+    RequestChangedOrHistoryNotAppendOnly,
+    PreviousResponseNotFound,
+    WebsocketFallback,
+    WebsocketRetry,
 }
 
 #[cfg(test)]

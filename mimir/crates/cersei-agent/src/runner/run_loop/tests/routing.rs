@@ -95,8 +95,29 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
     let events = collect_stream_events(Arc::clone(&agent), "continue").await;
 
     assert_eq!(captured_router.requests().len(), 1);
-    let router_context = captured_router.requests()[0].messages[0].display_text();
+    let router_request = &captured_router.requests()[0];
+    let router_context = router_request.messages[0].display_text();
     assert!(router_context.contains("Current mode: [CHAT]"));
+    assert!(
+        router_request
+            .options
+            .cache_affinity
+            .prompt_cache_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("mimir-classifier-"))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Usage(crate::events::UsageEvent::Cumulative { .. })
+    )));
+    assert!(
+        router_request
+            .options
+            .cache_affinity
+            .provider_session_id
+            .as_deref()
+            .is_some_and(|key| key.starts_with("mimir-classifier-"))
+    );
     assert_eq!(captured.requests().len(), 1);
     assert_eq!(
         agent.selected_mode(),
@@ -162,9 +183,9 @@ async fn hidden_subagent_completion_reuses_enabled_brainstorm_without_side_effec
     assert_eq!(captured.requests().len(), 1);
     assert!(
         captured.requests()[0]
-            .system
+            .instructions.request_local
             .as_deref()
-            .is_some_and(|system| system.contains("Active mode: [BRAINSTORM]"))
+            .is_some_and(|system| system.contains("You are operating in [BRAINSTORM] mode."))
     );
     assert_eq!(agent.selected_mode(), Some(selection));
     assert!(
@@ -226,9 +247,9 @@ async fn visible_continue_still_reroutes_an_active_mode() {
     assert_eq!(captured.requests().len(), 1);
     assert!(
         captured.requests()[0]
-            .system
+            .instructions.request_local
             .as_deref()
-            .is_some_and(|system| system.contains("Active mode: [CODE]"))
+            .is_some_and(|system| system.contains("You are operating in [CODE] mode."))
     );
     assert!(events.iter().any(|event| {
         matches!(
@@ -670,9 +691,9 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
     assert!(first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(
         requests[0]
-            .system
+            .instructions.request_local
             .as_deref()
-            .is_some_and(|system| { system.contains("Active mode: [CODE]") })
+            .is_some_and(|system| { system.contains("You are operating in [CODE] mode.") })
     );
     assert!(events.iter().any(|event| {
         matches!(
@@ -742,17 +763,16 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
     .expect("agent should complete");
 
     let request = &captured.requests()[0];
-    let system = request.system.as_deref().expect("system prompt");
-    assert!(system.contains("<request_local_guidance>"));
-    assert!(system.contains("[frontend_visual_verification]"));
+    let request_local = request.instructions.request_local.as_deref().expect("request local");
+    assert!(request_local.contains("<request_local_guidance>"));
+    assert!(request_local.contains("[frontend_visual_verification]"));
     assert!(
-        system.contains("Explicit user requirements and project instructions have higher priority")
+        request_local.contains("Explicit user requirements and project instructions have higher priority")
     );
     assert!(
         !request
-            .options
-            .cache_hints
-            .system_cache_prefix
+            .instructions
+            .stable
             .as_deref()
             .unwrap_or_default()
             .contains("[frontend_visual_verification]")
@@ -781,7 +801,7 @@ async fn role_prompt_is_separate_from_project_guidelines() {
 
     let requests = captured.requests();
     let system = requests[0]
-        .system
+        .instructions.stable
         .as_deref()
         .expect("system prompt should be present");
 
@@ -818,12 +838,12 @@ async fn plan_mode_instructions_are_request_local_system_text() {
     assert!(requests.len() >= 2);
     assert!(
         !requests[0]
-            .system
+            .instructions.stable
             .as_deref()
             .is_some_and(|system| system.contains("Planning only"))
     );
     let plan_request = requests.last().expect("plan request should be captured");
-    assert!(plan_request.system.as_deref().is_some_and(
+    assert!(plan_request.instructions.stable.as_deref().is_some_and(
         |system| system.contains("## Mode Contract")
             && system.contains("You are operating in [PLAN] mode.")
             && system.contains("## EVIDENCE-LED INVESTIGATION")

@@ -154,6 +154,7 @@ pub(super) async fn write_large_tool_compaction_cycle(
             trigger: SessionCompactionTrigger::Automatic,
             source_revision: revision,
             source_boundary: kept.clone(),
+            usage: cersei_types::Usage::default(),
             messages: vec![
                 Message::user(format!("summary {index}")),
                 Message::user(format!("kept request {index}")),

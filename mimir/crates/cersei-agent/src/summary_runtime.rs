@@ -14,26 +14,29 @@ use cersei_types::Result;
 #[derive(Clone)]
 pub(crate) struct SummaryRuntime {
     provider: Arc<dyn Provider>,
-    _provider_id: String,
     model: String,
     max_output_tokens: Option<u32>,
     options: ProviderOptions,
+    cache_scope_id: String,
+    session_id: String,
 }
 
 impl SummaryRuntime {
     pub(crate) fn new(
         provider: Arc<dyn Provider>,
-        provider_id: String,
         model: String,
         max_output_tokens: Option<u32>,
         options: ProviderOptions,
+        cache_scope_id: String,
+        session_id: String,
     ) -> Self {
         Self {
             provider,
-            _provider_id: provider_id,
             model,
             max_output_tokens: max_output_tokens.filter(|tokens| *tokens > 0),
             options,
+            cache_scope_id,
+            session_id,
         }
     }
 
@@ -65,6 +68,27 @@ impl SummaryRuntime {
             request.options.reasoning_effort = Some(effort);
             request.options.thinking_budget = self.options.thinking_budget;
         }
+        let stable_hash = crate::cache_affinity::shape_hash(
+            request.instructions.stable.as_deref().unwrap_or_default(),
+        );
+        let tool_hash = crate::cache_affinity::shape_hash(
+            &serde_json::to_string(&request.tools).unwrap_or_default(),
+        );
+        let policy = self.provider.cache_hint_policy();
+        request.options.cache_affinity = crate::cache_affinity::for_request(
+            crate::cache_affinity::CacheIdentity {
+                scope_id: &self.cache_scope_id,
+                session_id: &self.session_id,
+                provider_id: self.provider.name(),
+                model: &self.model,
+                lane: "summary",
+                stable_prompt_hash: &stable_hash,
+                tool_schema_hash: &tool_hash,
+            },
+            policy,
+        );
+        request.options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
+        request.options.local_cache_prompt = policy.local_cache_prompt;
         crate::collect_completion(self.provider.as_ref(), request).await
     }
 }
@@ -97,6 +121,10 @@ mod tests {
             ProviderCapabilities::default()
         }
 
+        fn cache_hint_policy(&self) -> cersei_provider::ProviderCacheHintPolicy {
+            cersei_provider::ProviderCacheHintPolicy::openai_api()
+        }
+
         async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
             *self.request.lock().expect("request lock should not poison") = Some(request);
             let (_tx, rx) = tokio::sync::mpsc::channel(1);
@@ -107,10 +135,11 @@ mod tests {
     fn runtime(max_output_tokens: Option<u32>) -> SummaryRuntime {
         SummaryRuntime::new(
             Arc::new(TestProvider::default()),
-            "summary".to_string(),
             "summary-model".to_string(),
             max_output_tokens,
             ProviderOptions::default(),
+            "cache-scope".to_string(),
+            "session".to_string(),
         )
     }
 
@@ -174,10 +203,11 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             provider.clone(),
-            "summary".to_string(),
             "summary-model".to_string(),
             None,
             options,
+            "cache-scope".to_string(),
+            "session".to_string(),
         );
         let mut request = CompletionRequest::new("main-model");
         request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Detailed);
@@ -203,5 +233,22 @@ mod tests {
             request.options.openai.reasoning_summary,
             Some(OpenAiReasoningSummary::Detailed)
         );
+        assert!(
+            request
+                .options
+                .cache_affinity
+                .prompt_cache_key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("mimir-summary-"))
+        );
+        assert!(
+            request
+                .options
+                .cache_affinity
+                .provider_session_id
+                .as_deref()
+                .is_some_and(|key| key.starts_with("mimir-summary-"))
+        );
+        assert!(request.options.prompt_cache_breakpoint);
     }
 }

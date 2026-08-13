@@ -82,9 +82,18 @@ impl Provider for AnthropicMessages {
         } else {
             request.model.clone()
         };
-        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
+        apply_cache_hint_policy(
+            &mut request.options.cache_affinity,
+            &mut request.options.local_cache_prompt,
+            &mut request.options.prompt_cache_breakpoint,
+            self.cache_hints,
+        );
 
-        let api_messages = anthropic_messages(&request.messages);
+        let mut api_messages = anthropic_messages(&request.messages);
+        if self.cache_hints.system_cache_control {
+            mark_latest_message_cache_breakpoint(&mut api_messages);
+        }
+        append_request_local_message(&mut api_messages, request.request_local_instructions());
 
         // Build request body
         let mut body = serde_json::json!({
@@ -94,15 +103,14 @@ impl Provider for AnthropicMessages {
             "stream": true,
         });
 
-        if let Some(system) = system_with_request_context(&request) {
-            body["system"] = anthropic_system_value(
-                &system,
-                request.options.cache_hints.system_cache_prefix.as_deref(),
-            );
+        if let Some(system) =
+            anthropic_instructions(&request, self.cache_hints.system_cache_control)
+        {
+            body["system"] = system;
         }
 
         if !request.tools.is_empty() {
-            let api_tools: Vec<serde_json::Value> = request
+            let mut api_tools: Vec<serde_json::Value> = request
                 .tools
                 .iter()
                 .map(|t| {
@@ -113,7 +121,15 @@ impl Provider for AnthropicMessages {
                     })
                 })
                 .collect();
+            if self.cache_hints.system_cache_control
+                && let Some(last_tool) = api_tools.last_mut()
+            {
+                last_tool["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+            }
             body["tools"] = serde_json::Value::Array(api_tools);
+            if request.options.tool_choice == ToolChoice::None {
+                body["tool_choice"] = serde_json::json!({ "type": "none" });
+            }
         }
 
         if let Some(temp) = request.temperature {
@@ -227,37 +243,58 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     }
 }
 
-fn anthropic_system_value(system: &str, cache_prefix: Option<&str>) -> serde_json::Value {
-    let Some(prefix) = cache_prefix.filter(|prefix| !prefix.trim().is_empty()) else {
-        return serde_json::Value::String(system.to_string());
-    };
-    let Some(suffix) = system.strip_prefix(prefix) else {
-        return serde_json::Value::String(system.to_string());
-    };
-
-    let mut blocks = vec![serde_json::json!({
-        "type": "text",
-        "text": prefix,
-        "cache_control": { "type": "ephemeral" },
-    })];
-    if !suffix.is_empty() {
-        blocks.push(serde_json::json!({
-            "type": "text",
-            "text": suffix,
-        }));
+fn anthropic_instructions(
+    request: &CompletionRequest,
+    cache_stable: bool,
+) -> Option<serde_json::Value> {
+    let stable = request
+        .instructions
+        .stable
+        .as_deref()
+        .unwrap_or_default()
+        .trim();
+    if stable.is_empty() {
+        return None;
     }
-    serde_json::Value::Array(blocks)
+    let mut block = serde_json::json!({
+        "type": "text",
+        "text": stable,
+    });
+    if cache_stable {
+        block["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+    }
+    Some(serde_json::Value::Array(vec![block]))
 }
 
-fn system_with_request_context(request: &CompletionRequest) -> Option<String> {
-    let system = request.system.as_deref().unwrap_or_default();
-    let context = request.request_context_text();
-    match (system.trim().is_empty(), context) {
-        (true, None) => None,
-        (false, None) => Some(system.to_string()),
-        (true, Some(context)) => Some(context),
-        (false, Some(context)) => Some(format!("{system}\n\n{context}")),
+fn mark_latest_message_cache_breakpoint(messages: &mut [serde_json::Value]) {
+    for message in messages.iter_mut().rev() {
+        let content = &mut message["content"];
+        if let Some(text) = content.as_str().map(ToOwned::to_owned) {
+            *content = serde_json::json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" },
+            }]);
+            return;
+        }
+        if let Some(last_block) = content.as_array_mut().and_then(|blocks| blocks.last_mut()) {
+            last_block["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+            return;
+        }
     }
+}
+
+fn append_request_local_message(
+    messages: &mut Vec<serde_json::Value>,
+    request_local: Option<String>,
+) {
+    let Some(request_local) = request_local else {
+        return;
+    };
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": [{ "type": "text", "text": request_local }],
+    }));
 }
 
 fn anthropic_messages(messages: &[Message]) -> Vec<serde_json::Value> {
@@ -499,9 +536,12 @@ fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
 
     let json: serde_json::Value = serde_json::from_str(&data).ok()?;
     let usage = json["message"]["usage"].as_object()?;
+    let mut usage = anthropic_usage(usage);
+    usage.output_tokens = 0;
+    usage.total_tokens = usage.input_tokens;
     Some(StreamEvent::MessageDelta {
         stop_reason: None,
-        usage: Some(anthropic_usage(usage)),
+        usage: Some(usage),
     })
 }
 
@@ -581,6 +621,7 @@ const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
     "stream",
     "system",
     "tools",
+    "tool_choice",
 ];
 
 #[cfg(test)]
@@ -608,18 +649,85 @@ mod tests {
 
     #[test]
     fn system_cache_control_marks_stable_prefix_only() {
-        let system = "stable contract\n\n<dynamic_context>latest</dynamic_context>";
-
-        let value = anthropic_system_value(system, Some("stable contract"));
+        let mut request = CompletionRequest::new("claude");
+        request.instructions.stable = Some("stable contract".to_string());
+        request.instructions.request_local =
+            Some("<dynamic_context>latest</dynamic_context>".to_string());
+        let value = anthropic_instructions(&request, true).expect("instructions");
 
         assert_eq!(value[0]["type"], "text");
         assert_eq!(value[0]["text"], "stable contract");
         assert_eq!(value[0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(value[1]["type"], "text");
+        assert_eq!(value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cache_breakpoint_marks_assistant_tail() {
+        let mut messages = anthropic_messages(&[
+            Message::user("durable request"),
+            Message::assistant("durable response"),
+        ]);
+
+        mark_latest_message_cache_breakpoint(&mut messages);
+
+        assert!(messages[0]["content"].is_string());
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"][0]["text"], "durable response");
         assert_eq!(
-            value[1]["text"],
-            "\n\n<dynamic_context>latest</dynamic_context>"
+            messages[1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
         );
+    }
+
+    #[test]
+    fn cache_breakpoint_marks_last_coalesced_tool_result() {
+        let mut messages = anthropic_messages(&[
+            Message::assistant_blocks(vec![
+                ContentBlock::ToolCall {
+                    id: "tool-1".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                    provider_data: serde_json::Value::Null,
+                    provider_metadata: ProviderMetadata::default(),
+                },
+                ContentBlock::ToolCall {
+                    id: "tool-2".to_string(),
+                    name: "search".to_string(),
+                    arguments: serde_json::json!({"query": "needle"}),
+                    provider_data: serde_json::Value::Null,
+                    provider_metadata: ProviderMetadata::default(),
+                },
+            ]),
+            Message::tool_result("tool-1", "read_file", "first output", false),
+            Message::tool_result("tool-2", "search", "second output", false),
+        ]);
+
+        mark_latest_message_cache_breakpoint(&mut messages);
+
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0]["content"][1].get("cache_control").is_none());
+        let content = messages[1]["content"]
+            .as_array()
+            .expect("tool results should be coalesced into content blocks");
+        assert_eq!(content.len(), 2);
+        assert!(content[0].get("cache_control").is_none());
+        assert_eq!(content[1]["tool_use_id"], "tool-2");
+        assert_eq!(content[1]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn request_local_context_follows_cache_breakpoint_without_being_cached() {
+        let mut messages = anthropic_messages(&[Message::assistant("durable history")]);
+        mark_latest_message_cache_breakpoint(&mut messages);
+        append_request_local_message(&mut messages, Some("volatile context".to_string()));
+
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(
+            messages[0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(messages[1]["content"][0]["text"], "volatile context");
+        assert!(messages[1]["content"][0].get("cache_control").is_none());
     }
 
     #[test]
@@ -746,7 +854,7 @@ data: {"message":{"id":"msg-1","model":"claude","usage":{"input_tokens":10,"outp
             panic!("expected usage delta");
         };
         assert_eq!(usage.input_tokens, 20);
-        assert_eq!(usage.output_tokens, 1);
+        assert_eq!(usage.output_tokens, 0);
         assert_eq!(usage.cache_read_tokens, 7);
         assert_eq!(usage.cache_write_tokens, 3);
         assert_eq!(

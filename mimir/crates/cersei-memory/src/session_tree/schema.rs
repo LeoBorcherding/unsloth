@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::leaf::{SessionLeafTarget, SessionRevision};
 
 /// Header metadata for a tree-shaped session transcript.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHeader {
     #[serde(rename = "type")]
@@ -376,6 +376,7 @@ impl SessionEntry {
                 trigger: compaction.trigger,
                 source_revision: &compaction.source_revision,
                 source_boundary: &compaction.source_boundary,
+                usage: &compaction.usage,
                 messages: &compaction.messages,
             }),
             _ => None,
@@ -401,6 +402,7 @@ impl SessionEntry {
                 target_leaf_id: summary.target_leaf_id.as_deref(),
                 message_count: summary.message_count,
                 custom_prompt: summary.custom_prompt.as_deref(),
+                usage: &summary.usage,
             }),
             _ => None,
         }
@@ -499,7 +501,7 @@ impl SessionEntry {
     }
 }
 
-/// An applied strict-v7 model-projection checkpoint.
+/// An applied strict-v8 model-projection checkpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
@@ -507,7 +509,7 @@ pub struct SessionCompaction {
     pub trigger: SessionCompactionTrigger,
     pub source_revision: SessionRevision,
     pub source_boundary: String,
-
+    pub usage: cersei_types::Usage,
     pub messages: Vec<Message>,
 }
 
@@ -534,7 +536,7 @@ pub enum SessionFileContextSource {
 }
 
 /// A branch summary entry without generated tree metadata.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionBranchSummary {
@@ -543,6 +545,7 @@ pub struct SessionBranchSummary {
     pub target_leaf_id: Option<String>,
     pub message_count: usize,
     pub custom_prompt: Option<String>,
+    pub usage: cersei_types::Usage,
 }
 
 /// Lifecycle status for a submitted prompt command.
@@ -557,7 +560,7 @@ pub enum PromptCommandStatus {
 }
 
 /// Persisted prompt command lifecycle entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptCommand {
@@ -594,7 +597,7 @@ pub enum RunLifecycleStatus {
 }
 
 /// Persisted run lifecycle entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRunLifecycle {
@@ -617,6 +620,7 @@ pub struct SessionRunLifecycle {
     pub consumed_ms: u64,
     pub model_calls: u32,
     pub tool_calls: u32,
+    pub auxiliary_usage: cersei_types::Usage,
 }
 
 fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -675,6 +679,7 @@ pub struct SessionBranchSummaryRef<'a> {
     pub target_leaf_id: Option<&'a str>,
     pub message_count: usize,
     pub custom_prompt: Option<&'a str>,
+    pub usage: &'a cersei_types::Usage,
 }
 
 /// Trigger persisted for an applied compaction.
@@ -691,5 +696,6 @@ pub struct SessionCompactionRef<'a> {
     pub trigger: SessionCompactionTrigger,
     pub source_revision: &'a SessionRevision,
     pub source_boundary: &'a str,
+    pub usage: &'a cersei_types::Usage,
     pub messages: &'a [Message],
 }

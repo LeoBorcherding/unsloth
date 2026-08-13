@@ -68,6 +68,7 @@ pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEnt
         trigger: persisted.trigger,
         source_revision: persisted.source_revision.clone(),
         source_boundary: persisted.source_boundary.to_string(),
+        usage: persisted.usage.clone(),
         messages: persisted.messages.to_vec(),
     };
     for message in persisted.messages {

@@ -93,9 +93,12 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         }
         ContractDumpFormat::Markdown => {
             println!(
-                "# Agent Contract\n\n## System Prompt\n\n{}\n",
-                contract.system_prompt
+                "# Agent Contract\n\n## Stable Instructions\n\n{}\n",
+                contract.stable_instructions
             );
+            if let Some(request_local) = &contract.request_local_instructions {
+                println!("## Request-Local Instructions\n\n{request_local}\n");
+            }
             println!("## Tools");
             for tool in &contract.tools {
                 println!("\n### {}\n\n{}", tool.name, tool.description);
@@ -746,7 +749,13 @@ mod tests {
                 tool_contracts,
             );
 
-            assert!(contract.system_prompt.contains(submode.mode_id()));
+            assert!(
+                contract
+                    .request_local_instructions
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(submode.mode_id())
+            );
         }
     }
 
@@ -780,20 +789,20 @@ mod tests {
 
         assert!(
             contract
-                .system_prompt
+                .stable_instructions
                 .contains("You are operating in [PLAN] mode.")
         );
         assert!(
             contract
-                .system_prompt
+                .stable_instructions
                 .contains("## EVIDENCE-LED INVESTIGATION")
         );
         assert!(
             contract
-                .system_prompt
+                .stable_instructions
                 .contains("There are no mandatory question rounds")
         );
-        assert!(contract.system_prompt.contains("brave-by-default"));
+        assert!(contract.stable_instructions.contains("brave-by-default"));
         assert!(contract.tools.iter().any(|tool| {
             tool.name == cersei_tools::tool_names::SHELL
                 && tool.description.contains("no built-in command allowlist")
@@ -809,8 +818,8 @@ mod tests {
         );
         assert!(submit.input_schema["properties"]["proposal"].is_object());
         assert!(submit.input_schema["properties"]["delivery_plan"].is_object());
-        assert!(!contract.system_prompt.contains("<COMMAND>"));
-        assert!(!contract.system_prompt.contains("<UPDATE>"));
+        assert!(!contract.stable_instructions.contains("<COMMAND>"));
+        assert!(!contract.stable_instructions.contains("<UPDATE>"));
     }
 
     #[test]

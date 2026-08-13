@@ -13,14 +13,18 @@ use crate::*;
 use cersei_types::*;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, mpsc};
 
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
-    tungstenite::{Message as WsMessage, http::Request as WsRequest},
+    tungstenite::{
+        Message as WsMessage,
+        client::IntoClientRequest,
+        http::{HeaderName, HeaderValue, Request as WsRequest},
+    },
 };
 use url::Url;
 
@@ -52,6 +56,7 @@ const SESSION_WEBSOCKET_CACHE_TTL: Duration = Duration::from_mins(5);
 const SESSION_WEBSOCKET_MAX_AGE: Duration = Duration::from_mins(55);
 
 const WEBSOCKET_BETA_HEADER: &str = "responses_websockets=2026-02-06";
+const X_CHATGPT_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 
 #[derive(Debug, Clone)]
 struct ChatGptWebSocketContinuation {
@@ -79,8 +84,14 @@ impl ChatGptWebSocketSession {
 #[derive(Default)]
 struct ChatGptWebSocketPool {
     sessions: HashMap<String, ChatGptWebSocketSession>,
+    turn_states: HashMap<String, ChatGptTurnState>,
     active: HashSet<String>,
     suppressed_until: HashMap<String, Instant>,
+}
+
+struct ChatGptTurnState {
+    turn_id: String,
+    value: Arc<OnceLock<String>>,
 }
 
 struct ChatGptWebSocketRun {
@@ -96,6 +107,7 @@ struct ChatGptWebSocketRun {
     existing_session: Option<ChatGptWebSocketSession>,
     websocket_pool: Arc<Mutex<ChatGptWebSocketPool>>,
     sse_req: reqwest::Request,
+    turn_state: Option<Arc<OnceLock<String>>>,
     tx: mpsc::Sender<StreamEvent>,
 }
 
@@ -106,6 +118,30 @@ struct ChatGptWebSocketOutcome {
 }
 
 impl ChatGptWebSocketPool {
+    fn turn_state(
+        &mut self,
+        session_key: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Option<Arc<OnceLock<String>>> {
+        let (Some(session_key), Some(turn_id)) = (session_key, turn_id) else {
+            return None;
+        };
+        let entry = self
+            .turn_states
+            .entry(session_key.to_string())
+            .or_insert_with(|| ChatGptTurnState {
+                turn_id: turn_id.to_string(),
+                value: Arc::new(OnceLock::new()),
+            });
+        if entry.turn_id != turn_id {
+            *entry = ChatGptTurnState {
+                turn_id: turn_id.to_string(),
+                value: Arc::new(OnceLock::new()),
+            };
+        }
+        Some(Arc::clone(&entry.value))
+    }
+
     fn prune(&mut self, now: Instant) {
         self.sessions.retain(|_, session| !session.is_expired(now));
         self.suppressed_until
@@ -125,7 +161,7 @@ impl ChatGptWebSocketPool {
                 outcome
                     .response_id
                     .map(|response_id| ChatGptWebSocketContinuation {
-                        request_body: reusable_websocket_body(full_body),
+                        request_body: full_body.clone(),
                         response_id,
                         response_items: outcome.response_items,
                     })
@@ -225,7 +261,12 @@ impl Provider for ChatGptResponses {
         } else {
             request.model.clone()
         };
-        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
+        apply_cache_hint_policy(
+            &mut request.options.cache_affinity,
+            &mut request.options.local_cache_prompt,
+            &mut request.options.prompt_cache_breakpoint,
+            self.cache_hints,
+        );
         let body = build_body(
             &request,
             &model,
@@ -241,7 +282,7 @@ impl Provider for ChatGptResponses {
         let (tx, rx) = mpsc::channel(256);
         let session_id = request
             .options
-            .cache_hints
+            .cache_affinity
             .provider_session_id
             .as_deref()
             .filter(|session_id| !session_id.trim().is_empty());
@@ -253,7 +294,11 @@ impl Provider for ChatGptResponses {
             .unwrap_or(OpenAiOauthTransport::Auto);
 
         let session_key = session_id.map(str::to_string);
-        let request_id = chatgpt_websocket_request_id(session_id);
+        let turn_state = self.websocket_pool.lock().await.turn_state(
+            session_key.as_deref(),
+            request.options.provider_turn_id.as_deref(),
+        );
+        let request_id = chatgpt_websocket_request_id();
         let use_cached_context = matches!(
             transport,
             OpenAiOauthTransport::Auto | OpenAiOauthTransport::WebSocketCached
@@ -269,7 +314,13 @@ impl Provider for ChatGptResponses {
             &body,
         )?;
         let ws_url = resolve_chatgpt_websocket_url(&self.base_url)?;
-        let ws_headers = websocket_headers(&auth_header, &account_id, &self.headers, &request_id);
+        let ws_headers = websocket_headers(
+            &auth_header,
+            &account_id,
+            &self.headers,
+            session_id,
+            &request_id,
+        );
 
         let mut use_websocket = transport != OpenAiOauthTransport::Sse;
         let mut existing_session = None;
@@ -293,10 +344,31 @@ impl Provider for ChatGptResponses {
         let session_created_at = existing_session
             .as_ref()
             .map_or_else(Instant::now, |session| session.created_at);
+        let websocket_reused = existing_session.is_some();
+        let had_continuation = existing_session
+            .as_ref()
+            .and_then(|session| session.continuation.as_ref())
+            .is_some();
         let websocket_body = if use_websocket {
             websocket_body_for_session(&body, existing_session.as_mut(), use_cached_context)
         } else {
             body.clone()
+        };
+        let continued = websocket_body.get("previous_response_id").is_some();
+        let cache_decision = CacheDecision {
+            transport: if use_websocket {
+                cersei_types::CacheTransport::Websocket
+            } else {
+                cersei_types::CacheTransport::Sse
+            },
+            websocket_reused,
+            continuation: if continued {
+                cersei_types::CacheContinuation::Delta
+            } else {
+                cersei_types::CacheContinuation::Full
+            },
+            reset_reason: (websocket_reused && had_continuation && !continued)
+                .then_some(cersei_types::CacheResetReason::RequestChangedOrHistoryNotAppendOnly),
         };
 
         let client = self.client.clone();
@@ -304,6 +376,7 @@ impl Provider for ChatGptResponses {
         Ok(CompletionStream::spawned(
             rx,
             move |transport_cancel| async move {
+                let _ = tx.send(StreamEvent::CacheDecision(cache_decision)).await;
                 if use_websocket {
                     Box::pin(run_with_websocket_fallback(
                         ChatGptWebSocketRun {
@@ -319,6 +392,7 @@ impl Provider for ChatGptResponses {
                             existing_session,
                             websocket_pool,
                             sse_req,
+                            turn_state: turn_state.clone(),
                             tx,
                         },
                         transport_cancel,
@@ -327,7 +401,7 @@ impl Provider for ChatGptResponses {
                 } else {
                     tokio::select! {
                         () = transport_cancel.cancelled() => {}
-                        () = run_sse(client, sse_req, tx) => {}
+                        () = run_sse(client, sse_req, tx, turn_state) => {}
                     }
                 }
             },
@@ -343,7 +417,7 @@ fn build_body(
 ) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
-        "instructions": request.system.as_deref().unwrap_or("You are a helpful assistant."),
+        "instructions": "Follow the developer instructions in the input.",
         "input": input_items(request, model),
         "store": false,
         "stream": true,
@@ -356,17 +430,20 @@ fn build_body(
                 .unwrap_or(OpenAiTextVerbosity::Low)
                 .as_str()
         },
-        "tool_choice": "auto",
+        "tool_choice": match request.options.tool_choice {
+            ToolChoice::Auto => "auto",
+            ToolChoice::None => "none",
+        },
         "parallel_tool_calls": true,
     });
-    if let Some(cache_family) = request
+    if let Some(cache_key) = request
         .options
-        .cache_hints
-        .cache_family
+        .cache_affinity
+        .prompt_cache_key
         .as_deref()
-        .filter(|family| !family.trim().is_empty())
+        .filter(|key| !key.trim().is_empty())
     {
-        body["prompt_cache_key"] = serde_json::json!(clamp_openai_prompt_cache_key(cache_family));
+        body["prompt_cache_key"] = serde_json::json!(clamp_openai_prompt_cache_key(cache_key));
     }
 
     if let Some(service_tier) = request.options.openai.service_tier {
@@ -392,15 +469,23 @@ fn build_body(
     body
 }
 
-const CHATGPT_RESPONSES_RESERVED_BODY_PARAMS: &[&str] =
-    &["model", "instructions", "input", "store", "stream", "tools"];
+const CHATGPT_RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
+    "model",
+    "instructions",
+    "input",
+    "store",
+    "stream",
+    "tools",
+    "tool_choice",
+    "prompt_cache_key",
+];
 
 fn input_items(request: &CompletionRequest, model: &str) -> Vec<serde_json::Value> {
     crate::openai_responses_request::input_items(
         request,
         model,
         crate::openai_responses_request::ResponsesConversion {
-            include_system_prompt: false,
+            include_system_prompt: true,
             developer_role: true,
         },
     )
@@ -483,7 +568,8 @@ fn build_sse_request(
     if let Some(session_id) = session_id {
         builder = builder
             .header("session-id", session_id)
-            .header("x-client-request-id", session_id);
+            .header("thread-id", session_id)
+            .header("x-client-request-id", uuid::Uuid::new_v4().to_string());
     }
 
     let body_bytes = serde_json::to_vec(body).map_err(CerseiError::Json)?;
@@ -531,6 +617,14 @@ fn cached_websocket_body(
     body: &serde_json::Value,
     continuation: &ChatGptWebSocketContinuation,
 ) -> Option<serde_json::Value> {
+    let current_context = request_context_items(body);
+    let previous_context = request_context_items(&continuation.request_body);
+    // The server retains the previous request-local block behind `previous_response_id`.
+    // A newer block explicitly supersedes it, but removing the block cannot be represented
+    // as an append-only delta, so fall back to a full request in that case.
+    if current_context.is_empty() && !previous_context.is_empty() {
+        return None;
+    }
     let reusable_body = reusable_websocket_body(body);
     let reusable_continuation_body = reusable_websocket_body(&continuation.request_body);
     if request_body_without_input(&reusable_body)
@@ -552,8 +646,8 @@ fn cached_websocket_body(
     }
     if !current_input
         .iter()
-        .zip(baseline)
-        .all(|(current, expected)| current == expected)
+        .zip(&baseline)
+        .all(|(current, expected)| continuation_items_equal(current, expected))
     {
         return None;
     }
@@ -564,25 +658,25 @@ fn cached_websocket_body(
         "previous_response_id".to_string(),
         serde_json::Value::String(continuation.response_id.clone()),
     );
-    object.insert(
-        "input".to_string(),
-        serde_json::Value::Array(cached_websocket_input_delta(
-            body,
-            current_input,
-            previous_input.len() + continuation.response_items.len(),
-        )),
-    );
+    let mut delta =
+        current_input[previous_input.len() + continuation.response_items.len()..].to_vec();
+    delta.extend(current_context);
+    object.insert("input".to_string(), serde_json::Value::Array(delta));
     Some(cached)
 }
 
-fn cached_websocket_input_delta(
-    body: &serde_json::Value,
-    reusable_input: &[serde_json::Value],
-    reusable_prefix_len: usize,
-) -> Vec<serde_json::Value> {
-    let mut delta = reusable_input[reusable_prefix_len..].to_vec();
-    delta.extend(request_context_items(body));
-    delta
+fn continuation_items_equal(current: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    if current == expected {
+        return true;
+    }
+    let mut expected = expected.clone();
+    if expected.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
+        && expected.get("status").and_then(serde_json::Value::as_str) == Some("completed")
+        && let Some(object) = expected.as_object_mut()
+    {
+        object.remove("status");
+    }
+    current == &expected
 }
 
 fn reusable_websocket_body(body: &serde_json::Value) -> serde_json::Value {
@@ -610,14 +704,16 @@ fn request_context_items(body: &serde_json::Value) -> Vec<serde_json::Value> {
 }
 
 fn is_request_context_item(item: &serde_json::Value) -> bool {
-    item.get("role").and_then(serde_json::Value::as_str) == Some("system")
-        && item
-            .get("content")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|content| content.first())
-            .and_then(|part| part.get("text"))
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|text| text.starts_with(REQUEST_LOCAL_CONTEXT_PREFIX))
+    matches!(
+        item.get("role").and_then(serde_json::Value::as_str),
+        Some("system" | "developer")
+    ) && item
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|content| content.first())
+        .and_then(|part| part.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|text| text.starts_with(REQUEST_LOCAL_CONTEXT_PREFIX))
 }
 
 fn request_body_without_input(body: &serde_json::Value) -> serde_json::Value {
@@ -633,10 +729,12 @@ fn websocket_headers(
     auth_header: &str,
     account_id: &str,
     headers: &[HeaderSpec],
+    session_id: Option<&str>,
     request_id: &str,
 ) -> Vec<(String, String)> {
     let mut values = headers
         .iter()
+        .filter(|header| !is_chatgpt_owned_header(&header.name))
         .map(|header| (header.name.clone(), header.value.clone()))
         .collect::<Vec<_>>();
     set_header(&mut values, "authorization", auth_header);
@@ -644,13 +742,16 @@ fn websocket_headers(
     set_header(&mut values, "originator", ORIGINATOR);
     set_header(&mut values, "user-agent", CHATGPT_USER_AGENT);
     set_header(&mut values, "openai-beta", WEBSOCKET_BETA_HEADER);
-    set_header(&mut values, "session-id", request_id);
+    if let Some(session_id) = session_id {
+        set_header(&mut values, "session-id", session_id);
+        set_header(&mut values, "thread-id", session_id);
+    }
     set_header(&mut values, "x-client-request-id", request_id);
     values
 }
 
-fn chatgpt_websocket_request_id(session_id: Option<&str>) -> String {
-    session_id.map_or_else(|| format!("mimir-{}", uuid::Uuid::new_v4()), str::to_string)
+fn chatgpt_websocket_request_id() -> String {
+    format!("mimir-{}", uuid::Uuid::new_v4())
 }
 
 async fn run_with_websocket_fallback(
@@ -670,17 +771,21 @@ async fn run_with_websocket_fallback(
         mut existing_session,
         websocket_pool,
         sse_req,
+        turn_state,
         tx,
     } = run;
     let operation = async {
         let mut attempt = 1;
         let mut attempt_body = websocket_body;
+        let mut retried_missing_continuation = false;
         loop {
+            let attempted_continuation = attempt_body.get("previous_response_id").is_some();
             let result = run_websocket(
                 ws_url.clone(),
                 ws_headers.clone(),
                 attempt_body,
                 existing_session.take(),
+                turn_state.clone(),
                 tx.clone(),
             )
             .await;
@@ -697,6 +802,30 @@ async fn run_with_websocket_fallback(
                         );
                     }
                     return;
+                }
+                Err(WebSocketFailure::Api(error))
+                    if attempted_continuation
+                        && error.is_previous_response_not_found()
+                        && !retried_missing_continuation =>
+                {
+                    if let Some(key) = &session_key {
+                        websocket_pool.lock().await.sessions.remove(key);
+                    }
+                    retried_missing_continuation = true;
+                    attempt_body = full_body.clone();
+                    existing_session = None;
+                    session_created_at = Instant::now();
+                    let _ = tx
+                        .send(StreamEvent::CacheDecision(CacheDecision {
+                            transport: cersei_types::CacheTransport::Websocket,
+                            websocket_reused: false,
+                            continuation: cersei_types::CacheContinuation::Full,
+                            reset_reason: Some(
+                                cersei_types::CacheResetReason::PreviousResponseNotFound,
+                            ),
+                        }))
+                        .await;
+                    continue;
                 }
                 Err(WebSocketFailure::Api(error)) => {
                     if let Some(key) = &session_key {
@@ -735,7 +864,15 @@ async fn run_with_websocket_fallback(
                             pool.active.remove(&active_key);
                         }
                     }
-                    run_sse(client, sse_req, tx).await;
+                    let _ = tx
+                        .send(StreamEvent::CacheDecision(CacheDecision {
+                            transport: cersei_types::CacheTransport::Sse,
+                            websocket_reused: false,
+                            continuation: cersei_types::CacheContinuation::Full,
+                            reset_reason: Some(cersei_types::CacheResetReason::WebsocketFallback),
+                        }))
+                        .await;
+                    run_sse(client, sse_req, tx, turn_state).await;
                     return;
                 }
             }
@@ -743,6 +880,14 @@ async fn run_with_websocket_fallback(
             attempt += 1;
             attempt_body = full_body.clone();
             session_created_at = Instant::now();
+            let _ = tx
+                .send(StreamEvent::CacheDecision(CacheDecision {
+                    transport: cersei_types::CacheTransport::Websocket,
+                    websocket_reused: false,
+                    continuation: cersei_types::CacheContinuation::Full,
+                    reset_reason: Some(cersei_types::CacheResetReason::WebsocketRetry),
+                }))
+                .await;
             tokio::time::sleep(WEBSOCKET_RETRY_DELAY).await;
         }
     };
@@ -816,17 +961,20 @@ async fn run_websocket(
     headers: Vec<(String, String)>,
     body: serde_json::Value,
     existing_session: Option<ChatGptWebSocketSession>,
+    turn_state: Option<Arc<OnceLock<String>>>,
     tx: mpsc::Sender<StreamEvent>,
 ) -> std::result::Result<ChatGptWebSocketOutcome, WebSocketFailure> {
     let mut socket = if let Some(session) = existing_session {
         session.socket
     } else {
-        connect_chatgpt_websocket(&url, &headers).await?
+        connect_chatgpt_websocket(&url, &headers, turn_state.as_deref()).await?
     };
     tokio::time::timeout(
         WEBSOCKET_CONNECT_TIMEOUT,
         socket.send(WsMessage::Text(
-            websocket_create_message(body).to_string().into(),
+            websocket_create_message_with_turn_state(body, turn_state.as_deref())
+                .to_string()
+                .into(),
         )),
     )
     .await
@@ -898,6 +1046,7 @@ async fn run_websocket(
                 events.semantic_output(),
             )
         })?;
+        capture_event_turn_state(&json, turn_state.as_deref());
         if let Some(error) = chatgpt_websocket_event_error(&json) {
             if error.is_websocket_connection_limit() && !events.semantic_output() {
                 return Err(WebSocketFailure::before_output(error.to_string()));
@@ -948,12 +1097,23 @@ async fn parse_websocket_event(
 async fn connect_chatgpt_websocket(
     url: &str,
     headers: &[(String, String)],
+    turn_state: Option<&OnceLock<String>>,
 ) -> std::result::Result<ChatGptWebSocket, WebSocketFailure> {
-    let request = websocket_request(url, headers)
+    let request = websocket_request_with_turn_state(url, headers, turn_state)
         .map_err(|error| WebSocketFailure::before_output(error.to_string()))?;
     let connect = connect_async_tls_with_config(request, None, false, None);
     match tokio::time::timeout(WEBSOCKET_CONNECT_TIMEOUT, connect).await {
-        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Ok((socket, response))) => {
+            if let Some(turn_state) = turn_state
+                && let Some(value) = response
+                    .headers()
+                    .get(X_CHATGPT_TURN_STATE_HEADER)
+                    .and_then(|value| value.to_str().ok())
+            {
+                let _ = turn_state.set(value.to_string());
+            }
+            Ok(socket)
+        }
         Ok(Err(error)) => {
             if matches!(
                 &error,
@@ -987,6 +1147,60 @@ fn websocket_create_message(mut body: serde_json::Value) -> serde_json::Value {
     }
 }
 
+fn websocket_create_message_with_turn_state(
+    body: serde_json::Value,
+    turn_state: Option<&OnceLock<String>>,
+) -> serde_json::Value {
+    let mut message = websocket_create_message(body);
+    if let Some(value) = turn_state.and_then(OnceLock::get)
+        && let Some(object) = message.as_object_mut()
+    {
+        let metadata = object
+            .entry("client_metadata")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.insert(
+                X_CHATGPT_TURN_STATE_HEADER.to_string(),
+                serde_json::Value::String(value.clone()),
+            );
+        }
+    }
+    message
+}
+
+fn websocket_request_with_turn_state(
+    url: &str,
+    headers: &[(String, String)],
+    turn_state: Option<&OnceLock<String>>,
+) -> Result<WsRequest<()>> {
+    let mut request = websocket_request(url, headers)?;
+    if let Some(value) = turn_state.and_then(OnceLock::get) {
+        let value = HeaderValue::from_str(value)
+            .map_err(|error| CerseiError::Provider(error.to_string()))?;
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static(X_CHATGPT_TURN_STATE_HEADER), value);
+    }
+    Ok(request)
+}
+
+fn capture_event_turn_state(json: &serde_json::Value, turn_state: Option<&OnceLock<String>>) {
+    let Some(turn_state) = turn_state else {
+        return;
+    };
+    let Some(headers) = json.get("headers").and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let value = headers.iter().find_map(|(name, value)| {
+        name.eq_ignore_ascii_case(X_CHATGPT_TURN_STATE_HEADER)
+            .then(|| value.as_str())
+            .flatten()
+    });
+    if let Some(value) = value {
+        let _ = turn_state.set(value.to_string());
+    }
+}
+
 async fn send_websocket_stream_error(tx: &mpsc::Sender<StreamEvent>, message: &str) {
     crate::provider_http::send_stream_error(
         tx,
@@ -1008,6 +1222,10 @@ impl ChatGptApiStreamError {
 
     fn is_websocket_connection_limit(&self) -> bool {
         self.code.as_deref() == Some("websocket_connection_limit_reached")
+    }
+
+    fn is_previous_response_not_found(&self) -> bool {
+        self.code.as_deref() == Some("previous_response_not_found")
     }
 }
 
@@ -1112,6 +1330,7 @@ fn is_chatgpt_owned_header(name: &str) -> bool {
         "session-id",
         "user-agent",
         "x-client-request-id",
+        X_CHATGPT_TURN_STATE_HEADER,
     ]
     .iter()
     .any(|header| header.eq_ignore_ascii_case(name))
@@ -1142,16 +1361,30 @@ fn clamp_openai_prompt_cache_key(key: &str) -> String {
 }
 
 fn websocket_request(url: &str, headers: &[(String, String)]) -> Result<WsRequest<()>> {
-    let mut builder = WsRequest::builder().method("GET").uri(url);
+    let mut request = url
+        .into_client_request()
+        .map_err(|error| CerseiError::Provider(error.to_string()))?;
     for (name, value) in headers {
-        builder = builder.header(name, value);
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| CerseiError::Provider(error.to_string()))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|error| CerseiError::Provider(error.to_string()))?;
+        request.headers_mut().insert(name, value);
     }
-    builder
-        .body(())
-        .map_err(|error| CerseiError::Provider(error.to_string()))
+    Ok(request)
 }
 
-async fn run_sse(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
+async fn run_sse(
+    client: reqwest::Client,
+    mut req: reqwest::Request,
+    tx: mpsc::Sender<StreamEvent>,
+    turn_state: Option<Arc<OnceLock<String>>>,
+) {
+    if let Some(value) = turn_state.as_deref().and_then(OnceLock::get)
+        && let Ok(value) = reqwest::header::HeaderValue::from_str(value)
+    {
+        req.headers_mut().insert(X_CHATGPT_TURN_STATE_HEADER, value);
+    }
     let Some(response) = crate::provider_http::execute_stream_request_with_timeout(
         &client,
         req,
@@ -1163,6 +1396,14 @@ async fn run_sse(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sende
     else {
         return;
     };
+    if let Some(turn_state) = turn_state
+        && let Some(value) = response
+            .headers()
+            .get(X_CHATGPT_TURN_STATE_HEADER)
+            .and_then(|value| value.to_str().ok())
+    {
+        let _ = turn_state.set(value.to_string());
+    }
     if !response.status().is_success() {
         crate::provider_http::send_http_error(
             &tx,
@@ -1194,14 +1435,14 @@ mod tests {
     #[test]
     fn builds_chatgpt_request_body_with_required_fields() {
         let mut request = CompletionRequest::new("gpt-5.5");
-        request.system = Some("system prompt".to_string());
+        request.instructions.stable = Some("system prompt".to_string());
         request.messages.push(Message::User(UserMessage {
             content: MessageContent::Text("hello".to_string()),
 
             details: serde_json::Value::Null,
         }));
         request.options.thinking_budget = Some(2_000);
-        request.options.cache_hints.cache_family = Some("cache-key".to_string());
+        request.options.cache_affinity.prompt_cache_key = Some("cache-key".to_string());
         request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Detailed);
         request.options.openai.text_verbosity = Some(OpenAiTextVerbosity::High);
         request.options.openai.service_tier = Some(OpenAiServiceTier::Priority);
@@ -1217,7 +1458,10 @@ mod tests {
         let body = build_body(&request, "gpt-5.5", Some(&map), &serde_json::Map::new());
 
         assert_eq!(body["model"], "gpt-5.5");
-        assert_eq!(body["instructions"], "system prompt");
+        assert_eq!(
+            body["instructions"],
+            "Follow the developer instructions in the input."
+        );
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
         assert_eq!(body["text"]["verbosity"], "high");
@@ -1229,11 +1473,115 @@ mod tests {
         assert_eq!(body["service_tier"], "priority");
         assert!(body["tools"][0].get("strict").is_none());
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
-        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["input"][0]["content"][0]["text"], "system prompt");
+        assert_eq!(body["input"][1]["role"], "user");
 
         assert!(body.get("max_output_tokens").is_none());
 
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn finalization_keeps_tools_and_disables_invocation_separately() {
+        let mut request = CompletionRequest::new("gpt-5.6");
+        request.tools.push(ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        });
+        request.options.tool_choice = ToolChoice::None;
+
+        let body = build_body(&request, "gpt-5.6", None, &serde_json::Map::new());
+
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["tools"][0]["name"], "read_file");
+    }
+
+    #[test]
+    fn chatgpt_turn_state_is_first_writer_wins_and_replayed_on_websocket_requests() {
+        let state = OnceLock::new();
+        capture_event_turn_state(
+            &serde_json::json!({
+                "headers": { "X-Codex-Turn-State": "first" }
+            }),
+            Some(&state),
+        );
+        capture_event_turn_state(
+            &serde_json::json!({
+                "headers": { "x-codex-turn-state": "second" }
+            }),
+            Some(&state),
+        );
+        let request = websocket_request_with_turn_state(
+            "wss://chatgpt.com/backend-api/codex/responses",
+            &[],
+            Some(&state),
+        )
+        .expect("websocket request");
+
+        assert_eq!(state.get().map(String::as_str), Some("first"));
+        assert_eq!(request.headers()[X_CHATGPT_TURN_STATE_HEADER], "first");
+        let message = websocket_create_message_with_turn_state(
+            serde_json::json!({"model": "gpt-5.6"}),
+            Some(&state),
+        );
+        assert_eq!(
+            message["client_metadata"][X_CHATGPT_TURN_STATE_HEADER],
+            "first"
+        );
+    }
+
+    #[test]
+    fn chatgpt_turn_state_resets_between_user_runs_without_resetting_the_session() {
+        let mut pool = ChatGptWebSocketPool::default();
+        let first = pool
+            .turn_state(Some("session"), Some("turn-1"))
+            .expect("turn state");
+        let same = pool
+            .turn_state(Some("session"), Some("turn-1"))
+            .expect("turn state");
+        assert!(Arc::ptr_eq(&first, &same));
+        let _ = first.set("state-1".to_string());
+
+        let next = pool
+            .turn_state(Some("session"), Some("turn-2"))
+            .expect("turn state");
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(next.get().is_none());
+    }
+
+    #[test]
+    fn gpt_5_6_chatgpt_omits_unsupported_prompt_cache_breakpoint() {
+        let mut request = CompletionRequest::new("gpt-5.6");
+        request.instructions.stable = Some("stable contract".to_string());
+        request.instructions.request_local = Some("current mode".to_string());
+        request.messages.push(Message::user("current task"));
+        request.options.prompt_cache_breakpoint = false;
+
+        let body = build_body(
+            &request,
+            "gpt-5.6",
+            Some(&ThinkingLevelMap::provider_default()),
+            &serde_json::Map::new(),
+        );
+        let input = body["input"].as_array().expect("input should be an array");
+
+        assert_eq!(input[0]["role"], "developer");
+        assert!(
+            input[0]["content"][0]
+                .get("prompt_cache_breakpoint")
+                .is_none()
+        );
+        assert_eq!(input[1]["role"], "user");
+        assert_eq!(input[2]["role"], "developer");
+        assert!(is_request_context_item(&input[2]));
+        assert!(
+            input[2]["content"][0]
+                .get("prompt_cache_breakpoint")
+                .is_none()
+        );
+        assert!(body.get("prompt_cache_options").is_none());
     }
     #[test]
     fn chatgpt_history_matches_expected_wire_payload() {
@@ -1367,7 +1715,7 @@ mod tests {
     #[test]
     fn clamps_chatgpt_prompt_cache_key_to_openai_limit() {
         let mut request = CompletionRequest::new("gpt-5.5");
-        request.options.cache_hints.cache_family = Some("a".repeat(80));
+        request.options.cache_affinity.prompt_cache_key = Some("a".repeat(80));
 
         let body = build_body(&request, "gpt-5.5", None, &serde_json::Map::new());
 
@@ -1412,10 +1760,10 @@ mod tests {
     }
 
     #[test]
-    fn cached_websocket_body_ignores_old_request_context_but_sends_current_context() {
+    fn cached_websocket_body_sends_only_latest_request_local_context() {
         let previous_user = message_item("user", "input_text", "one");
         let previous_context = message_item(
-            "system",
+            "developer",
             "input_text",
             &format!("{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only):\nold"),
         );
@@ -1435,7 +1783,7 @@ mod tests {
         };
         let current_user = message_item("user", "input_text", "three");
         let current_context = message_item(
-            "system",
+            "developer",
             "input_text",
             &format!("{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only):\nnew"),
         );
@@ -1450,18 +1798,83 @@ mod tests {
             "store": false
         });
 
-        let cached = cached_websocket_body(&body, &continuation)
-            .expect("request context is not replay history");
+        let cached = cached_websocket_body(&body, &continuation).expect("body should extend cache");
 
         assert_eq!(cached["previous_response_id"], "resp-1");
         assert_eq!(cached["input"].as_array().unwrap().len(), 2);
-        assert_eq!(cached["input"][0]["content"][0]["text"], "three");
-        assert!(
-            cached["input"][1]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("\nnew")
+        assert_eq!(cached["input"][0], current_user);
+        assert_eq!(cached["input"][1], current_context);
+        assert_eq!(
+            request_context_items(&cached),
+            vec![cached["input"][1].clone()]
         );
+    }
+
+    #[test]
+    fn cached_websocket_body_accepts_server_completed_function_call_status() {
+        let previous_user = message_item("user", "input_text", "one");
+        let current_call = serde_json::json!({
+            "type": "function_call",
+            "id": "fc-1",
+            "call_id": "call-1",
+            "name": "read_file",
+            "arguments": "{}"
+        });
+        let mut server_call = current_call.clone();
+        server_call["status"] = serde_json::json!("completed");
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: serde_json::json!({
+                "model": "gpt-5.5",
+                "input": [previous_user.clone()],
+                "store": false
+            }),
+            response_id: "resp-1".to_string(),
+            response_items: vec![server_call],
+        };
+        let body = serde_json::json!({
+            "model": "gpt-5.5",
+            "input": [previous_user, current_call, {"type": "function_call_output", "call_id": "call-1", "output": "ok"}],
+            "store": false
+        });
+
+        let cached = cached_websocket_body(&body, &continuation).expect("status is cosmetic");
+        assert_eq!(cached["previous_response_id"], "resp-1");
+        assert_eq!(cached["input"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn cached_websocket_body_rejects_removing_request_local_context() {
+        let previous_user = message_item("user", "input_text", "one");
+        let previous_context = message_item(
+            "developer",
+            "input_text",
+            &format!("{REQUEST_LOCAL_CONTEXT_PREFIX} (current request only):\nold"),
+        );
+        let last_response_item = serde_json::json!({
+            "type": "message",
+            "id": "msg-1",
+            "content": [{"type": "output_text", "text": "two"}]
+        });
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: serde_json::json!({
+                "model": "gpt-5.5",
+                "input": [previous_user.clone(), previous_context],
+                "store": false
+            }),
+            response_id: "resp-1".to_string(),
+            response_items: vec![last_response_item.clone()],
+        };
+        let body = serde_json::json!({
+            "model": "gpt-5.5",
+            "input": [
+                previous_user,
+                last_response_item,
+                message_item("user", "input_text", "three")
+            ],
+            "store": false
+        });
+
+        assert!(cached_websocket_body(&body, &continuation).is_none());
     }
 
     #[test]
@@ -1489,7 +1902,8 @@ mod tests {
         assert_eq!(headers["accept"], "text/event-stream");
         assert_eq!(headers["user-agent"], "codex_cli_rs");
         assert_eq!(headers["session-id"], "session-1");
-        assert_eq!(headers["x-client-request-id"], "session-1");
+        assert_eq!(headers["thread-id"], "session-1");
+        assert_ne!(headers["x-client-request-id"], "session-1");
         assert_eq!(headers["content-encoding"], "zstd");
         let compressed = request
             .body()
@@ -1526,7 +1940,13 @@ mod tests {
 
         let request = websocket_request(
             "wss://chatgpt.com/backend-api/codex/responses",
-            &websocket_headers("Bearer token", "acct-1", &[], "session-1"),
+            &websocket_headers(
+                "Bearer token",
+                "acct-1",
+                &[],
+                Some("session-1"),
+                "request-1",
+            ),
         )
         .unwrap();
 
@@ -1537,7 +1957,12 @@ mod tests {
 
         assert_eq!(request.headers()["user-agent"], "codex_cli_rs");
         assert_eq!(request.headers()["session-id"], "session-1");
-        assert_eq!(request.headers()["x-client-request-id"], "session-1");
+        assert_eq!(request.headers()["thread-id"], "session-1");
+        assert_eq!(request.headers()["x-client-request-id"], "request-1");
+        assert_eq!(request.headers()["upgrade"], "websocket");
+        assert_eq!(request.headers()["connection"], "Upgrade");
+        assert_eq!(request.headers()["sec-websocket-version"], "13");
+        assert!(request.headers().contains_key("sec-websocket-key"));
     }
 
     #[test]
@@ -1702,6 +2127,14 @@ mod tests {
 
         assert_eq!(failed.code.as_deref(), Some("usage_limit_reached"));
         assert_eq!(failed.message, "usage limit");
+
+        let missing = chatgpt_websocket_event_error(&serde_json::json!({
+            "type": "error",
+            "code": "previous_response_not_found",
+            "message": "continuation expired"
+        }))
+        .expect("expired continuation should be recognized");
+        assert!(missing.is_previous_response_not_found());
     }
 
     #[tokio::test]
@@ -1727,7 +2160,7 @@ mod tests {
         };
         let session_key = "drop-active-session".to_string();
         let mut request = CompletionRequest::new("gpt-test");
-        request.options.cache_hints.provider_session_id = Some(session_key.clone());
+        request.options.cache_affinity.provider_session_id = Some(session_key.clone());
         request.options.openai.oauth_transport = Some(OpenAiOauthTransport::WebSocketCached);
 
         let stream = provider

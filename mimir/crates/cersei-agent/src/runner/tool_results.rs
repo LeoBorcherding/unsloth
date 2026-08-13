@@ -13,6 +13,7 @@ use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::{
         emit_agent_event, emit_projected_context_snapshot, emit_required_agent_event,
+        record_auxiliary_usage_event,
     },
     execution_state,
     guidance::GuidanceQueue,
@@ -45,6 +46,9 @@ pub(super) async fn record_tool_results(
             duration,
             ..
         } = result;
+        if let Some(usage) = take_subagent_usage(&mut result) {
+            record_auxiliary_usage_event(agent, event_tx, &usage).await;
+        }
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         if let Some(outcome_guidance) = tool_outcome_guidance(&tool_name, &result) {
             guidance.push_tool_outcome(outcome_guidance);
@@ -276,9 +280,48 @@ pub(super) fn write_completed_tool_presentation(
     presentation
 }
 
+fn take_subagent_usage(result: &mut ToolResult) -> Option<cersei_types::Usage> {
+    let (value, metadata_empty) = {
+        let metadata = result.metadata.as_mut()?.as_object_mut()?;
+        let value = metadata.remove(cersei_types::SUBAGENT_USAGE_METADATA_KEY)?;
+        (value, metadata.is_empty())
+    };
+    if metadata_empty {
+        result.metadata = None;
+    }
+    serde_json::from_value(value).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_usage_metadata_is_typed_and_removed_before_model_history() {
+        let mut result = ToolResult::success("done").with_metadata(serde_json::json!({
+            cersei_types::SUBAGENT_USAGE_METADATA_KEY: {
+                "input_tokens": 20,
+                "output_tokens": 5,
+                "reasoning_tokens": 0,
+                "cache_read_tokens": 16,
+                "cache_write_tokens": 0,
+                "total_tokens": 25
+            },
+            "kept": true
+        }));
+
+        let usage = take_subagent_usage(&mut result).expect("usage should decode");
+
+        assert_eq!(usage.input_tokens, 20);
+        assert_eq!(usage.cache_read_tokens, 16);
+        let metadata = result.metadata.expect("unrelated metadata should remain");
+        assert!(
+            metadata
+                .get(cersei_types::SUBAGENT_USAGE_METADATA_KEY)
+                .is_none()
+        );
+        assert_eq!(metadata["kept"], true);
+    }
     use async_trait::async_trait;
     use cersei_memory::JsonlSessionStore;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};

@@ -151,6 +151,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
                     trigger: cersei_memory::SessionCompactionTrigger::Automatic,
                     source_revision,
                     source_boundary,
+                    usage: cersei_types::Usage::default(),
                     messages: vec![checkpoint.clone()],
                 },
             )],

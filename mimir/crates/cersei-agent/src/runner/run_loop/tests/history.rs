@@ -499,7 +499,13 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
         "Trace auth callers",
         crate::SubagentRunStatus::Completed,
         "Found the call graph",
-    );
+    )
+    .with_usage(Usage {
+        input_tokens: 40,
+        output_tokens: 2,
+        total_tokens: 42,
+        ..Default::default()
+    });
 
     let events =
         collect_stream_events_input(agent, RunInput::subagent_completion_follow_up([completion]))
@@ -525,6 +531,16 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
     assert!(user.model_text().contains("<subagent_completion>"));
     assert!(user.model_text().contains("agent-42"));
     assert!(!user.model_text().contains("[SUBAGENT_COMPLETION]"));
+
+    let projection = memory
+        .project_session(
+            "completion-persistence",
+            cersei_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("completion usage should project");
+    assert_eq!(projection.usage.input_tokens, 50);
+    assert_eq!(projection.usage.output_tokens, 7);
 }
 
 #[tokio::test]
@@ -559,9 +575,9 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
     assert_eq!(captured.requests().len(), 1);
     assert!(
         captured.requests()[0]
-            .system
+            .instructions.request_local
             .as_deref()
-            .is_some_and(|system| system.contains("Active mode: [CODE]"))
+            .is_some_and(|system| system.contains("You are operating in [CODE] mode."))
     );
     assert_eq!(agent.selected_mode(), Some(active_code_selection()));
     assert!(events.iter().any(|event| {
@@ -609,7 +625,6 @@ async fn active_checkpoint_stops_at_work_cutoff() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .shared_summary_provider(
             Arc::new(summary.clone()),
-            "summary",
             "summary-model",
             Some(512),
             cersei_provider::ProviderOptions::default(),
@@ -1081,7 +1096,7 @@ async fn execution_state_uses_repaired_request_frame() {
         .next()
         .expect("provider should receive one request");
     let system = request
-        .system
+        .instructions.stable
         .as_deref()
         .expect("system prompt should render");
 

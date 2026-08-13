@@ -23,6 +23,7 @@ pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
         SessionEvent::Context(event) => context_event_payload(event),
         SessionEvent::Tree(event) => tree_event_payload(event),
         SessionEvent::Usage(event) => usage_event_payload(event),
+        SessionEvent::Cache(decision) => ("cache_decision", json!(decision)),
         SessionEvent::Lifecycle(event) => lifecycle_event_payload(event),
         SessionEvent::Run(event) => run_event_payload(event),
     }
@@ -237,6 +238,10 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             workspace_revision,
             current_validation_count,
             stale_validation_count,
+            stable_instructions_hash,
+            tool_schema_hash,
+            prompt_cache_key_hash,
+            provider_session_id_hash,
         } => (
             "model_request_start",
             json!({
@@ -253,6 +258,12 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
                 "acceptance_pack_ids": acceptance_pack_ids,
                 "workspace_revision": workspace_revision,
                 "current_validation_count": current_validation_count,
+                "cache": {
+                    "stable_instructions_hash": stable_instructions_hash,
+                    "tool_schema_hash": tool_schema_hash,
+                    "prompt_cache_key_hash": prompt_cache_key_hash,
+                    "provider_session_id_hash": provider_session_id_hash,
+                },
                 "stale_validation_count": stale_validation_count,
                 "otel_operation": "chat",
             }),
@@ -372,25 +383,13 @@ fn lifecycle_event_payload(event: &LifecycleEvent) -> (&'static str, Value) {
 fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
     match event {
         UsageEvent::Cumulative {
-            turn_cost,
-            cumulative_cost,
-            input_tokens,
-            output_tokens,
-            reasoning_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            cache_prompt_tokens,
+            request,
+            cumulative,
         } => (
-            "cost_update",
+            "usage_update",
             json!({
-                "turn_cost": turn_cost,
-                "cumulative_cost": cumulative_cost,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "reasoning_tokens": reasoning_tokens,
-                "cache_read_tokens": cache_read_tokens,
-                "cache_write_tokens": cache_write_tokens,
-                "cache_prompt_tokens": cache_prompt_tokens,
+                "request": request,
+                "cumulative": cumulative,
             }),
         ),
     }

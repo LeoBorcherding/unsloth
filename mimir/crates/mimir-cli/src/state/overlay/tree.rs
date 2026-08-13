@@ -1106,6 +1106,7 @@ mod tests {
                         target_leaf_id: Some("root".to_string()),
                         message_count: 3,
                         custom_prompt: None,
+                        usage: cersei_types::Usage::default(),
                     },
                 ),
             ],

@@ -18,6 +18,7 @@ pub(super) struct RunLifecycleScope {
     prompt_command_id: String,
     run_id: String,
     prompt: SessionPromptCommand,
+    starting_auxiliary_usage: cersei_types::Usage,
 }
 
 impl RunLifecycleScope {
@@ -25,6 +26,7 @@ impl RunLifecycleScope {
         agent: &Agent,
         input: &RunInput,
         execution: &ExecutionController,
+        starting_auxiliary_usage: cersei_types::Usage,
     ) -> Result<Self> {
         let command_id = input.prompt_command_id().map_or_else(
             || format!("prompt-{}", uuid::Uuid::new_v4()),
@@ -41,6 +43,7 @@ impl RunLifecycleScope {
                     RunLifecycleStatus::Started,
                     command_id.clone(),
                     &execution.finish(ExecutionTerminalCause::Completed),
+                    &cersei_types::Usage::default(),
                 )),
             ],
         )
@@ -49,6 +52,7 @@ impl RunLifecycleScope {
             prompt_command_id: command_id,
             run_id,
             prompt,
+            starting_auxiliary_usage,
         })
     }
 
@@ -65,6 +69,9 @@ impl RunLifecycleScope {
             |error| execution.finish(terminal_cause_for_error(error)),
             |output| output.execution.clone(),
         );
+        let auxiliary_run_usage = agent
+            .auxiliary_usage()
+            .saturating_difference(&self.starting_auxiliary_usage);
         append_session_entries(
             agent,
             vec![
@@ -73,6 +80,7 @@ impl RunLifecycleScope {
                     status,
                     self.prompt_command_id.clone(),
                     &summary,
+                    &auxiliary_run_usage,
                 )),
                 SessionAppendItem::PromptCommand(prompt),
             ],
@@ -104,6 +112,7 @@ fn run_lifecycle_record(
     status: RunLifecycleStatus,
     prompt_command_id: String,
     summary: &ExecutionSummary,
+    usage: &cersei_types::Usage,
 ) -> SessionRunLifecycle {
     let started = status == RunLifecycleStatus::Started;
     SessionRunLifecycle {
@@ -121,6 +130,11 @@ fn run_lifecycle_record(
         consumed_ms: if started { 0 } else { summary.consumed_ms },
         model_calls: if started { 0 } else { summary.model_calls },
         tool_calls: if started { 0 } else { summary.tool_calls },
+        auxiliary_usage: if started {
+            cersei_types::Usage::default()
+        } else {
+            usage.clone()
+        },
     }
 }
 

@@ -10,11 +10,7 @@ pub fn persisted_usage_from_messages(messages: &[Message]) -> Usage {
         let Some(usage) = &assistant.usage else {
             continue;
         };
-        let usage = assistant.model.as_deref().map_or_else(
-            || usage.clone(),
-            |model| crate::cost::usage_with_model_cost(usage, model),
-        );
-        cumulative.merge(&usage);
+        cumulative.merge(usage);
     }
     cumulative
 }
@@ -44,7 +40,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persisted_usage_sums_provider_reported_costs() {
+    fn persisted_usage_merges_all_assistant_turns() {
         let messages = vec![
             Message::user("start"),
             Message::assistant_with_metadata(
@@ -66,7 +62,6 @@ mod tests {
                         input_tokens: 7,
                         output_tokens: 3,
                         reasoning_tokens: 2,
-                        cost_usd: Some(0.5),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -79,7 +74,6 @@ mod tests {
         assert_eq!(usage.input_tokens, 17);
         assert_eq!(usage.output_tokens, 8);
         assert_eq!(usage.reasoning_tokens, 2);
-        assert!((usage.cost_usd.unwrap_or_default() - 0.5).abs() < 1e-12);
     }
 
     #[test]

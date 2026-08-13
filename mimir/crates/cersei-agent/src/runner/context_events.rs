@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 
 use cersei_provider::{CompletionRequest, CompletionResponse};
@@ -37,6 +38,7 @@ pub(super) async fn emit_model_request_start(
     analysis: &ContextAnalysis,
     request_local_guidance: Vec<String>,
     acceptance_pack_ids: Vec<String>,
+    request: &CompletionRequest,
 ) {
     let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
     let current_validation_count = workspace
@@ -63,8 +65,34 @@ pub(super) async fn emit_model_request_start(
         workspace_revision: workspace.revision,
         current_validation_count,
         stale_validation_count,
+        stable_instructions_hash: diagnostic_hash(
+            request.instructions.stable.as_deref().unwrap_or_default(),
+        ),
+        tool_schema_hash: diagnostic_hash(
+            &serde_json::to_string(&request.tools).unwrap_or_default(),
+        ),
+        prompt_cache_key_hash: request
+            .options
+            .cache_affinity
+            .prompt_cache_key
+            .as_deref()
+            .map(diagnostic_hash),
+        provider_session_id_hash: request
+            .options
+            .cache_affinity
+            .provider_session_id
+            .as_deref()
+            .map(diagnostic_hash),
     });
     emit_agent_event(agent, event_tx, event).await;
+}
+
+fn diagnostic_hash(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(super) async fn emit_context_snapshot(
@@ -108,11 +136,11 @@ pub(super) async fn emit_projected_context_snapshot(
 pub(super) fn request_context_analysis(request: &CompletionRequest) -> ContextAnalysis {
     let tool_defs = serde_json::to_string(&request.tools).ok();
     let mut messages = request.messages.clone();
-    if let Some(context) = request.request_context_text() {
+    if let Some(context) = request.request_local_instructions() {
         messages.push(Message::system(context));
     }
     crate::context_analyzer::analyze_context(
-        request.system.as_deref(),
+        request.instructions.stable.as_deref(),
         tool_defs.as_deref(),
         &messages,
     )
@@ -173,21 +201,14 @@ pub(super) async fn emit_model_response_start(
     emit_agent_event(agent, event_tx, event).await;
 }
 
-async fn emit_cost_update(
+async fn emit_usage_update(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     turn_usage: &Usage,
-    cumulative: &Usage,
 ) {
     let event = SessionEvent::Usage(UsageEvent::Cumulative {
-        turn_cost: turn_usage.cost_usd.unwrap_or(0.0),
-        cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
-        input_tokens: cumulative.input_tokens,
-        output_tokens: cumulative.output_tokens,
-        reasoning_tokens: cumulative.reasoning_tokens,
-        cache_read_tokens: cumulative.cache_read_tokens,
-        cache_write_tokens: cumulative.cache_write_tokens,
-        cache_prompt_tokens: cumulative.input_tokens,
+        request: turn_usage.clone(),
+        cumulative: agent.usage(),
     });
 
     emit_agent_event(agent, event_tx, event).await;
@@ -230,6 +251,23 @@ pub(super) async fn emit_agent_event(
     agent.emit(&event);
 }
 
+pub(super) async fn record_auxiliary_usage_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    usage: &Usage,
+) {
+    agent.record_auxiliary_usage(usage);
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Usage(UsageEvent::Cumulative {
+            request: usage.clone(),
+            cumulative: agent.usage(),
+        }),
+    )
+    .await;
+}
+
 pub(super) async fn emit_required_agent_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -262,10 +300,10 @@ pub(super) async fn record_model_response(
 pub(super) async fn record_model_response_as_distinct_turn(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    model: &str,
+    _model: &str,
     response: &CompletionResponse,
 ) -> Result<Usage> {
-    let turn_usage = crate::cost::usage_with_model_cost(&response.usage, model);
+    let turn_usage = response.usage.clone();
     let mut message = response.message.clone();
     crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
         &mut message,
@@ -285,7 +323,7 @@ pub(super) async fn record_model_response_as_distinct_turn(
     append_result.map_err(|error| error.source)?;
 
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
-    emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
+    emit_usage_update(agent, event_tx, &turn_usage).await;
     Ok(cumulative)
 }
 pub(super) async fn record_completed_model_turn(
@@ -318,7 +356,6 @@ pub(super) async fn record_completed_model_turn(
         turn,
         model,
         current_message_count(agent),
-        current_cumulative_cost_usd(agent),
         &response.stop_reason,
         &response.usage,
     )
@@ -348,7 +385,6 @@ pub(super) async fn record_cancelled_model_turn(
         turn,
         model,
         current_message_count(agent),
-        current_cumulative_cost_usd(agent),
         &response.stop_reason,
         &response.usage,
     )
@@ -372,13 +408,4 @@ pub(super) async fn record_model_turn(
 
 pub(super) fn current_message_count(agent: &Agent) -> usize {
     agent.conversation.messages.lock().len()
-}
-
-pub(super) fn current_cumulative_cost_usd(agent: &Agent) -> f64 {
-    agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .cost_usd
-        .unwrap_or(0.0)
 }

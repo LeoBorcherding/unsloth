@@ -70,7 +70,12 @@ impl Provider for OpenAiResponses {
         } else {
             request.model.clone()
         };
-        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
+        apply_cache_hint_policy(
+            &mut request.options.cache_affinity,
+            &mut request.options.local_cache_prompt,
+            &mut request.options.prompt_cache_breakpoint,
+            self.cache_hints,
+        );
         let body = build_body(
             &request,
             &model,
@@ -114,14 +119,14 @@ fn apply_responses_session_headers(
 ) -> reqwest::RequestBuilder {
     if let Some(session_id) = request
         .options
-        .cache_hints
+        .cache_affinity
         .provider_session_id
         .as_deref()
         .filter(|session_id| !session_id.trim().is_empty())
     {
         req_builder = req_builder
             .header("session_id", session_id)
-            .header("x-client-request-id", session_id);
+            .header("x-client-request-id", uuid::Uuid::new_v4().to_string());
     }
     req_builder
 }
@@ -178,21 +183,24 @@ pub(crate) fn build_body(
         body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
 
-    let cache_family = request
+    let prompt_cache_key = request
         .options
-        .cache_hints
-        .cache_family
+        .cache_affinity
+        .prompt_cache_key
         .as_deref()
         .filter(|family| !family.trim().is_empty());
 
-    if let Some(cache_family) = cache_family {
-        body["prompt_cache_key"] = serde_json::json!(cache_family);
+    if let Some(prompt_cache_key) = prompt_cache_key {
+        body["prompt_cache_key"] = serde_json::json!(prompt_cache_key);
     }
 
     if !request.tools.is_empty() {
         body["tools"] = serde_json::Value::Array(
             crate::openai_responses_request::tool_definitions(&request.tools, Some(false)),
         );
+        if request.options.tool_choice == ToolChoice::None {
+            body["tool_choice"] = serde_json::json!("none");
+        }
     }
 
     apply_body_params(&mut body, body_params, RESPONSES_RESERVED_BODY_PARAMS);
@@ -206,6 +214,8 @@ const RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
     "stream",
     "store",
     "tools",
+    "tool_choice",
+    "prompt_cache_key",
 ];
 
 fn reasoning_effort(

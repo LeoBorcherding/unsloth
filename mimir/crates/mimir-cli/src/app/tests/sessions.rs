@@ -35,6 +35,7 @@ async fn append_started_run(
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,
+        auxiliary_usage: cersei_types::Usage::default(),
     };
     let mut items = vec![
         cersei_memory::SessionAppendItem::Message(Message::user(prompt)),
@@ -196,7 +197,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     let content = [
         json!({
             "type": "session",
-            "version": 7,
+            "version": 8,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": cwd

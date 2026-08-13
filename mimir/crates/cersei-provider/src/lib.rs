@@ -121,15 +121,22 @@ pub enum Auth {
 pub struct CompletionRequest {
     pub model: String,
     pub messages: Vec<Message>,
-    pub system: Option<String>,
-    /// Request-local model context that must not become replayed conversation history.
-    pub request_context: Option<String>,
+    pub instructions: CompletionInstructions,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub stop_sequences: Vec<String>,
     /// Provider-specific typed options.
     pub options: ProviderOptions,
+}
+
+/// Model instructions split at the provider-cache boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompletionInstructions {
+    /// Stable agent contract, identical across requests that should share a cache prefix.
+    pub stable: Option<String>,
+    /// Request-local developer context that must never become replayed conversation history.
+    pub request_local: Option<String>,
 }
 
 /// Prefix for request-local model context that is intentionally not history.
@@ -140,8 +147,7 @@ impl CompletionRequest {
         Self {
             model: model.into(),
             messages: Vec::new(),
-            system: None,
-            request_context: None,
+            instructions: CompletionInstructions::default(),
             tools: Vec::new(),
             max_tokens: 16384,
             temperature: None,
@@ -152,8 +158,8 @@ impl CompletionRequest {
 
     /// Renders request-local context for provider request bodies.
     #[must_use]
-    pub fn request_context_text(&self) -> Option<String> {
-        let context = self.request_context.as_deref()?.trim();
+    pub fn request_local_instructions(&self) -> Option<String> {
+        let context = self.instructions.request_local.as_deref()?.trim();
         if context.is_empty() {
             return None;
         }
@@ -166,14 +172,30 @@ impl CompletionRequest {
 /// Provider-specific request options.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderOptions {
+    /// Identity shared by all provider requests in one user-initiated agent run.
+    pub provider_turn_id: Option<String>,
     /// Token budget for provider reasoning or thinking features.
     pub thinking_budget: Option<u32>,
     /// Canonical effort label for provider reasoning features.
     pub reasoning_effort: Option<registry::ReasoningEffort>,
-    /// Safe prompt-cache hints computed by Mimir for this request.
-    pub cache_hints: PromptCacheHints,
+    /// Stable provider routing identity for this logical model session.
+    pub cache_affinity: CacheAffinity,
+    /// Enables explicit stable-prefix breakpoints on compatible OpenAI endpoints.
+    pub prompt_cache_breakpoint: bool,
+    /// Enables llama.cpp-compatible local prompt caching when supported.
+    pub local_cache_prompt: bool,
+    /// Whether the model may invoke one of the supplied tools for this request.
+    pub tool_choice: ToolChoice,
     /// OpenAI-family request options shared by Chat, Responses, and ChatGPT adapters.
     pub openai: OpenAiProviderOptions,
+}
+
+/// Model tool-call policy, kept separate from the stable tool schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolChoice {
+    #[default]
+    Auto,
+    None,
 }
 
 /// OpenAI-family request options.
@@ -261,28 +283,13 @@ pub enum OpenAiOauthTransport {
     Sse,
 }
 
-/// Automatic prompt-cache hints for provider adapters.
+/// Stable routing identity shared by requests from one logical model session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PromptCacheHints {
-    /// Stable cache family for the selected model, mode, prompt prefix, tools, and environment.
-    pub cache_family: Option<String>,
-    /// Provider session ID for sticky routing, independent of prompt cache identity.
+pub struct CacheAffinity {
+    /// OpenAI-compatible prompt-cache routing key.
+    pub prompt_cache_key: Option<String>,
+    /// Provider session ID used for sticky transport/session routing.
     pub provider_session_id: Option<String>,
-    /// Stable system prompt prefix that providers may mark as a cache breakpoint.
-    pub system_cache_prefix: Option<String>,
-    /// Enables llama.cpp-compatible local prompt caching when a provider profile opts in.
-    pub local_cache_prompt: Option<bool>,
-}
-
-impl PromptCacheHints {
-    /// Returns true when no request hints should be emitted.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.cache_family.is_none()
-            && self.provider_session_id.is_none()
-            && self.system_cache_prefix.is_none()
-            && self.local_cache_prompt.is_none()
-    }
 }
 
 /// Provider policy controlling which automatic cache hints are safe to send.
@@ -293,6 +300,7 @@ pub struct ProviderCacheHintPolicy {
     pub session_id: bool,
     pub system_cache_control: bool,
     pub local_cache_prompt: bool,
+    pub prompt_cache_breakpoint: bool,
 }
 
 impl ProviderCacheHintPolicy {
@@ -305,6 +313,7 @@ impl ProviderCacheHintPolicy {
             session_id: false,
             system_cache_control: false,
             local_cache_prompt: false,
+            prompt_cache_breakpoint: false,
         }
     }
 
@@ -317,6 +326,20 @@ impl ProviderCacheHintPolicy {
             session_id: true,
             system_cache_control: false,
             local_cache_prompt: false,
+            prompt_cache_breakpoint: false,
+        }
+    }
+
+    /// Enables official OpenAI Responses caching, including stable breakpoints.
+    #[must_use]
+    pub const fn openai_api() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: true,
+            session_id: true,
+            system_cache_control: false,
+            local_cache_prompt: false,
+            prompt_cache_breakpoint: true,
         }
     }
 
@@ -329,6 +352,7 @@ impl ProviderCacheHintPolicy {
             session_id: false,
             system_cache_control: true,
             local_cache_prompt: false,
+            prompt_cache_breakpoint: false,
         }
     }
     /// Enables ChatGPT Responses prompt-cache and sticky session hints.
@@ -340,6 +364,7 @@ impl ProviderCacheHintPolicy {
             session_id: true,
             system_cache_control: false,
             local_cache_prompt: false,
+            prompt_cache_breakpoint: false,
         }
     }
 
@@ -352,6 +377,7 @@ impl ProviderCacheHintPolicy {
             session_id: true,
             system_cache_control: false,
             local_cache_prompt: false,
+            prompt_cache_breakpoint: false,
         }
     }
 
@@ -364,29 +390,34 @@ impl ProviderCacheHintPolicy {
             session_id: false,
             system_cache_control: false,
             local_cache_prompt: true,
+            prompt_cache_breakpoint: false,
         }
     }
 }
 
 pub(crate) fn apply_cache_hint_policy(
-    hints: &mut PromptCacheHints,
+    affinity: &mut CacheAffinity,
+    local_cache_prompt: &mut bool,
+    prompt_cache_breakpoint: &mut bool,
     policy: ProviderCacheHintPolicy,
 ) {
     if !policy.enabled {
-        *hints = PromptCacheHints::default();
+        *affinity = CacheAffinity::default();
+        *local_cache_prompt = false;
+        *prompt_cache_breakpoint = false;
         return;
     }
     if !policy.prompt_cache_key {
-        hints.cache_family = None;
+        affinity.prompt_cache_key = None;
     }
     if !policy.session_id {
-        hints.provider_session_id = None;
-    }
-    if !policy.system_cache_control {
-        hints.system_cache_prefix = None;
+        affinity.provider_session_id = None;
     }
     if !policy.local_cache_prompt {
-        hints.local_cache_prompt = None;
+        *local_cache_prompt = false;
+    }
+    if !policy.prompt_cache_breakpoint {
+        *prompt_cache_breakpoint = false;
     }
 }
 

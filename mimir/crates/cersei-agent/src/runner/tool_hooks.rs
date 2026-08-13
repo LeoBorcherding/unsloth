@@ -10,22 +10,12 @@ use cersei_types::{StopReason, Usage};
 
 use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
 
-pub(super) async fn run_turn_start_hooks(
-    agent: &Agent,
-    turn: u32,
-    message_count: usize,
-    cumulative_cost_usd: f64,
-) {
+pub(super) async fn run_turn_start_hooks(agent: &Agent, turn: u32, message_count: usize) {
     run_observe_only_hook(
         agent,
         agent_context(
             agent,
-            HookContext::new(
-                HookEvent::TurnStart,
-                turn,
-                cumulative_cost_usd,
-                message_count,
-            ),
+            HookContext::new(HookEvent::TurnStart, turn, message_count),
         ),
     )
     .await;
@@ -36,16 +26,10 @@ pub(super) async fn run_before_model_request_hooks(
     turn: u32,
     model: &str,
     message_count: usize,
-    cumulative_cost_usd: f64,
     analysis: &ContextAnalysis,
     request_local_guidance: Vec<String>,
 ) {
-    let mut ctx = HookContext::new(
-        HookEvent::BeforeModelRequest,
-        turn,
-        cumulative_cost_usd,
-        message_count,
-    );
+    let mut ctx = HookContext::new(HookEvent::BeforeModelRequest, turn, message_count);
     ctx.model = Some(HookModelMetadata {
         model: Some(model.to_string()),
         token_estimate: Some(analysis.total_tokens),
@@ -68,16 +52,10 @@ pub(super) async fn run_after_model_response_hooks(
     turn: u32,
     model: &str,
     message_count: usize,
-    cumulative_cost_usd: f64,
     stop_reason: &StopReason,
     usage: &Usage,
 ) {
-    let mut ctx = HookContext::new(
-        HookEvent::AfterModelResponse,
-        turn,
-        cumulative_cost_usd,
-        message_count,
-    );
+    let mut ctx = HookContext::new(HookEvent::AfterModelResponse, turn, message_count);
     ctx.model = Some(model_response_metadata(model, stop_reason, usage));
     add_agent_context(agent, &mut ctx);
 
@@ -89,16 +67,10 @@ pub(super) async fn run_turn_complete_hooks(
     turn: u32,
     model: &str,
     message_count: usize,
-    cumulative_cost_usd: f64,
     stop_reason: &StopReason,
     usage: &Usage,
 ) {
-    let mut ctx = HookContext::new(
-        HookEvent::TurnComplete,
-        turn,
-        cumulative_cost_usd,
-        message_count,
-    );
+    let mut ctx = HookContext::new(HookEvent::TurnComplete, turn, message_count);
     ctx.model = Some(model_response_metadata(model, stop_reason, usage));
     add_agent_context(agent, &mut ctx);
 
@@ -157,12 +129,7 @@ pub(super) async fn run_pre_tool_hooks(
     agent: &Agent,
     request: &ToolRunRequest,
 ) -> std::result::Result<PreToolHookOutcome, ToolResult> {
-    let mut hook_ctx = HookContext::new(
-        HookEvent::PreToolUse,
-        request.turn,
-        request.cumulative_cost_usd,
-        request.message_count,
-    );
+    let mut hook_ctx = HookContext::new(HookEvent::PreToolUse, request.turn, request.message_count);
     add_agent_context(agent, &mut hook_ctx);
 
     hook_ctx.tool_id = Some(request.tool_id.clone());
@@ -203,12 +170,8 @@ pub(super) async fn run_post_tool_hooks(
     executed_input: &serde_json::Value,
     result: &ToolResult,
 ) -> Vec<String> {
-    let mut hook_ctx = HookContext::new(
-        HookEvent::PostToolUse,
-        request.turn,
-        request.cumulative_cost_usd,
-        request.message_count,
-    );
+    let mut hook_ctx =
+        HookContext::new(HookEvent::PostToolUse, request.turn, request.message_count);
     add_agent_context(agent, &mut hook_ctx);
 
     hook_ctx.tool_id = Some(request.tool_id.clone());
@@ -242,7 +205,6 @@ pub(super) async fn run_post_tool_batch_hooks(
     agent: &Agent,
     results: &[ToolExecutionResult],
     turn: u32,
-    cumulative_cost_usd: f64,
     message_count: usize,
     deadline: Option<InvocationDeadline>,
     cancel: &CancellationToken,
@@ -251,12 +213,7 @@ pub(super) async fn run_post_tool_batch_hooks(
         return Vec::new();
     }
 
-    let mut hook_ctx = HookContext::new(
-        HookEvent::PostToolBatch,
-        turn,
-        cumulative_cost_usd,
-        message_count,
-    );
+    let mut hook_ctx = HookContext::new(HookEvent::PostToolBatch, turn, message_count);
     add_agent_context(agent, &mut hook_ctx);
     hook_ctx.tool_batch = results
         .iter()

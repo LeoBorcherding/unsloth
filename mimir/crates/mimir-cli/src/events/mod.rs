@@ -87,6 +87,7 @@ pub(crate) enum EventOutcome<'a> {
     RunError(&'a str),
     RunComplete(&'a AgentOutput),
     Lifecycle(&'a LifecycleEvent),
+    CacheDecision(&'a cersei_types::CacheDecision),
 }
 
 impl<'a> EventOutcome<'a> {
@@ -101,6 +102,7 @@ impl<'a> EventOutcome<'a> {
             SessionEvent::Tree(event) => Self::from_tree(event),
             SessionEvent::Usage(event) => Self::from_usage(event),
             SessionEvent::Lifecycle(event) => Self::Lifecycle(event),
+            SessionEvent::Cache(event) => Self::CacheDecision(event),
             SessionEvent::Run(event) => Self::from_run(event),
         }
     }
@@ -223,6 +225,10 @@ impl<'a> EventOutcome<'a> {
                 workspace_revision,
                 current_validation_count,
                 stale_validation_count,
+                stable_instructions_hash,
+                tool_schema_hash,
+                prompt_cache_key_hash,
+                provider_session_id_hash,
             } => Self::ModelRequestStarted(ModelRequestStarted {
                 turn: *turn,
                 message_count: *message_count,
@@ -237,6 +243,10 @@ impl<'a> EventOutcome<'a> {
                 workspace_revision: *workspace_revision,
                 current_validation_count: *current_validation_count,
                 stale_validation_count: *stale_validation_count,
+                stable_instructions_hash,
+                tool_schema_hash,
+                prompt_cache_key_hash: prompt_cache_key_hash.as_deref(),
+                provider_session_id_hash: provider_session_id_hash.as_deref(),
             }),
             TurnEvent::ModelResponseStarted { turn, model } => {
                 Self::ModelResponseStarted { turn: *turn, model }
@@ -273,23 +283,13 @@ impl<'a> EventOutcome<'a> {
 
     fn from_usage(event: &UsageEvent) -> Self {
         match event {
-            UsageEvent::Cumulative {
-                cumulative_cost,
-                input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                cache_read_tokens,
-                cache_write_tokens,
-                cache_prompt_tokens,
-                ..
-            } => Self::CumulativeUsage(CumulativeUsage {
-                cumulative_cost: *cumulative_cost,
-                input_tokens: *input_tokens,
-                output_tokens: *output_tokens,
-                reasoning_tokens: *reasoning_tokens,
-                cache_read_tokens: *cache_read_tokens,
-                cache_write_tokens: *cache_write_tokens,
-                cache_prompt_tokens: *cache_prompt_tokens,
+            UsageEvent::Cumulative { cumulative, .. } => Self::CumulativeUsage(CumulativeUsage {
+                input_tokens: cumulative.input_tokens,
+                output_tokens: cumulative.output_tokens,
+                reasoning_tokens: cumulative.reasoning_tokens,
+                cache_read_tokens: cumulative.cache_read_tokens,
+                cache_write_tokens: cumulative.cache_write_tokens,
+                cache_prompt_tokens: cumulative.input_tokens,
             }),
         }
     }
@@ -341,6 +341,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ExecutionPhaseChanged(_)
             | Self::ExecutionFinished(_)
             | Self::RunError(_)
+            | Self::CacheDecision(_)
             | Self::Lifecycle(_) => None,
         }
     }
@@ -376,11 +377,14 @@ pub(crate) struct ModelRequestStarted<'a> {
     pub(crate) workspace_revision: u64,
     pub(crate) current_validation_count: usize,
     pub(crate) stale_validation_count: usize,
+    pub(crate) stable_instructions_hash: &'a str,
+    pub(crate) tool_schema_hash: &'a str,
+    pub(crate) prompt_cache_key_hash: Option<&'a str>,
+    pub(crate) provider_session_id_hash: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CumulativeUsage {
-    pub(crate) cumulative_cost: f64,
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) reasoning_tokens: u64,
@@ -402,7 +406,6 @@ impl CumulativeUsage {
                 .input_tokens
                 .saturating_add(self.output_tokens)
                 .saturating_add(self.reasoning_tokens),
-            cost_usd: Some(self.cumulative_cost),
             provider_usage: serde_json::json!({
                 "cache_read_tokens": self.cache_read_tokens,
                 "cache_write_tokens": self.cache_write_tokens,
@@ -522,6 +525,7 @@ impl EventRunState {
             | EventOutcome::ExecutionStarted(_)
             | EventOutcome::ExecutionPhaseChanged(_)
             | EventOutcome::Lifecycle(_) => {}
+            EventOutcome::CacheDecision(_) => {}
         }
     }
 
@@ -713,6 +717,7 @@ impl EventRunStats {
             | EventOutcome::Lifecycle(_) => {
                 self.record_turn(outcome.turn());
             }
+            EventOutcome::CacheDecision(_) => {}
         }
     }
 
@@ -896,14 +901,15 @@ mod tests {
                 plan,
             }),
             SessionEvent::Usage(UsageEvent::Cumulative {
-                turn_cost: 0.1,
-                cumulative_cost: 0.2,
-                input_tokens: 10,
-                output_tokens: 5,
-                reasoning_tokens: 1,
-                cache_read_tokens: 2,
-                cache_write_tokens: 3,
-                cache_prompt_tokens: 4,
+                request: Usage::default(),
+                cumulative: Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    reasoning_tokens: 1,
+                    cache_read_tokens: 2,
+                    cache_write_tokens: 3,
+                    ..Default::default()
+                },
             }),
             SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
                 message: Message::assistant("final"),
@@ -912,7 +918,6 @@ mod tests {
                     output_tokens: 7,
                     reasoning_tokens: 0,
                     total_tokens: 18,
-                    cost_usd: None,
                     provider_usage: Value::Null,
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,

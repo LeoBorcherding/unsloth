@@ -22,7 +22,6 @@ use super::{
 
 pub(super) struct ToolExecutionRunContext<'a> {
     pub(super) turn: u32,
-    pub(super) cumulative_cost_usd: f64,
     pub(super) mode_selection: SelectedMode,
     pub(super) request_kind: ModelRequestKind,
     pub(super) execution: &'a ExecutionController,
@@ -63,7 +62,6 @@ pub(super) async fn execute_tool_calls(
         &tool_use_blocks,
         ToolBatchMetadata {
             turn: run_context.turn,
-            cumulative_cost_usd: run_context.cumulative_cost_usd,
             message_count: msg_count,
             origin: ToolInvocationOrigin::Model,
             mode_selection: run_context.mode_selection,
@@ -79,7 +77,6 @@ pub(super) async fn execute_tool_calls(
         agent,
         &results,
         run_context.turn,
-        run_context.cumulative_cost_usd,
         msg_count,
         invocation_deadline,
         &state.tool_ctx.cancel_token,
@@ -117,19 +114,12 @@ pub(super) async fn execute_tool_once(
         tool_input,
     )];
     let message_count = agent.conversation.messages.lock().len();
-    let cumulative_cost_usd = agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .cost_usd
-        .unwrap_or(0.0);
     let mut results = run_tools_parallel(
         agent,
         &state.tool_ctx,
         &blocks,
         ToolBatchMetadata {
             turn: 0,
-            cumulative_cost_usd,
             message_count,
             origin: ToolInvocationOrigin::User,
             mode_selection: SelectedMode::new(

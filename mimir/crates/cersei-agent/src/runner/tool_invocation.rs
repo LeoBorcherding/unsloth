@@ -25,7 +25,6 @@ pub(super) struct ToolExecutionResult {
 #[derive(Debug, Clone)]
 pub(super) struct ToolBatchMetadata {
     pub(super) turn: u32,
-    pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: SelectedMode,
@@ -57,7 +56,6 @@ pub(super) async fn run_tools_parallel(
                 tool_ctx,
 
                 turn: metadata.turn,
-                cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,
                 origin: metadata.origin,
                 mode_selection: metadata.mode_selection,
@@ -79,7 +77,6 @@ pub(super) struct ToolRunRequest {
     presentation: ToolPresentation,
     pub(super) tool_ctx: ToolContext,
     pub(super) turn: u32,
-    pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: SelectedMode,

@@ -14,7 +14,13 @@ pub(crate) fn build_body(
     body_params: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Value {
     let tool_name_map = tool_name_map(&request.messages);
-    let contents = gemini_contents(&request.messages, &tool_name_map);
+    let mut contents = gemini_contents(&request.messages, &tool_name_map);
+    if let Some(context) = request.request_local_instructions() {
+        contents.push(serde_json::json!({
+            "role": "user",
+            "parts": [{ "text": context }],
+        }));
+    }
 
     let mut body = serde_json::json!({
         "contents": contents,
@@ -23,7 +29,7 @@ pub(crate) fn build_body(
         },
     });
 
-    if let Some(system) = system_with_request_context(request) {
+    if let Some(system) = request.instructions.stable.as_deref() {
         body["systemInstruction"] = serde_json::json!({
             "parts": [{ "text": system }],
         });
@@ -56,6 +62,11 @@ pub(crate) fn build_body(
         body["tools"] = serde_json::json!([{
             "functionDeclarations": function_declarations,
         }]);
+        if request.options.tool_choice == crate::ToolChoice::None {
+            body["toolConfig"] = serde_json::json!({
+                "functionCallingConfig": { "mode": "NONE" }
+            });
+        }
     }
 
     body["safetySettings"] = serde_json::json!([
@@ -137,6 +148,7 @@ const GOOGLE_RESERVED_BODY_PARAMS: &[&str] = &[
     "contents",
     "systemInstruction",
     "tools",
+    "toolConfig",
     "safetySettings",
     "generationConfig",
 ];
@@ -152,17 +164,6 @@ const GOOGLE_GENERATION_CONFIG_BODY_PARAMS: &[&str] = &[
     "responseMimeType",
     "responseSchema",
 ];
-
-fn system_with_request_context(request: &CompletionRequest) -> Option<String> {
-    let system = request.system.as_deref().unwrap_or_default();
-    let context = request.request_context_text();
-    match (system.trim().is_empty(), context) {
-        (true, None) => None,
-        (false, None) => Some(system.to_string()),
-        (true, Some(context)) => Some(context),
-        (false, Some(context)) => Some(format!("{system}\n\n{context}")),
-    }
-}
 
 fn gemini_contents(
     messages: &[Message],
@@ -407,6 +408,25 @@ mod tests {
         assert_eq!(
             ProviderToolNameMapper::to_original_name(declaration),
             "Search-Files.v2"
+        );
+    }
+
+    #[test]
+    fn disabled_tool_invocation_keeps_the_declared_schema() {
+        let mut request = CompletionRequest::new("gemini");
+        request.tools.push(cersei_types::ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+        });
+        request.options.tool_choice = crate::ToolChoice::None;
+
+        let body = build_test_body(&request);
+
+        assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
+        assert_eq!(
+            body["tools"][0]["functionDeclarations"][0]["name"],
+            "read_file"
         );
     }
 

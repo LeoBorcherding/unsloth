@@ -254,7 +254,7 @@ pub(crate) async fn restore_session_projection(
     agent: &Agent,
     projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
-    *agent.conversation.cumulative_usage.lock() = projection.cumulative_usage.clone();
+    *agent.conversation.cumulative_usage.lock() = projection.usage.clone();
     if let Some(selected) = projection.selected_mode {
         agent.remember_selected_mode(selected);
     } else {
@@ -420,6 +420,7 @@ mod tests {
                             cersei_memory::SessionRevisionLeaf::entry("kept"),
                         ),
                         source_boundary: "old-context".to_string(),
+                        usage: cersei_types::Usage::default(),
                         messages: vec![Message::user("summary")],
                     },
                 ),
@@ -505,6 +506,7 @@ mod tests {
                             cersei_memory::SessionRevisionLeaf::entry("result"),
                         ),
                         source_boundary: "root".to_string(),
+                        usage: cersei_types::Usage::default(),
                         messages: vec![Message::user("summary")],
                     },
                 ),

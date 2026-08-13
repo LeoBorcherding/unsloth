@@ -1149,17 +1149,21 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
                 app.state.view.status, app.state.transcript.turns
             )
         });
-    assert!(recorded.system.contains("## SAVED-PLAN REFINEMENT"));
-    assert!(recorded.system.contains("Reloaded plan body from disk."));
+    assert!(recorded.instructions.contains("## SAVED-PLAN REFINEMENT"));
     assert!(
         recorded
-            .system
+            .instructions
+            .contains("Reloaded plan body from disk.")
+    );
+    assert!(
+        recorded
+            .instructions
             .contains("feedback on the current saved plan")
     );
-    assert!(recorded.system.contains("include_anchors=true"));
+    assert!(recorded.instructions.contains("include_anchors=true"));
     assert!(
         recorded
-            .system
+            .instructions
             .contains(&document.path.display().to_string())
     );
     let model_text = recorded
@@ -1693,9 +1697,13 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("request mutex should not be poisoned")
         .take()
         .expect("ordinary request should be captured");
-    assert!(submitted.system.contains(&format!("Artifact: {plan_path}")));
-    assert!(submitted.system.contains("Name: Ship feature"));
-    assert!(submitted.system.contains("Status: review_pending"));
+    assert!(
+        submitted
+            .instructions
+            .contains(&format!("Artifact: {plan_path}"))
+    );
+    assert!(submitted.instructions.contains("Name: Ship feature"));
+    assert!(submitted.instructions.contains("Status: review_pending"));
 
     app.set_input_mode(crate::state::InputMode::Plan);
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
@@ -1715,8 +1723,12 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("request mutex should not be poisoned")
         .take()
         .expect("saved-stop request should be captured");
-    assert!(saved.system.contains(&format!("Artifact: {plan_path}")));
-    assert!(saved.system.contains("Status: saved_stopped"));
+    assert!(
+        saved
+            .instructions
+            .contains(&format!("Artifact: {plan_path}"))
+    );
+    assert!(saved.instructions.contains("Status: saved_stopped"));
 
     let projection = memory
         .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
@@ -1756,10 +1768,14 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("restored ordinary request should be captured");
     assert!(
         restored_request
-            .system
+            .instructions
             .contains(&format!("Artifact: {plan_path}"))
     );
-    assert!(restored_request.system.contains("Status: saved_stopped"));
+    assert!(
+        restored_request
+            .instructions
+            .contains("Status: saved_stopped")
+    );
 }
 
 #[test]

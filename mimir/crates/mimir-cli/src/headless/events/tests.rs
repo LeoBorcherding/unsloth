@@ -283,6 +283,10 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             workspace_revision: 0,
             current_validation_count: 0,
             stale_validation_count: 0,
+            stable_instructions_hash: "stable".to_string(),
+            tool_schema_hash: "tools".to_string(),
+            prompt_cache_key_hash: Some("cache-key".to_string()),
+            provider_session_id_hash: Some("provider-session".to_string()),
         }),
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
@@ -340,7 +344,6 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
                 input_tokens: 10,
                 output_tokens: 5,
                 total_tokens: 15,
-                cost_usd: None,
                 provider_usage: Value::Null,
                 ..Default::default()
             },
@@ -456,6 +459,10 @@ fn event_records_include_context_breakdown_fields() {
             workspace_revision: 7,
             current_validation_count: 2,
             stale_validation_count: 1,
+            stable_instructions_hash: "stable".to_string(),
+            tool_schema_hash: "tools".to_string(),
+            prompt_cache_key_hash: Some("cache-key".to_string()),
+            provider_session_id_hash: Some("provider-session".to_string()),
         }),
         &state,
     );
@@ -568,14 +575,13 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     for event in [
         SessionEvent::Turn(TurnEvent::Started { turn: 3 }),
         SessionEvent::Usage(UsageEvent::Cumulative {
-            turn_cost: 0.1,
-            cumulative_cost: 1.2,
-            input_tokens: 104_000,
-            output_tokens: 3_300,
-            reasoning_tokens: 900,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_prompt_tokens: 0,
+            request: Usage::default(),
+            cumulative: Usage {
+                input_tokens: 104_000,
+                output_tokens: 3_300,
+                reasoning_tokens: 900,
+                ..Default::default()
+            },
         }),
         SessionEvent::Tool(ToolEvent::Finished(crate::state::finished_tool_for_test(
             "tool-a",
@@ -664,14 +670,12 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
             Some(Duration::from_millis(3)),
         ))),
         SessionEvent::Usage(UsageEvent::Cumulative {
-            turn_cost: 0.1,
-            cumulative_cost: 0.2,
-            input_tokens: 30,
-            output_tokens: 10,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_prompt_tokens: 0,
+            request: Usage::default(),
+            cumulative: Usage {
+                input_tokens: 30,
+                output_tokens: 10,
+                ..Default::default()
+            },
         }),
         SessionEvent::Run(RunEvent::Complete(Box::new(agent_output(
             "supplementary",

@@ -15,7 +15,8 @@ use cersei_provider::{
 };
 use cersei_types::{
     CerseiError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
-    PlanTab, ProviderFailure, Role, StreamEvent, ThinkingKind, classify_provider_stream_failure,
+    PlanTab, ProviderFailure, Role, StreamEvent, ThinkingKind, Usage,
+    classify_provider_stream_failure,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
@@ -103,6 +104,7 @@ fn test_run_lifecycle(
         consumed_ms: u64::from(status != cersei_memory::RunLifecycleStatus::Started) * 1_000,
         model_calls: u32::from(status != cersei_memory::RunLifecycleStatus::Started),
         tool_calls: 0,
+        auxiliary_usage: Default::default(),
     }
 }
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
@@ -1178,6 +1180,10 @@ impl Provider for StaticTextProvider {
             tool_use: true,
             ..Default::default()
         }
+    }
+
+    fn cache_hint_policy(&self) -> cersei_provider::ProviderCacheHintPolicy {
+        cersei_provider::ProviderCacheHintPolicy::openai_responses()
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {

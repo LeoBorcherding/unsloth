@@ -1,6 +1,6 @@
 use cersei_memory::{RunLifecycleStatus, SessionAppendItem, SessionAppendParent};
 use cersei_provider::CompletionResponse;
-use cersei_types::{CerseiError, Result, StopReason, Usage};
+use cersei_types::{CerseiError, Result, StopReason};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -19,8 +19,8 @@ use cersei_types::{PromptIntent, TaskIntent};
 use super::{
     cancel::{self, ActiveRunGuard},
     context_events::{
-        current_cumulative_cost_usd, current_message_count, emit_agent_event,
-        emit_projected_context_snapshot, emit_status, emit_turn_start, record_model_turn,
+        current_message_count, emit_agent_event, emit_projected_context_snapshot, emit_status,
+        emit_turn_start, record_auxiliary_usage_event, record_model_turn,
     },
     guidance::GuidanceQueue,
     history,
@@ -154,7 +154,12 @@ async fn prepare_streaming_run<'a>(
     );
     let active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
-    let (input, status_boundary) = load_context_for_run(
+    let subagent_usage = input
+        .subagent_completions()
+        .iter()
+        .map(|completion| completion.usage.clone())
+        .collect::<Vec<_>>();
+    let (input, status_boundary, starting_auxiliary_usage) = load_context_for_run(
         agent,
         event_tx,
         input,
@@ -163,7 +168,11 @@ async fn prepare_streaming_run<'a>(
         execution,
     )
     .await?;
-    let lifecycle = RunLifecycleScope::start(agent, &input, execution).await?;
+    for usage in subagent_usage {
+        record_auxiliary_usage_event(agent, event_tx, &usage).await;
+    }
+    let lifecycle =
+        RunLifecycleScope::start(agent, &input, execution, starting_auxiliary_usage).await?;
     Ok(PreparedStreamingRun {
         _active_run: active_run,
         run_cancel,
@@ -278,7 +287,7 @@ async fn run_turn_loop(
         }
         emit_phase_change(agent, event_tx, &mut observed_phase, &snapshot).await;
 
-        let cumulative = record_model_turn(
+        record_model_turn(
             agent,
             event_tx,
             turn,
@@ -292,7 +301,6 @@ async fn run_turn_loop(
             &mut state,
             turn,
             &response,
-            &cumulative,
             request_kind,
             execution,
         )
@@ -641,7 +649,10 @@ async fn route_build_request(
     )
     .await
     {
-        Ok(mode) => SelectedMode::new(mode, ModeSelectionOrigin::Router),
+        Ok(result) => {
+            record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
+            SelectedMode::new(result.mode, ModeSelectionOrigin::Router)
+        }
         Err(error) => {
             emit_status(
                 agent,
@@ -665,7 +676,7 @@ async fn classify_mode(
     context: &crate::turn_mode::router::RoutingContext,
     brainstorm_enabled: bool,
     execution: &ExecutionController,
-) -> Result<crate::turn_mode::TurnMode> {
+) -> Result<crate::turn_mode::router::ModeRoutingResult> {
     request::admit_provider_call(
         execution,
         execution.provider_grant(false),
@@ -749,10 +760,12 @@ async fn resolve_mode_candidates(
         )
         .await
         {
-            Ok(mode) if candidates.contains(mode) => {
-                return SelectedMode::new(mode, ModeSelectionOrigin::Router);
+            Ok(result) if candidates.contains(result.mode) => {
+                record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
+                return SelectedMode::new(result.mode, ModeSelectionOrigin::Router);
             }
-            Ok(_) => {
+            Ok(result) => {
+                record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
                 emit_status(
                     agent,
                     event_tx,
@@ -776,6 +789,7 @@ async fn resolve_mode_candidates(
         ModeSelectionOrigin::Default,
     )
 }
+
 const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";
 
 fn effective_input_for_run(agent: &Agent, input: RunInput) -> RunInput {
@@ -860,10 +874,11 @@ async fn load_context_for_run(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
-) -> Result<(RunInput, bool)> {
+) -> Result<(RunInput, bool, cersei_types::Usage)> {
     history::load_session_history(agent, event_tx).await?;
     let status_boundary = terminal_status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
+    let starting_auxiliary_usage = agent.auxiliary_usage();
     let input = effective_input_for_run(agent, input);
     let mut user_message = reference_context::user_message_for_input(agent, &input)?;
     if status_boundary {
@@ -884,7 +899,7 @@ async fn load_context_for_run(
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
-    Ok((input, status_boundary))
+    Ok((input, status_boundary, starting_auxiliary_usage))
 }
 
 async fn prepare_next_turn(
@@ -922,13 +937,7 @@ async fn prepare_next_turn(
 
     let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
-    tool_hooks::run_turn_start_hooks(
-        agent,
-        turn,
-        current_message_count(agent),
-        current_cumulative_cost_usd(agent),
-    )
-    .await;
+    tool_hooks::run_turn_start_hooks(agent, turn, current_message_count(agent)).await;
     let request_kind = if execution.snapshot().work_cutoff_reached {
         ModelRequestKind::Finalization
     } else {
@@ -956,7 +965,6 @@ async fn handle_stop_reason(
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
-    cumulative: &Usage,
     request_kind: ModelRequestKind,
     execution: &ExecutionController,
 ) -> Result<TurnAction> {
@@ -970,7 +978,6 @@ async fn handle_stop_reason(
                 state,
                 turn,
                 response,
-                cumulative,
                 request_kind,
                 execution,
             )
@@ -994,7 +1001,6 @@ async fn handle_tool_use_stop(
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
-    cumulative: &Usage,
     request_kind: ModelRequestKind,
     execution: &ExecutionController,
 ) -> Result<TurnAction> {
@@ -1013,7 +1019,6 @@ async fn handle_tool_use_stop(
         &mut state.tool_calls,
         tool_pipeline::ToolExecutionRunContext {
             turn,
-            cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
             mode_selection: state.selection,
             request_kind,
             execution,

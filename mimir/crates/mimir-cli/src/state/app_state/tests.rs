@@ -415,6 +415,7 @@ fn replace_history_transcript_restores_compaction_entries() {
                         cersei_memory::SessionRevisionLeaf::entry("old"),
                     ),
                     source_boundary: "run-boundary".to_string(),
+                    usage: cersei_types::Usage::default(),
                     messages: vec![Message::user("History processor:\nsummary")],
                 },
             ),
@@ -442,7 +443,6 @@ fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
         input_tokens: 999,
         output_tokens: 888,
         reasoning_tokens: 777,
-        cost_usd: 1.0,
         ..CumulativeUsage::default()
     });
 
@@ -466,7 +466,6 @@ fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
                     input_tokens: 7,
                     output_tokens: 3,
                     reasoning_tokens: 2,
-                    cost_usd: Some(0.5),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -477,7 +476,6 @@ fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
     assert_eq!(state.stats.cumulative_input_tokens, 17);
     assert_eq!(state.stats.cumulative_output_tokens, 8);
     assert_eq!(state.stats.cumulative_reasoning_tokens, 2);
-    assert!((state.stats.cost_usd - 0.5).abs() < 1e-12);
 }
 
 #[test]

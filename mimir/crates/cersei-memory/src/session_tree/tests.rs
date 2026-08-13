@@ -47,6 +47,7 @@ fn run_lifecycle(run_id: &str, status: RunLifecycleStatus) -> SessionRunLifecycl
         consumed_ms: u64::from(status != RunLifecycleStatus::Started) * 5_000,
         model_calls: u32::from(status != RunLifecycleStatus::Started),
         tool_calls: 0,
+        auxiliary_usage: Default::default(),
     }
 }
 
@@ -97,7 +98,7 @@ fn run_lifecycle_json_required_field_matrix_is_exhaustive_and_strict() {
     );
 }
 #[test]
-fn run_budget_source_uses_only_the_strict_v7_configured_root_name() {
+fn run_budget_source_uses_only_the_strict_v8_configured_root_name() {
     assert_eq!(
         serde_json::from_str::<ExecutionBudgetSource>("\"configured_root\"")
             .expect("configured root source should deserialize"),
@@ -171,7 +172,7 @@ fn prompt_command_entry(
 }
 
 #[test]
-fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v7() {
+fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v8() {
     let value = serde_json::json!({
         "commandId": "prompt-1",
         "status": "queued",
@@ -185,7 +186,7 @@ fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v7() {
         "taskIntent": { "type": "auto_route" }
     });
     let complete = serde_json::from_value::<SessionPromptCommand>(value.clone())
-        .expect("complete strict-v7 prompt command must deserialize");
+        .expect("complete strict-v8 prompt command must deserialize");
     assert_eq!(complete.command_id, "prompt-1");
     assert_eq!(complete.prompt_intent, PromptIntent::Fresh);
     assert_eq!(complete.task_intent, TaskIntent::AutoRoute);
@@ -209,7 +210,7 @@ fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v7() {
             .remove(field);
         assert!(
             serde_json::from_value::<SessionPromptCommand>(malformed).is_err(),
-            "missing strict-v7 prompt-command field {field} must be rejected"
+            "missing strict-v8 prompt-command field {field} must be rejected"
         );
     }
 
@@ -243,7 +244,15 @@ fn prompt_command_round_trips_subagent_completion_context() {
             "omittedChangedFiles": 2,
             "resultPreview": "Found the call graph",
             "resultTruncated": true,
-            "report": null
+            "report": null,
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "total_tokens": 0
+            }
         }],
         "images": [],
         "promptIntent": "continue",
@@ -525,6 +534,7 @@ fn branch_summary_projects_as_user_message_without_compaction_entry() {
                 target_leaf_id: Some("01".to_string()),
                 message_count: 1,
                 custom_prompt: None,
+                usage: Default::default(),
             },
         ),
     ]);
@@ -679,6 +689,7 @@ fn compaction_projects_embedded_messages_then_incoming_messages() {
                 trigger: SessionCompactionTrigger::Automatic,
                 source_revision: SessionRevision::new(3, SessionRevisionLeaf::entry("03")),
                 source_boundary: "02".to_string(),
+                usage: Usage::default(),
                 messages: vec![
                     Message::user("History processor:\nprivate model checkpoint"),
                     Message::user("kept request"),
@@ -752,6 +763,7 @@ fn compaction_preserves_raw_branch_usage_and_visible_counts() {
                 trigger: SessionCompactionTrigger::Automatic,
                 source_revision: SessionRevision::new(3, SessionRevisionLeaf::entry("03")),
                 source_boundary: "03".to_string(),
+                usage: usage(4, 2),
                 messages: vec![
                     Message::user("History processor:\ncheckpoint"),
                     assistant("embedded duplicate", usage(1_000, 1_000)),
@@ -773,8 +785,103 @@ fn compaction_preserves_raw_branch_usage_and_visible_counts() {
 
     assert_eq!(projection.transcript_counts.assistant_turns, 2);
     assert_eq!(projection.transcript_counts.tool_results, 1);
-    assert_eq!(projection.cumulative_usage.input_tokens, 30);
-    assert_eq!(projection.cumulative_usage.output_tokens, 12);
+    assert_eq!(projection.usage.input_tokens, 34);
+    assert_eq!(projection.usage.output_tokens, 14);
+}
+
+#[test]
+fn session_usage_is_monotonic_across_branch_navigation() {
+    let assistant = |text: &str, input_tokens| {
+        Message::assistant_with_metadata(
+            MessageContent::Text(text.to_string()),
+            MessageMetadata {
+                usage: Some(Usage {
+                    input_tokens,
+                    output_tokens: 1,
+                    ..Usage::default()
+                }),
+                ..MessageMetadata::default()
+            },
+        )
+    };
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("root")),
+        message_entry("02", Some("01"), assistant("first branch", 10)),
+        message_entry("03", Some("01"), assistant("second branch", 20)),
+    ]);
+
+    for leaf in ["02", "03"] {
+        let projection = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            3,
+            &transcript,
+            &SessionLeafTarget::Entry(leaf.to_string()),
+        )
+        .expect("branch projection should succeed");
+        assert_eq!(projection.usage.input_tokens, 30);
+        assert_eq!(projection.usage.output_tokens, 2);
+    }
+}
+
+#[test]
+fn projection_counts_auxiliary_usage_once_in_session_total() {
+    let mut completed = run_lifecycle("run-a", RunLifecycleStatus::Completed);
+    completed.auxiliary_usage.merge(&Usage {
+        input_tokens: 11,
+        output_tokens: 2,
+        ..Usage::default()
+    });
+    completed.auxiliary_usage.merge(&Usage {
+        input_tokens: 20,
+        output_tokens: 4,
+        ..Usage::default()
+    });
+    completed.auxiliary_usage.merge(&Usage {
+        input_tokens: 30,
+        output_tokens: 6,
+        ..Usage::default()
+    });
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("task")),
+        SessionEntry::new_run_lifecycle(
+            "02".to_string(),
+            Some("01".to_string()),
+            "2026-06-24T12:00:02.000Z".to_string(),
+            run_lifecycle("run-a", RunLifecycleStatus::Started),
+        ),
+        message_entry(
+            "03",
+            Some("02"),
+            Message::assistant_with_metadata(
+                MessageContent::Text("answer".to_string()),
+                MessageMetadata {
+                    usage: Some(Usage {
+                        input_tokens: 100,
+                        output_tokens: 10,
+                        ..Usage::default()
+                    }),
+                    ..MessageMetadata::default()
+                },
+            ),
+        ),
+        SessionEntry::new_run_lifecycle(
+            "04".to_string(),
+            Some("03".to_string()),
+            "2026-06-24T12:00:04.000Z".to_string(),
+            completed,
+        ),
+    ]);
+
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        4,
+        &transcript,
+        &SessionLeafTarget::Default,
+    )
+    .expect("usage projection should succeed");
+
+    assert_eq!(projection.usage.input_tokens, 161);
+    assert_eq!(projection.usage.output_tokens, 22);
 }
 
 #[test]
@@ -789,6 +896,7 @@ fn compaction_with_multiple_observations_projects_in_order() {
                 trigger: SessionCompactionTrigger::Manual,
                 source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
                 source_boundary: "01".to_string(),
+                usage: cersei_types::Usage::default(),
                 messages: vec![Message::user("summary"), Message::assistant("observation")],
             },
         ),
@@ -806,7 +914,7 @@ fn compaction_with_multiple_observations_projects_in_order() {
 }
 
 #[test]
-fn strict_v7_round_trips_minimal_applied_compaction() {
+fn strict_v8_round_trips_minimal_applied_compaction() {
     let entry = SessionEntry::new_compaction(
         "compact-1".to_string(),
         Some("01".to_string()),
@@ -815,6 +923,7 @@ fn strict_v7_round_trips_minimal_applied_compaction() {
             trigger: SessionCompactionTrigger::Manual,
             source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
             source_boundary: "01".to_string(),
+            usage: cersei_types::Usage::default(),
             messages: vec![Message::user("compressed history")],
         },
     );
@@ -829,10 +938,17 @@ fn strict_v7_round_trips_minimal_applied_compaction() {
         serde_json::from_value::<SessionEntry>(value).unwrap().id(),
         "compact-1"
     );
+
+    let mut missing_usage = serde_json::to_value(&entry).unwrap();
+    missing_usage["payload"]
+        .as_object_mut()
+        .expect("compaction payload should be an object")
+        .remove("usage");
+    assert!(serde_json::from_value::<SessionEntry>(missing_usage).is_err());
 }
 
 #[test]
-fn strict_v7_rejects_empty_compaction_observations() {
+fn strict_v8_rejects_empty_compaction_observations() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root")),
         SessionEntry::new_compaction(
@@ -843,6 +959,7 @@ fn strict_v7_rejects_empty_compaction_observations() {
                 trigger: SessionCompactionTrigger::Manual,
                 source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
                 source_boundary: "01".to_string(),
+                usage: cersei_types::Usage::default(),
                 messages: Vec::new(),
             },
         ),
@@ -920,6 +1037,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
                     SessionRevisionLeaf::entry("prompt-entry-secret"),
                 ),
                 source_boundary: "02".to_string(),
+                usage: cersei_types::Usage::default(),
                 messages: vec![Message::user(
                     "History processor:\noperational facts omitted",
                 )],

@@ -1,13 +1,13 @@
-use std::{fmt::Write as _, time::Duration};
+use std::time::Duration;
 
 use cersei_provider::{
-    CompletionRequest, CompletionResponse, CompletionStream, PromptCacheHints, StreamAccumulator,
+    CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
+    StreamAccumulator,
 };
 use cersei_types::{
     CerseiError, Message, MessageContent, MessageMetadata, ProviderFailure, Result, StopReason,
     StreamEvent as ProviderStreamEvent, Usage,
 };
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -37,8 +37,6 @@ pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
 pub(super) const SILENT_ATTEMPT_MAX_RETRIES: u32 = 1;
 const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
-const CACHE_FAMILY_VERSION: u32 = 2;
-
 const PLAN_CONTEXT_NAME_CHARS: usize = 500;
 
 /// Maximum silence allowed while opening or consuming one model response.
@@ -133,95 +131,57 @@ pub(super) fn build_completion_request_with_guidance(
         &contract_options_for_turn(agent, &messages, request_guidance, selection, execution),
         tool_contracts,
     );
-    let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
+    let cache_policy = agent.provider.cache_hint_policy();
+    let lane = match selection.session_mode() {
+        crate::SessionMode::Build => "build",
+        crate::SessionMode::Plan => "plan",
+    };
+    let cache_affinity = crate::cache_affinity::for_request(
+        crate::cache_affinity::CacheIdentity {
+            scope_id: agent.cache_scope_id(),
+            session_id: agent.session_id(),
+            provider_id: &agent.execution_provider_id,
+            model: &model,
+            lane,
+            stable_prompt_hash: &contract.request_shape.stable_prompt_hash,
+            tool_schema_hash: &contract.request_shape.tool_schema_hash,
+        },
+        cache_policy,
+    );
     let message_count = messages.len();
 
     CompletionRequestBundle {
         request: CompletionRequest {
             model: model.clone(),
             messages,
-            system: Some(contract.system_prompt),
-            request_context: contract.request_context,
+            instructions: CompletionInstructions {
+                stable: Some(contract.stable_instructions),
+                request_local: contract.request_local_instructions,
+            },
             tools: contract.tools,
             max_tokens: agent.model.max_tokens,
             temperature: agent.model.temperature,
             stop_sequences: Vec::new(),
             options: cersei_provider::ProviderOptions {
+                provider_turn_id: Some(execution.provider_turn_id().to_string()),
                 thinking_budget: agent.model.thinking_budget,
                 reasoning_effort: agent.model.reasoning_effort,
-                cache_hints,
+                cache_affinity,
+                prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
+                local_cache_prompt: cache_policy.local_cache_prompt,
+                tool_choice: if selection.session_mode() == crate::SessionMode::Build
+                    && request_kind == ModelRequestKind::Finalization
+                {
+                    cersei_provider::ToolChoice::None
+                } else {
+                    cersei_provider::ToolChoice::Auto
+                },
                 openai: agent.model.openai.clone(),
             },
         },
         model,
         message_count,
     }
-}
-
-fn prompt_cache_hints(
-    agent: &Agent,
-    model: &str,
-    selection: SelectedMode,
-    contract: &crate::contract::AgentContract,
-) -> PromptCacheHints {
-    let policy = agent.provider.cache_hint_policy();
-    if !policy.enabled {
-        return PromptCacheHints::default();
-    }
-
-    let cache_family = cache_family(agent, model, selection, contract);
-    PromptCacheHints {
-        cache_family: Some(cache_family.clone()),
-        provider_session_id: policy
-            .session_id
-            .then(|| provider_session_id(agent.session_id(), &cache_family)),
-        system_cache_prefix: policy
-            .system_cache_control
-            .then(|| contract.stable_system_prompt.clone())
-            .filter(|prefix| !prefix.trim().is_empty()),
-        local_cache_prompt: policy.local_cache_prompt.then_some(true),
-    }
-}
-
-fn cache_family(
-    agent: &Agent,
-    model: &str,
-    selection: SelectedMode,
-    contract: &crate::contract::AgentContract,
-) -> String {
-    let mut environment = agent.runtime.cache_environment.clone();
-    environment.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let identity = serde_json::json!({
-        "version": CACHE_FAMILY_VERSION,
-        "provider": agent.provider.name(),
-        "model": model,
-        "mode": selection.label(),
-        "stable_prompt": contract.cache_identity.stable_prompt_hash,
-        "tools": contract.cache_identity.tool_schema_hash,
-        "cwd": agent.runtime.working_dir.display().to_string(),
-        "environment": environment,
-    });
-    let encoded =
-        serde_json::to_string(&identity).expect("cache family identity should serialize to JSON");
-    format!("mimir:v{CACHE_FAMILY_VERSION}:{}", short_hash(&encoded))
-}
-
-fn provider_session_id(session_id: &str, cache_family: &str) -> String {
-    format!(
-        "mimir-{}",
-        short_hash(&format!("{session_id}:{cache_family}"))
-    )
-}
-
-fn short_hash(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    let digest = hasher.finalize();
-    let mut text = String::with_capacity(32);
-    for byte in digest.iter().take(16) {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 fn model_visible_tool(
@@ -713,7 +673,9 @@ fn response_start_for_event<'a>(
 ) -> Option<(u32, &'a str)> {
     if matches!(
         event,
-        ProviderStreamEvent::Ping | ProviderStreamEvent::Error { .. }
+        ProviderStreamEvent::Ping
+            | ProviderStreamEvent::CacheDecision(_)
+            | ProviderStreamEvent::Error { .. }
     ) {
         return None;
     }
@@ -745,6 +707,12 @@ async fn process_stream_event(
     event: &ProviderStreamEvent,
 ) -> Result<()> {
     match event {
+        ProviderStreamEvent::CacheDecision(decision) => {
+            let event = SessionEvent::Cache(decision.clone());
+            let _ = event_tx.send(event.clone()).await;
+            agent.emit(&event);
+            Ok(())
+        }
         ProviderStreamEvent::ContentBlockStart {
             index,
             block_type,
@@ -1205,7 +1173,7 @@ mod tests {
             .model(model)
             .tools(tools)
             .working_dir("/repo")
-            .cache_environment_bit("project_trusted", "true");
+            .session_id("cache-session");
         if let Some(system_prompt) = system_prompt {
             builder = builder.system_prompt(system_prompt);
         }
@@ -1248,8 +1216,9 @@ mod tests {
         )
         .request;
 
-        let system = request
-            .system
+        let stable = request
+            .instructions
+            .stable
             .as_deref()
             .expect("the production request must retain its system prompt");
         let block_identities = [
@@ -1257,20 +1226,17 @@ mod tests {
             "### PRIMARY OBJECTIVE",
             "### TASK INTERPRETATION",
             "### EFFECTIVE REQUEST",
-            "### ACTIVE MODE",
-            "### MODE WORKFLOW",
             "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints.",
             "### TOOL USAGE RULES",
             "### GIT CLEANUP",
-            "## RESPONSE FORMAT",
         ];
         let positions = block_identities.map(|identity| {
             assert_eq!(
-                system.matches(identity).count(),
+                stable.matches(identity).count(),
                 1,
                 "request system prompt must contain exactly one `{identity}` block"
             );
-            system
+            stable
                 .find(identity)
                 .expect("count assertion guarantees the block is present")
         });
@@ -1282,31 +1248,39 @@ mod tests {
             request.tools, expected_tools,
             "the production request must retain the exact rendered tool definitions"
         );
+        let request_local = request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(request_local.contains("### ACTIVE MODE"));
+        assert!(request_local.contains("### MODE WORKFLOW"));
+        assert!(request_local.contains("<response_format>"));
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
         request.tools.iter().any(|tool| tool.name == name)
     }
 
-    fn cache_family_for(agent: &Agent, turn_mode: TurnMode) -> String {
+    fn cache_key_for(agent: &Agent, turn_mode: TurnMode) -> String {
         let mut guidance = GuidanceQueue::new();
         let selection = selection_for(turn_mode);
         build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
             .request
             .options
-            .cache_hints
-            .cache_family
-            .expect("cache family should be set")
+            .cache_affinity
+            .prompt_cache_key
+            .expect("cache key should be set")
     }
 
-    fn cache_family_for_selection(agent: &Agent, selection: SelectedMode) -> String {
+    fn cache_key_for_selection(agent: &Agent, selection: SelectedMode) -> String {
         let mut guidance = GuidanceQueue::new();
         build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
             .request
             .options
-            .cache_hints
-            .cache_family
-            .expect("cache family should be set")
+            .cache_affinity
+            .prompt_cache_key
+            .expect("cache key should be set")
     }
 
     #[tokio::test(start_paused = true)]
@@ -1334,18 +1308,34 @@ mod tests {
         tokio::time::advance(Duration::from_secs(65)).await;
         let validate = request();
 
-        assert_eq!(explore.system, validate.system);
+        assert_eq!(explore.instructions.stable, validate.instructions.stable);
         assert_eq!(explore.tools, validate.tools);
-        assert_eq!(explore.options.cache_hints, validate.options.cache_hints);
-        assert!(explore.request_context.as_deref().is_some_and(|context| {
-            context.contains("<execution_state>") && context.contains("phase explore")
-        }));
-        assert!(validate.request_context.as_deref().is_some_and(|context| {
-            context.contains("phase validate") && context.contains("35s remaining")
-        }));
+        assert_eq!(
+            explore.options.cache_affinity,
+            validate.options.cache_affinity
+        );
+        assert!(
+            explore
+                .instructions
+                .request_local
+                .as_deref()
+                .is_some_and(|context| {
+                    context.contains("<execution_state>") && context.contains("phase explore")
+                })
+        );
+        assert!(
+            validate
+                .instructions
+                .request_local
+                .as_deref()
+                .is_some_and(|context| {
+                    context.contains("phase validate") && context.contains("35s remaining")
+                })
+        );
         assert!(
             !validate
-                .request_context
+                .instructions
+                .request_local
                 .as_deref()
                 .unwrap_or_default()
                 .contains("turn")
@@ -1387,14 +1377,18 @@ mod tests {
                 ModelRequestKind::Ordinary,
             )
             .request;
-            let system = request.system.as_deref().unwrap_or_default();
-            assert!(system.contains("[source: plan_lifecycle]"));
-            assert!(system.contains(&format!(
+            let request_local = request
+                .instructions
+                .request_local
+                .as_deref()
+                .unwrap_or_default();
+            assert!(request_local.contains("[source: plan_lifecycle]"));
+            assert!(request_local.contains(&format!(
                 "Artifact: {}",
                 artifact.path_in(temp.path()).display()
             )));
-            assert!(system.contains("Name: Persisted Plan"));
-            assert!(system.contains("Status: review_pending"));
+            assert!(request_local.contains("Name: Persisted Plan"));
+            assert!(request_local.contains("Status: review_pending"));
         }
 
         agent
@@ -1421,9 +1415,13 @@ mod tests {
             cersei_memory::PlanLifecycleStatus::SavedStopped
         );
         let ordinary = request_for(&agent);
-        let system = ordinary.system.as_deref().unwrap_or_default();
-        assert!(system.contains("Status: saved_stopped"));
-        assert!(!system.contains("Status: review_pending"));
+        let request_local = ordinary
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(request_local.contains("Status: saved_stopped"));
+        assert!(!request_local.contains("Status: review_pending"));
 
         let long_name = "x".repeat(PLAN_CONTEXT_NAME_CHARS + 100);
         agent
@@ -1438,7 +1436,10 @@ mod tests {
             })
             .await
             .expect("bounded lifecycle should persist");
-        let bounded = request_for(&agent).system.unwrap_or_default();
+        let bounded = request_for(&agent)
+            .instructions
+            .request_local
+            .unwrap_or_default();
         assert!(bounded.contains(&format!("Name: {}", "x".repeat(PLAN_CONTEXT_NAME_CHARS))));
         assert!(!bounded.contains(&"x".repeat(PLAN_CONTEXT_NAME_CHARS + 1)));
     }
@@ -1461,7 +1462,8 @@ mod tests {
 
         for request in [request_for(&non_git_agent), request_for(&non_git_agent)] {
             let context = request
-                .request_context
+                .instructions
+                .request_local
                 .as_deref()
                 .expect("execution state should be request-local");
             assert_eq!(
@@ -1472,7 +1474,8 @@ mod tests {
             );
             assert!(
                 !request
-                    .system
+                    .instructions
+                    .stable
                     .as_deref()
                     .unwrap_or_default()
                     .contains("not in a Git worktree")
@@ -1481,7 +1484,8 @@ mod tests {
 
         assert!(
             request_for(&git_agent)
-                .request_context
+                .instructions
+                .request_local
                 .as_deref()
                 .is_some_and(|context| !context.contains("not in a Git worktree"))
         );
@@ -1510,7 +1514,8 @@ mod tests {
         )
         .request;
 
-        assert!(build.tools.is_empty());
+        assert!(!build.tools.is_empty());
+        assert_eq!(build.options.tool_choice, cersei_provider::ToolChoice::None);
         let plan_tools = plan
             .tools
             .iter()
@@ -1524,25 +1529,26 @@ mod tests {
             ]
         );
         assert!(
-            plan.request_context
+            plan.instructions
+                .request_local
                 .as_deref()
                 .is_some_and(|context| { context.contains("<execution_state>") })
         );
     }
 
     #[test]
-    fn cache_family_is_stable_for_repeated_same_mode_turns() {
+    fn cache_key_is_stable_for_repeated_same_mode_turns() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let mode = TurnMode::Build(BuildSubmode::Code);
 
-        let first = cache_family_for(&agent, mode);
-        let second = cache_family_for(&agent, mode);
+        let first = cache_key_for(&agent, mode);
+        let second = cache_key_for(&agent, mode);
 
         assert_eq!(first, second);
     }
 
     #[test]
-    fn acceptance_guidance_is_request_local_and_preserves_cache_family() {
+    fn acceptance_guidance_is_request_local_and_preserves_cache_key() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
         let execution = ExecutionController::new(None);
@@ -1564,26 +1570,20 @@ mod tests {
             text: "selected acceptance pack".to_string(),
         }]);
 
-        assert_ne!(plain.system, guided.system);
-        assert!(guided.system.as_deref().is_some_and(|system| {
-            system.contains("<request_local_guidance>")
-                && system.contains("selected acceptance pack")
-        }));
-        assert_eq!(
-            plain.options.cache_hints.cache_family,
-            guided.options.cache_hints.cache_family
-        );
-        assert_eq!(
-            plain.options.cache_hints.system_cache_prefix,
-            guided.options.cache_hints.system_cache_prefix
-        );
+        assert_eq!(plain.instructions.stable, guided.instructions.stable);
         assert!(
             guided
-                .options
-                .cache_hints
-                .system_cache_prefix
+                .instructions
+                .request_local
                 .as_deref()
-                .is_none_or(|prefix| !prefix.contains("selected acceptance pack"))
+                .is_some_and(|context| {
+                    context.contains("<request_local_guidance>")
+                        && context.contains("selected acceptance pack")
+                })
+        );
+        assert_eq!(
+            plain.options.cache_affinity.prompt_cache_key,
+            guided.options.cache_affinity.prompt_cache_key
         );
     }
 
@@ -1595,17 +1595,16 @@ mod tests {
             .tools(coding_tools())
             .working_dir("/repo")
             .session_id("session-a")
-            .cache_environment_bit("project_trusted", "true")
             .build()
             .expect("cache agent should build");
 
         let request = request_for(&agent);
 
-        assert!(request.options.cache_hints.cache_family.is_some());
+        assert!(request.options.cache_affinity.prompt_cache_key.is_some());
         assert!(
             request
                 .options
-                .cache_hints
+                .cache_affinity
                 .provider_session_id
                 .as_deref()
                 .is_some_and(|session_id| session_id.starts_with("mimir-"))
@@ -1613,12 +1612,12 @@ mod tests {
     }
 
     #[test]
-    fn cache_family_changes_for_mode_tools_prompt_model_or_provider() {
+    fn cache_key_tracks_stable_request_shape_model_and_provider() {
         let base = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let base_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Code));
+        let base_key = cache_key_for(&base, TurnMode::Build(BuildSubmode::Code));
 
-        let chat_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Chat));
-        let tools_family = cache_family_for(
+        let chat_key = cache_key_for(&base, TurnMode::Build(BuildSubmode::Chat));
+        let tools_key = cache_key_for(
             &cache_agent(
                 "cache-a",
                 "model-a",
@@ -1627,7 +1626,7 @@ mod tests {
             ),
             TurnMode::Build(BuildSubmode::Code),
         );
-        let prompt_family = cache_family_for(
+        let prompt_key = cache_key_for(
             &cache_agent(
                 "cache-a",
                 "model-a",
@@ -1636,31 +1635,31 @@ mod tests {
             ),
             TurnMode::Build(BuildSubmode::Code),
         );
-        let model_family = cache_family_for(
+        let model_key = cache_key_for(
             &cache_agent("cache-a", "model-b", Some("project rules"), coding_tools()),
             TurnMode::Build(BuildSubmode::Code),
         );
-        let provider_family = cache_family_for(
+        let provider_key = cache_key_for(
             &cache_agent("cache-b", "model-a", Some("project rules"), coding_tools()),
             TurnMode::Build(BuildSubmode::Code),
         );
 
-        assert_ne!(base_family, chat_family);
-        assert_ne!(base_family, tools_family);
-        assert_ne!(base_family, prompt_family);
-        assert_ne!(base_family, model_family);
-        assert_ne!(base_family, provider_family);
+        assert_eq!(base_key, chat_key);
+        assert_ne!(base_key, tools_key);
+        assert_ne!(base_key, prompt_key);
+        assert_ne!(base_key, model_key);
+        assert_ne!(base_key, provider_key);
     }
 
     #[test]
-    fn cache_family_changes_for_selected_mode() {
+    fn cache_key_is_stable_across_selected_build_modes() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let code = selection_for(TurnMode::Build(BuildSubmode::Code));
         let run_verify = selection_for(TurnMode::Build(BuildSubmode::RunVerify));
 
-        assert_ne!(
-            cache_family_for_selection(&agent, code),
-            cache_family_for_selection(&agent, run_verify)
+        assert_eq!(
+            cache_key_for_selection(&agent, code),
+            cache_key_for_selection(&agent, run_verify)
         );
     }
 
@@ -1669,7 +1668,11 @@ mod tests {
         let agent = planning_agent();
 
         let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
+        let system = request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
 
         assert!(!has_tool(&request, "submit_plan"));
         assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT));
@@ -1693,7 +1696,11 @@ mod tests {
         assert!(has_tool(&request, cersei_tools::tool_names::CREATE));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        let system = request.system.as_deref().unwrap_or_default();
+        let system = request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
         assert!(system.contains("`update_status` tool"));
         assert!(system.contains("selected Build workflow is advisory"));
     }
@@ -1732,7 +1739,8 @@ mod tests {
             assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT));
             assert!(
                 request
-                    .system
+                    .instructions
+                    .request_local
                     .as_deref()
                     .is_some_and(|system| system.contains("Tool availability is independent"))
             );
@@ -1746,7 +1754,8 @@ mod tests {
 
         let request = request_for(&agent);
         let system = request
-            .system
+            .instructions
+            .stable
             .as_deref()
             .expect("plan mode should add system instructions");
 
@@ -1780,7 +1789,8 @@ mod tests {
 
         let request = request_for(&agent);
         let system = request
-            .system
+            .instructions
+            .stable
             .as_deref()
             .expect("plan mode should add system instructions");
 
@@ -1849,7 +1859,11 @@ mod tests {
         std::fs::write(&file, "changed\n").expect("external edit should be written");
 
         let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
+        let system = request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
 
         assert!(system.contains("[FILE_STATE_ALERT]"));
         assert!(system.contains("sample.txt"));
@@ -1897,7 +1911,11 @@ mod tests {
             .expect("history should load");
 
         let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
+        let system = request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
         let reloaded = cersei_memory::JsonlSessionStore::with_cwd(&sessions, temp.path())
             .load_transcript("session-a")
             .await

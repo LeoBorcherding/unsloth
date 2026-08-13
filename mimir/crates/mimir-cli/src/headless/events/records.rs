@@ -159,6 +159,12 @@ pub(in crate::headless) fn event_record(
             "workspace_revision": request.workspace_revision,
             "current_validation_count": request.current_validation_count,
             "stale_validation_count": request.stale_validation_count,
+            "cache": {
+                "stable_instructions_hash": request.stable_instructions_hash,
+                "tool_schema_hash": request.tool_schema_hash,
+                "prompt_cache_key_hash": request.prompt_cache_key_hash,
+                "provider_session_id_hash": request.provider_session_id_hash,
+            },
         }),
         EventOutcome::ModelResponseStarted { turn, model } => json!({
             "event": "model_response_start",
@@ -268,6 +274,10 @@ pub(in crate::headless) fn event_record(
         | EventOutcome::Lifecycle(_) => json!({
             "event": "diagnostic",
             "kind": format!("{event:?}"),
+        }),
+        EventOutcome::CacheDecision(decision) => json!({
+            "event": "cache_decision",
+            "cache": decision,
         }),
     }
 }

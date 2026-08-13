@@ -14,8 +14,7 @@ use crate::{
 use super::{
     cancel,
     context_events::{
-        current_cumulative_cost_usd, emit_context_snapshot, emit_model_request_start, emit_status,
-        record_completed_model_turn,
+        emit_context_snapshot, emit_model_request_start, emit_status, record_completed_model_turn,
     },
     context_frame,
     guidance::{GuidanceQueue, guidance_trace_names},
@@ -113,6 +112,7 @@ async fn activate_request_frame(
         &analysis,
         guidance_names.clone(),
         acceptance_pack_ids(&guidance_names),
+        &request_bundle.request,
     )
     .await;
     tool_hooks::run_before_model_request_hooks(
@@ -120,7 +120,6 @@ async fn activate_request_frame(
         turn,
         &request_bundle.model,
         request_bundle.message_count,
-        current_cumulative_cost_usd(agent),
         &analysis,
         guidance_names,
     )
@@ -810,7 +809,6 @@ async fn collect_model_attempt(
                 turn,
                 &state.request_bundle.model,
                 state.request_bundle.message_count,
-                current_cumulative_cost_usd(agent),
                 &response.stop_reason,
                 &response.usage,
             )

@@ -59,7 +59,7 @@ pub(super) fn instruction_file(
 pub(super) struct NoopProvider;
 #[derive(Debug, Default)]
 pub(super) struct RecordedCompletionRequest {
-    pub(super) system: String,
+    pub(super) instructions: String,
     pub(super) tool_names: Vec<String>,
     pub(super) submit_schema: Option<serde_json::Value>,
     pub(super) messages: Vec<Message>,
@@ -112,7 +112,14 @@ impl cersei_provider::Provider for RecordingProvider {
         request: cersei_provider::CompletionRequest,
     ) -> cersei_types::Result<cersei_provider::CompletionStream> {
         let recorded = RecordedCompletionRequest {
-            system: request.system.unwrap_or_default(),
+            instructions: [
+                request.instructions.stable.as_deref(),
+                request.instructions.request_local.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n"),
             tool_names: request.tools.iter().map(|tool| tool.name.clone()).collect(),
             submit_schema: request
                 .tools

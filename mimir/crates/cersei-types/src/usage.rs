@@ -19,8 +19,6 @@ pub struct Usage {
     pub cache_write_tokens: u64,
     #[serde(default)]
     pub total_tokens: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
     /// Raw provider payload retained for diagnostics only.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub provider_usage: Value,
@@ -52,11 +50,6 @@ impl Usage {
             .input_tokens
             .saturating_add(self.output_tokens)
             .saturating_add(self.reasoning_tokens);
-        self.cost_usd = match (self.cost_usd, other.cost_usd) {
-            (Some(current), Some(incoming)) => Some(current + incoming),
-            (None, incoming) => incoming,
-            (current, None) => current,
-        };
         if self.provider_usage.is_null() {
             self.provider_usage = other.provider_usage.clone();
         } else if !other.provider_usage.is_null() {
@@ -66,6 +59,25 @@ impl Usage {
                 other.provider_usage.clone(),
             );
             self.provider_usage = Value::Object(providers);
+        }
+    }
+
+    #[must_use]
+    pub fn saturating_difference(&self, earlier: &Usage) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(earlier.input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(earlier.output_tokens),
+            reasoning_tokens: self
+                .reasoning_tokens
+                .saturating_sub(earlier.reasoning_tokens),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_sub(earlier.cache_read_tokens),
+            cache_write_tokens: self
+                .cache_write_tokens
+                .saturating_sub(earlier.cache_write_tokens),
+            total_tokens: self.total_tokens.saturating_sub(earlier.total_tokens),
+            provider_usage: Value::Null,
         }
     }
 }

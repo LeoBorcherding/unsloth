@@ -22,7 +22,7 @@ pub(super) fn availability_denial(
     match origin {
         ToolInvocationOrigin::Model => {
             let has_existing_plan = ctx.tool_runtime.plan_file().is_some();
-            if turn_tool_policy::model_visible_tool(
+            if turn_tool_policy::model_tool_invocation_allowed(
                 &selection,
                 tool,
                 has_existing_plan,
@@ -73,7 +73,12 @@ pub(super) fn model_execution_denial(
     }
 
     let has_existing_plan = ctx.tool_runtime.plan_file().is_some();
-    if !turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, request_kind) {
+    if !turn_tool_policy::model_tool_invocation_allowed(
+        &selection,
+        tool,
+        has_existing_plan,
+        request_kind,
+    ) {
         return Some(format!(
             "Tool '{}' is not visible in {} mode",
             tool.name(),

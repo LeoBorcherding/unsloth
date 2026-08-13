@@ -175,26 +175,15 @@ pub struct HookContext {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_batch: Vec<HookToolResult>,
     pub turn: u32,
-    pub cumulative_cost_usd: f64,
     pub message_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<HookModelMetadata>,
 }
 
 impl HookContext {
-    #[must_use]
-    pub fn cumulative_cost_usd(&self) -> f64 {
-        self.cumulative_cost_usd
-    }
-
     /// Creates an empty hook context for a turn-scoped event.
     #[must_use]
-    pub fn new(
-        event: HookEvent,
-        turn: u32,
-        cumulative_cost_usd: f64,
-        message_count: usize,
-    ) -> Self {
+    pub fn new(event: HookEvent, turn: u32, message_count: usize) -> Self {
         Self {
             event,
             session_id: None,
@@ -208,7 +197,6 @@ impl HookContext {
             tool_is_error: None,
             tool_batch: Vec::new(),
             turn,
-            cumulative_cost_usd,
             message_count,
             model: None,
         }
@@ -770,7 +758,7 @@ mod tests {
 
     #[test]
     fn command_payload_context_exposes_first_file_path() {
-        let mut ctx = HookContext::new(HookEvent::PostToolUse, 1, 0.0, 1);
+        let mut ctx = HookContext::new(HookEvent::PostToolUse, 1, 1);
 
         ctx.tool_id = Some("call-1".to_string());
         ctx.tool_name = Some("edit_file".to_string());
@@ -819,7 +807,7 @@ mod tests {
                     .with_context("second"),
             }),
         ];
-        let outcome = run_hooks(&hooks, &HookContext::new(HookEvent::PreToolUse, 1, 0.0, 1)).await;
+        let outcome = run_hooks(&hooks, &HookContext::new(HookEvent::PreToolUse, 1, 1)).await;
 
         assert_eq!(
             outcome.decision,
@@ -844,7 +832,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut ctx = HookContext::new(HookEvent::PreToolUse, 1, 0.0, 1);
+        let mut ctx = HookContext::new(HookEvent::PreToolUse, 1, 1);
         ctx.tool_name = Some("shell".to_string());
         ctx.tool_input = Some(json!({ "command": "vllm serve" }));
 
@@ -872,7 +860,7 @@ mod tests {
         )
         .unwrap();
         let outcome = hook
-            .on_event(&HookContext::new(HookEvent::PreToolUse, 1, 0.0, 1))
+            .on_event(&HookContext::new(HookEvent::PreToolUse, 1, 1))
             .await;
 
         assert_eq!(outcome.decision, HookDecision::Allow);
@@ -923,7 +911,7 @@ mod tests {
         )
         .unwrap();
         let outcome = hook
-            .on_event(&HookContext::new(HookEvent::PreToolUse, 1, 0.0, 1))
+            .on_event(&HookContext::new(HookEvent::PreToolUse, 1, 1))
             .await;
 
         assert_eq!(outcome, HookOutcome::no_op());
