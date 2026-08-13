@@ -20,8 +20,8 @@ use presentation::{
 };
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
-    tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
+    shell_command_detail_lines, shell_command_header_lines, shell_command_title_lines,
+    tool_activity_lines, tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
     tool_header_lines_with_prefix, tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
@@ -64,8 +64,11 @@ pub(super) fn tool_lines(
     };
 
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
+    let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_header_lines(header_status, command, width)
+    } else if let Some(command) = terminal_command_in_header {
+        shell_command_title_lines(header_status, &view.heading.title, command, width, " · ")
     } else if inline_subagent_animation_active(tool, kind, header_status) {
         let prefix = format!("{INLINE_SUBAGENT_SPINNER_PLACEHOLDER} ");
         tool_header_lines_with_prefix(header_status, &view.heading, width, &prefix)
@@ -317,6 +320,33 @@ fn standalone_shell_command(
             .filter(|command| !command.is_empty());
     }
     None
+}
+
+fn retained_terminal_command(
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    grouping: ToolGrouping,
+) -> Option<&str> {
+    if grouping != ToolGrouping::Standalone
+        || kind != cersei_tools::ToolDisplayKind::Shell
+        || !is_shell_tool_name(&tool.name)
+        || !matches!(
+            tool.input.shell_action.as_deref(),
+            Some("inspect" | "terminate")
+        )
+    {
+        return None;
+    }
+    tool.input
+        .command
+        .as_deref()
+        .filter(|command| !command.trim().is_empty())
+        .or_else(|| {
+            tool.shell_execution
+                .as_ref()
+                .map(|shell| shell.command.as_str())
+                .filter(|command| !command.trim().is_empty())
+        })
 }
 
 fn append_standalone_lead(

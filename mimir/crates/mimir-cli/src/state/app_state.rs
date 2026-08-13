@@ -495,8 +495,8 @@ impl AppState {
         self.transcript.progressing_generation()
     }
 
-    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
-        self.transcript.active_thinking_elapsed_secs()
+    pub fn active_thinking_animation_tick(&self) -> Option<u64> {
+        self.transcript.active_thinking_animation_tick()
     }
 
     pub fn toggle_thinking_expansion(&mut self) -> bool {

@@ -86,6 +86,10 @@ impl ThinkingPart {
         self.duration_ms() / 1_000
     }
 
+    pub fn animation_tick(&self) -> u64 {
+        self.duration_ms().saturating_mul(60) / 1_000
+    }
+
     pub const fn is_active(&self) -> bool {
         self.started_at.is_some()
     }

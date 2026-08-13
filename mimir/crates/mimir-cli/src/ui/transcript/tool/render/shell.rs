@@ -37,6 +37,16 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
         ToolStatus::Preparing | ToolStatus::Running => "Running",
         ToolStatus::Done | ToolStatus::Error | ToolStatus::Interrupted => "Ran",
     };
+    shell_command_title_lines(status, title, command, width, " ")
+}
+
+pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
+    status: ToolStatus,
+    title: &str,
+    command: &str,
+    width: u16,
+    separator: &'static str,
+) -> Vec<Line<'static>> {
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {
         return Vec::new();
@@ -44,12 +54,12 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
     let mut spans = vec![
         Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status)),
         Span::styled(
-            title,
+            title.to_string(),
             tool_title_style(status, ToolHeadingTitleStyle::Plain),
         ),
     ];
     if line_has_content(&first) {
-        spans.push(Span::styled(" ", theme::muted_style()));
+        spans.push(Span::styled(separator, theme::muted_style()));
         spans.extend(first.spans);
     }
 

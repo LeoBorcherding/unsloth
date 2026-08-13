@@ -270,7 +270,9 @@ fn terminal_action_collapses_multiline_command_summary() {
     assert_eq!(
         rendered,
         [
-            "◆︎ Terminated background terminal · set -uo pipefail …",
+            "◆︎ Terminated background terminal · set -uo pipefail",
+            "  mkdir -p /tmp/unsloth-shell-suite",
+            "  failed=0",
             "  └ [11] tests/sh/test_linux_deps_gate.sh ... ",
         ]
     );
@@ -472,6 +474,39 @@ fn active_terminal_wait_shows_command_not_session_id() {
         ["◆︎ Waiting for background terminal · cargo test --workspace"]
     );
     assert!(!rendered[0].contains("4242"));
+}
+
+#[test]
+fn retained_terminal_command_uses_the_three_row_heading_cap() {
+    let command = "distrobox enter mimir-unsloth-appimage-fedora44 -- bash -lc 'set -euo pipefail; cd /home/alice/code/work/unsloth.complete-appimage; cat /etc/os-release | grep PRETTY; if rpm -q webkit2gtk4.1 gtk3 libappindicator-gtk3 2>/dev/null; then echo host-web-runtime-present >&2; exit 1; fi; rm -rf /tmp/unsloth-fedora44-home /tmp/unsloth-fedora44.log; mkdir -p /tmp/unsloth-fedora44-home; timeout 20s xvfb-run -a ./Unsloth-complete-test.AppImage'";
+    let mut tool = tool_with_input_kind(
+        cersei_tools::tool_names::SHELL,
+        ToolDisplayKind::Shell,
+        serde_json::json!({
+            "action": "inspect",
+            "session_id": 4242,
+            "command": command
+        }),
+        Some("(Background terminal still running; no new output)"),
+    );
+    tool.status = ToolStatus::Running;
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered[0].starts_with("◆︎ Waiting for background terminal · distrobox"));
+    assert!(rendered[3].starts_with("  … +"), "{rendered:?}");
+    assert!(rendered[3].ends_with(" lines"), "{rendered:?}");
+    assert_eq!(
+        rendered
+            .iter()
+            .take_while(|line| !line.starts_with("  └"))
+            .count(),
+        4
+    );
+    assert!(rendered.iter().any(|line| line.contains("still running")));
 }
 
 #[test]

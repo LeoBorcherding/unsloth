@@ -166,8 +166,8 @@ impl TranscriptState {
         self.progressing.parts()
     }
 
-    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
-        self.progressing.active_thinking_elapsed_secs()
+    pub fn active_thinking_animation_tick(&self) -> Option<u64> {
+        self.progressing.active_thinking_animation_tick()
     }
 
     pub fn toggle_thinking_expansion(&mut self) -> bool {
@@ -1078,14 +1078,14 @@ impl ProgressingTranscript {
         &self.parts
     }
 
-    fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+    fn active_thinking_animation_tick(&self) -> Option<u64> {
         self.stream_blocks.values().find_map(|block| {
             matches!(block.kind, ProgressingBlockKind::Thinking)
                 .then_some(block.part_index)
                 .flatten()
                 .and_then(|part_index| self.parts.get(part_index))
                 .and_then(|part| match part {
-                    TurnPart::Thinking(thinking) => Some(thinking.elapsed_secs()),
+                    TurnPart::Thinking(thinking) => Some(thinking.animation_tick()),
                     _ => None,
                 })
         })

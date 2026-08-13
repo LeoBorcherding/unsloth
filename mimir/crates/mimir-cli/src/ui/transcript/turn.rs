@@ -179,6 +179,7 @@ fn render_part_segments(
                 TranscriptCell::Assistant { content }.display_lines(width),
             )],
             TurnPart::Thinking(thinking) => {
+                let duration_ms = thinking.duration_ms();
                 vec![shared_lines(
                     TranscriptCell::Thinking {
                         content: &thinking.content,
@@ -188,7 +189,8 @@ fn render_part_segments(
                             ThinkingState::Complete
                         },
                         expanded: thinking.is_expanded(),
-                        elapsed_secs: thinking.elapsed_secs(),
+                        elapsed_secs: duration_ms / 1_000,
+                        animation_tick: thinking.animation_tick(),
                     }
                     .display_lines(width),
                 )]

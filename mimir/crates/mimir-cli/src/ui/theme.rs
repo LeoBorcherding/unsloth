@@ -258,7 +258,40 @@ pub(super) fn body_style() -> Style {
 pub(super) fn thinking_label_style() -> Style {
     Style::default()
         .fg(info_color())
-        .add_modifier(Modifier::ITALIC | Modifier::BOLD | Modifier::DIM)
+        .add_modifier(Modifier::ITALIC | Modifier::DIM)
+}
+
+pub(super) fn thinking_shimmer_style(intensity: u8) -> Style {
+    if intensity == 0 {
+        return thinking_label_style();
+    }
+    Style::default()
+        .fg(blend_color(info_color(), info_highlight_color(), intensity))
+        .add_modifier(Modifier::ITALIC)
+}
+
+fn blend_color(base: Color, highlight: Color, intensity: u8) -> Color {
+    let (Color::Rgb(base_r, base_g, base_b), Color::Rgb(high_r, high_g, high_b)) =
+        (base, highlight)
+    else {
+        return if intensity < 128 { base } else { highlight };
+    };
+    let blend = |base: u8, highlight: u8| {
+        let base = u16::from(base);
+        let highlight = u16::from(highlight);
+        let intensity = u16::from(intensity);
+        let value = base
+            .saturating_mul(255_u16.saturating_sub(intensity))
+            .saturating_add(highlight.saturating_mul(intensity))
+            .saturating_add(127)
+            / 255;
+        u8::try_from(value).unwrap_or(u8::MAX)
+    };
+    Color::Rgb(
+        blend(base_r, high_r),
+        blend(base_g, high_g),
+        blend(base_b, high_b),
+    )
 }
 
 pub(super) fn thinking_body_style() -> Style {

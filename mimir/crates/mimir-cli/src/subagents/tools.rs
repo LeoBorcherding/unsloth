@@ -15,6 +15,23 @@ use super::definition::{
 };
 use super::runs::{SubagentRequest, SubagentRuns, SubagentStatus};
 
+const SUBAGENT_HANDLE_PREFIX: &str = "agent-";
+const SUBAGENT_HANDLE_PATTERN: &str = "^agent-.+$";
+
+fn validate_subagent_handle(handle: &str) -> Result<&str, String> {
+    let handle = handle.trim();
+    if handle.starts_with(SUBAGENT_HANDLE_PREFIX) && handle.len() > SUBAGENT_HANDLE_PREFIX.len() {
+        return Ok(handle);
+    }
+    if !handle.is_empty() && handle.chars().all(|character| character.is_ascii_digit()) {
+        return Err(format!(
+            "Expected a subagent handle such as `agent-…`; `{handle}` looks like a shell session ID. Use `shell` with action `inspect` and session_id {handle} instead."
+        ));
+    }
+    Err(format!(
+        "Expected a subagent handle beginning with `agent-`; received `{handle}`. Use the exact handle returned by the `agent` tool."
+    ))
+}
 #[derive(Clone)]
 pub(crate) struct AgentTool {
     runs: SubagentRuns,
@@ -121,6 +138,14 @@ impl GetSubagentResultTool {
     }
 }
 
+fn subagent_handle_schema(description: &str) -> Value {
+    json!({
+        "type": "string",
+        "pattern": SUBAGENT_HANDLE_PATTERN,
+        "description": description
+    })
+}
+
 impl SendSubagentMessageTool {
     pub(crate) fn new(runs: SubagentRuns) -> Self {
         Self { runs }
@@ -177,7 +202,8 @@ impl Tool for AgentTool {
                 },
                 "handle": {
                     "type": "string",
-                    "description": "Terminal child handle to continue with its existing role, model, and conversation. Mutually exclusive with agent."
+                    "pattern": SUBAGENT_HANDLE_PATTERN,
+                    "description": "Terminal child handle beginning with `agent-` to continue with its existing role, model, and conversation. Never use a shell session_id. Mutually exclusive with agent."
                 },
                 "brief": {
                     "type": "object",
@@ -284,6 +310,10 @@ impl Tool for AgentTool {
             }
         } else {
             let handle = selector.1.expect("validated selector contains one handle");
+            let handle = match validate_subagent_handle(handle) {
+                Ok(handle) => handle,
+                Err(error) => return contract_error(error).with_presentation(presentation),
+            };
             match self.runs.continue_handle(handle, attempt) {
                 Ok(run_id) => run_id,
                 Err(error) => return contract_error(error).with_presentation(presentation),
@@ -349,7 +379,7 @@ impl Tool for GetSubagentResultTool {
         json!({
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string", "description": "ID returned by the agent tool."},
+                "agent_id": subagent_handle_schema("Subagent handle beginning with `agent-`, returned by the agent tool. Never use a shell session_id."),
                 "wait": {"type": "boolean", "default": false, "description": "Wait until the agent reaches a terminal state."}
             },
             "required": ["agent_id"],
@@ -379,18 +409,25 @@ impl Tool for GetSubagentResultTool {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid result input: {error}")),
         };
+
+        let agent_id = match validate_subagent_handle(&input.agent_id) {
+            Ok(agent_id) => agent_id.to_string(),
+            Err(error) => {
+                return contract_error(error).with_presentation(Self::result_presentation());
+            }
+        };
         if !input.wait {
-            return match self.runs.outcome(&input.agent_id) {
+            return match self.runs.outcome(&agent_id) {
                 Ok(Some(outcome)) => {
-                    self.runs.claim_completion(&input.agent_id);
+                    self.runs.claim_completion(&agent_id);
                     outcome_result(Ok(outcome), Self::result_presentation(), None)
                 }
                 Ok(None) => {
-                    let snapshot = self.runs.snapshot(&input.agent_id);
+                    let snapshot = self.runs.snapshot(&agent_id);
                     match snapshot {
                         Some(snapshot) => ToolResult::success(format!(
                             "Subagent {} is {}: {} ({}s remaining, phase {}, {} tool uses).",
-                            input.agent_id,
+                            agent_id,
                             snapshot.status.label(),
                             snapshot.activity,
                             snapshot.remaining.as_secs(),
@@ -398,7 +435,7 @@ impl Tool for GetSubagentResultTool {
                             snapshot.tool_uses
                         ))
                         .with_presentation(Self::status_presentation(&snapshot)),
-                        None => contract_error(format!("Unknown subagent '{}'", input.agent_id))
+                        None => contract_error(format!("Unknown subagent '{agent_id}'"))
                             .with_presentation(Self::result_presentation()),
                     }
                 }
@@ -406,19 +443,19 @@ impl Tool for GetSubagentResultTool {
             };
         }
         tokio::select! {
-            result = self.runs.wait(&input.agent_id) => {
+            result = self.runs.wait(&agent_id) => {
                 if result.is_ok() {
-                    self.runs.claim_completion(&input.agent_id);
+                    self.runs.claim_completion(&agent_id);
                 }
-                outcome_result(result, self.presentation_for_id(&input.agent_id), None)
+                outcome_result(result, self.presentation_for_id(&agent_id), None)
             }
             () = invocation_deadline(ctx.invocation_deadline) => {
                 ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&input.agent_id))
+                    .with_presentation(self.presentation_for_id(&agent_id))
             }
             () = ctx.cancel_token.cancelled() => {
                 ToolResult::error("Stopped waiting; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&input.agent_id))
+                    .with_presentation(self.presentation_for_id(&agent_id))
             }
         }
     }
@@ -454,7 +491,7 @@ impl Tool for SendSubagentMessageTool {
         json!({
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string", "description": "Running subagent ID."},
+                "agent_id": subagent_handle_schema("Running subagent handle beginning with `agent-`. Never use a shell session_id."),
                 "message": {"type": "string", "description": "New facts, constraints, or corrected direction."}
             },
             "required": ["agent_id", "message"],
@@ -483,16 +520,21 @@ impl Tool for SendSubagentMessageTool {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid message input: {error}")),
         };
+
+        let agent_id = match validate_subagent_handle(&input.agent_id) {
+            Ok(agent_id) => agent_id.to_string(),
+            Err(error) => {
+                return contract_error(error).with_presentation(Self::message_presentation());
+            }
+        };
         if input.message.trim().is_empty() {
             return contract_error("message must not be empty");
         }
-        match self.runs.steer(&input.agent_id, input.message) {
-            Ok(()) => {
-                ToolResult::success(format!("Guidance queued for subagent {}.", input.agent_id))
-                    .with_presentation(self.presentation_for_id(&input.agent_id))
-            }
+        match self.runs.steer(&agent_id, input.message) {
+            Ok(()) => ToolResult::success(format!("Guidance queued for subagent {agent_id}."))
+                .with_presentation(self.presentation_for_id(&agent_id)),
             Err(error) => {
-                contract_error(error).with_presentation(self.presentation_for_id(&input.agent_id))
+                contract_error(error).with_presentation(self.presentation_for_id(&agent_id))
             }
         }
     }
@@ -615,6 +657,40 @@ impl Drop for ForegroundCancellationGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_handles_reject_numeric_shell_session_ids_with_recovery() {
+        let error = validate_subagent_handle("88787").expect_err("shell IDs must be rejected");
+
+        assert!(error.contains("looks like a shell session ID"), "{error}");
+        assert!(error.contains("action `inspect`"), "{error}");
+        assert!(error.contains("session_id 88787"), "{error}");
+        assert_eq!(
+            validate_subagent_handle(" agent-3f8b2c "),
+            Ok("agent-3f8b2c")
+        );
+    }
+
+    #[test]
+    fn subagent_tool_schemas_require_agent_prefixed_handles() {
+        let runs = SubagentRuns::new("schema-test", 1, |_| {});
+        let launch = AgentTool::new(runs.clone()).input_schema();
+        let result = GetSubagentResultTool::new(runs.clone()).input_schema();
+        let steering = SendSubagentMessageTool::new(runs).input_schema();
+
+        assert_eq!(
+            launch.pointer("/properties/handle/pattern"),
+            Some(&json!(SUBAGENT_HANDLE_PATTERN))
+        );
+        assert_eq!(
+            result.pointer("/properties/agent_id/pattern"),
+            Some(&json!(SUBAGENT_HANDLE_PATTERN))
+        );
+        assert_eq!(
+            steering.pointer("/properties/agent_id/pattern"),
+            Some(&json!(SUBAGENT_HANDLE_PATTERN))
+        );
+    }
 
     #[test]
     fn agent_input_rejects_launch_owned_configuration() {

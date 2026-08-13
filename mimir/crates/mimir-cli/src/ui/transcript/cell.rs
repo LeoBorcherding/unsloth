@@ -60,6 +60,7 @@ pub(super) enum TranscriptCell<'a> {
         state: ThinkingState,
         expanded: bool,
         elapsed_secs: u64,
+        animation_tick: u64,
     },
 }
 
@@ -98,7 +99,15 @@ impl TranscriptCell<'_> {
                 state,
                 expanded,
                 elapsed_secs,
-            } => thinking_lines(content, width, *state, *expanded, *elapsed_secs),
+                animation_tick,
+            } => thinking_lines(
+                content,
+                width,
+                *state,
+                *expanded,
+                *elapsed_secs,
+                *animation_tick,
+            ),
         }
     }
 
@@ -481,34 +490,90 @@ fn thinking_lines(
     state: ThinkingState,
     expanded: bool,
     elapsed_secs: u64,
+    animation_tick: u64,
 ) -> Vec<Line<'static>> {
-    let label = match state {
-        ThinkingState::Streaming => {
-            format!("∴︎ Thinking... ({elapsed_secs}s) (ctrl+o to expand thinking)")
-        }
-        ThinkingState::Complete => {
-            format!("∴︎ Thought for {elapsed_secs}s (ctrl+o to expand thinking)")
-        }
+    let header = match state {
+        ThinkingState::Streaming => streaming_thinking_header(elapsed_secs, animation_tick),
+        ThinkingState::Complete => Line::from(Span::styled(
+            format!("∴︎ Thought for {elapsed_secs}s (ctrl+o to expand thinking)"),
+            theme::thinking_label_style(),
+        )),
     };
-    let mut lines = thinking_header_lines(&label, width);
+    let mut lines = thinking_header_lines(&header, width);
     if expanded && !content.trim().is_empty() {
         lines.extend(thinking_body_lines(content, width));
     }
     lines
 }
 
-fn thinking_header_lines(label: &str, width: u16) -> Vec<Line<'static>> {
+fn streaming_thinking_header(elapsed_secs: u64, animation_tick: u64) -> Line<'static> {
+    const SHIMMER_TEXT: &str = "Thinking";
+    const TRACK_WIDTH: usize = SHIMMER_TEXT.len() + 1;
+    let shimmer_style = |index| {
+        theme::thinking_shimmer_style(thinking_shimmer_intensity(
+            animation_tick,
+            index,
+            TRACK_WIDTH,
+        ))
+    };
+    let mut spans = vec![
+        Span::styled("∴︎", shimmer_style(0)),
+        Span::styled(" ", theme::thinking_label_style()),
+    ];
+    spans.extend(SHIMMER_TEXT.chars().enumerate().map(|(index, character)| {
+        Span::styled(
+            character.to_string(),
+            shimmer_style(index.saturating_add(1)),
+        )
+    }));
+    spans.push(Span::styled("...", theme::thinking_label_style()));
+    spans.push(Span::styled(
+        format!(" ({elapsed_secs}s) (ctrl+o to expand thinking)"),
+        theme::thinking_label_style(),
+    ));
+    Line::from(spans)
+}
+
+fn thinking_shimmer_intensity(animation_tick: u64, index: usize, track_width: usize) -> u8 {
+    const SCALE: i64 = 256;
+    const RADIUS: i64 = SCALE * 3;
+    const SWEEP_FRAMES: u64 = 96;
+    const PAUSE_FRAMES: u64 = 20;
+
+    if track_width == 0 {
+        return 0;
+    }
+    let cycle_frame = animation_tick % (SWEEP_FRAMES + PAUSE_FRAMES);
+    if cycle_frame >= SWEEP_FRAMES {
+        return 0;
+    }
+    let Ok(track_width) = i64::try_from(track_width) else {
+        return 0;
+    };
+    let travel = (track_width + 5).saturating_mul(SCALE);
+    let denominator = i64::try_from(SWEEP_FRAMES.saturating_sub(1)).unwrap_or(1);
+    let frame = i64::try_from(cycle_frame).unwrap_or(0);
+    let center = (-3 * SCALE).saturating_add(frame.saturating_mul(travel) / denominator);
+    let position = i64::try_from(index)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(SCALE);
+    let distance = position.saturating_sub(center).unsigned_abs();
+    let Ok(distance) = i64::try_from(distance) else {
+        return 0;
+    };
+    if distance >= RADIUS {
+        return 0;
+    }
+    let intensity = (RADIUS.saturating_sub(distance)).saturating_mul(255) / RADIUS;
+    u8::try_from(intensity).unwrap_or(u8::MAX)
+}
+
+fn thinking_header_lines(header: &Line<'_>, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 0) else {
         return vec![Line::from(Span::styled("∴︎", theme::thinking_label_style()))];
     };
 
-    wrap::adaptive_wrap_line(
-        &Line::from(Span::styled(
-            label.to_string(),
-            theme::thinking_label_style(),
-        )),
-        &WrapOptions::new(content_width),
-    )
+    wrap::adaptive_wrap_line(header, &WrapOptions::new(content_width))
 }
 
 fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -753,6 +818,7 @@ mod tests {
             ThinkingState::Streaming,
             false,
             2,
+            54,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
@@ -763,11 +829,86 @@ mod tests {
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         }));
+
+        assert!(lines[0].spans.iter().all(|span| {
+            !span
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        }));
+        assert!((0..9).any(|index| thinking_shimmer_intensity(54, index, 9) > 0));
+    }
+
+    #[test]
+    fn live_thinking_shimmer_enters_left_exits_right_and_restarts_smoothly() {
+        const TRACK_WIDTH: usize = 9;
+        const SWEEP_END: u64 = 95;
+        const PAUSE_END: u64 = 115;
+
+        let visible_peak = |frame| {
+            (0..TRACK_WIDTH)
+                .max_by_key(|index| thinking_shimmer_intensity(frame, *index, TRACK_WIDTH))
+        };
+        let peaks = [20, 28, 36, 44, 52, 60, 68, 76]
+            .map(|frame| visible_peak(frame).expect("non-empty shimmer track"));
+        assert!(peaks.windows(2).all(|pair| pair[0] <= pair[1]), "{peaks:?}");
+
+        for frame in 0..SWEEP_END {
+            for index in 0..TRACK_WIDTH {
+                let current = thinking_shimmer_intensity(frame, index, TRACK_WIDTH);
+                let next = thinking_shimmer_intensity(frame + 1, index, TRACK_WIDTH);
+                assert!(current.abs_diff(next) <= 14, "frame={frame} index={index}");
+            }
+        }
+
+        assert!(
+            (0..TRACK_WIDTH).all(|index| thinking_shimmer_intensity(0, index, TRACK_WIDTH) == 0)
+        );
+        assert!(thinking_shimmer_intensity(20, 0, TRACK_WIDTH) >= 250);
+        assert!((0..TRACK_WIDTH).all(|index| thinking_shimmer_intensity(
+            SWEEP_END,
+            index,
+            TRACK_WIDTH
+        ) == 0));
+        assert!((SWEEP_END..=PAUSE_END).all(|frame| {
+            (0..TRACK_WIDTH).all(|index| thinking_shimmer_intensity(frame, index, TRACK_WIDTH) == 0)
+        }));
+        assert_eq!(thinking_shimmer_intensity(116, 0, TRACK_WIDTH), 0);
+        assert!(thinking_shimmer_intensity(136, 0, TRACK_WIDTH) >= 250);
+
+        let first = streaming_thinking_header(2, 0);
+        let middle = streaming_thinking_header(2, 36);
+        let paused = streaming_thinking_header(2, 104);
+        assert_eq!(line_text(&first), line_text(&middle));
+        assert_eq!(line_text(&middle), line_text(&paused));
+        assert_eq!(first.spans[0].content.as_ref(), "∴︎");
+
+        assert_eq!(
+            theme::thinking_shimmer_style(u8::MAX).fg,
+            Some(theme::info_highlight_color())
+        );
+        assert_ne!(
+            theme::thinking_shimmer_style(u8::MAX).fg,
+            Some(theme::text_color())
+        );
+        assert!(middle.spans.iter().all(|span| {
+            !span
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        }));
     }
 
     #[test]
     fn completed_thinking_persists_collapsed() {
-        let lines = thinking_lines("checked the plan", 80, ThinkingState::Complete, false, 3);
+        let lines = thinking_lines(
+            "checked the plan",
+            80,
+            ThinkingState::Complete,
+            false,
+            3,
+            99,
+        );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert_eq!(rendered, ["∴︎ Thought for 3s (ctrl+o to expand thinking)"]);
@@ -783,6 +924,7 @@ mod tests {
                 state,
                 true,
                 4,
+                0,
             );
             let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 

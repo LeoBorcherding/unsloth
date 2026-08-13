@@ -15,6 +15,7 @@ pub(super) use layout::{
 };
 pub(super) use search::search_result_output_lines;
 pub(super) use shell::{
-    ActivitySummary, shell_command_detail_lines, shell_command_header_lines, tool_activity_lines,
+    ActivitySummary, shell_command_detail_lines, shell_command_header_lines,
+    shell_command_title_lines, tool_activity_lines,
 };
 pub(super) use user_request::answered_user_request_lines;

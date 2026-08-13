@@ -320,7 +320,7 @@ fn responsive_right_spans(app: &App, width: usize, desired_left: usize) -> Vec<S
     )];
     let effort = app.footer_thinking_effort_label();
     let effort = vec![Span::styled(
-        format!("● {effort}"),
+        effort.to_string(),
         Style::default().fg(thinking_effort_color(effort)),
     )];
     let branch = app
@@ -633,7 +633,8 @@ mod tests {
         assert_eq!(buffer[(filled_x + 1, area.y)].fg, subtle_color());
         assert!(row.contains("claude-sonnet-4.5"), "{row:?}");
         assert!(!row.contains("openrouter/"), "{row:?}");
-        assert!(row.contains("● high"), "{row:?}");
+        assert!(row.contains("high"), "{row:?}");
+        assert!(!row.contains("● high"), "{row:?}");
         assert!(row.contains(" main"), "{row:?}");
     }
 
@@ -667,7 +668,7 @@ mod tests {
         let mut wide_buffer = Buffer::empty(wide);
         render_composer_status(&app, wide, &mut wide_buffer);
         let wide_text = row_text(&wide_buffer, wide);
-        assert!(wide_text.contains("no model • ● off • "), "{wide_text:?}");
+        assert!(wide_text.contains("no model • off • "), "{wide_text:?}");
         assert!(
             wide_text.contains('特') && wide_text.contains('性'),
             "{wide_text:?}"
@@ -680,7 +681,7 @@ mod tests {
         assert!(narrow_text.contains("ctx 0/0"), "{narrow_text:?}");
         assert!(!narrow_text.contains('%'), "{narrow_text:?}");
         assert!(!narrow_text.contains("no model"), "{narrow_text:?}");
-        assert!(!narrow_text.contains("● off"), "{narrow_text:?}");
+        assert!(!narrow_text.contains(" • off"), "{narrow_text:?}");
         assert!(
             !narrow_text.contains('特') && !narrow_text.contains('性'),
             "{narrow_text:?}"

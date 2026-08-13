@@ -109,7 +109,7 @@ struct TranscriptRenderKey {
 
     width: u16,
     generation: u64,
-    thinking_elapsed_secs: Option<u64>,
+    thinking_animation_tick: Option<u64>,
     output_mode: ToolOutputMode,
 
     theme_revision: u64,
@@ -135,7 +135,7 @@ struct TranscriptLayoutKey {
     width: u16,
     transcript_generation: u64,
     progressing_generation: u64,
-    thinking_elapsed_secs: Option<u64>,
+    thinking_animation_tick: Option<u64>,
     has_live_parts: bool,
     splash_signature: u64,
 
@@ -716,7 +716,7 @@ impl TranscriptRenderCache {
             transcript_session_scope(app),
             width,
             app.state.progressing_generation(),
-            app.state.active_thinking_elapsed_secs(),
+            app.state.active_thinking_animation_tick(),
             output_mode,
         );
         let cached = match output_mode {
@@ -919,14 +919,14 @@ fn transcript_render_key(
     session_scope: u64,
     width: u16,
     generation: u64,
-    thinking_elapsed_secs: Option<u64>,
+    thinking_animation_tick: Option<u64>,
     output_mode: ToolOutputMode,
 ) -> TranscriptRenderKey {
     TranscriptRenderKey {
         session_scope,
         width,
         generation,
-        thinking_elapsed_secs,
+        thinking_animation_tick,
         output_mode,
 
         theme_revision: theme::theme_revision(),
@@ -940,7 +940,7 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
         width,
         transcript_generation: app.state.transcript_generation(),
         progressing_generation: app.state.progressing_generation(),
-        thinking_elapsed_secs: app.state.active_thinking_elapsed_secs(),
+        thinking_animation_tick: app.state.active_thinking_animation_tick(),
         has_live_parts: app.state.transcript.has_live_parts(),
         splash_signature: startup_splash_signature(app),
 
@@ -950,7 +950,7 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
 
 fn committed_layout_key(mut key: TranscriptLayoutKey) -> TranscriptLayoutKey {
     key.progressing_generation = 0;
-    key.thinking_elapsed_secs = None;
+    key.thinking_animation_tick = None;
     key.has_live_parts = false;
     key
 }
