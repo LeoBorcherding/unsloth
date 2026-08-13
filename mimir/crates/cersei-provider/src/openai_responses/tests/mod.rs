@@ -249,6 +249,7 @@ fn assistant_replay_preserves_responses_items_in_block_order() {
             thinking: "Need another lookup.".to_string(),
             signature: reasoning_item.to_string(),
             kind: ThinkingKind::Summary,
+            duration_ms: 0,
 
             provider_metadata: ProviderMetadata::openai_responses("rs_1", None),
         },

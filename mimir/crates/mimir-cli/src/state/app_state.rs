@@ -495,6 +495,18 @@ impl AppState {
         self.transcript.progressing_generation()
     }
 
+    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.transcript.active_thinking_elapsed_secs()
+    }
+
+    pub fn toggle_thinking_expansion(&mut self) -> bool {
+        let changed = self.transcript.toggle_thinking_expansion();
+        if changed {
+            self.view.dirty = true;
+        }
+        changed
+    }
+
     pub const fn transcript_expansion(&self) -> TranscriptExpansion {
         self.transcript.transcript_expansion()
     }

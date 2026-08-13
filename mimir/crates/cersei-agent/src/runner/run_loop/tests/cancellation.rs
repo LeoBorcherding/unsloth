@@ -408,6 +408,57 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
     assert_cancelled_assistant(&stored[1], "partial answer");
 }
 
+
+#[tokio::test]
+async fn hard_cancel_mid_thinking_persists_settled_cancelled_assistant() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(ThinkingPendingProvider)
+            .memory(memory.clone())
+            .session_id("hard-cancel-thinking")
+            .build()
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel during thinking"));
+
+    wait_for_stream_event(&mut stream, "thinking delta", |event| {
+        matches!(
+            event,
+            SessionEvent::Stream(crate::events::StreamEvent::ThinkingDelta { .. })
+        )
+    })
+    .await;
+    agent.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "hard-cancelled completion").await;
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    assert!(matches!(
+        output.message.content(),
+        Some(MessageContent::Blocks(blocks))
+            if matches!(
+                &blocks[0],
+                cersei_types::ContentBlock::Thinking { thinking, .. }
+                    if thinking == "partial reasoning"
+            )
+    ));
+
+    let stored = memory
+        .load("hard-cancel-thinking")
+        .await
+        .expect("history should load after hard cancellation");
+    assert_eq!(stored.len(), 2);
+    assert!(matches!(
+        stored[1].content(),
+        Some(MessageContent::Blocks(blocks))
+            if matches!(
+                &blocks[0],
+                cersei_types::ContentBlock::Thinking { thinking, .. }
+                    if thinking == "partial reasoning"
+            )
+    ));
+}
+
 #[tokio::test]
 async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
@@ -718,7 +769,10 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
 
     assert!(matches!(
         result,
-        Err(request::ModelAttemptError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled {
+            graceful: false,
+            ..
+        })
     ));
     assert_eq!(execution.snapshot().model_calls, 0);
 }
@@ -754,7 +808,10 @@ async fn closed_control_channel_cancels_provider_setup() {
 
     assert!(matches!(
         result,
-        Err(request::ModelAttemptError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled {
+            graceful: false,
+            ..
+        })
     ));
     assert!(run_cancel.is_cancelled());
     assert!(
@@ -799,7 +856,10 @@ async fn closed_control_channel_cancels_stream_collection() {
 
     assert!(matches!(
         result,
-        Err(request::ModelAttemptError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled {
+            graceful: false,
+            ..
+        })
     ));
     assert!(run_cancel.is_cancelled());
 }
@@ -837,6 +897,66 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
 
     assert!(matches!(
         result,
-        Err(request::ModelAttemptError::Cancelled { graceful: false })
+        Err(request::ModelAttemptError::Cancelled {
+            graceful: false,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn hard_cancel_returns_settled_partial_thinking_response() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (_stream_tx, stream_rx) = mpsc::channel(1);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut accumulator = StreamAccumulator::new();
+    accumulator.process_event(StreamEvent::ThinkingDelta {
+        index: 0,
+        thinking: "partial reasoning".to_string(),
+        kind: ThinkingKind::Hidden,
+    });
+    run_cancel.cancel();
+
+    let result = request::collect_stream_response(
+        &agent,
+        CompletionStream::new(stream_rx),
+        accumulator,
+        request::StreamRequestContext {
+            grant: None,
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            turn: 1,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    let Err(request::ModelAttemptError::Cancelled {
+        graceful: false,
+        response: Some(response),
+    }) = result
+    else {
+        panic!("hard cancellation should retain its partial response");
+    };
+    assert_eq!(response.stop_reason, StopReason::Cancelled);
+    assert!(matches!(
+        response.message.content(),
+        Some(MessageContent::Blocks(blocks))
+            if matches!(
+                &blocks[0],
+                cersei_types::ContentBlock::Thinking {
+                    thinking,
+                    ..
+                } if thinking == "partial reasoning"
+            )
     ));
 }

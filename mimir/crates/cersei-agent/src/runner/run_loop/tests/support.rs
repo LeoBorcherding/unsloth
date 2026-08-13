@@ -161,6 +161,10 @@ struct PartialPendingProvider {
     calls: Arc<AtomicUsize>,
 }
 
+
+#[derive(Clone, Default)]
+struct ThinkingPendingProvider;
+
 #[derive(Clone, Default)]
 struct OpenPendingStreamProvider {
     calls: Arc<AtomicUsize>,
@@ -969,6 +973,30 @@ impl Provider for PartialPendingProvider {
 }
 
 #[async_trait]
+impl Provider for ThinkingPendingProvider {
+    fn name(&self) -> &'static str {
+        "thinking-pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        Ok(streaming_thinking_then_pending_response())
+    }
+}
+
+
+
+#[async_trait]
 impl Provider for SlowToolOnceProvider {
     fn name(&self) -> &'static str {
         "slow-tool-once"
@@ -1515,6 +1543,32 @@ fn streaming_partial_then_pending_response(text: &'static str) -> CompletionStre
     });
     CompletionStream::new(rx)
 }
+
+fn streaming_thinking_then_pending_response() -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "thinking".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::ThinkingDelta {
+                index: 0,
+                thinking: "partial reasoning".to_string(),
+                kind: ThinkingKind::Hidden,
+            })
+            .await;
+        pending::<()>().await;
+    });
+    CompletionStream::new(rx)
+}
+
+
 
 fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);

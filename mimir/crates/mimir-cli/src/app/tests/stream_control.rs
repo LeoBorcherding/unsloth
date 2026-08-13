@@ -361,6 +361,34 @@ async fn escape_during_overlay_routes_to_stream_control() {
 }
 
 #[tokio::test]
+async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep streaming"));
+    wait_for_active_session_entry(&app).await;
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Commands(_)));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn slash_while_streaming_inserts_literal_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();

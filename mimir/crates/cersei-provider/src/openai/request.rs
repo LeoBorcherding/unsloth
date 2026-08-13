@@ -338,6 +338,7 @@ mod tests {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+                duration_ms: 0,
 
                 provider_metadata: ProviderMetadata::default(),
             },
@@ -361,6 +362,7 @@ mod tests {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+                duration_ms: 0,
 
                 provider_metadata: ProviderMetadata::default(),
             },

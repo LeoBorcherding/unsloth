@@ -1,4 +1,3 @@
-use cersei_types::ThinkingKind;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::{ops::Range, sync::Arc};
@@ -60,7 +59,7 @@ pub(super) enum TranscriptCell<'a> {
         content: &'a str,
         state: ThinkingState,
         expanded: bool,
-        kind: ThinkingKind,
+        elapsed_secs: u64,
     },
 }
 
@@ -98,8 +97,8 @@ impl TranscriptCell<'_> {
                 content,
                 state,
                 expanded,
-                kind,
-            } => thinking_lines(content, width, *state, *expanded, *kind),
+                elapsed_secs,
+            } => thinking_lines(content, width, *state, *expanded, *elapsed_secs),
         }
     }
 
@@ -476,101 +475,40 @@ fn usize_to_u16_saturating(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
-struct ThinkingSummary<'a> {
-    title: Option<&'a str>,
-    body: &'a str,
-}
-
-fn thinking_summary(content: &str) -> ThinkingSummary<'_> {
-    let content = content.trim();
-    let Some(rest) = content.strip_prefix("**") else {
-        return ThinkingSummary {
-            title: None,
-            body: content,
-        };
-    };
-    let Some(title_end) = rest.find("**") else {
-        return ThinkingSummary {
-            title: None,
-            body: content,
-        };
-    };
-
-    let title = rest[..title_end].trim();
-    if title.is_empty() || title.contains(['\n', '\r']) {
-        return ThinkingSummary {
-            title: None,
-            body: content,
-        };
-    }
-
-    let after_title = &rest[title_end + 2..];
-    if after_title.is_empty() {
-        return ThinkingSummary {
-            title: Some(title),
-            body: "",
-        };
-    }
-
-    if let Some(body) = after_title
-        .strip_prefix("\r\n\r\n")
-        .or_else(|| after_title.strip_prefix("\n\n"))
-    {
-        return ThinkingSummary {
-            title: Some(title),
-            body: body.trim_end(),
-        };
-    }
-
-    ThinkingSummary {
-        title: None,
-        body: content,
-    }
-}
-
 fn thinking_lines(
     content: &str,
     width: u16,
     state: ThinkingState,
     expanded: bool,
-    kind: ThinkingKind,
+    elapsed_secs: u64,
 ) -> Vec<Line<'static>> {
-    if matches!(state, ThinkingState::Complete) && kind != ThinkingKind::Summary {
-        return Vec::new();
+    let label = match state {
+        ThinkingState::Streaming => {
+            format!("∴︎ Thinking... ({elapsed_secs}s) (ctrl+o to expand thinking)")
+        }
+        ThinkingState::Complete => {
+            format!("∴︎ Thought for {elapsed_secs}s (ctrl+o to expand thinking)")
+        }
+    };
+    let mut lines = thinking_header_lines(&label, width);
+    if expanded && !content.trim().is_empty() {
+        lines.extend(thinking_body_lines(content, width));
     }
-
-    let summary = thinking_summary(content);
-    if summary.body.is_empty() && summary.title.is_none() {
-        return Vec::new();
-    }
-
-    let expanded =
-        expanded || (matches!(state, ThinkingState::Complete) && kind == ThinkingKind::Summary);
-    let mut lines = thinking_header_lines(summary.title, width);
-    if !expanded || summary.body.trim().is_empty() {
-        return lines;
-    }
-
-    lines.extend(thinking_body_lines(summary.body, width));
     lines
 }
 
-fn thinking_header_lines(title: Option<&str>, width: u16) -> Vec<Line<'static>> {
+fn thinking_header_lines(label: &str, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 0) else {
-        return vec![Line::from(Span::styled(
-            "Thinking",
-            theme::thinking_label_style(),
-        ))];
+        return vec![Line::from(Span::styled("∴︎", theme::thinking_label_style()))];
     };
 
-    let mut header_spans = vec![Span::styled("Thinking", theme::thinking_label_style())];
-    if let Some(title) = title {
-        header_spans.push(Span::styled(
-            format!(": {}", normalize_tool_output_line(title)),
+    wrap::adaptive_wrap_line(
+        &Line::from(Span::styled(
+            label.to_string(),
             theme::thinking_label_style(),
-        ));
-    }
-    wrap::adaptive_wrap_line(&Line::from(header_spans), &WrapOptions::new(content_width))
+        )),
+        &WrapOptions::new(content_width),
+    )
 }
 
 fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -814,13 +752,12 @@ mod tests {
             80,
             ThinkingState::Streaming,
             false,
-            ThinkingKind::Hidden,
+            2,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["Thinking"]);
+        assert_eq!(rendered, ["∴︎ Thinking... (2s) (ctrl+o to expand thinking)"]);
         assert!(!rendered.iter().any(|line| line.contains("checking")));
-        assert!(!rendered.iter().any(|line| line.contains("then editing")));
         assert!(lines[0].spans.iter().any(|span| {
             span.style
                 .add_modifier
@@ -829,89 +766,40 @@ mod tests {
     }
 
     #[test]
-    fn completed_thinking_is_hidden() {
-        let lines = thinking_lines(
-            "checked the plan",
-            80,
-            ThinkingState::Complete,
-            false,
-            ThinkingKind::Hidden,
-        );
+    fn completed_thinking_persists_collapsed() {
+        let lines = thinking_lines("checked the plan", 80, ThinkingState::Complete, false, 3);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert!(rendered.is_empty());
+        assert_eq!(rendered, ["∴︎ Thought for 3s (ctrl+o to expand thinking)"]);
+        assert!(!rendered.iter().any(|line| line.contains("checked")));
     }
 
     #[test]
-    fn completed_summary_thinking_is_rendered() {
-        let lines = thinking_lines(
-            "**Inspecting context**\n\nchecked the plan",
-            80,
-            ThinkingState::Complete,
-            false,
-            ThinkingKind::Summary,
-        );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    fn thinking_expands_raw_markdown_during_and_after_streaming() {
+        for state in [ThinkingState::Streaming, ThinkingState::Complete] {
+            let lines = thinking_lines(
+                "**Inspecting context**\n\nchecking the plan\nthen editing",
+                80,
+                state,
+                true,
+                4,
+            );
+            let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "Thinking: Inspecting context");
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("checked the plan"))
-        );
-    }
-    #[test]
-    fn expanded_thinking_renders_markdown_without_continuation_rails() {
-        let lines = thinking_lines(
-            "**Assessing release limits**\n\n**Confirming publish workflow asset removal**",
-            80,
-            ThinkingState::Complete,
-            false,
-            ThinkingKind::Summary,
-        );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(rendered[0], "Thinking: Assessing release limits");
-        assert_eq!(rendered[1], "Confirming publish workflow asset removal");
-        assert!(!rendered.iter().any(|line| line.contains('│')));
-        assert!(!rendered.iter().any(|line| line.contains("**")));
-        assert!(lines[1].spans.iter().any(|span| {
-            span.content.contains("Confirming") && span.style.add_modifier.contains(Modifier::BOLD)
-        }));
-    }
-
-    #[test]
-    fn thinking_collapsed_header_uses_summary_title() {
-        let lines = thinking_lines(
-            "**Inspecting context**\n\nchecking the plan",
-            80,
-            ThinkingState::Streaming,
-            false,
-            ThinkingKind::Hidden,
-        );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(rendered, ["Thinking: Inspecting context"]);
-        assert!(!rendered.iter().any(|line| line.contains("checking")));
-    }
-
-    #[test]
-    fn thinking_expanded_mode_keeps_body_rendering_available() {
-        let lines = thinking_lines(
-            "**Inspecting context**\n\nchecking the plan\nthen editing",
-            80,
-            ThinkingState::Streaming,
-            true,
-            ThinkingKind::Hidden,
-        );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-        assert_eq!(rendered[0], "Thinking: Inspecting context");
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("checking the plan"))
-        );
-        assert!(rendered.iter().any(|line| line.contains("then editing")));
+            assert!(rendered[0].starts_with("∴︎ "));
+            assert!(
+                rendered
+                    .iter()
+                    .any(|line| line.contains("Inspecting context"))
+            );
+            assert!(
+                rendered
+                    .iter()
+                    .any(|line| line.contains("checking the plan"))
+            );
+            assert!(rendered.iter().any(|line| line.contains("then editing")));
+            assert!(!rendered.iter().any(|line| line.contains('│')));
+            assert!(!rendered.iter().any(|line| line.contains("**")));
+        }
     }
 }

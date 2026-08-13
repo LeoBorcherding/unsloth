@@ -72,6 +72,7 @@ pub struct TranscriptState {
     transcript_expansion: TranscriptExpansion,
     transcript_generation: u64,
     progressing_generation: u64,
+    thinking_expanded: bool,
 
     turn_render_versions: Vec<u64>,
     next_turn_render_version: u64,
@@ -102,6 +103,7 @@ struct ProgressingTranscript {
     parts: Vec<TurnPart>,
     ids: ToolIdTracker,
     stream_blocks: HashMap<usize, ProgressingBlock>,
+    thinking_expanded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +164,56 @@ impl TranscriptState {
 
     pub fn progressing_parts(&self) -> &[TurnPart] {
         self.progressing.parts()
+    }
+
+    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.progressing.active_thinking_elapsed_secs()
+    }
+
+    pub fn toggle_thinking_expansion(&mut self) -> bool {
+        let changed_turns = self
+            .turns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, turn)| {
+                turn.parts
+                    .iter()
+                    .any(|part| matches!(part, TurnPart::Thinking(_)))
+                    .then_some(index)
+            })
+            .collect::<Vec<_>>();
+        let has_progressing = self
+            .progressing
+            .parts
+            .iter()
+            .any(|part| matches!(part, TurnPart::Thinking(_)));
+        if changed_turns.is_empty() && !has_progressing {
+            return false;
+        }
+
+        let expanded = !self.thinking_expanded;
+        self.thinking_expanded = expanded;
+        self.progressing.thinking_expanded = expanded;
+        for &index in &changed_turns {
+            for part in &mut self.turns[index].parts {
+                if let TurnPart::Thinking(thinking) = part {
+                    thinking.set_expanded(expanded);
+                }
+            }
+        }
+        for part in &mut self.progressing.parts {
+            if let TurnPart::Thinking(thinking) = part {
+                thinking.set_expanded(expanded);
+            }
+        }
+        for index in changed_turns {
+            self.mark_turn_render_changed(index);
+        }
+        self.mark_transcript_changed();
+        if has_progressing {
+            self.mark_progressing_changed();
+        }
+        true
     }
 
     pub fn optimistic_user_turns(&self) -> &[OptimisticUserTurn] {
@@ -809,6 +861,7 @@ impl TranscriptState {
 
     fn replace_history_turns(&mut self, turns: Vec<Turn>) {
         self.turns = turns;
+        self.thinking_expanded = false;
         self.progressing.clear();
         self.optimistic_user_turns.clear();
         self.active_requests.clear();
@@ -1008,6 +1061,7 @@ impl Default for TranscriptState {
             transcript_expansion: TranscriptExpansion::None,
             transcript_generation: 0,
             progressing_generation: 0,
+            thinking_expanded: false,
 
             turn_render_versions: Vec::new(),
             next_turn_render_version: 1,
@@ -1022,6 +1076,19 @@ impl ProgressingTranscript {
 
     fn parts(&self) -> &[TurnPart] {
         &self.parts
+    }
+
+    fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.stream_blocks.values().find_map(|block| {
+            matches!(block.kind, ProgressingBlockKind::Thinking)
+                .then_some(block.part_index)
+                .flatten()
+                .and_then(|part_index| self.parts.get(part_index))
+                .and_then(|part| match part {
+                    TurnPart::Thinking(thinking) => Some(thinking.elapsed_secs()),
+                    _ => None,
+                })
+        })
     }
 
     fn push_answered_user_request(&mut self, tool: ToolCall) {
@@ -1055,11 +1122,21 @@ impl ProgressingTranscript {
                 index,
                 partial_json,
             } => self.push_input_json_delta(*index, partial_json),
-            StreamEvent::ContentBlockStop { index } => {
-                self.stream_blocks.remove(index);
-                false
-            }
+            StreamEvent::ContentBlockStop { index } => self.finish_content_block(*index),
         }
+    }
+    fn finish_content_block(&mut self, index: usize) -> bool {
+        let Some(block) = self.stream_blocks.remove(&index) else {
+            return false;
+        };
+        let Some(part_index) = block.part_index else {
+            return false;
+        };
+        let Some(TurnPart::Thinking(thinking)) = self.parts.get_mut(part_index) else {
+            return false;
+        };
+        thinking.finish();
+        true
     }
 
     fn start_content_block(
@@ -1077,7 +1154,7 @@ impl ProgressingTranscript {
             }
             "thinking" => {
                 self.ensure_thinking_part(index, ThinkingKind::Hidden);
-                false
+                true
             }
             "tool_use" => self.start_tool_block(index, id, name, presentation),
             _ => false,
@@ -1178,8 +1255,11 @@ impl ProgressingTranscript {
         }
 
         let part_index = self.parts.len();
-        self.parts
-            .push(TurnPart::Thinking(ThinkingPart::new(String::new(), kind)));
+        self.parts.push(TurnPart::Thinking(ThinkingPart::streaming(
+            String::new(),
+            kind,
+            self.thinking_expanded,
+        )));
         self.stream_blocks.insert(
             index,
             ProgressingBlock {
@@ -1355,14 +1435,25 @@ impl ProgressingTranscript {
         true
     }
 
+    fn settle_thinking(&mut self) {
+        for part in &mut self.parts {
+            if let TurnPart::Thinking(thinking) = part {
+                thinking.settle();
+            }
+        }
+    }
+
     fn take_parts(&mut self) -> Vec<TurnPart> {
+        self.settle_thinking();
         self.ids.clear();
         self.stream_blocks.clear();
         let mut parts = std::mem::take(&mut self.parts)
             .into_iter()
             .filter(|part| match part {
                 TurnPart::Text(text) => !text.is_empty(),
-                TurnPart::Thinking(thinking) => !thinking.content.is_empty(),
+                TurnPart::Thinking(thinking) => {
+                    !thinking.content.is_empty() || thinking.is_stopped()
+                }
                 TurnPart::Tool(tool) => tool.status != ToolStatus::Preparing,
                 TurnPart::PlanReady(_)
                 | TurnPart::SubagentCompletion(_)
@@ -1388,6 +1479,8 @@ impl ProgressingTranscript {
         self.parts.clear();
         self.ids.clear();
         self.stream_blocks.clear();
+
+        self.thinking_expanded = false;
     }
 }
 

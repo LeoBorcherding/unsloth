@@ -151,6 +151,7 @@ mod tests {
                 thinking: "raw".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Hidden,
+                duration_ms: 1_250,
 
                 provider_metadata: ProviderMetadata::default(),
             },
@@ -158,6 +159,7 @@ mod tests {
                 thinking: "summary".to_string(),
                 signature: String::new(),
                 kind: ThinkingKind::Summary,
+                duration_ms: 2_500,
 
                 provider_metadata: ProviderMetadata::default(),
             },
@@ -167,22 +169,17 @@ mod tests {
         assert!(value["content"][0].get("kind").is_none());
         assert_eq!(value["content"][1]["kind"], "summary");
 
-        let legacy = json!({
+        assert_eq!(value["content"][0]["durationMs"], 1_250);
+        assert_eq!(value["content"][1]["durationMs"], 2_500);
+
+        let missing_duration = json!({
             "role": "assistant",
             "content": [{
                 "type": "thinking",
-                "thinking": "legacy",
+                "thinking": "unsupported",
             }]
         });
-        let restored: Message = serde_json::from_value(legacy).expect("message should deserialize");
-        let MessageContent::Blocks(blocks) = restored.content().expect("assistant has content")
-        else {
-            panic!("expected block content");
-        };
-        assert!(matches!(
-            &blocks[0],
-            ContentBlock::Thinking { kind, .. } if *kind == ThinkingKind::Hidden
-        ));
+        assert!(serde_json::from_value::<Message>(missing_duration).is_err());
     }
     #[test]
     fn openai_responses_metadata_roundtrips_item_ids_and_phase() {

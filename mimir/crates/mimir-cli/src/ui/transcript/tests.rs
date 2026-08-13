@@ -930,18 +930,33 @@ async fn transcript_viewport_expands_streaming_summary_thinking() {
         "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
         ThinkingKind::Summary,
     );
-    let rendered = all_viewport_lines(&app, 80, &mut cache)
+    let collapsed = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
     assert!(
-        rendered
+        collapsed
             .iter()
-            .any(|line| line == "Thinking: Considering Cargo workspace")
+            .any(|line| line == "∴︎ Thinking... (0s) (ctrl+o to expand thinking)")
     );
     assert!(
-        rendered
+        !collapsed
+            .iter()
+            .any(|line| line.contains("I might need a Cargo workspace."))
+    );
+
+    assert!(app.state.toggle_thinking_expansion());
+    let expanded = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        expanded
+            .iter()
+            .any(|line| line == "Considering Cargo workspace")
+    );
+    assert!(
+        expanded
             .iter()
             .any(|line| line.contains("I might need a Cargo workspace."))
     );
@@ -999,11 +1014,15 @@ async fn active_user_request_is_not_rendered_inline() {
 }
 
 #[test]
-fn turn_lines_hide_committed_thinking() {
+fn turn_lines_keep_committed_thinking_collapsed() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Thinking(ThinkingPart::hidden("checking context")),
+            TurnPart::Thinking(ThinkingPart::completed(
+                "checking context",
+                ThinkingKind::Hidden,
+                3_000,
+            )),
             TurnPart::Text("done".to_string()),
         ],
     };
@@ -1013,22 +1032,26 @@ fn turn_lines_hide_committed_thinking() {
         .map(line_text)
         .collect::<Vec<_>>();
 
+    assert_eq!(rendered[0], "∴︎ Thought for 3s (ctrl+o to expand thinking)");
     assert!(
         !rendered
             .iter()
             .any(|line| line.contains("checking context"))
     );
-    assert!(!rendered.iter().any(|line| line.contains("Thought")));
-    assert_eq!(rendered, ["done"]);
+    assert_eq!(rendered.last().map(String::as_str), Some("done"));
 }
 
 #[test]
-fn turn_lines_drop_committed_thinking_between_text_parts() {
+fn turn_lines_keep_committed_thinking_between_text_parts() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Text("before".to_string()),
-            TurnPart::Thinking(ThinkingPart::hidden("checking context")),
+            TurnPart::Thinking(ThinkingPart::completed(
+                "checking context",
+                ThinkingKind::Hidden,
+                2_000,
+            )),
             TurnPart::Text("after".to_string()),
         ],
     };
@@ -1038,17 +1061,34 @@ fn turn_lines_drop_committed_thinking_between_text_parts() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["before", "", "after"]);
-    assert!(!rendered.iter().any(|line| line.contains("Thought")));
-    assert!(!rendered.iter().any(|line| line.contains("checking")));
+    assert!(rendered.iter().any(|line| line == "before"));
+    assert!(rendered.iter().any(|line| line == "after"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "∴︎ Thought for 2s (ctrl+o to expand thinking)")
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("checking context"))
+    );
 }
 
 #[test]
-fn live_turn_lines_only_show_trailing_active_thinking() {
+fn live_turn_lines_show_active_thinking_timer() {
     let parts = vec![
-        TurnPart::Thinking(ThinkingPart::hidden("**Old thought**\n\nchecking context")),
+        TurnPart::Thinking(ThinkingPart::completed(
+            "old thought",
+            ThinkingKind::Hidden,
+            1_000,
+        )),
         TurnPart::Text("after old".to_string()),
-        TurnPart::Thinking(ThinkingPart::hidden("**Active thought**\n\nstill checking")),
+        TurnPart::Thinking(ThinkingPart::streaming(
+            "still checking",
+            ThinkingKind::Hidden,
+            false,
+        )),
     ];
 
     let rendered = render_parts(
@@ -1061,21 +1101,22 @@ fn live_turn_lines_only_show_trailing_active_thinking() {
     .map(line_text)
     .collect::<Vec<_>>();
 
-    assert!(!rendered.iter().any(|line| line.contains("Old thought")));
+    assert!(rendered.iter().any(|line| line.contains("Thought for 1s")));
     assert!(rendered.iter().any(|line| line == "after old"));
     assert!(
         rendered
             .iter()
-            .any(|line| line == "Thinking: Active thought")
+            .any(|line| line.contains("Thinking... (0s)"))
     );
-    assert_eq!(rendered.last().map(String::as_str), Some(""));
+    assert!(!rendered.iter().any(|line| line.contains("still checking")));
 }
 
 #[test]
-fn live_turn_lines_expand_trailing_active_summary_thinking() {
-    let parts = vec![TurnPart::Thinking(ThinkingPart::new(
+fn live_turn_lines_expand_active_raw_thinking() {
+    let parts = vec![TurnPart::Thinking(ThinkingPart::streaming(
         "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
-        ThinkingKind::Summary,
+        ThinkingKind::Hidden,
+        true,
     ))];
 
     let rendered = render_parts(
@@ -1091,7 +1132,12 @@ fn live_turn_lines_expand_trailing_active_summary_thinking() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "Thinking: Considering Cargo workspace")
+            .any(|line| line.contains("Thinking... (0s)"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Considering Cargo workspace"))
     );
     assert!(
         rendered
@@ -1518,7 +1564,11 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Thinking(ThinkingPart::hidden(String::new())),
+            TurnPart::Thinking(ThinkingPart::completed(
+                String::new(),
+                ThinkingKind::Hidden,
+                0,
+            )),
             TurnPart::Tool(search_tool("search-1", "needle", "src")),
         ],
     };
@@ -1538,7 +1588,7 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
             .iter()
             .any(|line| line == "  └ Search needle in src")
     );
-    assert!(!rendered.iter().any(|line| line.contains("Thought")));
+    assert!(rendered.iter().any(|line| line.contains("Thought for 0s")));
 }
 
 #[test]
@@ -1547,8 +1597,10 @@ fn summary_thinking_between_exploration_tools_is_visible() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Thinking(ThinkingPart::summary(
+            TurnPart::Thinking(ThinkingPart::completed(
                 "**Need another lookup**\n\nNeed the second file.",
+                ThinkingKind::Summary,
+                0,
             )),
             TurnPart::Tool(search_tool("search-1", "needle", "src")),
         ],
@@ -1565,8 +1617,8 @@ fn summary_thinking_between_exploration_tools_is_visible() {
         .expect("first exploration group should render");
     let summary = rendered
         .iter()
-        .position(|line| line.contains("Need the second file."))
-        .expect("summary should render between groups");
+        .position(|line| line.contains("Thought for 0s"))
+        .expect("collapsed thought should render between groups");
     let second_group = rendered
         .iter()
         .position(|line| line == "  └ Search needle in src")

@@ -1,9 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use cersei_types::ThinkingKind;
-use ratatui::text::{Line, Span};
-
 use crate::state::{ToolStatus, Turn, TurnPart, TurnRole};
+use ratatui::text::{Line, Span};
 
 use super::{
     super::theme,
@@ -165,7 +163,7 @@ fn render_part_segments(
             && matches!(part, TurnPart::Text(_))
             && is_final_part;
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
-            && matches!(part, TurnPart::Thinking(_))
+            && matches!(part, TurnPart::Thinking(thinking) if thinking.is_active())
             && is_final_part;
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
@@ -180,15 +178,17 @@ fn render_part_segments(
             TurnPart::Text(content) => vec![shared_lines(
                 TranscriptCell::Assistant { content }.display_lines(width),
             )],
-            TurnPart::Thinking(thinking)
-                if render_active_thinking || thinking.kind == ThinkingKind::Summary =>
-            {
+            TurnPart::Thinking(thinking) => {
                 vec![shared_lines(
                     TranscriptCell::Thinking {
                         content: &thinking.content,
-                        state: thinking_state,
-                        expanded: thinking.kind == ThinkingKind::Summary,
-                        kind: thinking.kind,
+                        state: if thinking.is_active() {
+                            ThinkingState::Streaming
+                        } else {
+                            ThinkingState::Complete
+                        },
+                        expanded: thinking.is_expanded(),
+                        elapsed_secs: thinking.elapsed_secs(),
                     }
                     .display_lines(width),
                 )]
@@ -202,8 +202,7 @@ fn render_part_segments(
             TurnPart::WorkDuration(duration) => {
                 vec![shared_lines(work_duration_lines(*duration, width))]
             }
-            TurnPart::Thinking(_)
-            | TurnPart::SubagentCompletion(_)
+            TurnPart::SubagentCompletion(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
             | TurnPart::BranchSummary(_) => Vec::new(),

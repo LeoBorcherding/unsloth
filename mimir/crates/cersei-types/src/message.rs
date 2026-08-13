@@ -96,6 +96,7 @@ pub enum ContentBlock {
         thinking: String,
         signature: String,
         kind: ThinkingKind,
+        duration_ms: u64,
         provider_metadata: ProviderMetadata,
     },
     RedactedThinking {
@@ -161,10 +162,12 @@ impl Serialize for ContentBlock {
                 thinking,
                 signature,
                 kind,
+                duration_ms,
                 provider_metadata,
             } => {
                 map.insert("type".into(), Value::String("thinking".into()));
                 map.insert("thinking".into(), Value::String(thinking.clone()));
+                map.insert("durationMs".into(), Value::Number((*duration_ms).into()));
                 if *kind != ThinkingKind::Hidden {
                     map.insert(
                         "kind".into(),
@@ -239,6 +242,7 @@ impl<'de> Deserialize<'de> for ContentBlock {
             "thinking" => Ok(Self::Thinking {
                 thinking: take_string(&mut map, "thinking")?,
                 kind: optional_value(&mut map, "kind")?.unwrap_or_default(),
+                duration_ms: take_value(&mut map, "durationMs")?,
                 signature: map
                     .remove("signature")
                     .and_then(|value| value.as_str().map(ToString::to_string))

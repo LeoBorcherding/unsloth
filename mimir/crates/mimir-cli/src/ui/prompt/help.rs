@@ -34,6 +34,10 @@ const HELP: HelpItem = HelpItem {
     key: "/help",
     description: "",
 };
+const THINKING: HelpItem = HelpItem {
+    key: "Ctrl+O",
+    description: " thinking",
+};
 
 pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffer) {
     if area.is_empty() {
@@ -44,13 +48,19 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     let active = app.state.view.is_streaming || app.is_compressing_context();
     let candidates: &[&[HelpItem]] = if active {
         &[
-            &[SEND, NEWLINE, INTERRUPT, HELP],
-            &[SEND, INTERRUPT, HELP],
+            &[SEND, NEWLINE, INTERRUPT, THINKING, HELP],
+            &[SEND, INTERRUPT, THINKING, HELP],
+            &[INTERRUPT, THINKING, HELP],
             &[INTERRUPT, HELP],
             &[HELP],
         ]
     } else {
-        &[&[SEND, NEWLINE, HELP], &[SEND, HELP], &[HELP]]
+        &[
+            &[SEND, NEWLINE, THINKING, HELP],
+            &[SEND, THINKING, HELP],
+            &[SEND, HELP],
+            &[HELP],
+        ]
     };
     let items = candidates
         .iter()

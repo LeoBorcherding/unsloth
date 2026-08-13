@@ -10,8 +10,8 @@ use cersei_types::{
 
 use super::AppState;
 use crate::state::{
-    CumulativeUsage, InputSurface, SubmittedPrompt, ThinkingPart, ToolCall, ToolStartedUpdate,
-    ToolStatus, TranscriptExpansion, TurnPart, TurnRole, finished_tool_for_test,
+    CumulativeUsage, InputSurface, SubmittedPrompt, ToolCall, ToolStartedUpdate, ToolStatus,
+    TranscriptExpansion, TurnPart, TurnRole, finished_tool_for_test,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -95,13 +95,15 @@ fn streaming_text_commits_to_assistant_turn() {
     assert!(!state.view.is_streaming);
     assert_eq!(state.transcript.turns.len(), 1);
     assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
-    assert_eq!(
-        state.transcript.turns[0].parts,
-        vec![
-            TurnPart::Text("hello".to_string()),
-            TurnPart::Thinking(ThinkingPart::hidden("thinking"))
-        ]
-    );
+    assert!(matches!(
+        state.transcript.turns[0].parts.as_slice(),
+        [TurnPart::Text(text), TurnPart::Thinking(thinking)]
+            if text == "hello"
+                && thinking.content == "thinking"
+                && thinking.kind == ThinkingKind::Hidden
+                && !thinking.is_active()
+                && !thinking.is_stopped()
+    ));
     assert!(state.transcript.progressing_parts().is_empty());
 }
 

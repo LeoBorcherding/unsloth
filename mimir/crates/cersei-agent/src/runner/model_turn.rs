@@ -735,10 +735,20 @@ async fn normalize_open_error(
     error: request::ModelAttemptError,
 ) -> Result<OpenAttemptOutcome> {
     let transition = match error {
-        request::ModelAttemptError::Cancelled { graceful: true } => {
-            ModelAttemptOutcome::Complete(request::cancelled_response(&state.request_bundle.model))
-        }
-        request::ModelAttemptError::Cancelled { graceful: false } => {
+        request::ModelAttemptError::Cancelled {
+            graceful: true,
+            response,
+        } => ModelAttemptOutcome::Complete(
+            response.unwrap_or_else(|| request::cancelled_response(&state.request_bundle.model)),
+        ),
+        request::ModelAttemptError::Cancelled {
+            graceful: false,
+            response: Some(response),
+        } => ModelAttemptOutcome::Complete(response),
+        request::ModelAttemptError::Cancelled {
+            graceful: false,
+            response: None,
+        } => {
             return Err(CerseiError::Cancelled);
         }
         request::ModelAttemptError::Boundary { boundary, response } => match boundary {
@@ -817,10 +827,20 @@ async fn normalize_collection_error(
     error: request::ModelAttemptError,
 ) -> Result<ModelAttemptOutcome> {
     match error {
-        request::ModelAttemptError::Cancelled { graceful: true } => Ok(
-            ModelAttemptOutcome::Complete(request::cancelled_response(&state.request_bundle.model)),
-        ),
-        request::ModelAttemptError::Cancelled { graceful: false } => Err(CerseiError::Cancelled),
+        request::ModelAttemptError::Cancelled {
+            graceful: true,
+            response,
+        } => Ok(ModelAttemptOutcome::Complete(response.unwrap_or_else(
+            || request::cancelled_response(&state.request_bundle.model),
+        ))),
+        request::ModelAttemptError::Cancelled {
+            graceful: false,
+            response: Some(response),
+        } => Ok(ModelAttemptOutcome::Complete(response)),
+        request::ModelAttemptError::Cancelled {
+            graceful: false,
+            response: None,
+        } => Err(CerseiError::Cancelled),
         request::ModelAttemptError::Boundary { boundary, response } => match boundary {
             crate::execution::ExecutionBoundary::WorkCutoff => Ok(ModelAttemptOutcome::Complete(
                 response.unwrap_or_else(|| {

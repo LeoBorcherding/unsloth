@@ -29,6 +29,9 @@ impl App {
         let local_escape = key_event.code == KeyCode::Escape
             && match input_surface {
                 InputSurface::TranscriptExpansion => true,
+                InputSurface::Overlay => {
+                    matches!(self.state.view.overlay, crate::state::Overlay::Commands(_))
+                }
                 InputSurface::UserRequest => self
                     .state
                     .transcript
@@ -55,6 +58,9 @@ impl App {
             UiAction::Global(GlobalAction::OpenCommands) => self.open_commands(),
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
+            UiAction::Global(GlobalAction::ToggleThinking) => {
+                self.state.toggle_thinking_expansion();
+            }
             UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
             }

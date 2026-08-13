@@ -20,6 +20,7 @@ pub(crate) enum GlobalAction {
     OpenCommands,
     InterruptOrQuit,
     TogglePlanView,
+    ToggleThinking,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +159,12 @@ impl UiAction {
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
             return Self::Global(GlobalAction::TogglePlanView);
+        }
+
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('o' | 'O'))
+        {
+            return Self::Global(GlobalAction::ToggleThinking);
         }
 
         match surface {
@@ -511,6 +518,23 @@ mod tests {
                     modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
                 ),
                 UiAction::Global(GlobalAction::InterruptOrQuit)
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_o_toggles_thinking_on_every_surface() {
+        for surface in [
+            InputSurface::Prompt,
+            InputSurface::TranscriptExpansion,
+            InputSurface::Overlay,
+        ] {
+            assert_eq!(
+                UiAction::from_key(
+                    surface,
+                    modified_key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+                ),
+                UiAction::Global(GlobalAction::ToggleThinking)
             );
         }
     }

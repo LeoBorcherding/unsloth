@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cersei_agent::events::ToolResultCompaction;
 use cersei_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
@@ -47,22 +47,69 @@ pub enum TurnPart {
 pub struct ThinkingPart {
     pub content: String,
     pub kind: ThinkingKind,
+    duration_ms: u64,
+    started_at: Option<Instant>,
+    stopped: bool,
+    expanded: bool,
 }
 
 impl ThinkingPart {
-    pub fn new(content: impl Into<String>, kind: ThinkingKind) -> Self {
+    pub fn streaming(content: impl Into<String>, kind: ThinkingKind, expanded: bool) -> Self {
         Self {
             content: content.into(),
             kind,
+            duration_ms: 0,
+            started_at: Some(Instant::now()),
+            stopped: false,
+            expanded,
         }
     }
 
-    pub fn hidden(content: impl Into<String>) -> Self {
-        Self::new(content, ThinkingKind::Hidden)
+    pub fn completed(content: impl Into<String>, kind: ThinkingKind, duration_ms: u64) -> Self {
+        Self {
+            content: content.into(),
+            kind,
+            duration_ms,
+            started_at: None,
+            stopped: true,
+            expanded: false,
+        }
     }
 
-    pub fn summary(content: impl Into<String>) -> Self {
-        Self::new(content, ThinkingKind::Summary)
+    pub fn duration_ms(&self) -> u64 {
+        self.started_at.map_or(self.duration_ms, |started_at| {
+            u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        self.duration_ms() / 1_000
+    }
+
+    pub const fn is_active(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    pub const fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub const fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub(crate) const fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.settle();
+        self.stopped = true;
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.duration_ms = self.duration_ms();
+        self.started_at = None;
     }
 }
 
@@ -930,30 +977,20 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
     }
 }
 
-pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str, kind: ThinkingKind) {
+pub(crate) fn push_thinking_part(
+    parts: &mut Vec<TurnPart>,
+    text: &str,
+    kind: ThinkingKind,
+    duration_ms: u64,
+) {
     if text.is_empty() {
         return;
     }
-
-    match parts.last_mut() {
-        Some(TurnPart::Thinking(existing)) if existing.kind == kind => {
-            existing.content.push_str(text);
-        }
-        Some(
-            TurnPart::SubagentCompletion(_)
-            | TurnPart::Thinking(_)
-            | TurnPart::Text(_)
-            | TurnPart::Tool(_)
-            | TurnPart::PlanReady(_)
-            | TurnPart::WorkDuration(_)
-            | TurnPart::Shell(_)
-            | TurnPart::Checkpoint(_)
-            | TurnPart::BranchSummary(_),
-        )
-        | None => {
-            parts.push(TurnPart::Thinking(ThinkingPart::new(text, kind)));
-        }
-    }
+    parts.push(TurnPart::Thinking(ThinkingPart::completed(
+        text,
+        kind,
+        duration_ms,
+    )));
 }
 
 pub(crate) fn find_tool_mut<'a>(
@@ -1125,12 +1162,17 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 thinking,
                 signature,
                 kind,
+                duration_ms,
                 ..
             } => {
                 if thinking.is_empty() && !signature.is_empty() {
-                    parts.push(TurnPart::Thinking(ThinkingPart::new(String::new(), kind)));
+                    parts.push(TurnPart::Thinking(ThinkingPart::completed(
+                        String::new(),
+                        kind,
+                        duration_ms,
+                    )));
                 } else {
-                    push_thinking_part(&mut parts, &thinking, kind);
+                    push_thinking_part(&mut parts, &thinking, kind, duration_ms);
                 }
             }
             ContentBlock::ToolCall {

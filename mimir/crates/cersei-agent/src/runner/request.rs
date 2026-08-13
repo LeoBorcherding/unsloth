@@ -69,6 +69,7 @@ pub(super) struct StreamRequestContext<'a> {
 pub(super) enum ModelAttemptError {
     Cancelled {
         graceful: bool,
+        response: Option<CompletionResponse>,
     },
 
     Boundary {
@@ -242,23 +243,37 @@ pub(super) async fn open_stream(
     grant: Option<crate::execution::RunnerGrant>,
 ) -> std::result::Result<(CompletionStream, StreamAccumulator), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
-        return Err(ModelAttemptError::Cancelled { graceful: false });
+        return Err(ModelAttemptError::Cancelled {
+            graceful: false,
+            response: None,
+        });
     }
     if graceful_cancel.is_cancelled() {
-        return Err(ModelAttemptError::Cancelled { graceful: true });
+        return Err(ModelAttemptError::Cancelled {
+            graceful: true,
+            response: None,
+        });
     }
 
     let complete_result = tokio::select! {
         biased;
         () = agent.runtime.cancel_token.cancelled() => {
-            return Err(ModelAttemptError::Cancelled { graceful: false });
+            return Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            });
         }
         () = run_cancel.cancelled() => {
-            return Err(ModelAttemptError::Cancelled { graceful: false });
+            return Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            });
         }
         () = graceful_cancel.cancelled() => {
             return Err(ModelAttemptError::Cancelled {
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
+
+                response: None,
             });
         }
         control = control_rx.recv() => {
@@ -270,6 +285,8 @@ pub(super) async fn open_stream(
             return Err(ModelAttemptError::Cancelled {
                 graceful: matches!(control, Some(AgentControl::Cancel))
                     && !cancel::hard_cancelled(agent, run_cancel),
+
+                response: None,
             });
         }
         () = tokio::time::sleep(MODEL_PROGRESS_TIMEOUT) => {
@@ -379,6 +396,31 @@ pub(super) fn provider_error_response(model: &str, error: &CerseiError) -> Compl
     }
 }
 
+fn hard_cancelled_stream_response(
+    accumulator: StreamAccumulator,
+    model: &str,
+    semantic_output: bool,
+) -> std::result::Result<CompletionResponse, ModelAttemptError> {
+    if !accumulator.has_output() {
+        return Err(ModelAttemptError::Cancelled {
+            graceful: false,
+            response: None,
+        });
+    }
+    accumulator
+        .into_cancelled_response(model)
+        .map_err(|error| ModelAttemptError::Failed {
+            error,
+            semantic_output,
+        })
+        .and_then(|response| {
+            Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: Some(response),
+            })
+        })
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "stream collection keeps the cancellation and boundary select loop together"
@@ -405,19 +447,19 @@ pub(super) async fn collect_stream_response(
 
     loop {
         if cancel::hard_cancelled(agent, run_cancel) {
-            return Err(ModelAttemptError::Cancelled { graceful: false });
+            return hard_cancelled_stream_response(accumulator, model, semantic_output);
         }
         tokio::select! {
             biased;
             () = agent.runtime.cancel_token.cancelled() => {
-                return Err(ModelAttemptError::Cancelled { graceful: false });
+                return hard_cancelled_stream_response(accumulator, model, semantic_output);
             }
             () = run_cancel.cancelled() => {
-                return Err(ModelAttemptError::Cancelled { graceful: false });
+                return hard_cancelled_stream_response(accumulator, model, semantic_output);
             }
             () = graceful_cancel.cancelled() => {
                 if cancel::hard_cancelled(agent, run_cancel) {
-                    return Err(ModelAttemptError::Cancelled { graceful: false });
+                    return hard_cancelled_stream_response(accumulator, model, semantic_output);
                 }
                 return accumulator
                     .into_cancelled_response(model)
@@ -430,7 +472,7 @@ pub(super) async fn collect_stream_response(
                 if matches!(control, Some(AgentControl::Cancel)) {
                     graceful_cancel.cancel();
                     if cancel::hard_cancelled(agent, run_cancel) {
-                        return Err(ModelAttemptError::Cancelled { graceful: false });
+                        return hard_cancelled_stream_response(accumulator, model, semantic_output);
                     }
                     return accumulator
                         .into_cancelled_response(model)
@@ -440,7 +482,7 @@ pub(super) async fn collect_stream_response(
                         });
                 }
                 run_cancel.cancel();
-                return Err(ModelAttemptError::Cancelled { graceful: false });
+                return hard_cancelled_stream_response(accumulator, model, semantic_output);
             }
             () = tokio::time::sleep_until(progress_deadline) => {
                 return Err(model_stalled("response stream", semantic_output));
@@ -476,13 +518,24 @@ pub(super) async fn collect_stream_response(
                                     semantic_output = event_is_semantic;
                                 }
                                 Err(ModelAttemptError::Boundary { .. }) => {}
-                                Err(ModelAttemptError::Cancelled { graceful: true }) => {
+                                Err(ModelAttemptError::Cancelled {
+                                    graceful: true, ..
+                                }) => {
                                     return accumulator
                                         .into_cancelled_response(model)
                                         .map_err(|error| ModelAttemptError::Failed {
                                             error,
                                             semantic_output,
                                         });
+                                }
+                                Err(ModelAttemptError::Cancelled {
+                                    graceful: false, ..
+                                }) => {
+                                    return hard_cancelled_stream_response(
+                                        accumulator,
+                                        model,
+                                        semantic_output,
+                                    );
                                 }
                                 Err(error) => return Err(error),
                             }
@@ -546,7 +599,9 @@ pub(super) async fn collect_stream_response(
                         response_started |= response_start.is_some();
                         semantic_output = event_is_semantic;
                     }
-                    Err(ModelAttemptError::Cancelled { graceful: true }) => {
+                    Err(ModelAttemptError::Cancelled {
+                        graceful: true, ..
+                    }) => {
                         return accumulator
                             .into_cancelled_response(model)
                             .map_err(|error| ModelAttemptError::Failed {
@@ -568,6 +623,11 @@ pub(super) async fn collect_stream_response(
                                 crate::execution::ExecutionBoundary::HardDeadline => deadline_response(response),
                             }),
                         });
+                    }
+                    Err(ModelAttemptError::Cancelled {
+                        graceful: false, ..
+                    }) => {
+                        return hard_cancelled_stream_response(accumulator, model, semantic_output);
                     }
                     Err(error) => return Err(error),
                 }
@@ -600,14 +660,22 @@ async fn process_stream_event_bounded(
     tokio::select! {
         biased;
         () = agent.runtime.cancel_token.cancelled() => {
-            Err(ModelAttemptError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            })
         }
         () = run_cancel.cancelled() => {
-            Err(ModelAttemptError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            })
         }
         () = graceful_cancel.cancelled() => {
             Err(ModelAttemptError::Cancelled {
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
+
+                response: None,
             })
         }
         () = tokio::time::sleep(EVENT_DELIVERY_TIMEOUT) => {
@@ -944,10 +1012,16 @@ pub(super) async fn wait_before_assistant_retry(
     error: &CerseiError,
 ) -> std::result::Result<(), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
-        return Err(ModelAttemptError::Cancelled { graceful: false });
+        return Err(ModelAttemptError::Cancelled {
+            graceful: false,
+            response: None,
+        });
     }
     if graceful_cancel.is_cancelled() {
-        return Err(ModelAttemptError::Cancelled { graceful: true });
+        return Err(ModelAttemptError::Cancelled {
+            graceful: true,
+            response: None,
+        });
     }
     let delay = assistant_retry_wait_duration(error, retry_count);
     tracing::warn!(
@@ -974,14 +1048,22 @@ pub(super) async fn wait_before_assistant_retry(
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),
         () = agent.runtime.cancel_token.cancelled() => {
-            Err(ModelAttemptError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            })
         }
         () = run_cancel.cancelled() => {
-            Err(ModelAttemptError::Cancelled { graceful: false })
+            Err(ModelAttemptError::Cancelled {
+                graceful: false,
+                response: None,
+            })
         }
         () = graceful_cancel.cancelled() => {
             Err(ModelAttemptError::Cancelled {
                 graceful: !cancel::hard_cancelled(agent, run_cancel),
+
+                response: None,
             })
         }
         control = control_rx.recv() => {
@@ -993,6 +1075,8 @@ pub(super) async fn wait_before_assistant_retry(
             Err(ModelAttemptError::Cancelled {
                 graceful: matches!(control, Some(AgentControl::Cancel))
                     && !cancel::hard_cancelled(agent, run_cancel),
+
+                response: None,
             })
         }
     }

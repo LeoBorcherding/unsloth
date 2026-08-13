@@ -632,6 +632,7 @@ mod tests {
                     thinking: "hidden-reasoning-secret".to_string(),
                     signature: "thinking-signature-secret".to_string(),
                     kind: ThinkingKind::Hidden,
+                    duration_ms: 0,
                     provider_metadata: metadata.clone(),
                 },
                 PersistedContentBlock::RedactedThinking {

@@ -8,7 +8,7 @@ use cersei_types::{
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 static NEXT_GENERATED_TOOL_CALL_ID: AtomicU64 = AtomicU64::new(1);
@@ -47,6 +47,7 @@ pub struct StreamAccumulator {
     partial_thinking: HashMap<usize, String>,
     partial_thinking_kinds: HashMap<usize, ThinkingKind>,
     partial_thinking_signatures: HashMap<usize, String>,
+    thinking_started_at: HashMap<usize, Instant>,
     block_types: HashMap<usize, String>,
     tool_call_ids: HashMap<usize, String>,
     tool_call_names: HashMap<usize, String>,
@@ -67,6 +68,7 @@ impl StreamAccumulator {
             partial_thinking: HashMap::new(),
             partial_thinking_kinds: HashMap::new(),
             partial_thinking_signatures: HashMap::new(),
+            thinking_started_at: HashMap::new(),
             block_types: HashMap::new(),
             tool_call_ids: HashMap::new(),
             tool_call_names: HashMap::new(),
@@ -92,6 +94,15 @@ impl StreamAccumulator {
                 provider_data,
             } => {
                 self.block_types.insert(index, block_type);
+                if self
+                    .block_types
+                    .get(&index)
+                    .is_some_and(|kind| kind == "thinking")
+                {
+                    self.thinking_started_at
+                        .entry(index)
+                        .or_insert_with(Instant::now);
+                }
                 if !provider_data.is_null() {
                     self.provider_data.insert(index, provider_data);
                 }
@@ -143,6 +154,12 @@ impl StreamAccumulator {
     }
 
     fn push_thinking(&mut self, index: usize, thinking: &str, kind: ThinkingKind) {
+        self.block_types
+            .entry(index)
+            .or_insert_with(|| "thinking".to_string());
+        self.thinking_started_at
+            .entry(index)
+            .or_insert_with(Instant::now);
         match self.partial_thinking_kinds.get(&index).copied() {
             Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => {}
             Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
@@ -188,6 +205,7 @@ impl StreamAccumulator {
                     .partial_thinking_kinds
                     .remove(&index)
                     .unwrap_or_default(),
+                duration_ms: self.take_thinking_duration_ms(index),
                 provider_metadata: self.take_provider_metadata(index).0,
             }),
             "redacted_thinking" | "redactedThinking" => Some(ContentBlock::RedactedThinking {
@@ -199,12 +217,20 @@ impl StreamAccumulator {
                 self.partial_thinking.remove(&index);
                 self.partial_thinking_kinds.remove(&index);
                 self.partial_thinking_signatures.remove(&index);
+                self.thinking_started_at.remove(&index);
                 self.tool_call_ids.remove(&index);
                 self.tool_call_names.remove(&index);
                 self.provider_data.remove(&index);
                 None
             }
         }
+    }
+
+    fn take_thinking_duration_ms(&mut self, index: usize) -> u64 {
+        self.thinking_started_at
+            .remove(&index)
+            .map(|started_at| u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
     }
 
     fn tool_call_id(&mut self, index: usize) -> String {
@@ -241,6 +267,7 @@ impl StreamAccumulator {
     ///
     /// Returns an error if message construction rejects the accumulated content.
     pub fn into_response(mut self) -> Result<super::CompletionResponse> {
+        self.finish_open_blocks();
         let mut content_blocks = std::mem::take(&mut self.content_blocks)
             .into_values()
             .collect::<Vec<_>>();
@@ -297,6 +324,15 @@ impl StreamAccumulator {
             usage: self.usage,
             stop_reason: response_stop_reason,
         })
+    }
+
+    #[must_use]
+    pub fn has_output(&self) -> bool {
+        !self.content_blocks.is_empty()
+            || !self.partial_text.is_empty()
+            || !self.partial_thinking.is_empty()
+            || !self.partial_thinking_signatures.is_empty()
+            || !self.thinking_started_at.is_empty()
     }
 
     /// Build a cancelled response from the stream content accumulated so far.
@@ -646,6 +682,51 @@ mod tests {
             panic!("expected tool call");
         };
         (id.clone(), name.clone())
+    }
+
+    #[test]
+    fn response_settles_unstopped_thinking_with_required_duration() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "reasoning".into(),
+            kind: ThinkingKind::Hidden,
+        });
+        accumulator
+            .thinking_started_at
+            .insert(0, Instant::now() - std::time::Duration::from_millis(1_250));
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { duration_ms, .. } if *duration_ms >= 1_250
+        ));
+    }
+
+    #[test]
+    fn cancelled_response_settles_unstopped_thinking_with_required_duration() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "reasoning".into(),
+            kind: ThinkingKind::Hidden,
+        });
+        accumulator
+            .thinking_started_at
+            .insert(0, Instant::now() - std::time::Duration::from_millis(1_250));
+
+        let response = accumulator.into_cancelled_response("test-model").unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert_eq!(response.stop_reason, StopReason::Cancelled);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { duration_ms, .. } if *duration_ms >= 1_250
+        ));
     }
 
     #[test]

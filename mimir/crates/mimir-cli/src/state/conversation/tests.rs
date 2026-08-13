@@ -345,6 +345,7 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
         ContentBlock::Thinking {
             thinking: String::new(),
             kind: ThinkingKind::Hidden,
+            duration_ms: 750,
 
             provider_metadata: cersei_types::ProviderMetadata::default(),
             signature: serde_json::json!({
@@ -380,6 +381,7 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::Thinking {
         thinking: "**Need another lookup**\n\nNeed the second file.".to_string(),
         kind: ThinkingKind::Summary,
+        duration_ms: 1_500,
 
         provider_metadata: cersei_types::ProviderMetadata::default(),
         signature: String::new(),
@@ -391,6 +393,7 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
         TurnPart::Thinking(ref thinking)
             if thinking.content.contains("Need the second file.")
                 && thinking.kind == ThinkingKind::Summary
+                && thinking.duration_ms() == 1_500
     ));
 }
 

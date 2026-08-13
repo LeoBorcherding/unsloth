@@ -73,6 +73,97 @@ fn stream_text(transcript: &mut TranscriptState, index: usize, text: &str) {
 }
 
 #[test]
+fn thinking_stop_freezes_and_preserves_expansion() {
+    let mut transcript = TranscriptState::default();
+    transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
+        index: 0,
+        thinking: "raw reasoning".to_string(),
+        kind: cersei_types::ThinkingKind::Hidden,
+    });
+    assert!(transcript.progressing_parts().iter().any(|part| {
+        matches!(part, TurnPart::Thinking(thinking) if thinking.is_active() && !thinking.is_expanded())
+    }));
+
+    assert!(transcript.toggle_thinking_expansion());
+    transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+    assert!(transcript.progressing_parts().iter().any(|part| {
+        matches!(part, TurnPart::Thinking(thinking) if !thinking.is_active() && thinking.is_expanded())
+    }));
+
+    assert!(transcript.commit_assistant());
+    assert!(matches!(
+        &transcript.turns[0].parts[0],
+        TurnPart::Thinking(thinking) if !thinking.is_active() && thinking.is_expanded()
+    ));
+}
+
+#[test]
+fn history_replacement_resets_thinking_expansion() {
+    let mut transcript = TranscriptState::default();
+    transcript.replace_history(&[Message::assistant_blocks(vec![
+        cersei_types::ContentBlock::Thinking {
+            thinking: "restored reasoning".to_string(),
+            signature: String::new(),
+            kind: cersei_types::ThinkingKind::Hidden,
+            duration_ms: 1_000,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        },
+    ])]);
+
+    assert!(transcript.toggle_thinking_expansion());
+    transcript.replace_history(&[Message::assistant_blocks(vec![
+        cersei_types::ContentBlock::Thinking {
+            thinking: "new restored reasoning".to_string(),
+            signature: String::new(),
+            kind: cersei_types::ThinkingKind::Hidden,
+            duration_ms: 2_000,
+            provider_metadata: cersei_types::ProviderMetadata::default(),
+        },
+    ])]);
+    assert!(matches!(
+        &transcript.turns[0].parts[0],
+        TurnPart::Thinking(thinking) if !thinking.is_expanded()
+    ));
+
+    assert!(transcript.toggle_thinking_expansion());
+    assert!(matches!(
+        &transcript.turns[0].parts[0],
+        TurnPart::Thinking(thinking) if thinking.is_expanded()
+    ));
+}
+
+#[test]
+fn commit_preserves_stopped_empty_thinking_but_drops_unfinished_placeholder() {
+    let mut stopped = TranscriptState::default();
+    stopped.apply_stream_event(&StreamEvent::ContentBlockStart {
+        index: 0,
+        block_type: "thinking".to_string(),
+        id: None,
+        name: None,
+        presentation: None,
+        provider_data: serde_json::Value::Null,
+    });
+    stopped.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+    assert!(stopped.commit_assistant());
+    assert!(matches!(
+        &stopped.turns[0].parts[0],
+        TurnPart::Thinking(thinking) if thinking.content.is_empty() && thinking.is_stopped()
+    ));
+
+    let mut unfinished = TranscriptState::default();
+    unfinished.apply_stream_event(&StreamEvent::ContentBlockStart {
+        index: 0,
+        block_type: "thinking".to_string(),
+        id: None,
+        name: None,
+        presentation: None,
+        provider_data: serde_json::Value::Null,
+    });
+    assert!(!unfinished.commit_assistant());
+    assert!(unfinished.turns.is_empty());
+}
+
+#[test]
 fn commit_assistant_moves_progressing_parts_to_ready_turn() {
     let mut transcript = TranscriptState::default();
 
@@ -495,7 +586,7 @@ fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
     let mut transcript = TranscriptState::default();
 
     assert!(
-        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "thinking".to_string(),
             id: None,

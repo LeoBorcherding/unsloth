@@ -442,6 +442,7 @@ mod tests {
                 thinking: "private reasoning tail".repeat(100),
                 signature: String::new(),
                 kind: cersei_types::ThinkingKind::Hidden,
+                duration_ms: 0,
                 provider_metadata: cersei_types::ProviderMetadata::default(),
             }]),
             Message::tool_result("later-tool", "shell", "tool output tail".repeat(100), false),
