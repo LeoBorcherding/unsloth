@@ -211,7 +211,7 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
         .iter()
         .filter(|turn| {
             turn.role == crate::state::TurnRole::System
-                && turn.text_content().contains(" completed:")
+                && turn.text_content().contains(" completed · attempt ")
         })
         .count();
     assert_eq!(completion_notices, 6);
@@ -256,7 +256,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
                 "agent",
                 &serde_json::json!({
                     "agent": "explore",
-                    "task": "Inspect auth",
+                    "brief": {"objective": "Inspect auth"},
                     "description": "Find auth files"
                 }),
                 ToolPresentation::new(ToolDisplayKind::Agent),
@@ -306,7 +306,7 @@ fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activit
             "agent",
             &serde_json::json!({
                 "agent": "explore",
-                "task": "Inspect auth",
+                "brief": {"objective": "Inspect auth"},
                 "description": "Research subscription flow",
                 "run_in_background": false
             }),
@@ -345,7 +345,7 @@ fn terminal_background_outcome_keeps_committed_launch_static_and_adds_one_notice
             "agent",
             &serde_json::json!({
                 "agent": "explore",
-                "task": "Inspect auth",
+                "brief": {"objective": "Inspect auth"},
                 "description": "Find auth files",
                 "run_in_background": true
             }),
@@ -1244,7 +1244,7 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
             "agent",
             &serde_json::json!({
                 "agent": "explore",
-                "task": "Inspect auth",
+                "brief": {"objective": "Inspect auth"},
                 "description": "Find auth files",
                 "run_in_background": false
             }),

@@ -437,16 +437,22 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     };
     let context = run.context_percent.unwrap_or_default();
     let full = format!(
-        "{remaining} · {} tools · {} token ({context}%{compactions})",
+        "attempt {} · {remaining} · {} tools · {} token ({context}%{compactions})",
+        run.attempt,
         run.tool_uses,
         compact_count(run.tokens)
     );
     let compact = format!(
-        "{remaining} · {} tools · {} · {context}%{compactions}",
+        "#{} · {remaining} · {} tools · {} · {context}%{compactions}",
+        run.attempt,
         run.tool_uses,
         compact_count(run.tokens)
     );
-    let minimal = format!("{remaining} · {}", compact_count(run.tokens));
+    let minimal = format!(
+        "#{} · {remaining} · {}",
+        run.attempt,
+        compact_count(run.tokens)
+    );
     [full, compact, minimal]
 }
 
@@ -671,6 +677,8 @@ mod tests {
             id: id.to_string(),
             agent: "explore".to_string(),
             description: description.to_string(),
+
+            attempt: 1,
             status,
             background,
             parent_tool_call_id: Some(format!("tool-{id}")),
@@ -832,7 +840,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ⠸ Explore  Find auth files · attempt 1 · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
                     "     ⎿  searching…",
                 ],
             ),
@@ -841,7 +849,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "└─ ⠸ Explore  Find auth files · #1 · 15m00s left · 12.4k",
                     "     ⎿  searching…",
                 ],
             ),

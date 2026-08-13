@@ -216,7 +216,7 @@ fn done_background_agent_launch_remains_a_static_receipt() {
         "agent",
         &serde_json::json!({
             "agent": "explore",
-            "task": "Inspect auth",
+            "brief": {"objective": "Inspect auth"},
             "description": "Find auth files",
             "run_in_background": true
         }),
@@ -376,7 +376,7 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
         "agent",
         &serde_json::json!({
             "agent": "explore",
-            "task": "Inspect auth",
+            "brief": {"objective": "Inspect auth"},
             "description": "Find auth files",
             "run_in_background": false
         }),

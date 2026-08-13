@@ -851,7 +851,7 @@ fn typed_completion_keeps_the_earlier_background_launch_static() {
                 name: "agent".to_string(),
                 arguments: serde_json::json!({
                     "agent": "explore",
-                    "task": "Trace auth",
+                    "brief": {"objective": "Trace auth"},
                     "description": "Trace auth callers",
                     "run_in_background": true
                 }),
@@ -903,7 +903,7 @@ fn typed_subagent_completion_renders_as_a_human_notice() {
     assert_eq!(turns[0].role, TurnRole::System);
     assert_eq!(
         turns[0].text_content(),
-        "● Explore completed: Trace auth callers\n  └ Found the call graph"
+        "● Explore completed · attempt 1: Trace auth callers\n  └ Found the call graph"
     );
     assert!(!turns[0].text_content().contains("agent-private-id"));
     assert!(!turns[0].text_content().contains("<subagent_completion>"));

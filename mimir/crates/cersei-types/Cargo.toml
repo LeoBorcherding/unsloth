@@ -9,6 +9,8 @@ description = "Provider-agnostic types for the Mimir coding-agent runtime"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+schemars = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }

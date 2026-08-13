@@ -41,14 +41,10 @@ impl StopPolicy {
     }
 
     pub(super) fn handle_after_tool_use(
-        session_mode: crate::SessionMode,
         tool_calls: &[FinishedTool],
-        plan_terminal_tool_seen: bool,
+        terminal_tool_seen: bool,
     ) -> StopDecision {
-        if session_mode != crate::SessionMode::Plan {
-            return StopDecision::Continue;
-        }
-        if plan_terminal_tool_seen {
+        if terminal_tool_seen {
             return StopDecision::Break;
         }
         if tool_calls.is_empty() {

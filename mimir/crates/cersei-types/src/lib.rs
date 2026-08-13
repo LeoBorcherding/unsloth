@@ -13,6 +13,7 @@ mod plan;
 mod runtime_context;
 mod session;
 mod stream;
+mod subagents;
 pub mod text;
 mod usage;
 
@@ -54,6 +55,13 @@ pub use runtime_context::{
 pub use session::{SessionBranchState, SessionInfo};
 #[doc(inline)]
 pub use stream::{StopReason, StreamEvent, ToolDefinition};
+#[doc(inline)]
+pub use subagents::{
+    FindingConfidence, ImplementationChange, ImplementationReport, InvestigationFinding,
+    InvestigationReport, PlanningReport, PlanningStage, ReviewFinding, ReviewReport,
+    ReviewSeverity, ReviewVerdict, SubagentBrief, SubagentEvidence, SubagentReport,
+    SubagentReportPayload, SubagentRole, VerificationResult,
+};
 #[doc(inline)]
 pub use usage::Usage;
 

@@ -574,6 +574,8 @@ mod tests {
                 id: "agent-ui-test".to_string(),
                 agent: "explore".to_string(),
                 description: description.to_string(),
+
+                attempt: 1,
                 status: crate::subagents::runs::SubagentStatus::Running,
                 background: true,
                 parent_tool_call_id: None,

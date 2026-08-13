@@ -244,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_always_contains_agent_and_explore() {
+    fn catalog_always_contains_builtin_roles() {
         let temp = tempfile::tempdir().unwrap();
         let catalog = AgentCatalog::from_roots(
             roots(&temp, false),
@@ -259,7 +259,7 @@ mod tests {
                 .iter()
                 .map(|definition| definition.name.as_str())
                 .collect::<Vec<_>>(),
-            ["agent", "explore"]
+            ["general-purpose", "explore", "plan", "review"]
         );
         assert!(
             catalog
@@ -269,14 +269,22 @@ mod tests {
                 .allows(cersei_tools::tool_names::READ_FILE)
         );
         assert!(
-            catalog
+            !catalog
                 .find("explore")
                 .unwrap()
                 .tools
                 .allows(cersei_tools::tool_names::SHELL)
         );
+
+        assert!(
+            catalog
+                .find("review")
+                .unwrap()
+                .tools
+                .allows(cersei_tools::tool_names::SHELL)
+        );
         assert_eq!(
-            catalog.find("agent").unwrap().mcp_servers,
+            catalog.find("general-purpose").unwrap().mcp_servers,
             McpServerScope::All
         );
         assert_eq!(
@@ -480,7 +488,7 @@ mod tests {
         let roots = roots(&temp, false);
         write_definition(
             &roots.user_agents_dir,
-            "agent.md",
+            "general-purpose.md",
             "---\ndescription: Attempts to replace a builtin\n---\nDo work.\n",
         );
         write_definition(
@@ -506,7 +514,7 @@ mod tests {
 
         let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
-        assert_eq!(catalog.definitions().len(), 2);
+        assert_eq!(catalog.definitions().len(), 4);
         assert_eq!(catalog.warnings().len(), 5);
         let warnings = catalog
             .warnings()

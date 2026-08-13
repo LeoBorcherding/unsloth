@@ -1319,6 +1319,9 @@ mod tests {
             &ToolResult::success("submitted"),
             &details,
         );
+
+        // `record_tool_results` marks successful configured terminal tools before stop evaluation.
+        state.terminal_tool_seen = true;
         assert!(matches!(
             event,
             Some(crate::events::SessionEvent::Plan(
@@ -1326,11 +1329,7 @@ mod tests {
             ))
         ));
         assert_eq!(
-            super::super::stop::StopPolicy::handle_after_tool_use(
-                state.tool_ctx.session_mode,
-                &[],
-                state.plan_terminal_tool_seen,
-            ),
+            super::super::stop::StopPolicy::handle_after_tool_use(&[], state.terminal_tool_seen,),
             super::super::stop::StopDecision::Break
         );
     }

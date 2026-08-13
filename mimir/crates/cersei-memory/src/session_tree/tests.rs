@@ -238,10 +238,12 @@ fn prompt_command_round_trips_subagent_completion_context() {
             "agent": "explore",
             "description": "Trace auth callers",
             "status": "completed",
+            "attempt": 1,
             "changedFiles": ["src/auth.rs"],
             "omittedChangedFiles": 2,
             "resultPreview": "Found the call graph",
-            "resultTruncated": true
+            "resultTruncated": true,
+            "report": null
         }],
         "images": [],
         "promptIntent": "continue",

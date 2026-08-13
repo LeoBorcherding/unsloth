@@ -10,7 +10,9 @@ use cersei_memory::{
 use futures::{StreamExt, TryStreamExt, stream};
 
 use cersei_provider::{CompletionRequest, ProviderOptions};
-use cersei_types::{CerseiError, Message, Result, SubagentRunPresentation, SubagentRunStatus};
+use cersei_types::{
+    CerseiError, Message, Result, SubagentReport, SubagentRunPresentation, SubagentRunStatus,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -54,9 +56,13 @@ const VIEWED_SECTION_CHARS: usize = 60_000;
 const CHANGE_SECTION_CHARS: usize = 12_000;
 const ARTIFACT_SECTION_CHARS: usize = 8_000;
 const SUBAGENT_SECTION_CHARS: usize = 12_000;
+
+const CHECKPOINT_REPORT_CHARS: usize = 1_200;
 const TOOL_SECTION_CHARS: usize = 10_000;
 const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
 const TRUNCATION_MARKER: &str = "...[truncated]";
+
+pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
 const ACTIVE_CHECKPOINT_FOOTER: &str = "Before editing a previously viewed file, reread the affected path/range with include_anchors=true; checkpoint facts intentionally omit temporary anchor prefixes.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
@@ -789,8 +795,12 @@ impl HistoryProcessor {
             let live_active_status = (kind == CheckpointKind::ActiveRun)
                 .then(|| agent.runtime.tool_runtime.get_status_update());
             let checkpoint_text = facts.render_for(trigger, kind);
-            let checkpoint_details =
+            let mut checkpoint_details =
                 crate::runner::tool_output::checkpoint_artifact_details(&facts.artifacts);
+            checkpoint_details["history_checkpoint"] = serde_json::Value::Bool(true);
+
+            checkpoint_details[CHECKPOINT_ISSUE_UPDATES_KEY] =
+                serde_json::json!(facts.issue_updates(trigger));
             let mut messages = vec![Message::user_with_details(
                 checkpoint_text,
                 checkpoint_details,
@@ -939,6 +949,8 @@ fn checkpoint_eligible(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CheckpointFacts {
     tasks: Vec<TaskFact>,
+
+    issue_updates: Vec<String>,
     commands: Vec<CommandFact>,
     viewed_code: Vec<ViewedCodeFact>,
     changes: Vec<ChangeFact>,
@@ -1000,12 +1012,16 @@ struct SubagentFact {
     agent: String,
     description: String,
     status: SubagentRunStatus,
+    #[serde(default = "default_attempt", skip_serializing_if = "is_first_attempt")]
+    attempt: u32,
     result_preview: String,
     result_truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     changed_files: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     omitted_changed_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<SubagentReport>,
 }
 
 impl SubagentFact {
@@ -1015,10 +1031,38 @@ impl SubagentFact {
             agent: bounded(&run.agent, FIELD_CHARS),
             description: bounded(&run.description, FIELD_CHARS),
             status: run.status,
+
+            attempt: run.attempt,
             result_preview: String::new(),
             result_truncated: false,
             changed_files: Vec::new(),
             omitted_changed_files: 0,
+
+            report: None,
+        }
+    }
+
+    fn from_completion(completion: &cersei_types::PromptCommandSubagentCompletion) -> Self {
+        Self {
+            agent_id: bounded(completion.agent_id(), FIELD_CHARS),
+            agent: bounded(completion.agent(), FIELD_CHARS),
+            description: bounded(completion.description(), FIELD_CHARS),
+            status: completion.status(),
+            attempt: completion.run.attempt,
+            result_preview: bounded(
+                &sanitize_factual_text(completion.result_preview()),
+                FIELD_CHARS,
+            ),
+            result_truncated: completion.result_truncated(),
+            changed_files: completion
+                .changed_files()
+                .iter()
+                .map(|path| bounded(path, FIELD_CHARS))
+                .collect(),
+            omitted_changed_files: completion.omitted_changed_files(),
+            report: completion
+                .report()
+                .and_then(|report| bounded_report(report, CHECKPOINT_REPORT_CHARS)),
         }
     }
 }
@@ -1030,15 +1074,77 @@ struct ToolOutcomeFact {
     outcome: String,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if predicates receive field references"
-)]
+fn report_from_details(details: &serde_json::Value) -> Option<SubagentReport> {
+    let report = serde_json::from_value(details.get("subagent_report")?.clone()).ok()?;
+    bounded_report(&report, CHECKPOINT_REPORT_CHARS)
+}
+
+fn bounded_report(report: &SubagentReport, max_chars: usize) -> Option<SubagentReport> {
+    let mut value = serde_json::to_value(report).ok()?;
+    if serde_json::to_string(&value).ok()?.chars().count() <= max_chars {
+        return Some(report.clone());
+    }
+    for (items, chars) in [(16, 512), (8, 384), (4, 256), (2, 128), (1, 64)] {
+        compact_report_value(&mut value, items, chars);
+        if serde_json::to_string(&value).ok()?.chars().count() <= max_chars {
+            let report = serde_json::from_value::<SubagentReport>(value).ok()?;
+            report.validate().ok()?;
+            return Some(report);
+        }
+    }
+    None
+}
+
+fn compact_report_value(value: &mut serde_json::Value, max_items: usize, max_chars: usize) {
+    match value {
+        serde_json::Value::String(text) if text.chars().count() > max_chars => {
+            *text = cersei_types::text::take_chars(text, max_chars);
+        }
+        serde_json::Value::Array(items) => {
+            items.truncate(max_items);
+            for item in items {
+                compact_report_value(item, max_items, max_chars);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for value in fields.values_mut() {
+                compact_report_value(value, max_items, max_chars);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+const fn default_attempt() -> u32 {
+    1
+}
+
+const fn is_first_attempt(value: &u32) -> bool {
+    *value == 1
+}
+
 impl CheckpointFacts {
+    fn issue_updates(&self, trigger: SessionCompactionTrigger) -> Vec<String> {
+        if !self.issue_updates.is_empty() {
+            return crate::history_compression::bounded_issue_updates(self.issue_updates.clone());
+        }
+        crate::history_compression::bounded_issue_updates(
+            selected_tasks(&self.tasks, trigger)
+                .into_iter()
+                .flat_map(|task| {
+                    std::iter::once(task.request).chain(
+                        task.follow_ups
+                            .into_iter()
+                            .map(|follow_up| follow_up.prompt),
+                    )
+                }),
+        )
+    }
+
     async fn from_snapshot(
         snapshot: &SessionProjectionSnapshot,
         summary: &SummaryRuntime,
@@ -1140,21 +1246,27 @@ impl CheckpointFacts {
         }
         match semantic_user_turn(text) {
             SemanticUserTurn::Request(request) if !request.is_empty() => {
+                if !self.issue_updates.is_empty() {
+                    self.issue_updates.push(request.clone());
+                }
                 self.tasks.push(TaskFact {
-                    request: bounded(&request, TASK_CHARS),
+                    request,
                     follow_ups: Vec::new(),
                     outcome: None,
                 });
             }
             SemanticUserTurn::FollowUp(prompt) if !prompt.is_empty() => {
+                if !self.issue_updates.is_empty() {
+                    self.issue_updates.push(prompt.clone());
+                }
                 if let Some(task) = self.tasks.last_mut() {
                     task.follow_ups.push(FollowUpFact {
-                        prompt: bounded(&prompt, TASK_CHARS),
+                        prompt,
                         response: None,
                     });
                 } else {
                     self.tasks.push(TaskFact {
-                        request: bounded(&prompt, TASK_CHARS),
+                        request: prompt,
                         follow_ups: Vec::new(),
                         outcome: None,
                     });
@@ -1264,13 +1376,12 @@ impl CheckpointFacts {
             };
             let presentation = cersei_tools::ToolPresentation::from_details(&result.details)?;
             let run = presentation.subagent?;
-            if !run.background {
-                return None;
-            }
-            if result.tool_name == "agent" && !run.status.is_terminal() {
+            if result.tool_name == "agent" && run.background && !run.status.is_terminal() {
                 return Some(SubagentFact::from_run(&run));
             }
-            if result.tool_name != "get_subagent_result" || !run.status.is_terminal() {
+            if !run.status.is_terminal()
+                || !matches!(result.tool_name.as_str(), "agent" | "get_subagent_result")
+            {
                 return None;
             }
             let result_preview = sanitize_factual_text(&result.display_content_text());
@@ -1278,6 +1389,8 @@ impl CheckpointFacts {
             let mut fact = SubagentFact::from_run(&run);
             fact.result_preview = bounded(&result_preview, FIELD_CHARS);
             fact.result_truncated = result_truncated;
+
+            fact.report = report_from_details(&result.details);
             Some(fact)
         }) {
             self.upsert_subagent(fact);
@@ -1288,23 +1401,7 @@ impl CheckpointFacts {
             .iter()
             .flat_map(|command| &command.subagent_completions)
         {
-            let fact = SubagentFact {
-                agent_id: bounded(completion.agent_id(), FIELD_CHARS),
-                agent: bounded(completion.agent(), FIELD_CHARS),
-                description: bounded(completion.description(), FIELD_CHARS),
-                status: completion.status(),
-                result_preview: bounded(
-                    &sanitize_factual_text(completion.result_preview()),
-                    FIELD_CHARS,
-                ),
-                result_truncated: completion.result_truncated(),
-                changed_files: completion
-                    .changed_files()
-                    .iter()
-                    .map(|path| bounded(path, FIELD_CHARS))
-                    .collect(),
-                omitted_changed_files: completion.omitted_changed_files(),
-            };
+            let fact = SubagentFact::from_completion(completion);
             self.upsert_subagent(fact);
         }
     }
@@ -1483,7 +1580,18 @@ fn recover_checkpoint(
     }) else {
         return (CheckpointFacts::default(), entries);
     };
-    let facts = CheckpointFacts::recover(&checkpoint.message.model_text());
+    let mut facts = CheckpointFacts::recover(&checkpoint.message.model_text());
+    if let Message::User(user) = &checkpoint.message {
+        facts.issue_updates = user
+            .details
+            .get(CHECKPOINT_ISSUE_UPDATES_KEY)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_string)
+            .collect();
+    }
     let raw_start = entries
         .iter()
         .rposition(|entry| entry.entry_id() == checkpoint.entry_id)
@@ -1992,6 +2100,8 @@ fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: &SessionEve
 mod tests {
     use super::*;
 
+    use crate::history_compression::{CHECKPOINT_ISSUE_UPDATE_CHARS, CHECKPOINT_ISSUE_UPDATES};
+
     use std::sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -2103,6 +2213,53 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_issue_updates_keep_the_origin_and_latest_user_decisions() {
+        let mut facts = CheckpointFacts::default();
+        facts.ingest_user("<issue_description>Original task</issue_description>");
+        for index in 0..10 {
+            facts.ingest_user(&format!("<issue_update>Decision {index}</issue_update>"));
+        }
+
+        let updates = facts.issue_updates(SessionCompactionTrigger::Automatic);
+
+        assert_eq!(updates.len(), CHECKPOINT_ISSUE_UPDATES);
+        assert_eq!(updates[0], "Original task");
+        assert_eq!(updates.last().map(String::as_str), Some("Decision 9"));
+        assert!(!updates.iter().any(|update| update == "Decision 0"));
+        assert!(
+            updates
+                .iter()
+                .map(|update| update.chars().count())
+                .sum::<usize>()
+                <= CHECKPOINT_ISSUE_UPDATE_CHARS
+        );
+    }
+
+    #[test]
+    fn preserved_issue_chain_uses_full_budget_after_task_summary_compaction() {
+        let origin = format!("ORIGIN-{}-END", "x".repeat(7_000));
+        let latest = format!("LATEST-{}-END", "y".repeat(7_000));
+        let facts = CheckpointFacts {
+            issue_updates: vec![origin.clone(), latest.clone()],
+            tasks: vec![TaskFact {
+                request: cersei_types::text::take_chars(&origin, TASK_CHARS),
+                follow_ups: vec![FollowUpFact {
+                    prompt: cersei_types::text::take_chars(&latest, TASK_CHARS),
+                    response: None,
+                }],
+                outcome: None,
+            }],
+            ..CheckpointFacts::default()
+        };
+
+        let updates = facts.issue_updates(SessionCompactionTrigger::Automatic);
+
+        assert_eq!(updates.len(), 2);
+        assert!(updates[0].chars().count() > TASK_CHARS);
+        assert!(updates[1].ends_with("-END"));
+    }
+
+    #[test]
     fn subagent_checkpoint_upserts_terminal_records_and_preserves_ids_and_truncation() {
         let mut replaced = SubagentRunPresentation::new(
             "agent-replaced",
@@ -2144,11 +2301,35 @@ mod tests {
             "Trace auth",
             SubagentRunStatus::Completed,
         );
+
+        terminal.attempt = 2;
         terminal.background = true;
+        let report: SubagentReport = serde_json::from_value(serde_json::json!({
+            "role": "explore",
+            "summary": "Found auth callers",
+            "payload": {
+                "kind": "investigation",
+                "data": {
+                    "findings": [{
+                        "claim": "Authentication reaches the router",
+                        "evidence": [{
+                            "path": "src/auth.rs",
+                            "symbol": "route_auth",
+                            "detail": "The caller forwards validated state"
+                        }],
+                        "confidence": "high"
+                    }],
+                    "uncertainties": [],
+                    "recommended_next_steps": []
+                }
+            }
+        }))
+        .expect("typed report");
         let completion =
             cersei_types::PromptCommandSubagentCompletion::from_run(terminal, "Found auth callers")
                 .with_changed_files(["src/auth.rs".to_string()], 2)
-                .with_result_truncated(true);
+                .with_result_truncated(true)
+                .with_report(report.clone());
         let command = crate::RunInput::subagent_completion_follow_up([completion])
             .prompt_command("completion", cersei_memory::PromptCommandStatus::Completed);
         let model_messages = entries.iter().map(ProjectedSessionEntry::message).collect();
@@ -2189,6 +2370,9 @@ mod tests {
         assert!(facts.subagents[1].result_truncated);
         assert_eq!(facts.subagents[1].changed_files, ["src/auth.rs"]);
         assert_eq!(facts.subagents[1].omitted_changed_files, 2);
+
+        assert_eq!(facts.subagents[1].attempt, 2);
+        assert_eq!(facts.subagents[1].report.as_ref(), Some(&report));
 
         let rendered = facts.render(SessionCompactionTrigger::Automatic);
         assert!(rendered.contains("## SUBAGENTS"));

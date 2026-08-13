@@ -12,13 +12,15 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_agent::{Agent, RunSkill, contract::SkillSummary};
+use cersei_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext, ToolDisplayKind,
     ToolOutputProfile, ToolPresentation, ToolResult,
 };
-use cersei_types::{BuildSubmode, ModeCandidates, Role, StopReason, StreamEvent, TurnMode, Usage};
+use cersei_types::{
+    BuildSubmode, ModeCandidates, Role, SessionMode, StopReason, StreamEvent, TurnMode, Usage,
+};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
@@ -34,6 +36,27 @@ use cersei_provider::registry::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
+#[test]
+fn attempt_history_keeps_only_compact_recent_summaries() {
+    let mut history = Vec::new();
+    let attempts = u32::try_from(ATTEMPT_HISTORY_LIMIT).expect("history limit fits u32") + 3;
+    for attempt in 1..=attempts {
+        push_attempt_summary(
+            &mut history,
+            SubagentAttemptSummary {
+                attempt,
+                status: SubagentStatus::Completed,
+                description: format!("attempt {attempt}"),
+                summary: format!("summary {attempt}"),
+            },
+        );
+    }
+
+    assert_eq!(history.len(), ATTEMPT_HISTORY_LIMIT);
+    assert_eq!(history[0].attempt, 4);
+    assert_eq!(history.last().map(|item| item.attempt), Some(11));
+}
 
 #[test]
 fn context_percent_uses_the_complete_request_frame() {
@@ -123,6 +146,33 @@ async fn unbounded_parent_uses_documented_default_timeout() {
     assert_eq!(
         allocation.timeout(),
         Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuation_uses_the_resolved_timeout_ceiling_after_a_short_parent_grant() {
+    let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
+    runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
+    let mut initial = launch("short parent attempt", false, 300);
+    initial.attempt.allocation = SubagentAllocation::new(
+        initial.timeout_ceiling,
+        Some(cersei_tools::InvocationDeadline::new(
+            tokio::time::Instant::now() + Duration::from_secs(40),
+        )),
+    )
+    .expect("short parent grant");
+    let run_id = runs.launch(initial).expect("initial launch");
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.timeout,
+        Duration::from_secs(30)
+    );
+
+    let continuation = launch("full continuation", false, 300);
+    runs.continue_handle(&run_id, continuation_request(continuation))
+        .expect("continuation should use the retained ceiling");
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.timeout,
+        Duration::from_mins(5)
     );
 }
 
@@ -435,6 +485,104 @@ impl Provider for RepeatingTextProvider {
         Ok(text_stream(&self.text, self.stop_reason.clone()))
     }
 }
+#[derive(Clone)]
+struct SequencedTextProvider {
+    responses: Arc<Vec<Arc<str>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for SequencedTextProvider {
+    fn name(&self) -> &'static str {
+        "sequenced-subagent-test"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(
+        &self,
+        _request: CompletionRequest,
+    ) -> cersei_types::Result<CompletionStream> {
+        let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        let response = self.responses.get(index).cloned().unwrap_or_default();
+        Ok(text_stream(&response, StopReason::EndTurn))
+    }
+}
+
+#[derive(Clone, Default)]
+struct TypedReportProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl TypedReportProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("typed report request lock poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Provider for TypedReportProvider {
+    fn name(&self) -> &'static str {
+        "typed-report-test"
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("typed report request lock poisoned")
+            .push(request);
+        let attempt = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(tool_call_input_stream(
+            cersei_tools::tool_names::REPORT_SUBAGENT_RESULT,
+            &serde_json::json!({
+                "role": "explore",
+                "summary": format!("typed report attempt {attempt}"),
+                "payload": {
+                    "kind": "investigation",
+                    "data": {
+                        "findings": [{
+                            "claim": format!("claim from attempt {attempt}"),
+                            "evidence": [{
+                                "path": "src/lib.rs",
+                                "symbol": "run",
+                                "detail": "provider-captured evidence"
+                            }],
+                            "confidence": "high"
+                        }],
+                        "uncertainties": [],
+                        "recommended_next_steps": []
+                    }
+                }
+            }),
+        ))
+    }
+}
 
 #[derive(Clone, Default)]
 struct SteeringProvider {
@@ -595,8 +743,8 @@ fn controlled_runs_with_sink(
             let (release_tx, release_rx) = oneshot::channel();
             started_tx
                 .send((
-                    launch.description.clone(),
-                    launch.run_in_background,
+                    launch.attempt.description.clone(),
+                    launch.attempt.run_in_background,
                     release_tx,
                 ))
                 .map_err(|_| "build-start receiver closed".to_string())?;
@@ -639,9 +787,41 @@ fn test_connection() -> Connection {
 
 fn launch(description: &str, background: bool, timeout_seconds: u32) -> SubagentLaunch {
     SubagentLaunch {
-        agent: "agent".to_string(),
-        task: format!("Complete {description}"),
-        description: description.to_string(),
+        agent: "general-purpose".to_string(),
+        role: None,
+        report_sink: None,
+        attempt: SubagentAttemptInput {
+            brief: cersei_types::SubagentBrief {
+                objective: format!("Complete {description}"),
+                scope: None,
+                known_findings: Vec::new(),
+                constraints: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                verification: Vec::new(),
+            },
+            parent_context: cersei_agent::DelegationContextSnapshot {
+                current_request: format!("Complete {description}"),
+                references: Vec::new(),
+                skills: Vec::new(),
+                task_intent: TaskIntent::CodeTask,
+                plan_markdown: None,
+                plan_artifact: None,
+                issue_updates: Vec::new(),
+                parent_session_mode: SessionMode::Build,
+                parent_turn_mode: TurnMode::Build(BuildSubmode::Code),
+            },
+            description: description.to_string(),
+            allocation: SubagentAllocation::new(
+                NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
+                None,
+            )
+            .expect("test allocation should succeed"),
+            run_in_background: background,
+            parent_tool_call_id: None,
+        },
+
+        role_context: None,
+        working_dir: std::env::current_dir().expect("test working directory"),
         role_prompt: "Return the requested test result.".to_string(),
         mode_selection: cersei_agent::turn_mode::code_task_selection(),
         connection: test_connection(),
@@ -649,21 +829,30 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         mcp_servers: crate::subagents::definition::McpServerScope::None,
         preloaded_skills: Vec::new(),
         reasoning_level: None,
-        allocation: SubagentAllocation::new(
-            NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
-            None,
-        )
-        .expect("test allocation should succeed"),
-        run_in_background: background,
-        parent_tool_call_id: None,
+        timeout_ceiling: NonZeroU64::new(u64::from(timeout_seconds))
+            .expect("test timeout is positive"),
+    }
+}
+
+fn continuation_request(launch: SubagentLaunch) -> SubagentAttemptRequest {
+    let attempt = launch.attempt;
+    SubagentAttemptRequest {
+        brief: attempt.brief,
+        parent_context: attempt.parent_context,
+        description: attempt.description,
+        run_in_background: attempt.run_in_background,
+        parent_invocation_deadline: None,
+        parent_tool_call_id: attempt.parent_tool_call_id,
     }
 }
 
 fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     SubagentSnapshot {
         id: id.to_string(),
-        agent: "agent".to_string(),
+        agent: "general-purpose".to_string(),
         description: "Lifecycle probe".to_string(),
+
+        attempt: 1,
         status: SubagentStatus::Running,
         background,
         parent_tool_call_id: None,
@@ -972,6 +1161,46 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
     assert!(!expired_widget.contains("immediate builder failure"));
 }
 
+fn tool_call_input_stream(tool_name: &str, input: &serde_json::Value) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(8);
+    let tool_name = tool_name.to_string();
+    let input = input.to_string();
+    tokio::spawn(async move {
+        for event in [
+            StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "test-model".to_string(),
+            },
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("tool-call-1".to_string()),
+                name: Some(tool_name),
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: input,
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Usage::default()
+                }),
+            },
+            StreamEvent::MessageStop,
+        ] {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    CompletionStream::new(rx)
+}
+
 fn tool_call_stream(tool_name: &str) -> CompletionStream {
     let (tx, rx) = mpsc::channel(8);
     let events = [
@@ -1246,7 +1475,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
     let (runs, mut starts) = controlled_runs(1);
     runs.set_types(vec![SubagentType {
-        name: "agent".to_string(),
+        name: "general-purpose".to_string(),
         description: "Test agent".to_string(),
         plan_eligible: false,
         built_in: true,
@@ -1292,6 +1521,7 @@ async fn wait_registration_cannot_miss_completion_before_await() {
         0,
         "wait-race",
         "finished".to_string(),
+        None,
         false,
         "wait-session",
     );
@@ -1374,6 +1604,242 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
 }
 
 #[tokio::test]
+async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
+    let runs = SubagentRuns::new("continuation-session", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let run_id = runs
+        .launch(launch("inspect original path", false, 10))
+        .expect("first attempt should launch");
+    while observed_provider.call_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+
+    let live_attempt = launch("inspect refreshed path", false, 10);
+    let error = runs
+        .continue_handle(&run_id, continuation_request(live_attempt))
+        .expect_err("a live handle must be steered rather than continued");
+    assert!(error.contains("send_subagent_message"));
+
+    observed_provider.release(1);
+    let first = wait_outcome(&runs, &run_id).await;
+    assert_eq!(first.snapshot.attempt, 1);
+    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+
+    let mut continuation = launch("inspect refreshed path", true, 10);
+    continuation.attempt.brief.known_findings =
+        vec!["The first pass located the owning module".to_string()];
+    continuation.attempt.parent_context.current_request =
+        "The parent changed the target to the restore path".to_string();
+    let continued_id = runs
+        .continue_handle(&run_id, continuation_request(continuation))
+        .expect("terminal handle should continue");
+    assert_eq!(continued_id, run_id);
+    while observed_provider.call_count() < 2 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+
+    let second = wait_outcome(&runs, &run_id).await;
+    assert_eq!(second.snapshot.attempt, 2);
+    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.attempt_history.len(), 1);
+    assert_eq!(second.attempt_history[0].attempt, 1);
+
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 2);
+    let second_text = requests[1]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(second_text.contains("Complete inspect original path"));
+    assert!(second_text.contains("Complete inspect refreshed path"));
+    assert!(second_text.contains("The first pass located the owning module"));
+    assert!(second_text.contains("The parent changed the target to the restore path"));
+}
+
+#[tokio::test]
+async fn typed_report_history_reaches_the_next_provider_request() {
+    let runs = SubagentRuns::new("typed-report-continuation", 1, |_| {});
+    let provider = TypedReportProvider::default();
+    let observed = provider.clone();
+    runs.set_builder(move |request| {
+        let provider = provider.clone();
+        async move {
+            let role = request.launch.role.expect("built-in role");
+            let sink = request.launch.report_sink.clone().expect("report sink");
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .tool(cersei_tools::subagent_report::ReportSubagentResultTool::new(role))
+                .subagent_report_sink(sink)
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+
+    let mut initial = launch("typed first attempt", false, 10);
+    initial.role = Some(cersei_types::SubagentRole::Explore);
+    initial.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    let run_id = runs.launch(initial).expect("first attempt");
+    let first = wait_outcome(&runs, &run_id).await;
+    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(
+        first.report.as_ref().map(|report| report.summary.as_str()),
+        Some("typed report attempt 1")
+    );
+
+    let continuation = launch("typed second attempt", false, 10);
+    runs.continue_handle(&run_id, continuation_request(continuation))
+        .expect("continuation");
+    let second = wait_outcome(&runs, &run_id).await;
+    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.attempt_history.len(), 1);
+    assert_eq!(second.attempt_history[0].summary, "typed report attempt 1");
+
+    let requests = observed.requests();
+    assert_eq!(requests.len(), 2);
+    let second_text = requests[1]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(second_text.contains("typed report attempt 1"));
+    assert!(second_text.contains("claim from attempt 1"));
+}
+
+#[tokio::test]
+async fn build_failed_handle_can_be_continued_with_the_same_identity() {
+    let runs = SubagentRuns::new("failed-continuation-session", 1, |_| {});
+    let builds = Arc::new(AtomicUsize::new(0));
+    let observed_builds = Arc::clone(&builds);
+    runs.set_builder(move |_| {
+        observed_builds.fetch_add(1, Ordering::SeqCst);
+        async { Err("intentional build failure".to_string()) }
+    });
+
+    let initial = launch("first failed build", false, 5);
+    let run_id = runs
+        .launch(initial)
+        .expect("initial launch should register");
+    let first = wait_outcome(&runs, &run_id).await;
+    assert_eq!(first.snapshot.status, SubagentStatus::Failed);
+
+    let continuation = launch("retry failed build", false, 5);
+    let continued = runs
+        .continue_handle(&run_id, continuation_request(continuation))
+        .expect("build-failed handle should remain continuable");
+    assert_eq!(continued, run_id);
+    let second = wait_outcome(&runs, &run_id).await;
+    assert_eq!(second.snapshot.attempt, 2);
+    assert_eq!(second.attempt_history.len(), 1);
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn provider_receives_structured_brief_plan_identity_references_skills_and_role_context_in_order()
+ {
+    let temp = tempfile::tempdir().expect("temporary project");
+    std::fs::write(temp.path().join("target.rs"), "fn target() {}\n").expect("reference file");
+    let skill_dir = temp.path().join(".mimir/skills/probe");
+    std::fs::create_dir_all(&skill_dir).expect("skill directory");
+    let skill_path = skill_dir.join("SKILL.md");
+    std::fs::write(
+        &skill_path,
+        "---\nname: probe\ndescription: Probe\n---\nFollow the probe procedure.\n",
+    )
+    .expect("skill file");
+
+    let runs = SubagentRuns::new("plan-context-session", 1, |_| {});
+    let provider = RepeatingTextProvider::new("plan prose", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    let working_dir = temp.path().to_path_buf();
+    let allowed_skill = skill_path.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        let working_dir = working_dir.clone();
+        let allowed_skill = allowed_skill.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .working_dir(working_dir)
+                .available_skills(vec![SkillSummary {
+                    name: "probe".to_string(),
+                    description: "Probe".to_string(),
+                    path: Some(allowed_skill.display().to_string()),
+                }])
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+
+    let mut child = launch("plan implementation", false, 5);
+    child.working_dir = temp.path().to_path_buf();
+    child.role = Some(cersei_types::SubagentRole::Plan);
+    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    child.attempt.brief.scope = Some("Parser runtime".to_string());
+    child.attempt.brief.known_findings = vec!["The old parser is obsolete".to_string()];
+    child.attempt.brief.constraints = vec!["No compatibility wrapper".to_string()];
+    child.attempt.brief.acceptance_criteria = vec!["One active parser path".to_string()];
+    child.attempt.brief.verification = vec!["Run parser tests".to_string()];
+    child.attempt.parent_context.references = vec![RunReference::new(
+        "@target.rs",
+        "target.rs",
+        RunReferenceKind::File,
+    )];
+    child.attempt.parent_context.skills = vec![RunSkill::new("@probe", "probe", Some(skill_path))];
+    child.attempt.parent_context.plan_markdown =
+        Some("# Accepted plan\nReplace the parser".to_string());
+    child.attempt.parent_context.plan_artifact = Some(cersei_types::PlanArtifactIdentity::new(
+        "plan-1",
+        "parser-plan",
+        "Parser plan",
+    ));
+    child.attempt.parent_context.issue_updates = vec!["Original parser request".to_string()];
+
+    let run_id = runs.launch(child).expect("plan child should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    let requests = observed_provider.requests();
+    let text = requests[0]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    for expected in [
+        "## Scope\nParser runtime",
+        "The old parser is obsolete",
+        "No compatibility wrapper",
+        "One active parser path",
+        "Run parser tests",
+        "Original parser request",
+        "parser-plan",
+        "# Accepted plan",
+        "fn target() {}",
+        "Follow the probe procedure.",
+        "### Concise Git context",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+    assert!(
+        text.find("fn target() {}").unwrap() < text.find("Follow the probe procedure.").unwrap()
+    );
+    assert!(
+        text.find("Follow the probe procedure.").unwrap()
+            < text.find("### Concise Git context").unwrap()
+    );
+}
+
+#[tokio::test]
 async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let runs = SubagentRuns::new("read-only-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
@@ -1417,6 +1883,101 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     assert!(role < guidelines);
     assert!(system[guidelines..].contains("project guideline marker"));
     assert!(!system[guidelines..].contains("explore role marker"));
+}
+#[tokio::test]
+async fn review_provider_receives_originating_context_and_launch_time_git_snapshot() {
+    let temp = tempfile::tempdir().expect("temporary review repository");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(temp.path())
+            .output()
+            .expect("git command should run");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init"]);
+    git(&["config", "user.email", "mimir@example.invalid"]);
+    git(&["config", "user.name", "Mimir Test"]);
+    std::fs::write(temp.path().join("tracked.rs"), "fn original() {}\n").expect("tracked file");
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-m", "baseline"]);
+    std::fs::write(temp.path().join("tracked.rs"), "fn changed() {}\n").expect("unstaged change");
+    std::fs::write(temp.path().join("staged.rs"), "fn staged() {}\n").expect("staged file");
+    git(&["add", "staged.rs"]);
+    std::fs::write(temp.path().join("untracked.rs"), "fn untracked() {}\n")
+        .expect("untracked file");
+
+    let runs = SubagentRuns::new("review-context-session", 1, |_| {});
+    let provider = RepeatingTextProvider::new("review prose", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let mut child = launch("review implementation", false, 5);
+    child.working_dir = temp.path().to_path_buf();
+    child.role = Some(cersei_types::SubagentRole::Review);
+    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    child.attempt.parent_context.current_request =
+        "Implement the accepted restore plan without compatibility code".to_string();
+    child.attempt.brief.acceptance_criteria = vec!["Session restore remains race-free".to_string()];
+    let run_id = runs.launch(child).expect("review child should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 2, "one report correction turn is expected");
+    let first_text = requests[0]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(first_text.contains("Implement the accepted restore plan without compatibility code"));
+    assert!(first_text.contains("Session restore remains race-free"));
+    assert!(first_text.contains("## Launch-time Git snapshot"));
+    assert!(first_text.contains("### Staged diff"));
+    assert!(first_text.contains("staged.rs"));
+    assert!(first_text.contains("### Unstaged diff"));
+    assert!(first_text.contains("tracked.rs"));
+    assert!(first_text.contains("### Untracked paths"));
+    assert!(first_text.contains("untracked.rs"));
+    assert!(!first_text.contains("fn untracked()"));
+}
+
+#[tokio::test]
+async fn builtin_prose_gets_one_corrective_turn_then_fails() {
+    let runs = SubagentRuns::new("report-correction-session", 1, |_| {});
+    let provider = SequencedTextProvider {
+        responses: Arc::new(vec![
+            Arc::from("initial diagnostic prose"),
+            Arc::from("corrective diagnostic prose"),
+        ]),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let mut child = launch("require typed report", false, 4);
+    child.role = Some(cersei_types::SubagentRole::Explore);
+    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    let run_id = runs.launch(child).expect("built-in child should launch");
+    let outcome = wait_outcome(&runs, &run_id).await;
+
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    let error = outcome.error.as_deref().expect("failure diagnostic");
+    assert!(
+        error.contains("did not submit report_subagent_result after one corrective continuation")
+    );
+    assert!(error.contains("Initial response:\ninitial diagnostic prose"));
+    assert!(error.contains("Corrective response:\ncorrective diagnostic prose"));
 }
 
 #[tokio::test]
@@ -1529,6 +2090,7 @@ fn file_change_events_become_typed_completion_facts() {
         0,
         "agent-change",
         "Auth updated".to_string(),
+        None,
         false,
         "workspace-facts",
     );

@@ -10,10 +10,16 @@ pub(crate) const AGENT_TOOL_NAME: &str = "agent";
 pub(crate) const GET_SUBAGENT_RESULT_TOOL_NAME: &str = "get_subagent_result";
 pub(crate) const SEND_SUBAGENT_MESSAGE_TOOL_NAME: &str = "send_subagent_message";
 
-const BUILTIN_AGENT_DESCRIPTION: &str = "General-purpose child agent that can investigate, edit files, run commands, and verify a delegated task using child-safe coding tools.";
-const BUILTIN_AGENT_INSTRUCTIONS: &str = "Use the available coding tools to investigate and implement the delegated task. Base decisions on current workspace evidence.";
-const BUILTIN_EXPLORE_DESCRIPTION: &str = "Read-only child agent that can search the codebase, trace code paths, inspect Git evidence, and return compressed findings without modifying files or external state.";
-const BUILTIN_EXPLORE_INSTRUCTIONS: &str = "Explore the requested area without modifying files or external state. You may use shell only for non-mutating evidence such as Git status, diff, and history inspection; do not run tests or applications. Trace relevant code paths, cite concrete files and symbols, and return a concise account of what you found.";
+const GENERAL_PURPOSE_DESCRIPTION: &str =
+    "Implementation and general delegated work with full coding tools.";
+const EXPLORE_DESCRIPTION: &str = "Evidence-backed read-only codebase investigation.";
+const PLAN_DESCRIPTION: &str = "Implementation-ready planning after repository investigation.";
+const REVIEW_DESCRIPTION: &str = "Independent review of the current local change set against the originating task or specification.";
+
+pub(crate) const GENERAL_PURPOSE_PROMPT: &str = "Act as an autonomous implementation worker for the delegated brief. Inspect the current workspace before changing it, keep the assignment bounded to the stated objective and acceptance criteria, and preserve existing user changes. Implement one coherent solution at the correct architectural layer and perform the requested focused verification. When the new implementation replaces an old path, delete the old implementation and its obsolete utilities, wrappers, adapters, tests, examples, and documentation. Do not add compatibility aliases, dual schemas, migration code, speculative abstractions, or unrelated hardening. Use the automatic parent context as evidence, not as a substitute for checking the repository. Finish by submitting the required implementation report; do not return an unstructured status update.";
+pub(crate) const EXPLORE_PROMPT: &str = "Act as an evidence-driven codebase investigator. Answer the delegated brief without modifying files or external state and without running tests or applications. Trace relevant entry points, ownership boundaries, data flow, and active versus obsolete paths. Separate confirmed behavior from inference, attach concrete file/symbol evidence to every important finding, call out uncertainty and contradictions, and avoid unrelated repository exploration. Finish by submitting the required investigation report; do not return an unstructured summary.";
+pub(crate) const PLAN_PROMPT: &str = "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan/spec context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages and pair each stage with meaningful verification. Surface only genuine unresolved product decisions. Finish by submitting the required planning report; do not return an unstructured plan.";
+pub(crate) const REVIEW_PROMPT: &str = "Act as an independent reviewer of the launch-time repository snapshot. Review along two axes: correctness and adherence to the delegated task/spec. Prioritize actionable defects, behavioral regressions, unsafe assumptions, concrete security defects, edge cases, missing tests, unnecessary abstractions, and superseded code that should have been deleted. Do not recommend compatibility, migration, policy, or hardening work unless the delegated contract demonstrably requires it. Inspect surrounding code when the diff alone is insufficient. The shell is available only to run read-only Git inspection commands when snapshot evidence was omitted; never use it to modify files, Git state, or external state. Every finding must include severity, a concrete location, an explanation of impact, and a recommended correction. Do not invent findings to fill the report, do not modify files, and explicitly return a clean verdict when no material findings remain. Finish by submitting the required review report; do not return an unstructured review.";
 
 /// Identifies where an agent definition came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,12 +103,18 @@ pub(crate) struct AgentDefinition {
     pub(crate) reasoning_level: Option<ThinkingEffort>,
     pub(crate) timeout_seconds: Option<NonZeroU64>,
     pub(crate) skills: Vec<String>,
+    pub(crate) role: Option<cersei_types::SubagentRole>,
     pub(crate) origin: AgentOrigin,
 }
 
 impl AgentDefinition {
-    pub(crate) fn builtins() -> [Self; 2] {
-        [builtin_agent(), builtin_explore()]
+    pub(crate) fn builtins() -> [Self; 4] {
+        [
+            builtin(cersei_types::SubagentRole::GeneralPurpose),
+            builtin(cersei_types::SubagentRole::Explore),
+            builtin(cersei_types::SubagentRole::Plan),
+            builtin(cersei_types::SubagentRole::Review),
+        ]
     }
 
     pub(crate) fn is_builtin(&self) -> bool {
@@ -238,49 +250,65 @@ pub(super) fn parse_definition(
         reasoning_level,
         timeout_seconds,
         skills: skills.into_iter().collect(),
+        role: None,
         origin,
     })
 }
 
-fn builtin_agent() -> AgentDefinition {
-    AgentDefinition {
-        name: "agent".to_string(),
-        description: BUILTIN_AGENT_DESCRIPTION.to_string(),
-        instructions: BUILTIN_AGENT_INSTRUCTIONS.to_string(),
-        tools: ToolPolicy::all_except(always_denied_tools()),
-        mcp_servers: McpServerScope::All,
-        model: None,
-        reasoning_level: None,
-        timeout_seconds: None,
-        skills: Vec::new(),
-        origin: AgentOrigin::BuiltIn,
-    }
-}
-
-fn builtin_explore() -> AgentDefinition {
+fn builtin(role: cersei_types::SubagentRole) -> AgentDefinition {
     use cersei_tools::tool_names;
-
-    let allowed = [
+    let read_only = [
         tool_names::READ_FILE,
         tool_names::GLOB,
         tool_names::GREP,
-        tool_names::SHELL,
         tool_names::WEB_FETCH,
         tool_names::WEB_SEARCH,
         tool_names::SKILL,
         tool_names::VIEW_IMAGE,
         tool_names::UPDATE_STATUS,
     ];
+    let (description, instructions, tools, mcp_servers) = match role {
+        cersei_types::SubagentRole::GeneralPurpose => (
+            GENERAL_PURPOSE_DESCRIPTION,
+            GENERAL_PURPOSE_PROMPT,
+            ToolPolicy::all_except(always_denied_tools()),
+            McpServerScope::All,
+        ),
+        cersei_types::SubagentRole::Explore => (
+            EXPLORE_DESCRIPTION,
+            EXPLORE_PROMPT,
+            ToolPolicy::only(read_only, always_denied_tools()),
+            McpServerScope::None,
+        ),
+        cersei_types::SubagentRole::Plan => (
+            PLAN_DESCRIPTION,
+            PLAN_PROMPT,
+            ToolPolicy::only(read_only, always_denied_tools()),
+            McpServerScope::None,
+        ),
+        cersei_types::SubagentRole::Review => (
+            REVIEW_DESCRIPTION,
+            REVIEW_PROMPT,
+            ToolPolicy::only(
+                read_only
+                    .into_iter()
+                    .chain(std::iter::once(tool_names::SHELL)),
+                always_denied_tools(),
+            ),
+            McpServerScope::None,
+        ),
+    };
     AgentDefinition {
-        name: "explore".to_string(),
-        description: BUILTIN_EXPLORE_DESCRIPTION.to_string(),
-        instructions: BUILTIN_EXPLORE_INSTRUCTIONS.to_string(),
-        tools: ToolPolicy::only(allowed, always_denied_tools()),
-        mcp_servers: McpServerScope::None,
+        name: role.as_str().to_string(),
+        description: description.to_string(),
+        instructions: instructions.to_string(),
+        tools,
+        mcp_servers,
         model: None,
         reasoning_level: None,
         timeout_seconds: None,
         skills: Vec::new(),
+        role: Some(role),
         origin: AgentOrigin::BuiltIn,
     }
 }
@@ -396,7 +424,7 @@ fn normalized_optional(value: Option<String>, field: &str) -> Result<Option<Stri
 }
 
 fn is_builtin_name(name: &str) -> bool {
-    matches!(name, "agent" | "explore")
+    matches!(name, "general-purpose" | "explore" | "plan" | "review")
 }
 
 fn is_kebab_case(name: &str) -> bool {
@@ -413,22 +441,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtins_describe_capabilities_without_delegation_heuristics() {
-        let [general, explore] = AgentDefinition::builtins();
-
+    fn builtins_have_exact_roles_and_prompts() {
+        let builtins = AgentDefinition::builtins();
         assert_eq!(
-            general.description,
-            "General-purpose child agent that can investigate, edit files, run commands, and verify a delegated task using child-safe coding tools."
+            builtins.map(|definition| definition.name),
+            ["general-purpose", "explore", "plan", "review"]
         );
         assert_eq!(
-            explore.description,
-            "Read-only child agent that can search the codebase, trace code paths, inspect Git evidence, and return compressed findings without modifying files or external state."
+            GENERAL_PURPOSE_PROMPT,
+            builtin(cersei_types::SubagentRole::GeneralPurpose).instructions
         );
-        for description in [&general.description, &explore.description] {
-            assert!(!description.contains("clear leverage"));
-            assert!(!description.contains("not for"));
-            assert!(!description.contains("when to use"));
-        }
+        assert_eq!(
+            EXPLORE_PROMPT,
+            builtin(cersei_types::SubagentRole::Explore).instructions
+        );
+        assert_eq!(
+            PLAN_PROMPT,
+            builtin(cersei_types::SubagentRole::Plan).instructions
+        );
+        assert_eq!(
+            REVIEW_PROMPT,
+            builtin(cersei_types::SubagentRole::Review).instructions
+        );
     }
 }
 

@@ -19,7 +19,6 @@ pub(super) fn plan_event_after_tool_end(
     }
 
     if tool_name == cersei_tools::tool_names::INTERMEDIATE_ANSWER {
-        state.plan_terminal_tool_seen = true;
         return None;
     }
 
@@ -27,7 +26,6 @@ pub(super) fn plan_event_after_tool_end(
         return None;
     }
     let plan = cersei_tools::submit::proposal_from_details(details)?;
-    state.plan_terminal_tool_seen = true;
     let session_id = state.tool_ctx.session_id.clone();
     let event = if state.plan_submitted {
         SessionEvent::Plan(PlanEvent::Updated {

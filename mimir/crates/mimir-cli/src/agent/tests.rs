@@ -293,8 +293,42 @@ fn build_summary_parent_and_child(
             run_id: "child-run".to_string(),
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general".to_string(),
-                task: "Inspect summary selection".to_string(),
-                description: "summary selection".to_string(),
+                role: None,
+                report_sink: None,
+                attempt: crate::subagents::runs::SubagentAttemptInput {
+                    brief: cersei_types::SubagentBrief {
+                        objective: "Inspect summary selection".to_string(),
+                        scope: None,
+                        known_findings: Vec::new(),
+                        constraints: Vec::new(),
+                        acceptance_criteria: Vec::new(),
+                        verification: Vec::new(),
+                    },
+                    parent_context: cersei_agent::DelegationContextSnapshot {
+                        current_request: "Inspect summary selection".to_string(),
+                        references: Vec::new(),
+                        skills: Vec::new(),
+                        task_intent: cersei_types::TaskIntent::CodeTask,
+                        plan_markdown: None,
+                        plan_artifact: None,
+                        issue_updates: Vec::new(),
+                        parent_session_mode: cersei_types::SessionMode::Build,
+                        parent_turn_mode: cersei_types::TurnMode::Build(
+                            cersei_types::BuildSubmode::Code,
+                        ),
+                    },
+                    description: "summary selection".to_string(),
+                    allocation: crate::subagents::runs::SubagentAllocation::new(
+                        std::num::NonZeroU64::new(60).expect("positive timeout"),
+                        None,
+                    )
+                    .expect("test allocation"),
+                    run_in_background: false,
+                    parent_tool_call_id: None,
+                },
+
+                role_context: None,
+                working_dir: session.cwd.clone(),
                 role_prompt: "Inspect only.".to_string(),
                 mode_selection: cersei_agent::turn_mode::code_task_selection(),
                 connection: child_connection,
@@ -302,13 +336,7 @@ fn build_summary_parent_and_child(
                 mcp_servers: crate::subagents::definition::McpServerScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
-                allocation: crate::subagents::runs::SubagentAllocation::new(
-                    std::num::NonZeroU64::new(60).expect("positive timeout"),
-                    None,
-                )
-                .expect("test allocation"),
-                run_in_background: false,
-                parent_tool_call_id: None,
+                timeout_ceiling: std::num::NonZeroU64::new(60).expect("positive timeout"),
             },
         })
         .expect("child agent should build");
@@ -587,7 +615,7 @@ fn parent_toolset_installs_mimir_subagent_tools() {
 
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let [general, explore] = crate::subagents::definition::AgentDefinition::builtins();
+    let [general, explore, _, _] = crate::subagents::definition::AgentDefinition::builtins();
     let general_tools = mimir_toolset(&session, false, true, None, Some(&general.tools), None);
     assert!(
         general_tools
@@ -609,16 +637,16 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     }
 
     let explore_tools = mimir_toolset(&session, false, true, None, Some(&explore.tools), None);
-    assert!(explore_tools.tools.iter().all(|tool| {
-        matches!(
-            tool.permission_level(),
-            PermissionLevel::None | PermissionLevel::ReadOnly
-        ) || tool.name() == cersei_tools::tool_names::SHELL
-    }));
+    assert!(explore_tools.tools.iter().all(|tool| matches!(
+        tool.permission_level(),
+        PermissionLevel::None | PermissionLevel::ReadOnly
+    )));
     assert!(!explore_tools.installed_tool_names.iter().any(|name| {
         matches!(
             name.as_str(),
-            cersei_tools::tool_names::CREATE | cersei_tools::tool_names::EDIT_FILE
+            cersei_tools::tool_names::CREATE
+                | cersei_tools::tool_names::EDIT_FILE
+                | cersei_tools::tool_names::SHELL
         )
     }));
 }
@@ -645,24 +673,22 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
 }
 
 #[test]
-fn child_role_outcomes_match_read_only_and_write_capable_modes() {
-    let read_only = super::subagent_role_prompt(
-        "Investigate authentication.",
+fn built_in_role_prompt_is_exact_and_custom_prompts_keep_runtime_guidance() {
+    let built_in = super::subagent_role_prompt(
+        crate::subagents::definition::REVIEW_PROMPT,
+        true,
         &ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate)),
     );
-    assert!(read_only.contains("findings with concrete evidence"));
-    assert!(read_only.contains("remaining concerns"));
-    assert!(read_only.contains("Do not modify files"));
-    assert!(!read_only.contains("changed files"));
+    assert_eq!(built_in, crate::subagents::definition::REVIEW_PROMPT);
+    assert!(!built_in.contains("Return concise findings"));
 
-    let write_capable = super::subagent_role_prompt(
-        "Refactor authentication.",
-        &cersei_agent::turn_mode::code_task_selection(),
+    let custom = super::subagent_role_prompt(
+        "Investigate authentication.",
+        false,
+        &ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate)),
     );
-    assert!(write_capable.contains("changed files"));
-    assert!(write_capable.contains("verification performed"));
-    assert!(write_capable.contains("remaining concerns"));
-    assert!(!write_capable.contains("Do not modify files"));
+    assert!(custom.contains("findings with concrete evidence"));
+    assert!(custom.contains("Do not modify files"));
 }
 
 #[test]

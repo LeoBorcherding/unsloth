@@ -36,8 +36,8 @@ pub use execution::{
 pub use output::{AgentOutput, FinishedTool};
 
 pub use run_input::{
-    LineRange, ParseLineRangeError, RunImage, RunInput, RunReference, RunReferenceKind, RunSkill,
-    RunSubagentMention,
+    DelegationContextSnapshot, LineRange, ParseLineRangeError, RunImage, RunInput, RunReference,
+    RunReferenceKind, RunSkill, RunSubagentMention,
 };
 pub use runner::tool_output::{
     ArtifactCleanupOutcome, OutputReduction, OutputReductionKind, RawOutputArtifact,
@@ -215,6 +215,9 @@ struct RuntimeSettings {
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     cache_environment: Vec<(String, String)>,
+    subagent_report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
+
+    terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
 struct AgentIntegrations {

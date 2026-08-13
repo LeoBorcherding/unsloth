@@ -17,3 +17,4 @@ pub const UPDATE_STATUS: &str = "update_status";
 pub const SUBMIT: &str = "submit";
 pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";
 pub const ASK_USER: &str = "ask_user";
+pub const REPORT_SUBAGENT_RESULT: &str = "report_subagent_result";

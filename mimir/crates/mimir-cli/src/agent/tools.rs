@@ -58,6 +58,7 @@ pub(crate) fn mimir_toolset(
     if let Some(tool) = mcp_tool {
         tools.push(Box::new(tool));
     }
+
     if let Some(policy) = tool_policy {
         tools.retain(|tool| policy.allows(tool.name()));
     }

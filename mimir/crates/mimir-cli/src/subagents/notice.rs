@@ -21,7 +21,15 @@ pub(crate) fn completion_heading(completion: &PromptCommandSubagentCompletion) -
         description
     };
     let identity = crate::ui::subagents::display_agent_name(completion.agent());
-    format!("{identity} {}: {description}", completion.status().as_str())
+    let attempt = completion.run.attempt;
+    let report = completion
+        .report()
+        .and_then(cersei_types::SubagentReport::review_label)
+        .map_or_else(String::new, |label| format!(" · {label}"));
+    format!(
+        "{identity} {} · attempt {attempt}{report}: {description}",
+        completion.status().as_str()
+    )
 }
 
 pub(crate) fn completion_preview(completion: &PromptCommandSubagentCompletion) -> String {
@@ -55,7 +63,7 @@ mod tests {
 
         let notice = completion_text(&completion);
 
-        assert!(notice.starts_with("● Explore completed: Trace auth callers\n  └ "));
+        assert!(notice.starts_with("● Explore completed · attempt 1: Trace auth callers\n  └ "));
         assert!(notice.ends_with('…'));
         assert!(!notice.contains("agent-private-id"));
         assert!(!notice.contains("<subagent_completion>"));

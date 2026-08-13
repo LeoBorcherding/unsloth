@@ -444,6 +444,11 @@ impl StreamingRunState {
         }
 
         let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
+        let history = router_history_messages(agent, input);
+        tool_state
+            .tool_ctx
+            .extensions
+            .insert(input.delegation_context(selection.session_mode(), selection.mode(), &history));
         tool_state.tool_ctx.session_mode = selection.session_mode();
         Self {
             guidance,
@@ -1019,11 +1024,8 @@ async fn handle_tool_use_stop(
     record_tool_batch_status(state, first_new_tool_call);
 
     if request_kind == ModelRequestKind::Finalization
-        || StopPolicy::handle_after_tool_use(
-            state.selection.session_mode(),
-            &state.tool_calls,
-            state.tool_state.plan_terminal_tool_seen,
-        ) == StopDecision::Break
+        || StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
+            == StopDecision::Break
     {
         return Ok(TurnAction::Break);
     }

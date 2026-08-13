@@ -110,9 +110,10 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                     };
                     owned_row(
                         &format!(
-                            "{}  {} · {}{source} · {progress} · {} tools · {}",
+                            "{}  {} · attempt {} · {}{source} · {progress} · {} tools · {}",
                             display_agent_name(&run.agent),
                             run.description,
+                            run.attempt,
                             run.status.label(),
                             run.tool_uses,
                             run.id
@@ -386,8 +387,10 @@ mod tests {
     fn running_agent() -> SubagentSnapshot {
         SubagentSnapshot {
             id: "agent-123".to_string(),
-            agent: "agent".to_string(),
+            agent: "general-purpose".to_string(),
             description: "Refactor auth module".to_string(),
+
+            attempt: 1,
             status: SubagentStatus::Running,
             background: true,
             parent_tool_call_id: Some("call-1".to_string()),
@@ -476,8 +479,8 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(text.contains("implement"));
         assert!(text.contains("15m00s left"));
-        assert!(text.contains("Agent  Refactor auth module"));
-        assert!(!text.contains("agent  Refactor auth module"));
+        assert!(text.contains("General-purpose  Refactor auth module"));
+        assert!(!text.contains("general-purpose  Refactor auth module"));
         assert!(text.contains("Explorer  Inspect custom flow"));
     }
 

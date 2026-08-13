@@ -226,7 +226,7 @@ fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> 
         "agent",
         &serde_json::json!({
             "agent": "explore",
-            "task": description,
+            "brief": {"objective": description},
             "description": description,
             "run_in_background": false
         }),
@@ -279,7 +279,7 @@ fn adjacent_inline_agents_render_as_one_mixed_state_group() {
 fn foreground_agent_grouping_requires_agent_tool_identity() {
     let input = serde_json::json!({
         "agent": "explore",
-        "task": "Shape only",
+        "brief": {"objective": "Shape only"},
         "description": "Not an agent tool",
         "run_in_background": false
     });
@@ -466,7 +466,7 @@ fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() 
     assert_eq!(
         preview,
         [
-            "◆︎ Explore completed: Map runtime",
+            "◆︎ Explore completed · attempt 1: Map runtime",
             "  └ first result line",
             "    second result line",
             "    third result line",
@@ -517,7 +517,7 @@ fn failed_subagent_notice_also_shows_its_result_preview() {
     assert_eq!(
         preview,
         [
-            "◆︎ Explore failed: Map runtime",
+            "◆︎ Explore failed · attempt 1: Map runtime",
             "  └ Provider request failed"
         ]
     );
@@ -608,7 +608,7 @@ fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
         "agent",
         &serde_json::json!({
             "agent": "explore",
-            "task": "Inspect auth",
+            "brief": {"objective": "Inspect auth"},
             "description": "Find auth files",
             "run_in_background": false
         }),

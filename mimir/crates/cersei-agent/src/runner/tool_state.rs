@@ -12,7 +12,7 @@ pub(super) struct ToolExecutionState {
     pub(super) context_ledger: ContextLedger,
     pub(super) tool_error_counts: HashMap<String, u32>,
     pub(super) plan_submitted: bool,
-    pub(super) plan_terminal_tool_seen: bool,
+    pub(super) terminal_tool_seen: bool,
 }
 
 impl ToolExecutionState {
@@ -30,6 +30,9 @@ impl ToolExecutionState {
                 extensions.insert(cersei_tools::view_image::ImageInputSupport::new(
                     crate::images::model_accepts_images(agent),
                 ));
+                if let Some(sink) = &agent.runtime.subagent_report_sink {
+                    extensions.insert(sink.clone());
+                }
                 ToolContext {
                     working_dir,
                     session_id: agent
@@ -49,7 +52,7 @@ impl ToolExecutionState {
             context_ledger,
             tool_error_counts: HashMap::new(),
             plan_submitted,
-            plan_terminal_tool_seen: false,
+            terminal_tool_seen: false,
         }
     }
 }

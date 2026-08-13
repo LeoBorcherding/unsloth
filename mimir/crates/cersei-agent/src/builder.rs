@@ -37,6 +37,9 @@ struct BuilderRuntimeSettings {
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
     cache_environment: Vec<(String, String)>,
+    subagent_report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
+
+    terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
 struct BuilderIntegrations {
@@ -79,8 +82,15 @@ impl Default for AgentBuilder {
                 cancel_token: None,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
-
                 cache_environment: Vec::new(),
+                subagent_report_sink: None,
+
+                terminal_tool_names: [
+                    cersei_tools::tool_names::SUBMIT.to_string(),
+                    cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
+                ]
+                .into_iter()
+                .collect(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
@@ -309,6 +319,19 @@ impl AgentBuilder {
         self
     }
 
+    /// Configures the terminal typed-report sink used only by built-in child agents.
+    #[must_use]
+    pub fn subagent_report_sink(
+        mut self,
+        sink: cersei_tools::subagent_report::SubagentReportSink,
+    ) -> Self {
+        self.runtime
+            .terminal_tool_names
+            .insert(cersei_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string());
+        self.runtime.subagent_report_sink = Some(sink);
+        self
+    }
+
     /// Adds a stable cache-family environment bit.
     #[must_use]
     pub fn cache_environment_bit(
@@ -404,6 +427,9 @@ impl AgentBuilder {
                 available_skills: self.runtime.available_skills,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 cache_environment: self.runtime.cache_environment,
+                subagent_report_sink: self.runtime.subagent_report_sink,
+
+                terminal_tool_names: self.runtime.terminal_tool_names,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,

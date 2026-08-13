@@ -186,8 +186,7 @@ fn definition_plan_eligibility(
                     });
                     permitted_level
                         || (!definition.is_builtin() && name == crate::mcp::TOOL_NAME)
-                        || (definition.is_builtin()
-                            && definition.name == "explore"
+                        || (definition.role == Some(cersei_types::SubagentRole::Review)
                             && name == cersei_tools::tool_names::SHELL)
                 });
             (definition.name.clone(), plan_eligible)
@@ -237,12 +236,19 @@ struct CatalogRuntime {
 
 impl CatalogRuntime {
     fn resolve(&self, request: SubagentRequest) -> Result<SubagentLaunch, String> {
-        let definition = self
-            .catalog
-            .find(&request.agent)
-            .or_else(|| self.catalog.find("agent"))
-            .cloned()
-            .expect("the built-in general-purpose agent must exist");
+        let definition = self.catalog.find(&request.agent).cloned().ok_or_else(|| {
+            let available = self
+                .catalog
+                .definitions()
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Unknown subagent type '{}'. Available definitions: {available}",
+                request.agent
+            )
+        })?;
         if request.plan_mode
             && !self
                 .plan_eligibility
@@ -269,10 +275,6 @@ impl CatalogRuntime {
             definition.timeout_seconds,
             self.session.subagents.default_timeout_seconds,
         )?;
-        let allocation = super::runs::SubagentAllocation::new(
-            trusted_ceiling,
-            request.parent_invocation_deadline,
-        )?;
         let effective_tools = definition
             .tools
             .effective(self.installed_tools.iter().map(String::as_str));
@@ -295,8 +297,14 @@ impl CatalogRuntime {
             .collect();
         Ok(SubagentLaunch {
             agent: definition.name,
-            task: request.task,
-            description: request.description,
+            role: definition.role,
+
+            report_sink: definition
+                .role
+                .map(|_| cersei_tools::subagent_report::SubagentReportSink::default()),
+            attempt: request.attempt.resolve(trusted_ceiling)?,
+            role_context: None,
+            working_dir: self.session.cwd.clone(),
             role_prompt: definition.instructions,
             mode_selection,
             connection,
@@ -304,9 +312,7 @@ impl CatalogRuntime {
             mcp_servers: definition.mcp_servers,
             preloaded_skills,
             reasoning_level,
-            allocation,
-            run_in_background: request.run_in_background,
-            parent_tool_call_id: request.parent_tool_call_id,
+            timeout_ceiling: trusted_ceiling,
         })
     }
 }
@@ -383,6 +389,52 @@ mod tests {
             .expect("test connection should resolve")
     }
 
+    fn test_request(agent: &str, objective: &str, plan_mode: bool) -> SubagentRequest {
+        SubagentRequest {
+            agent: agent.to_string(),
+            attempt: crate::subagents::runs::SubagentAttemptRequest {
+                brief: cersei_types::SubagentBrief {
+                    objective: objective.to_string(),
+                    scope: None,
+                    known_findings: Vec::new(),
+                    constraints: Vec::new(),
+                    acceptance_criteria: Vec::new(),
+                    verification: Vec::new(),
+                },
+                parent_context: cersei_agent::DelegationContextSnapshot {
+                    current_request: objective.to_string(),
+                    references: Vec::new(),
+                    skills: Vec::new(),
+                    task_intent: if plan_mode {
+                        cersei_agent::TaskIntent::Mode {
+                            mode: TurnMode::Build(BuildSubmode::Investigate),
+                        }
+                    } else {
+                        cersei_agent::TaskIntent::CodeTask
+                    },
+                    plan_markdown: None,
+                    plan_artifact: None,
+                    issue_updates: Vec::new(),
+                    parent_session_mode: if plan_mode {
+                        cersei_types::SessionMode::Plan
+                    } else {
+                        cersei_types::SessionMode::Build
+                    },
+                    parent_turn_mode: if plan_mode {
+                        TurnMode::Build(BuildSubmode::Investigate)
+                    } else {
+                        TurnMode::Build(BuildSubmode::Code)
+                    },
+                },
+                description: objective.to_string(),
+                run_in_background: false,
+                parent_invocation_deadline: None,
+                parent_tool_call_id: None,
+            },
+            plan_mode,
+        }
+    }
+
     #[test]
     fn definition_timeout_precedes_the_user_default() {
         let pinned = std::num::NonZeroU64::new(120).expect("positive timeout");
@@ -446,15 +498,7 @@ mod tests {
         };
 
         let launch = runtime
-            .resolve(SubagentRequest {
-                agent: name,
-                task: "Map project ownership".to_string(),
-                description: "Map project ownership".to_string(),
-                run_in_background: false,
-                parent_invocation_deadline: None,
-                parent_tool_call_id: None,
-                plan_mode: false,
-            })
+            .resolve(test_request(&name, "Map project ownership", false))
             .expect("existing definition should resolve");
 
         assert_eq!(launch.connection.provider_id(), "chatgpt");
@@ -462,17 +506,9 @@ mod tests {
         assert_eq!(launch.reasoning_level.as_deref(), Some("medium"));
 
         let fallback = runtime
-            .resolve(SubagentRequest {
-                agent: "missing-type".to_string(),
-                task: "Map project ownership".to_string(),
-                description: "Map project ownership".to_string(),
-                run_in_background: false,
-                parent_invocation_deadline: None,
-                parent_tool_call_id: None,
-                plan_mode: false,
-            })
-            .expect("unknown type should use the general-purpose agent");
-        assert_eq!(fallback.agent, "agent");
+            .resolve(test_request("missing-type", "Map project ownership", false))
+            .expect_err("unknown type should be rejected");
+        assert!(fallback.contains("Unknown subagent type 'missing-type'"));
     }
 
     #[test]
@@ -527,7 +563,7 @@ mod tests {
         assert_eq!(eligibility.get("local-reviewer"), Some(&true));
         assert_eq!(eligibility.get("mutating-reviewer"), Some(&false));
         assert_eq!(eligibility.get("explore"), Some(&true));
-
+        assert_eq!(eligibility.get("review"), Some(&true));
         let runtime = CatalogRuntime {
             catalog,
             definition_models: HashMap::new(),
@@ -538,15 +574,7 @@ mod tests {
             session: SessionConfig::with_id(temp.path(), "plan-eligibility"),
             credentials: HashMap::new(),
         };
-        let request = |agent: &str| SubagentRequest {
-            agent: agent.to_string(),
-            task: "Review context".to_string(),
-            description: "Review context".to_string(),
-            run_in_background: false,
-            parent_invocation_deadline: None,
-            parent_tool_call_id: None,
-            plan_mode: true,
-        };
+        let request = |agent: &str| test_request(agent, "Review context", true);
 
         let launch = runtime
             .resolve(request("remote-reviewer"))

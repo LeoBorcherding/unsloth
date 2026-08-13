@@ -2,7 +2,62 @@
 
 mod processor;
 
-pub(crate) use processor::{ActiveCheckpointContext, HistoryProcessor};
+pub(crate) use processor::{
+    ActiveCheckpointContext, CHECKPOINT_ISSUE_UPDATES_KEY, HistoryProcessor,
+};
+
+pub(crate) const CHECKPOINT_ISSUE_UPDATES: usize = 8;
+pub(crate) const CHECKPOINT_ISSUE_UPDATE_CHARS: usize = 16_000;
+
+pub(crate) fn bounded_issue_updates(authored: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let authored = authored
+        .into_iter()
+        .filter(|text| !text.trim().is_empty() && seen.insert(text.clone()))
+        .collect::<Vec<_>>();
+    let mut selected = authored
+        .first()
+        .into_iter()
+        .cloned()
+        .chain(
+            authored
+                .iter()
+                .skip(1)
+                .rev()
+                .take(CHECKPOINT_ISSUE_UPDATES - 1)
+                .rev()
+                .cloned(),
+        )
+        .collect::<Vec<_>>();
+    if selected.len() <= 1 {
+        return selected
+            .into_iter()
+            .map(|text| cersei_types::text::take_chars(&text, CHECKPOINT_ISSUE_UPDATE_CHARS))
+            .filter(|text| !text.is_empty())
+            .collect();
+    }
+
+    let first =
+        cersei_types::text::take_chars(&selected.remove(0), CHECKPOINT_ISSUE_UPDATE_CHARS / 2);
+    let mut remaining = CHECKPOINT_ISSUE_UPDATE_CHARS.saturating_sub(first.chars().count());
+    let mut recent = selected
+        .into_iter()
+        .rev()
+        .filter_map(|text| {
+            if remaining == 0 {
+                return None;
+            }
+            let text = cersei_types::text::take_chars(&text, remaining);
+            remaining = remaining.saturating_sub(text.chars().count());
+            (!text.is_empty()).then_some(text)
+        })
+        .collect::<Vec<_>>();
+    recent.reverse();
+    std::iter::once(first)
+        .filter(|text| !text.is_empty())
+        .chain(recent)
+        .collect()
+}
 
 pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window: u64) -> bool {
     context_window > 0 && input_tokens >= context_window.saturating_sub(context_window / 10)

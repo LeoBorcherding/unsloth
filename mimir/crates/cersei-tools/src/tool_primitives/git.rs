@@ -18,14 +18,14 @@ pub fn is_git_worktree(path: &Path) -> bool {
 }
 
 /// Git repository status.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitStatus {
     pub branch: Option<String>,
     pub files: Vec<GitFileStatus>,
 }
 
 /// Status of a single file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitFileStatus {
     pub path: String,
     pub status: String, // "M", "A", "D", "??", etc.
@@ -117,6 +117,27 @@ pub async fn diff(path: &Path, staged: bool) -> Result<String, GitError> {
         git_cmd(path, &["diff", "--cached"])
     } else {
         git_cmd(path, &["diff"])
+    }
+    .await
+}
+
+/// Get the canonical repository root.
+pub async fn repository_root(path: &Path) -> Result<std::path::PathBuf, GitError> {
+    let root = git_cmd(path, &["rev-parse", "--show-toplevel"]).await?;
+    Ok(std::path::PathBuf::from(root))
+}
+
+/// Get the current HEAD object identity.
+pub async fn head(path: &Path) -> Result<String, GitError> {
+    git_cmd(path, &["rev-parse", "HEAD"]).await
+}
+
+/// Get compact diff statistics for staged or unstaged changes.
+pub async fn diff_stat(path: &Path, staged: bool) -> Result<String, GitError> {
+    if staged {
+        git_cmd(path, &["diff", "--cached", "--stat"])
+    } else {
+        git_cmd(path, &["diff", "--stat"])
     }
     .await
 }

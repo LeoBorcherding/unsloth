@@ -116,6 +116,9 @@ impl MimirAgentBuilder {
             tool_policy: None,
             mcp_tool: Some(McpTool::new(self.mcp.clone())),
             role_prompt: None,
+
+            report_role: None,
+            report_sink: None,
             thinking_effort: None,
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
@@ -136,7 +139,11 @@ impl MimirAgentBuilder {
             .and_then(crate::session::ThinkingEffort::parse);
         let policy = ToolPolicy::only(launch.effective_tools, std::iter::empty::<String>());
         let mcp_tool = self.mcp_tool(&launch.mcp_servers)?;
-        let role_prompt = subagent_role_prompt(&launch.role_prompt, &launch.mode_selection);
+        let role_prompt = subagent_role_prompt(
+            &launch.role_prompt,
+            launch.role.is_some(),
+            &launch.mode_selection,
+        );
         self.build(AgentBuild {
             connection: &launch.connection,
             classifier_connection: None,
@@ -148,6 +155,9 @@ impl MimirAgentBuilder {
             tool_policy: Some(&policy),
             mcp_tool,
             role_prompt: Some(&role_prompt),
+
+            report_role: launch.role,
+            report_sink: launch.report_sink.clone(),
             thinking_effort,
             artifact_dir,
             session_id: run_id,
@@ -196,6 +206,9 @@ struct AgentBuild<'a> {
     tool_policy: Option<&'a ToolPolicy>,
     mcp_tool: Option<McpTool>,
     role_prompt: Option<&'a str>,
+
+    report_role: Option<cersei_types::SubagentRole>,
+    report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
     artifact_dir: std::path::PathBuf,
 
@@ -231,6 +244,9 @@ impl MimirAgentBuilder {
             tool_policy,
             mcp_tool,
             role_prompt,
+
+            report_role,
+            report_sink,
             thinking_effort,
             artifact_dir,
 
@@ -290,7 +306,7 @@ impl MimirAgentBuilder {
         let model = connection.model();
         let capabilities = provider.capabilities(model);
         let mcp_tool = mcp_tool.map(|tool| tool.with_vision_support(capabilities.vision));
-        let toolset = mimir_toolset(
+        let mut toolset = mimir_toolset(
             session,
             interactive,
             capabilities.vision,
@@ -298,6 +314,12 @@ impl MimirAgentBuilder {
             tool_policy,
             mcp_tool,
         );
+        if let Some(role) = report_role {
+            toolset.tools.push(Box::new(
+                cersei_tools::subagent_report::ReportSubagentResultTool::new(role),
+            ));
+            toolset.installed_tool_names = self::tools::installed_tool_names(&toolset.tools);
+        }
         let guideline_context = guideline_context(&session.cwd);
         let available_tools = model_visible_tool_names(mode, &toolset.tools);
         let available_skills = crate::skills::skill_summaries_for_session(session);
@@ -334,6 +356,10 @@ impl MimirAgentBuilder {
             .cache_environment_bit("summary_model", summary_connection.model().to_string())
             .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
             .cache_environment_bit("project_trusted", session.project_trusted.to_string());
+
+        if let Some(sink) = report_sink {
+            builder = builder.subagent_report_sink(sink);
+        }
         if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
         }
@@ -376,7 +402,10 @@ impl MimirAgentBuilder {
     }
 }
 
-fn subagent_role_prompt(instructions: &str, selection: &ModeCandidates) -> String {
+fn subagent_role_prompt(instructions: &str, built_in: bool, selection: &ModeCandidates) -> String {
+    if built_in {
+        return instructions.trim().to_string();
+    }
     let outcome = if selection.single_mode() == Some(TurnMode::Build(BuildSubmode::Investigate)) {
         "Return concise findings with concrete evidence and any remaining concerns. Do not modify files."
     } else {

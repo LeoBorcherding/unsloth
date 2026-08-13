@@ -26,6 +26,9 @@ const MAX_DIRECTORY_ENTRIES: usize = 200;
 // Deep enough to show common docs/source nesting while keeping folder refs small.
 const MAX_DIRECTORY_DEPTH: usize = 3;
 
+const MAX_DELEGATED_USER_CONTEXT_CHARS: usize = 96_000;
+const MAX_ROLE_CONTEXT_CHARS: usize = 72_000;
+
 pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
     if !input.images().is_empty() {
         crate::images::require_image_input(agent)?;
@@ -35,6 +38,7 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
         && input.subagent_mentions().is_empty()
         && input.subagent_completions().is_empty()
         && input.active_subagents().is_empty()
+        && input.subagent_role_context().is_none()
     {
         String::new()
     } else {
@@ -48,6 +52,22 @@ fn user_message_with_model_context(
     input: &RunInput,
     model_context: &str,
 ) -> Result<Message> {
+    let role_context = input
+        .subagent_role_context()
+        .filter(|context| !context.trim().is_empty())
+        .map(|context| {
+            cersei_types::text::truncate_end_with_marker(
+                context,
+                MAX_ROLE_CONTEXT_CHARS,
+                "\n[role context truncated at reserved limit]",
+            )
+        });
+    let role_chars = role_context
+        .as_deref()
+        .map_or(0, |context| context.chars().count());
+    let base_limit = MAX_DELEGATED_USER_CONTEXT_CHARS
+        .saturating_sub(role_chars)
+        .saturating_sub(1);
     let mut text = input.model_text();
     if !model_context.is_empty() {
         if !text.is_empty() {
@@ -55,6 +75,20 @@ fn user_message_with_model_context(
         }
         text.push_str(model_context);
     }
+    if role_context.is_some() {
+        text = cersei_types::text::truncate_end_with_marker(
+            &text,
+            base_limit,
+            "\n[delegated parent context truncated to reserve role evidence]",
+        );
+        if let Some(role_context) = role_context {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&role_context);
+        }
+    }
+
     let mut blocks = vec![
         ContentBlock::DisplayText {
             text: input.visible_text().to_string(),
@@ -135,11 +169,14 @@ fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
 fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion]) -> String {
     let mut rendered = String::new();
     let mut seen = HashSet::new();
+    let mut completion_count = 0usize;
 
     for completion in completions {
-        if !seen.insert(completion.agent_id()) {
+        if !seen.insert((completion.agent_id(), completion.run.attempt)) {
             continue;
         }
+
+        completion_count = completion_count.saturating_add(1);
         if rendered.is_empty() {
             rendered.push_str("<subagent_completions>\n");
         }
@@ -147,7 +184,9 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
         push_xml_text(&mut rendered, completion.agent_id());
         rendered.push_str("</agent_id>\n<agent>");
         push_xml_text(&mut rendered, completion.agent());
-        rendered.push_str("</agent>\n<description>");
+        rendered.push_str("</agent>\n<attempt>");
+        let _ = write!(rendered, "{}", completion.run.attempt);
+        rendered.push_str("</attempt>\n<description>");
         push_xml_text(&mut rendered, completion.description());
         rendered.push_str("</description>\n<status>");
         rendered.push_str(completion.status().as_str());
@@ -164,7 +203,11 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
                 completion.omitted_changed_files()
             );
         }
-        rendered.push_str("\n</changed_files>\n<result_preview>");
+        rendered.push_str("\n</changed_files>");
+        if let Some(report) = completion.report() {
+            render_subagent_report(&mut rendered, report);
+        }
+        rendered.push_str("\n<result_preview>");
         push_xml_text(&mut rendered, completion.result_preview());
         rendered.push_str("</result_preview>\n<preview_truncated>");
         rendered.push_str(if completion.result_truncated() {
@@ -173,7 +216,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             "false"
         });
         rendered.push_str("</preview_truncated>\n<usage>");
-        if completion.result_truncated() {
+        if completion.result_truncated() && completion.report().is_none() {
             rendered.push_str(
                 "Interpret this completion and continue the current task. If the bounded preview is insufficient, use the `get_subagent_result` tool once with `agent_id` set to `",
             );
@@ -181,16 +224,24 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             rendered.push_str("` to retrieve the full retained output.");
         } else {
             rendered.push_str(
-                "Interpret this completion and continue the current task. The complete retained output is already included above; do not call `get_subagent_result` for this completion.",
+                "Interpret this attributed completion and continue the current task. The structured report or complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing.",
             );
         }
         rendered.push_str("</usage>\n</subagent_completion>\n");
     }
 
     if !rendered.is_empty() {
+        if completion_count > 1 {
+            rendered.push_str("<synthesis_instruction>Compare reports against their individual scopes. Merge duplicate evidence rather than repeating it; preserve disagreements, confidence, and uncertainty; distinguish review findings from implementation claims; and use concrete evidence when choosing the parent next action. Retrieve full output only when the structured report and bounded preview are insufficient.</synthesis_instruction>\n");
+        }
         rendered.push_str("</subagent_completions>");
     }
     rendered
+}
+
+fn render_subagent_report(output: &mut String, report: &cersei_types::SubagentReport) {
+    output.push('\n');
+    output.push_str(&report.render_xml());
 }
 
 fn resolve_subagent_mentions(mentions: &[RunSubagentMention]) -> String {
@@ -738,6 +789,22 @@ mod tests {
     }
 
     #[test]
+    fn delegated_aggregate_budget_preserves_role_evidence_tail() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let role_tail = "ROLE_EVIDENCE_TAIL";
+        let role_context = format!("{}{}", "r".repeat(70_000), role_tail);
+        let input = RunInput::new("p".repeat(90_000)).with_subagent_role_context(role_context);
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+        let text = message.model_text();
+
+        assert!(text.ends_with(role_tail));
+        assert!(text.contains("delegated parent context truncated to reserve role evidence"));
+        assert!(text.chars().count() <= MAX_DELEGATED_USER_CONTEXT_CHARS);
+    }
+
+    #[test]
     fn subagent_mention_guidance_is_hidden_from_display_text() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
@@ -786,6 +853,124 @@ mod tests {
         );
         assert!(message.model_text().contains("get_subagent_result"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
+    }
+    #[test]
+    fn mixed_typed_and_custom_completions_add_synthesis_guidance() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let custom = PromptCommandSubagentCompletion::new(
+            "agent-custom",
+            "custom",
+            "Inspect runtime",
+            crate::SubagentRunStatus::Completed,
+            "custom evidence",
+        );
+        let typed = PromptCommandSubagentCompletion::new(
+            "agent-plan",
+            "plan",
+            "Plan runtime",
+            crate::SubagentRunStatus::Completed,
+            "typed evidence",
+        )
+        .with_report(cersei_types::SubagentReport {
+            role: cersei_types::SubagentRole::Plan,
+            summary: "plan complete".to_string(),
+            payload: cersei_types::SubagentReportPayload::Planning(cersei_types::PlanningReport {
+                goal: "Update runtime".to_string(),
+                decisions: Vec::new(),
+                stages: vec![cersei_types::PlanningStage {
+                    title: "Implement".to_string(),
+                    files: vec!["src/lib.rs".to_string()],
+                    changes: vec!["Update runtime".to_string()],
+                    verification: vec!["cargo test".to_string()],
+                }],
+                risks: Vec::new(),
+                open_questions: Vec::new(),
+            }),
+        });
+
+        let input = RunInput::subagent_completion_follow_up([custom, typed]);
+        let message = user_message_for_input(&agent, &input).expect("message");
+
+        assert!(message.model_text().contains("<synthesis_instruction>"));
+    }
+
+    #[test]
+    fn multiple_typed_reports_keep_attribution_and_add_synthesis_guidance() {
+        use cersei_types::{
+            FindingConfidence, InvestigationFinding, InvestigationReport, ReviewFinding,
+            ReviewReport, ReviewSeverity, ReviewVerdict, SubagentEvidence, SubagentReport,
+            SubagentReportPayload, SubagentRole,
+        };
+
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let explore = PromptCommandSubagentCompletion::new(
+            "agent-explore",
+            "explore",
+            "Trace auth callers",
+            crate::SubagentRunStatus::Completed,
+            "investigation complete",
+        )
+        .with_report(SubagentReport {
+            role: SubagentRole::Explore,
+            summary: "auth evidence".to_string(),
+            payload: SubagentReportPayload::Investigation(InvestigationReport {
+                findings: vec![InvestigationFinding {
+                    claim: "Auth uses <session> state".to_string(),
+                    evidence: vec![SubagentEvidence {
+                        path: "src/auth.rs".to_string(),
+                        symbol: "authorize".to_string(),
+                        detail: "Reads session & token".to_string(),
+                    }],
+                    confidence: FindingConfidence::High,
+                }],
+                uncertainties: vec!["External provider behavior".to_string()],
+                recommended_next_steps: Vec::new(),
+            }),
+        });
+        let mut review = PromptCommandSubagentCompletion::new(
+            "agent-review",
+            "review",
+            "Review auth changes",
+            crate::SubagentRunStatus::Completed,
+            "review complete",
+        )
+        .with_report(SubagentReport {
+            role: SubagentRole::Review,
+            summary: "one defect".to_string(),
+            payload: SubagentReportPayload::Review(ReviewReport {
+                verdict: ReviewVerdict::ChangesRequested,
+                findings: vec![ReviewFinding {
+                    severity: ReviewSeverity::High,
+                    title: "Missing expiry check".to_string(),
+                    path: "src/auth.rs".to_string(),
+                    line_or_symbol: "authorize".to_string(),
+                    impact: "Expired sessions remain valid".to_string(),
+                    recommendation: "Validate expiry before authorization".to_string(),
+                }],
+                spec_gaps: Vec::new(),
+                test_gaps: vec!["Expired session regression".to_string()],
+            }),
+        });
+        review.run.attempt = 2;
+
+        let input = RunInput::subagent_completion_follow_up([explore, review]);
+        let message = user_message_for_input(&agent, &input).expect("message");
+        let model_text = message.model_text();
+
+        assert!(model_text.contains("<agent_id>agent-explore</agent_id>"));
+        assert!(model_text.contains("<agent_id>agent-review</agent_id>"));
+        assert!(model_text.contains("<attempt>2</attempt>"));
+        assert!(model_text.contains("<report role=\"explore\">"));
+        assert!(model_text.contains("<report role=\"review\">"));
+        assert!(
+            model_text.contains("&quot;claim&quot;:&quot;Auth uses &lt;session&gt; state&quot;")
+        );
+        assert!(model_text.contains("Reads session &amp; token"));
+        assert!(model_text.contains("&quot;severity&quot;:&quot;high&quot;"));
+        assert!(model_text.contains("<synthesis_instruction>"));
+        assert!(model_text.contains("preserve disagreements, confidence, and uncertainty"));
     }
 
     #[test]
@@ -843,7 +1028,9 @@ mod tests {
         let message = user_message_for_input(&agent, &input).expect("message");
         let model_text = message.model_text();
 
-        assert!(model_text.contains("complete retained output is already included above"));
+        assert!(
+            model_text.contains("structured report or complete retained output is included above")
+        );
         assert!(model_text.contains("do not call `get_subagent_result`"));
         assert!(!model_text.contains("to retrieve the full retained output"));
     }

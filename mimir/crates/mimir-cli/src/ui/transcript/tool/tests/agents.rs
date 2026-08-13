@@ -7,7 +7,7 @@ fn running_agent_renders_semantic_inline_progress() {
         "agent",
         &json!({
             "agent": "explore",
-            "task": "Inspect auth",
+            "brief": {"objective": "Inspect auth"},
             "description": "Find auth files"
         }),
         RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
@@ -60,7 +60,7 @@ fn running_agent_renders_compact_activity_when_widget_has_details() {
         "agent",
         &json!({
             "agent": "explore",
-            "task": "Inspect auth",
+            "brief": {"objective": "Inspect auth"},
             "description": "Find auth files"
         }),
         RuntimeToolPresentation::new(ToolDisplayKind::Agent),
@@ -92,7 +92,7 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
             .with_preview(ToolPreviewPolicy::Compact),
         json!({
             "agent": "explore",
-            "task": "Map the runtime contract surface",
+            "brief": {"objective": "Map the runtime contract surface"},
             "description": "Map runtime contracts",
             "run_in_background": true
         }),
@@ -133,7 +133,7 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
             .with_subagent(run),
         json!({
             "agent": "explore",
-            "task": "Map the runtime contract surface",
+            "brief": {"objective": "Map the runtime contract surface"},
             "description": "Map runtime contracts",
             "run_in_background": true
         }),
@@ -166,7 +166,7 @@ fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
     running.elapsed_ms = 200;
     let input = json!({
         "agent": "explore",
-        "task": "Map the runtime contract surface",
+        "brief": {"objective": "Map the runtime contract surface"},
         "description": "Map runtime contracts",
         "run_in_background": false
     });
@@ -256,7 +256,7 @@ fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
             "agent",
             &json!({
                 "agent": "explore",
-                "task": "Map the runtime contract surface",
+                "brief": {"objective": "Map the runtime contract surface"},
                 "description": "Map runtime contracts",
                 "run_in_background": false
             }),

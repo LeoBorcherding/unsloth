@@ -1091,7 +1091,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
         "agent",
         json!({
             "agent": "explore",
-            "task": "Inspect the project and return one sentence.",
+            "brief": {"objective": "Inspect the project and return one sentence."},
             "description": "Inspect project",
             "run_in_background": false
         }),
@@ -1108,7 +1108,28 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
             .to_string()
             .contains("Inspect the project")
     );
-    child.respond(&text_completion("child inspection complete"));
+    child.respond(&tool_completion(
+        "call-report",
+        "report_subagent_result",
+        json!({
+            "role": "explore",
+            "summary": "child inspection complete",
+            "payload": {
+                "kind": "investigation",
+                "data": {
+                    "findings": [{
+                        "claim": "The project was inspected successfully.",
+                        "evidence": [{
+                            "path": "Cargo.toml",
+                            "symbol": "workspace",
+                            "detail": "The workspace manifest is present."
+                        }],
+                        "confidence": "high"
+                    }]
+                }
+            }
+        }),
+    ));
 
     let finished = tool_update(&acp, "call-agent", "tool_call_update");
     assert_eq!(

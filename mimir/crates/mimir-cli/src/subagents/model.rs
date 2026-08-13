@@ -438,6 +438,8 @@ mod tests {
             reasoning_level: None,
             timeout_seconds: None,
             skills: Vec::new(),
+            role: None,
+
             origin: AgentOrigin::User("reviewer.md".into()),
         };
 

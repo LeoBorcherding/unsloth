@@ -164,6 +164,7 @@ pub struct SubagentRunPresentation {
     pub agent: String,
     pub description: String,
     pub status: SubagentRunStatus,
+    pub attempt: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub background: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -200,6 +201,7 @@ impl SubagentRunPresentation {
             agent: agent.into(),
             description: description.into(),
             status,
+            attempt: 1,
             background: false,
             turns: 0,
             timeout_ms: 0,
@@ -220,6 +222,7 @@ impl SubagentRunPresentation {
             && self.agent == other.agent
             && self.description == other.description
             && self.status == other.status
+            && self.attempt == other.attempt
             && self.background == other.background
             && self.turns == other.turns
             && self.timeout_ms == other.timeout_ms
@@ -242,6 +245,7 @@ pub struct PromptCommandSubagentCompletion {
     pub omitted_changed_files: usize,
     pub result_preview: String,
     pub result_truncated: bool,
+    pub report: Option<crate::SubagentReport>,
 }
 
 impl PromptCommandSubagentCompletion {
@@ -270,6 +274,7 @@ impl PromptCommandSubagentCompletion {
             omitted_changed_files: 0,
             result_preview: result_preview.into(),
             result_truncated: false,
+            report: None,
         }
     }
 
@@ -290,6 +295,19 @@ impl PromptCommandSubagentCompletion {
     pub const fn with_result_truncated(mut self, result_truncated: bool) -> Self {
         self.result_truncated = result_truncated;
         self
+    }
+
+    /// Attaches a validated typed built-in report.
+    #[must_use]
+    pub fn with_report(mut self, report: crate::SubagentReport) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// Returns the typed built-in report, when present.
+    #[must_use]
+    pub const fn report(&self) -> Option<&crate::SubagentReport> {
+        self.report.as_ref()
     }
 
     /// Returns the opaque run identifier.

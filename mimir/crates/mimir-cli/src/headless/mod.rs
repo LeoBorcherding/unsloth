@@ -237,6 +237,8 @@ mod tests {
                 id: id.to_string(),
                 agent: "explore".to_string(),
                 description: "Inspect code".to_string(),
+
+                attempt: 1,
                 status: crate::subagents::runs::SubagentStatus::Completed,
                 background: true,
                 parent_tool_call_id: None,
@@ -262,6 +264,8 @@ mod tests {
             id: "agent-still-running".to_string(),
             agent: "explore".to_string(),
             description: "Inspect sibling work".to_string(),
+
+            attempt: 1,
             status: crate::subagents::runs::SubagentStatus::Running,
             background: true,
             parent_tool_call_id: None,
@@ -328,6 +332,8 @@ mod tests {
             id: "agent-late".to_string(),
             agent: "explore".to_string(),
             description: "Late result".to_string(),
+
+            attempt: 1,
             status: crate::subagents::runs::SubagentStatus::Completed,
             background: true,
             parent_tool_call_id: None,

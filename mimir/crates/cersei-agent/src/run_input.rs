@@ -23,9 +23,25 @@ pub struct RunInput {
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
     plan_markdown: Option<String>,
+    subagent_role_context: Option<String>,
     prompt_command_id: Option<String>,
     execution_window: Option<crate::ExecutionWindow>,
 }
+
+/// Request-local context that model-facing delegation tools may forward to a child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationContextSnapshot {
+    pub current_request: String,
+    pub references: Vec<RunReference>,
+    pub skills: Vec<RunSkill>,
+    pub task_intent: TaskIntent,
+    pub plan_markdown: Option<String>,
+    pub plan_artifact: Option<PlanArtifactIdentity>,
+    pub issue_updates: Vec<String>,
+    pub parent_session_mode: cersei_types::SessionMode,
+    pub parent_turn_mode: cersei_types::TurnMode,
+}
+
 /// A selected prompt reference resolved as model-only context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReference {
@@ -97,6 +113,8 @@ impl RunInput {
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
             plan_markdown: None,
+
+            subagent_role_context: None,
             prompt_command_id: None,
             execution_window: None,
         }
@@ -201,6 +219,13 @@ impl RunInput {
     #[must_use]
     pub fn with_plan_markdown(mut self, markdown: impl Into<String>) -> Self {
         self.plan_markdown = Some(markdown.into());
+        self
+    }
+
+    /// Appends role-specific automatic context after selected references and skills.
+    #[must_use]
+    pub fn with_subagent_role_context(mut self, context: impl Into<String>) -> Self {
+        self.subagent_role_context = Some(context.into());
         self
     }
 
@@ -329,6 +354,11 @@ impl RunInput {
         &self.task_intent
     }
 
+    #[must_use]
+    pub(crate) fn subagent_role_context(&self) -> Option<&str> {
+        self.subagent_role_context.as_deref()
+    }
+
     /// Returns plan guidance text when this run is plan-specific.
     #[must_use]
     pub(crate) fn plan_guidance(&self, cwd: &std::path::Path) -> Option<String> {
@@ -344,6 +374,63 @@ impl RunInput {
             PromptIntent::RealtimeFollowUp => realtime_follow_up_text(&self.visible_text),
             PromptIntent::Continue => issue_update_text(&self.visible_text),
             PromptIntent::Fresh | PromptIntent::Ask => issue_description_text(&self.visible_text),
+        }
+    }
+
+    /// Captures only typed request-local values safe for delegation.
+    #[must_use]
+    pub fn delegation_context(
+        &self,
+        parent_session_mode: cersei_types::SessionMode,
+        parent_turn_mode: cersei_types::TurnMode,
+        history: &[cersei_types::Message],
+    ) -> DelegationContextSnapshot {
+        let mut authored = Vec::new();
+        for message in history {
+            let cersei_types::Message::User(user) = message else {
+                continue;
+            };
+            let is_checkpoint = user
+                .details
+                .get("history_checkpoint")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            if is_checkpoint {
+                authored.extend(
+                    user.details
+                        .get(crate::history_compression::CHECKPOINT_ISSUE_UPDATES_KEY)
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string),
+                );
+                continue;
+            }
+            if user.details.get("checkpoint_artifacts").is_none() {
+                let text = message.display_text();
+                if !text.trim().is_empty() && text != self.visible_text {
+                    authored.push(text);
+                }
+            }
+        }
+        let issue_updates = crate::history_compression::bounded_issue_updates(authored);
+        let plan_artifact = match &self.task_intent {
+            TaskIntent::PlanImplement { artifact, .. } | TaskIntent::PlanRefine { artifact } => {
+                Some(artifact.clone())
+            }
+            _ => None,
+        };
+        DelegationContextSnapshot {
+            current_request: self.visible_text.clone(),
+            references: self.references.clone(),
+            skills: self.skills.clone(),
+            task_intent: self.task_intent.clone(),
+            plan_markdown: self.plan_markdown.clone(),
+            plan_artifact,
+            issue_updates,
+            parent_session_mode,
+            parent_turn_mode,
         }
     }
 
@@ -424,6 +511,8 @@ impl RunInput {
             prompt_intent,
             task_intent,
             plan_markdown: None,
+
+            subagent_role_context: None,
             prompt_command_id: Some(command_id),
             execution_window: None,
         }
@@ -785,6 +874,60 @@ mod tests {
                 artifact: plan_identity(),
                 context: AcceptedPlanContext::CurrentSession,
             }
+        );
+    }
+
+    #[test]
+    fn delegation_context_keeps_plan_identity_and_bounded_user_request_chain() {
+        let identity = plan_identity();
+        let input = RunInput::plan_refinement_artifact(
+            "review the implementation",
+            "# Accepted spec\nDo the work",
+            identity.clone(),
+        );
+        let history = vec![
+            cersei_types::Message::user("<issue_description>Original task</issue_description>"),
+            cersei_types::Message::assistant("assistant reasoning must stay private"),
+            cersei_types::Message::user("<issue_update>Accepted direct replacement</issue_update>"),
+        ];
+        let snapshot = input.delegation_context(
+            cersei_types::SessionMode::Build,
+            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+            &history,
+        );
+
+        assert_eq!(snapshot.plan_artifact, Some(identity));
+        assert_eq!(snapshot.issue_updates.len(), 2);
+        assert!(snapshot.issue_updates[0].contains("Original task"));
+        assert!(snapshot.issue_updates[1].contains("Accepted direct replacement"));
+        assert!(
+            snapshot
+                .issue_updates
+                .iter()
+                .all(|item| !item.contains("assistant reasoning"))
+        );
+        let checkpoint = cersei_types::Message::user_with_details(
+            "<issue_update>generated checkpoint must not delegate</issue_update>",
+            serde_json::json!({
+                "history_checkpoint": true,
+                "checkpoint_issue_updates": [
+                    "<issue_description>Original task</issue_description>",
+                    "<issue_update>Accepted direct replacement</issue_update>"
+                ]
+            }),
+        );
+        let history = [history, vec![checkpoint]].concat();
+        let snapshot = input.delegation_context(
+            cersei_types::SessionMode::Build,
+            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+            &history,
+        );
+        assert_eq!(snapshot.issue_updates.len(), 2);
+        assert!(
+            snapshot
+                .issue_updates
+                .iter()
+                .all(|item| !item.contains("generated checkpoint"))
         );
     }
 

@@ -74,6 +74,10 @@ pub(super) async fn record_tool_results(
             record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         promote_execution_phase(execution, &tool_name, &result);
         let mut details = result.details();
+
+        if !result.is_error && agent.runtime.terminal_tool_names.contains(&tool_name) {
+            state.terminal_tool_seen = true;
+        }
         projection.write_to_details(&mut details);
 
         let presentation = write_completed_tool_presentation(&result, &mut details);

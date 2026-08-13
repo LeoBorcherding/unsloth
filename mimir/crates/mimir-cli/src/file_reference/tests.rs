@@ -196,7 +196,7 @@ fn picker_includes_subagents_and_filters_to_subagent_mode() {
         ReferenceToken::new(0, 4, "xpl".to_string()),
         vec![skill("explain", "Explain code")],
         vec![
-            SubagentMention::new("agent", "Handle general implementation work"),
+            SubagentMention::new("general-purpose", "Handle general implementation work"),
             SubagentMention::new("explore", "Search and analyze the codebase"),
         ],
     );

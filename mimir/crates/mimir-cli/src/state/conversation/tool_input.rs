@@ -126,7 +126,8 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
         });
     }
     if object.contains_key("agent")
-        || object.contains_key("task")
+        || object.contains_key("handle")
+        || object.contains_key("brief")
         || object.contains_key("description")
         || object.contains_key("run_in_background")
     {

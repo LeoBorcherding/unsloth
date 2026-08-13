@@ -1,5 +1,7 @@
 //! Model-facing tools for launching and controlling Mimir subagents.
 
+use std::fmt::Write as _;
+
 use cersei_tools::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
     ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
@@ -31,8 +33,11 @@ pub(crate) struct SendSubagentMessageTool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentInput {
-    agent: String,
-    task: String,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    brief: cersei_types::SubagentBrief,
     description: String,
     run_in_background: bool,
 }
@@ -70,10 +75,9 @@ impl AgentTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn background_receipt(status: &str, run_id: &str, resolution_note: Option<&str>) -> String {
-        let note = resolution_note.map_or(String::new(), |note| format!("{note} "));
+    fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "{note}Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. After completion, integrate and verify the result."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. After completion, integrate and verify the result."
         )
     }
 }
@@ -169,11 +173,24 @@ impl Tool for AgentTool {
             "properties": {
                 "agent": {
                     "type": "string",
-                    "description": "Subagent type, such as agent, explore, or a configured custom name. Subagents are opt-in: select one only when the user explicitly asks for a subagent or an active skill explicitly requires delegation."
+                    "description": "Definition name for a fresh child: general-purpose, explore, plan, review, or a configured custom name. Mutually exclusive with handle."
                 },
-                "task": {
+                "handle": {
                     "type": "string",
-                    "description": "Self-contained task and all context the fresh subagent needs."
+                    "description": "Terminal child handle to continue with its existing role, model, and conversation. Mutually exclusive with agent."
+                },
+                "brief": {
+                    "type": "object",
+                    "properties": {
+                        "objective": {"type": "string"},
+                        "scope": {"type": "string"},
+                        "known_findings": {"type": "array", "items": {"type": "string"}},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
+                        "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                        "verification": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["objective"],
+                    "additionalProperties": false
                 },
                 "description": {
                     "type": "string",
@@ -184,7 +201,11 @@ impl Tool for AgentTool {
                     "description": "Whether to return immediately while the child continues. Use false to wait for the child's result."
                 }
             },
-            "required": ["agent", "task", "description", "run_in_background"],
+            "required": ["brief", "description", "run_in_background"],
+            "oneOf": [
+                {"required": ["agent"], "not": {"required": ["handle"]}},
+                {"required": ["handle"], "not": {"required": ["agent"]}}
+            ],
             "additionalProperties": false
         })
     }
@@ -196,13 +217,14 @@ impl Tool for AgentTool {
     fn contract(&self) -> ToolContract {
         explicit_contract(
             self,
-            "Launch a fresh-context Mimir subagent.",
-            "Capability: starts one session-scoped child with a fresh conversation and the same working tree. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent or an active skill explicitly requires delegation. Tool availability, an agent description, task complexity, or possible parallelism is not authorization; otherwise work directly. Once authorized, put every required goal, constraint, path, and verification step in task because the child does not inherit the parent transcript. Use the agent named by the user or skill; if none was named, choose the matching available definition. With run_in_background=false, wait for and return the child result. With run_in_background=true, return immediately and rely on automatic completion notification. A queued or running background child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result. The selected definition owns any model or reasoning override; otherwise the child inherits the parent connection and reasoning. Mimir allocates the child timeout.",
+            "Launch or continue a Mimir subagent.",
+            "Capability: starts a session-scoped child in the same working tree. A fresh launch uses an exact definition name and a fresh conversation: the child does not inherit the parent transcript, but receives a structured assignment and automatic request-local context. A continuation reuses a terminal handle with its prior conversation and report. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent or an active skill explicitly requires delegation; task complexity or possible parallelism is not authorization; otherwise work directly. With run_in_background=false, wait and return the result. With run_in_background=true, return immediately; while queued or running the child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result.",
             &[
-                r#"{"agent":"explore","task":"Trace authentication entry points and return concrete file and symbol citations. Do not modify files.","description":"Trace auth flow","run_in_background":false}"#,
-                r#"{"agent":"agent","task":"Refactor crates/auth/src/validation.rs and run its focused tests.","description":"Refactor auth validation","run_in_background":true}"#,
+                r#"{"agent":"explore","brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
+                r#"{"agent":"general-purpose","brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
+                r#"{"handle":"agent-3f8b2c","brief":{"objective":"Re-check the restore path after the parent fix","known_findings":["The prior review finding was addressed"]},"description":"Recheck restore fix","run_in_background":false}"#,
             ],
-            "If an agent name is unknown, use one from the returned available list. Do not add launch-time model or reasoning fields. In Plan Mode, choose a Plan-eligible definition. Keep a background run's returned ID, do not duplicate its assignment while active, and integrate its completion before dependent work. Takeover is permitted only after failure or stopped status.",
+            "Use exactly one of agent or handle. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Keep a background handle and integrate its attributed attempt before dependent work. In Plan Mode, choose a Plan-eligible definition.",
         )
     }
 
@@ -216,36 +238,56 @@ impl Tool for AgentTool {
             Err(error) => return contract_error(format!("Invalid agent input: {error}")),
         };
         let presentation = Self::execution_presentation(input.run_in_background);
-        if input.agent.trim().is_empty()
-            || input.task.trim().is_empty()
-            || input.description.trim().is_empty()
-        {
-            return contract_error("agent, task, and description must not be empty")
-                .with_presentation(presentation);
+        if input.description.trim().is_empty() {
+            return contract_error("description must not be empty").with_presentation(presentation);
         }
-        let resolution_note = (!self
-            .runs
-            .types()
-            .iter()
-            .any(|agent_type| agent_type.name.eq_ignore_ascii_case(&input.agent)))
-        .then(|| {
-            format!(
-                "Unknown subagent type '{}'; using the general-purpose 'agent' type.",
-                input.agent
-            )
-        });
-        let request = SubagentRequest {
-            agent: input.agent,
-            task: input.task,
+        let selector = match (input.agent.as_deref(), input.handle.as_deref()) {
+            (Some(agent), None) if !agent.trim().is_empty() => (Some(agent.trim()), None),
+            (None, Some(handle)) if !handle.trim().is_empty() => (None, Some(handle.trim())),
+            (Some(_), Some(_)) => {
+                return contract_error("exactly one of agent or handle must be provided")
+                    .with_presentation(presentation);
+            }
+            _ => {
+                return contract_error("agent or handle must be a non-empty string")
+                    .with_presentation(presentation);
+            }
+        };
+        let brief = match input.brief.normalize() {
+            Ok(brief) => brief,
+            Err(error) => return contract_error(error).with_presentation(presentation),
+        };
+        let Some(parent_context) = ctx
+            .extensions
+            .get::<cersei_agent::DelegationContextSnapshot>()
+        else {
+            return contract_error("The active parent request did not provide delegation context")
+                .with_presentation(presentation);
+        };
+        let attempt = super::runs::SubagentAttemptRequest {
+            brief,
+            parent_context: (*parent_context).clone(),
             description: input.description,
             run_in_background: input.run_in_background,
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
-            plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
         };
-        let run_id = match self.runs.launch_request(request) {
-            Ok(run_id) => run_id,
-            Err(error) => return contract_error(error).with_presentation(presentation),
+        let run_id = if let Some(agent) = selector.0 {
+            let request = SubagentRequest {
+                agent: agent.to_string(),
+                attempt,
+                plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
+            };
+            match self.runs.launch_request(request) {
+                Ok(run_id) => run_id,
+                Err(error) => return contract_error(error).with_presentation(presentation),
+            }
+        } else {
+            let handle = selector.1.expect("validated selector contains one handle");
+            match self.runs.continue_handle(handle, attempt) {
+                Ok(run_id) => run_id,
+                Err(error) => return contract_error(error).with_presentation(presentation),
+            }
         };
         let presentation = if let Some(snapshot) = self.runs.snapshot(&run_id) {
             presentation
@@ -259,12 +301,8 @@ impl Tool for AgentTool {
                 .runs
                 .snapshot(&run_id)
                 .map_or("queued", |snapshot| snapshot.status.label());
-            return ToolResult::success(Self::background_receipt(
-                status,
-                &run_id,
-                resolution_note.as_deref(),
-            ))
-            .with_presentation(presentation);
+            return ToolResult::success(Self::background_receipt(status, &run_id))
+                .with_presentation(presentation);
         }
 
         let mut cancellation_guard =
@@ -281,7 +319,7 @@ impl Tool for AgentTool {
             }
         };
         cancellation_guard.disarm();
-        outcome_result(outcome, presentation, resolution_note.as_deref())
+        outcome_result(outcome, presentation, None)
     }
 }
 
@@ -329,7 +367,7 @@ impl Tool for GetSubagentResultTool {
                 r#"{"agent_id":"agent-3f8b2c"}"#,
                 r#"{"agent_id":"agent-3f8b2c","wait":true}"#,
             ],
-            "Use the exact agent_id from the launch result or completion notification. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not retrieve again unless prior output was compacted or unavailable. Failed and stopped runs are terminal and cannot be resumed.",
+            "Use the exact agent_id from the launch result or completion notification. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not retrieve again unless prior output was compacted or unavailable. Completed, failed, deadline, and stopped handles may be continued with the agent tool; queued or running handles must be steered instead.",
         )
     }
 
@@ -464,10 +502,20 @@ fn outcome_result(
 ) -> ToolResult {
     match outcome {
         Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
+            let review_label = outcome
+                .report
+                .as_ref()
+                .and_then(cersei_types::SubagentReport::review_label);
+            let summary = review_label.as_ref().map_or_else(
+                || outcome.snapshot.description.clone(),
+                |label| format!("{} · {label}", outcome.snapshot.description),
+            );
             let presentation = presentation
-                .with_summary(&outcome.snapshot.description)
+                .with_summary(summary)
                 .with_subagent(outcome.snapshot.presentation());
-            let result = outcome.result.unwrap_or_default();
+            let report = outcome.report;
+            let result = render_latest_result(outcome.result.unwrap_or_default(), report.as_ref());
+            let result = with_attempt_history(result, &outcome.attempt_history);
             let result = resolution_note.map_or(result.clone(), |note| {
                 if result.is_empty() {
                     note.to_string()
@@ -475,7 +523,12 @@ fn outcome_result(
                     format!("{note}\n\n{result}")
                 }
             });
-            ToolResult::success(result).with_presentation(presentation)
+            let result = ToolResult::success(result).with_presentation(presentation);
+            if let Some(report) = report {
+                result.with_metadata(serde_json::json!({"subagent_report": report}))
+            } else {
+                result
+            }
         }
         Ok(outcome) => {
             let presentation = presentation
@@ -484,10 +537,44 @@ fn outcome_result(
             let error = outcome
                 .error
                 .unwrap_or_else(|| "No additional error detail was returned.".to_string());
+            let error = with_attempt_history(error, &outcome.attempt_history);
             ToolResult::error(error).with_presentation(presentation)
         }
         Err(error) => contract_error(error).with_presentation(presentation),
     }
+}
+fn render_latest_result(result: String, report: Option<&cersei_types::SubagentReport>) -> String {
+    let Some(report) = report else {
+        return result;
+    };
+    let rendered = report.render_xml();
+    if result.trim().is_empty() || result.trim() == report.summary.trim() {
+        rendered
+    } else {
+        format!("{result}\n\n{rendered}")
+    }
+}
+
+fn with_attempt_history(result: String, history: &[super::runs::SubagentAttemptSummary]) -> String {
+    if history.is_empty() {
+        return result;
+    }
+    let mut rendered = String::from("Attempt history:\n");
+    for attempt in history {
+        let _ = writeln!(
+            rendered,
+            "- Attempt {} [{}] {}: {}",
+            attempt.attempt,
+            attempt.status.label(),
+            attempt.description,
+            attempt.summary
+        );
+    }
+    if !result.is_empty() {
+        rendered.push_str("\nLatest attempt:\n");
+        rendered.push_str(&result);
+    }
+    rendered
 }
 
 fn contract_error(message: impl Into<String>) -> ToolResult {
@@ -535,7 +622,7 @@ mod tests {
         ] {
             let mut input = json!({
                 "agent": "explore",
-                "task": "Trace the runtime budget path.",
+                "brief": {"objective": "Trace the runtime budget path."},
                 "description": "Trace runtime budget",
                 "run_in_background": false,
             });
@@ -556,7 +643,7 @@ mod tests {
     fn agent_input_requires_an_explicit_execution_choice() {
         let input = json!({
             "agent": "explore",
-            "task": "Trace the runtime budget path.",
+            "brief": {"objective": "Trace the runtime budget path."},
             "description": "Trace runtime budget",
         });
 
@@ -687,7 +774,7 @@ mod tests {
 
     #[test]
     fn background_launch_receipt_states_only_active_run_lifecycle() {
-        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c", None);
+        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
 
         assert!(receipt.contains("owns its stated assignment"));
         assert!(receipt.contains("do not perform the same work concurrently"));
@@ -700,15 +787,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_type_receipt_explains_general_purpose_fallback() {
-        let receipt = AgentTool::background_receipt(
-            "running",
-            "agent-test",
-            Some("Unknown subagent type 'mystery'; using the general-purpose 'agent' type."),
-        );
+    fn launch_contract_rejects_unknown_types_without_a_fallback() {
+        let contract = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {})).contract();
 
-        assert!(receipt.starts_with("Unknown subagent type 'mystery'"));
-        assert!(receipt.contains("Background subagent is running"));
+        assert!(
+            contract
+                .recovery
+                .contains("Unknown definition names are rejected")
+        );
+        assert!(!contract.recovery.contains("fallback"));
     }
     #[test]
     fn background_launch_has_distinct_lifecycle_labels() {
@@ -739,20 +826,123 @@ mod tests {
             GetSubagentResultTool::result_presentation(),
             None,
         );
+        let mut failed_outcome = test_outcome(
+            SubagentStatus::Failed,
+            None,
+            Some("Provider protocol failed"),
+        );
+        failed_outcome.attempt_history = vec![super::super::runs::SubagentAttemptSummary {
+            attempt: 1,
+            status: SubagentStatus::Completed,
+            description: "Initial inspection".to_string(),
+            summary: "Located the owning module".to_string(),
+        }];
         let failed = outcome_result(
-            Ok(test_outcome(
-                SubagentStatus::Failed,
-                None,
-                Some("Provider protocol failed"),
-            )),
+            Ok(failed_outcome),
             GetSubagentResultTool::result_presentation(),
             None,
         );
 
         assert_eq!(completed.content, "Complete child report\nwith evidence");
         assert!(!completed.is_error);
-        assert_eq!(failed.content, "Provider protocol failed");
+        assert!(failed.content.contains("Attempt history:"));
+        assert!(failed.content.contains("Located the owning module"));
+        assert!(
+            failed
+                .content
+                .contains("Latest attempt:\nProvider protocol failed")
+        );
         assert!(failed.is_error);
+    }
+
+    #[test]
+    fn completed_builtin_result_preserves_the_latest_typed_report() {
+        let mut outcome = test_outcome(
+            SubagentStatus::Completed,
+            Some("Confirmed the runtime edge"),
+            None,
+        );
+        let report: cersei_types::SubagentReport = serde_json::from_value(json!({
+            "role": "explore",
+            "summary": "Confirmed the runtime edge",
+            "payload": {
+                "kind": "investigation",
+                "data": {
+                    "findings": [{
+                        "claim": "Queued continuations retain their handle",
+                        "evidence": [{
+                            "path": "crates/mimir-cli/src/subagents/runs.rs",
+                            "symbol": "continue_handle",
+                            "detail": "The retained child is reused"
+                        }],
+                        "confidence": "high"
+                    }],
+                    "uncertainties": [],
+                    "recommended_next_steps": []
+                }
+            }
+        }))
+        .expect("typed report");
+        outcome.report = Some(report.clone());
+
+        let result = outcome_result(
+            Ok(outcome),
+            GetSubagentResultTool::result_presentation(),
+            None,
+        );
+
+        assert!(
+            result
+                .content
+                .contains("Queued continuations retain their handle")
+        );
+        assert!(result.content.contains("continue_handle"));
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .and_then(|value| value.get("subagent_report")),
+            Some(&serde_json::to_value(report).expect("report value"))
+        );
+    }
+
+    #[test]
+    fn foreground_review_presentation_includes_verdict_and_severity() {
+        let mut outcome = test_outcome(SubagentStatus::Completed, Some("review complete"), None);
+        outcome.report = Some(
+            serde_json::from_value(json!({
+                "role": "review",
+                "summary": "one defect",
+                "payload": {
+                    "kind": "review",
+                    "data": {
+                        "verdict": "changes_requested",
+                        "findings": [{
+                            "severity": "high",
+                            "title": "Broken continuation",
+                            "path": "crates/mimir-cli/src/subagents/runs.rs",
+                            "line_or_symbol": "continue_handle",
+                            "impact": "Continuation fails",
+                            "recommendation": "Preserve the handle"
+                        }]
+                    }
+                }
+            }))
+            .expect("review report"),
+        );
+
+        let result = outcome_result(
+            Ok(outcome),
+            GetSubagentResultTool::result_presentation(),
+            None,
+        );
+        let summary = result
+            .presentation
+            .and_then(|presentation| presentation.summary)
+            .expect("presentation summary");
+
+        assert!(summary.contains("changes requested"));
+        assert!(summary.contains("highest high"));
     }
 
     fn test_outcome(
@@ -765,6 +955,8 @@ mod tests {
                 id: "agent-opaque".to_string(),
                 agent: "explore".to_string(),
                 description: "Map runtime contracts".to_string(),
+
+                attempt: 1,
                 status,
                 background: true,
                 parent_tool_call_id: None,
@@ -782,6 +974,9 @@ mod tests {
             result: result.map(ToOwned::to_owned),
             error: error.map(ToOwned::to_owned),
             changed_files: Vec::new(),
+
+            report: None,
+            attempt_history: Vec::new(),
         }
     }
 }
