@@ -48,6 +48,8 @@ const MOUSE_SCROLL_ROWS: u16 = 6;
 // Visual redraws are capped at 60 FPS.
 pub(crate) const VISUAL_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+const STREAMING_STATUS_INTERVAL: Duration = Duration::from_millis(100);
+
 const HIDDEN_SUBAGENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
@@ -887,12 +889,13 @@ impl App {
             .is_some()
         {
             schedule.request(now + VISUAL_FRAME_INTERVAL);
-        } else if self.state.view.is_streaming
-            || self.is_compressing_context()
+        } else if self.state.active_thinking_animation_tick().is_some()
             || self.subagent_animation_active
             || self.state.view.inline_subagent_animation_visible
         {
             schedule.request(now + VISUAL_FRAME_INTERVAL);
+        } else if self.state.view.is_streaming || self.is_compressing_context() {
+            schedule.request(now + STREAMING_STATUS_INTERVAL);
         } else if self.subagents.has_active_work() {
             schedule.request(now + HIDDEN_SUBAGENT_POLL_INTERVAL);
         }

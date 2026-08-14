@@ -213,6 +213,14 @@ fn highlighted_shell_lines(command: &str) -> Vec<Line<'static>> {
 
 fn activity_summary_line(summary: &str, status: ToolStatus) -> Line<'static> {
     let verb_style = activity_verb_style(status);
+
+    if let Some(query) = summary.strip_prefix("Search web ") {
+        return Line::from(vec![
+            Span::styled("Search web", verb_style),
+            Span::styled(" ", theme::tool_activity_detail_style()),
+            Span::styled(query.to_string(), theme::tool_activity_detail_style()),
+        ]);
+    }
     if let Some((verb, rest)) = summary.split_once(' ') {
         let mut spans = vec![
             Span::styled(verb.to_string(), verb_style),

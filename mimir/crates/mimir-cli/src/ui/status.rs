@@ -431,11 +431,20 @@ fn active_context_meter(app: &App) -> ContextMeter {
     let used = app.state.stats.context_usage.used_prompt_tokens;
     let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
     let severity = context_severity(tenths);
+    let estimate_marker = if used > 0 && !app.state.stats.context_usage.provider_confirmed {
+        "~"
+    } else {
+        ""
+    };
 
     let ratio = f64::from(u16::try_from(tenths).unwrap_or(1_000)) / 1_000.0;
     ContextMeter {
         ratio,
-        label: format!("{}/{}", compact_tokens(used), compact_tokens(window)),
+        label: format!(
+            "{estimate_marker}{}/{}",
+            compact_tokens(used),
+            compact_tokens(window)
+        ),
         color: context_severity_color(severity),
         gauge_color: context_gauge_color(severity),
     }
@@ -613,6 +622,7 @@ mod tests {
         let mut app = App::new();
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.state.stats.context_usage.used_prompt_tokens = 2_800;
+        app.state.stats.context_usage.provider_confirmed = true;
         app.state.stats.context_window = 32_000;
         app.set_footer_git_branch_for_test(Some("main".to_string()));
         let area = Rect::new(0, 0, 140, 1);
@@ -636,6 +646,27 @@ mod tests {
         assert!(row.contains("high"), "{row:?}");
         assert!(!row.contains("● high"), "{row:?}");
         assert!(row.contains(" main"), "{row:?}");
+    }
+
+    #[tokio::test]
+    async fn composer_status_marks_only_unconfirmed_context_as_approximate() {
+        let mut app = App::new();
+        app.set_footer_model_for_test(model_connection("chatgpt/gpt-5.6-sol"), true);
+        app.state.stats.context_usage.used_prompt_tokens = 7_800;
+        app.state.stats.context_window = 272_000;
+        let area = Rect::new(0, 0, 100, 1);
+
+        let mut estimated = Buffer::empty(area);
+        render_composer_status(&app, area, &mut estimated);
+        let estimated = row_text(&estimated, area);
+        assert!(estimated.contains("~7.8k/272k"), "{estimated:?}");
+
+        app.state.stats.context_usage.provider_confirmed = true;
+        let mut confirmed = Buffer::empty(area);
+        render_composer_status(&app, area, &mut confirmed);
+        let confirmed = row_text(&confirmed, area);
+        assert!(confirmed.contains("7.8k/272k"), "{confirmed:?}");
+        assert!(!confirmed.contains("~7.8k"), "{confirmed:?}");
     }
 
     #[tokio::test]

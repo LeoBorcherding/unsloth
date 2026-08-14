@@ -644,12 +644,10 @@ fn cached_websocket_body(
     if current_input.len() < baseline.len() {
         return None;
     }
-    if !current_input
-        .iter()
-        .zip(&baseline)
-        .all(|(current, expected)| continuation_items_equal(current, expected))
-    {
-        return None;
+    for (current, expected) in current_input.iter().zip(&baseline) {
+        if !continuation_items_equal(current, expected) {
+            return None;
+        }
     }
 
     let mut cached = body.clone();
@@ -666,17 +664,39 @@ fn cached_websocket_body(
 }
 
 fn continuation_items_equal(current: &serde_json::Value, expected: &serde_json::Value) -> bool {
-    if current == expected {
-        return true;
-    }
+    let mut current = current.clone();
     let mut expected = expected.clone();
-    if expected.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
-        && expected.get("status").and_then(serde_json::Value::as_str) == Some("completed")
-        && let Some(object) = expected.as_object_mut()
+    normalize_continuation_item(&mut current);
+    normalize_continuation_item(&mut expected);
+    current == expected
+}
+
+fn normalize_continuation_item(item: &mut serde_json::Value) {
+    // ChatGPT decorates completed output items with fields that are not required when the same
+    // semantic item is replayed. They must not turn an append-only history into a full request.
+    if item.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
+        && item.get("status").and_then(serde_json::Value::as_str) == Some("completed")
+        && let Some(object) = item.as_object_mut()
     {
         object.remove("status");
     }
-    current == &expected
+    let Some(content) = item
+        .get_mut("content")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for part in content {
+        if part.get("type").and_then(serde_json::Value::as_str) == Some("output_text")
+            && part
+                .get("logprobs")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && let Some(object) = part.as_object_mut()
+        {
+            object.remove("logprobs");
+        }
+    }
 }
 
 fn reusable_websocket_body(body: &serde_json::Value) -> serde_json::Value {
@@ -1840,6 +1860,51 @@ mod tests {
         let cached = cached_websocket_body(&body, &continuation).expect("status is cosmetic");
         assert_eq!(cached["previous_response_id"], "resp-1");
         assert_eq!(cached["input"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn cached_websocket_body_accepts_empty_server_output_logprobs() {
+        let previous_user = message_item("user", "input_text", "one");
+        let current_message = serde_json::json!({
+            "type": "message",
+            "id": "msg-1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{
+                "type": "output_text",
+                "text": "two",
+                "annotations": []
+            }]
+        });
+        let mut server_message = current_message.clone();
+        server_message["content"][0]["logprobs"] = serde_json::json!([]);
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: serde_json::json!({
+                "model": "gpt-5.5",
+                "input": [previous_user.clone()],
+                "store": false
+            }),
+            response_id: "resp-1".to_string(),
+            response_items: vec![server_message],
+        };
+        let body = serde_json::json!({
+            "model": "gpt-5.5",
+            "input": [previous_user, current_message.clone(), message_item("user", "input_text", "three")],
+            "store": false
+        });
+
+        let cached = cached_websocket_body(&body, &continuation)
+            .expect("empty output logprobs are cosmetic replay metadata");
+
+        assert_eq!(cached["previous_response_id"], "resp-1");
+        assert_eq!(cached["input"].as_array().map(Vec::len), Some(1));
+
+        let mut actual_logprobs = current_message;
+        actual_logprobs["content"][0]["logprobs"] = serde_json::json!([{"token": "two"}]);
+        assert!(!continuation_items_equal(
+            &actual_logprobs,
+            &continuation.response_items[0]
+        ));
     }
 
     #[test]

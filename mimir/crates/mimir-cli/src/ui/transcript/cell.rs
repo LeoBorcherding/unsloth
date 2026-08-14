@@ -885,11 +885,25 @@ mod tests {
 
         assert_eq!(
             theme::thinking_shimmer_style(u8::MAX).fg,
-            Some(theme::info_highlight_color())
+            Some(theme::info_highlight_color()),
+            "peak shimmer should use the original accent glance",
         );
-        assert_ne!(
-            theme::thinking_shimmer_style(u8::MAX).fg,
-            Some(theme::text_color())
+        assert!(
+            theme::thinking_shimmer_style(u8::MAX)
+                .add_modifier
+                .contains(ratatui::style::Modifier::ITALIC)
+        );
+        assert!(
+            !theme::thinking_shimmer_style(u8::MAX)
+                .add_modifier
+                .contains(ratatui::style::Modifier::DIM),
+            "the glance comes from briefly lifting the label dimness",
+        );
+        assert_eq!(middle.spans[10].content.as_ref(), "...");
+        assert_eq!(
+            middle.spans[10].style,
+            theme::thinking_label_style(),
+            "ellipsis stays completely outside the shimmer track",
         );
         assert!(middle.spans.iter().all(|span| {
             !span

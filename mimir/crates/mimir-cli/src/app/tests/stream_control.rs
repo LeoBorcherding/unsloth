@@ -672,10 +672,10 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
         app.schedule_visual_deadline(&mut schedule);
         let delay = schedule
             .deadline()
-            .expect("streaming parent should retain one frame deadline")
+            .expect("streaming parent should retain one status deadline")
             .saturating_duration_since(before);
-        assert!(delay >= Duration::from_millis(15), "{delay:?}");
-        assert!(delay <= Duration::from_millis(25), "{delay:?}");
+        assert!(delay >= Duration::from_millis(90), "{delay:?}");
+        assert!(delay <= Duration::from_millis(110), "{delay:?}");
         if tick == 0 || tick == 9_999 {
             boundary_delays.push(delay);
         }
@@ -684,4 +684,25 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
     assert_eq!(boundary_delays.len(), 2);
     assert_eq!(app.state.transcript_generation(), transcript_generation);
     assert_eq!(app.state.progressing_generation(), progressing_generation);
+}
+
+#[test]
+fn active_thinking_keeps_visual_frame_cadence() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.git_branch_refresh_in_flight = true;
+    app.state.apply_stream_event(&StreamEvent::ThinkingDelta {
+        index: 0,
+        thinking: "working".to_string(),
+        kind: cersei_types::ThinkingKind::Hidden,
+    });
+
+    let before = Instant::now();
+    let mut schedule = frame_schedule::FrameSchedule::default();
+    app.schedule_visual_deadline(&mut schedule);
+    let delay = schedule
+        .deadline()
+        .expect("active thinking should retain one visual frame deadline")
+        .saturating_duration_since(before);
+    assert!(delay >= Duration::from_millis(15), "{delay:?}");
+    assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }

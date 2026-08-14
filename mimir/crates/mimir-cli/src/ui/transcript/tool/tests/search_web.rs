@@ -274,10 +274,8 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
         None,
     );
 
-    let rendered = grouped_exploration_lines(&[&search, &fetch], 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = grouped_exploration_lines(&[&search, &fetch], 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(
         rendered,
@@ -286,6 +284,13 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
             "  └ Search web rust tui",
             "    Fetch https://example.com/docs",
         ]
+    );
+    assert_eq!(lines[1].spans[1].content.as_ref(), "Search web");
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[1].spans[3].content.as_ref(), "rust tui");
+    assert_eq!(
+        lines[1].spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
     );
 }
 

@@ -424,6 +424,27 @@ mod tests {
     }
 
     #[test]
+    fn first_provider_anchor_can_correct_a_conservative_estimate_downward() {
+        let mut messages = vec![Message::user("task"), Message::assistant("answer")];
+        let local_messages_tokens = analyze_context(None, None, &messages).total_tokens;
+        let Message::Assistant(assistant) = &mut messages[1] else {
+            unreachable!("fixture ends with an assistant message");
+        };
+        assistant.request_token_anchor = Some(RequestTokenAnchor {
+            confirmed_prompt_tokens: 6_000,
+            local_prompt_tokens: 8_000,
+            local_messages_tokens,
+        });
+
+        let usage = reconcile_prompt_tokens(&messages, 8_000);
+
+        assert_eq!(usage.used_prompt_tokens, 6_000);
+        assert_eq!(usage.confirmed_prompt_tokens, 6_000);
+        assert_eq!(usage.estimated_tail_tokens, 0);
+        assert!(usage.provider_confirmed);
+    }
+
+    #[test]
     fn reconciliation_tracks_frame_tool_image_reasoning_and_compaction_changes() {
         let mut messages = sample_messages();
         let anchored_messages = analyze_context(None, None, &messages).total_tokens;
