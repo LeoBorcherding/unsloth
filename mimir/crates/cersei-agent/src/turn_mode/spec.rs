@@ -37,7 +37,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: false,
         session_default: false,
         workflow: chat_workflow,
-        response_rule: "Answer directly and concisely. Do not describe project work that was not performed.",
+        response_rule: "Lead with the answer. Be direct, conversational, and concise; avoid preambles, restating the question, filler, and boilerplate. Match the user's language and tone. Mention files, paths, or low-level details only when requested or necessary. Do not describe project work that was not performed.",
     },
     BuildModeSpec {
         mode: BuildSubmode::Investigate,
@@ -47,7 +47,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: false,
         session_default: false,
         workflow: investigate_workflow,
-        response_rule: "Answer with evidence-backed findings, relevant paths, methodology, and remaining uncertainty. Do not claim implementation that was not performed.",
+        response_rule: "Lead with the evidence-backed answer without unnecessary preamble. Include relevant paths, methodology, limits, and remaining uncertainty when materially useful. Do not claim implementation that was not performed.",
     },
     BuildModeSpec {
         mode: BuildSubmode::Brainstorm,
@@ -77,7 +77,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: true,
         session_default: true,
         workflow: code_workflow,
-        response_rule: "Final responses should be concise. Include what changed and what verification ran. If verification was not run, say so.",
+        response_rule: "Lead with the result. Concisely report what changed and what verification ran; avoid preambles, restating the request, filler, and boilerplate while preserving technical detail that the user requested or needs. Match the user's language and tone. If verification was not run, say so.",
     },
 ];
 
@@ -199,5 +199,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["CHAT", "INVESTIGATE", "BRAINSTORM", "RUN_VERIFY", "CODE"]
         );
+    }
+
+    #[test]
+    fn response_rules_encode_mode_appropriate_answer_style() {
+        let chat = build_mode_spec(BuildSubmode::Chat).response_rule;
+        assert!(chat.contains("Lead with the answer"));
+        assert!(chat.contains("direct, conversational, and concise"));
+        assert!(chat.contains("avoid preambles"));
+        assert!(chat.contains("Match the user's language and tone"));
+
+        let investigate = build_mode_spec(BuildSubmode::Investigate).response_rule;
+        assert!(investigate.contains("evidence-backed answer"));
+        assert!(investigate.contains("without unnecessary preamble"));
+        assert!(investigate.contains("remaining uncertainty when materially useful"));
+
+        let code = build_mode_spec(BuildSubmode::Code).response_rule;
+        assert!(code.contains("Lead with the result"));
+        assert!(code.contains("what changed and what verification ran"));
+        assert!(code.contains("preserving technical detail"));
+        assert!(code.contains("If verification was not run, say so"));
     }
 }

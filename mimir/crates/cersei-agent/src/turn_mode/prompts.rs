@@ -162,7 +162,7 @@ pub(super) fn code_workflow(context: BuildWorkflowContext<'_>) -> String {
         " Privately identify the necessary work steps to resolve <issue_description> as a private working outline, using both the recommended steps provided below and any requirements from <issue_description>."
     };
     let implementation_status = if context.update_status_available {
-        "\n    - At a meaningful workflow transition, refresh the complete `update_status` snapshot before advancing: mark the previous active step terminal and the next step `in_progress` in the same call. Do not update status after every tool call."
+        "\n    - Refresh the complete `update_status` snapshot only at a meaningful turning point: after finding the cause, confirming or rejecting a hypothesis, finishing a coherent chunk, or changing direction. Summarize the concrete outcome, then state the next action and why; in the same call, mark the previous active step terminal and the next step `in_progress`. Do not post routine progress such as ‘still looking’ or update after every tool call."
     } else {
         ""
     };
@@ -204,6 +204,7 @@ Workflow:
 Constraints:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
+  - Match the surrounding module's naming, imports, layout, comments, and file-naming conventions rather than introducing a parallel style.
   - Normally, all tests you add or update must be green and failed builds or tests must be resolved before finishing.
   - Under time pressure, preserve the best working result and honestly report failed or omitted checks rather than sacrificing the final response."
     )
@@ -299,5 +300,44 @@ mod tests {
         assert!(code.contains("setup, installation, or environment work"));
         assert!(code.contains("specialized implementation work"));
         assert!(investigate.contains("forensic, recovery, security"));
+    }
+
+    #[test]
+    fn code_prompt_uses_turning_point_status_and_surrounding_style_guidance() {
+        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+
+        assert!(code.contains("only at a meaningful turning point"));
+        assert!(code.contains("Summarize the concrete outcome"));
+        assert!(code.contains("state the next action and why"));
+        assert!(code.contains("Do not post routine progress"));
+        assert!(code.contains("surrounding module's naming, imports, layout, comments"));
+        assert!(code.contains("file-naming conventions"));
+    }
+
+    #[test]
+    fn build_prompts_do_not_adopt_foreign_protocols_or_modes() {
+        for spec in super::super::spec::BUILD_MODE_SPECS {
+            let rendered = build_mode_contract(
+                spec.mode,
+                (spec.mode == BuildSubmode::Brainstorm).then_some(".mimir/specs/a.md"),
+                prompt_context(),
+            );
+            for rejected in [
+                "<UPDATE>",
+                "<PREVIOUS_STEP>",
+                "<PLAN>",
+                "<EXTERNAL>",
+                "<COMMAND>",
+                "[CHECK]",
+                "[FAST_CODE]",
+                "[SETUP]",
+                "[NICHE]",
+            ] {
+                assert!(
+                    !rendered.contains(rejected),
+                    "unexpected foreign protocol: {rejected}"
+                );
+            }
+        }
     }
 }

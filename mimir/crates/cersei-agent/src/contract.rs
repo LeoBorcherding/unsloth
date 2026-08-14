@@ -245,7 +245,7 @@ fn render_plan_instructions(
     push_markdown_section(
         &mut stable_blocks,
         "Effective Request",
-        latest_first_block(),
+        effective_request_block(),
     );
 
     push_markdown_section(
@@ -315,11 +315,7 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
     );
     push_prompt_block(
         &mut stable_blocks,
-        &format!("### TASK INTERPRETATION\n{}", task_interpretation_block()),
-    );
-    push_prompt_block(
-        &mut stable_blocks,
-        &format!("### EFFECTIVE REQUEST\n{}", latest_first_block()),
+        &format!("### EFFECTIVE REQUEST\n{}", effective_request_block()),
     );
     push_prompt_block(
         &mut stable_blocks,
@@ -443,8 +439,10 @@ fn role_prompt_block(opts: &AgentContractOptions) -> String {
         .map_or_else(String::new, |prompt| format!("### YOUR ROLE\n{prompt}"))
 }
 
-fn latest_first_block() -> &'static str {
-    "Latest-first rules:\n\
+fn effective_request_block() -> &'static str {
+    "Definition - Effective Issue.\n\
+     Throughout instructions, whenever you see `<issue_description>`, interpret it as the Effective Issue formed by the Latest-First Principle: the most recent `<issue_update>` in the chat history defines the current task, while earlier content, including the base `<issue_description>` and earlier `<issue_update>` items, serves only as supporting context to interpret the latest user intent.\n\n\
+     Latest-first rules:\n\
      1. Ordering: process user updates from newest to oldest.\n\
      2. Priority: on any conflict, the newest explicit user instruction wins within harness limits.\n\
      3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
@@ -452,7 +450,7 @@ fn latest_first_block() -> &'static str {
      - Base analysis, plans, tool calls, and outputs on the effective request.\n\
      - Ensure final answers address the effective request, not only the initial message.\n\n\
      Real-time follow-ups:\n\
-     - A user update may appear inside <real_time_follow_up>...</real_time_follow_up>.\n\
+     - A user update may appear inside `<real_time_follow_up>...</real_time_follow_up>` within `<issue_update>`. It represents a real-time follow-up that extends or complements the latest request.\n\
      - Treat it as the latest user instruction and decide whether it changes, clarifies, or adds to the active task.\n\
      - If it introduces a new task, reconcile it with the interrupted work and address both where possible.\n\
      - Apply the follow-up while preserving valid completed work and the current plan/task context."
@@ -480,12 +478,6 @@ fn primary_objective_block() -> String {
      - Preserve the distinct Plan protocol and its planning-only runtime restrictions.\n\
      - Keep the User appropriately informed per workflow guidance."
         .to_string()
-}
-
-fn task_interpretation_block() -> &'static str {
-    "Definition - Effective Issue.\n\
-     Throughout instructions, whenever you see `<issue_description>`, interpret it as the Effective Issue formed by the Latest-First Principle: the most recent `<issue_update>` in the chat history defines the current task, while earlier content, including the base `<issue_description>` and earlier `<issue_update>` items, serves only as supporting context to interpret the latest user intent.\n\n\
-     Occasionally, a `<real_time_follow_up>` tag may appear inside `<issue_update>`. This represents a real-time follow-up that extends or complements the last `<issue_description>` or `<issue_update>`."
 }
 
 fn guidelines_section_block(content: &str) -> String {
@@ -773,6 +765,26 @@ mod tests {
             assert!(!contract.combined_instructions().contains("## GIT STATUS"));
             assert!(!contract.combined_instructions().contains("Git branch:"));
         }
+    }
+
+    #[test]
+    fn build_contract_has_one_canonical_effective_request_block() {
+        let contract = render_agent_contract(
+            &AgentContractOptions {
+                mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+                ..Default::default()
+            },
+            Vec::new(),
+        );
+        let prompt = contract.combined_instructions();
+
+        assert_eq!(prompt.matches("### EFFECTIVE REQUEST").count(), 1);
+        assert_eq!(prompt.matches("Definition - Effective Issue.").count(), 1);
+        assert!(!prompt.contains("### TASK INTERPRETATION"));
+        assert!(prompt.contains("Latest-first rules:"));
+        assert!(prompt.contains("the newest explicit user instruction wins"));
+        assert!(prompt.contains("<real_time_follow_up>...</real_time_follow_up>"));
+        assert!(prompt.contains("preserving valid completed work"));
     }
 
     #[test]
@@ -1144,6 +1156,61 @@ mod tests {
         assert!(!contract.combined_instructions().contains("submit_plan"));
         assert!(!contract.combined_instructions().contains("<COMMAND>"));
         assert!(!contract.combined_instructions().contains("<UPDATE>"));
+    }
+
+    #[test]
+    fn plan_terminal_policy_remains_reinforced_across_prompt_and_tool_layers() {
+        let tools = vec![
+            cersei_tools::Tool::contract(&cersei_tools::submit::SubmitTool),
+            cersei_tools::Tool::contract(
+                &cersei_tools::intermediate_answer::IntermediateAnswerTool,
+            ),
+        ];
+        let contract = render_agent_contract(
+            &AgentContractOptions {
+                mode_selection: selected(TurnMode::Plan),
+                ..Default::default()
+            },
+            tools,
+        );
+        let prompt = contract.combined_instructions();
+
+        assert!(prompt.contains("## TERMINAL BEHAVIOR"));
+        assert!(prompt.contains("New plan: `submit` the structured"));
+        assert!(prompt.contains("## Tool Use"));
+        assert!(prompt.contains("structured submit for a new plan"));
+        assert!(prompt.contains("## Response Format"));
+        assert!(prompt.contains("submit a structured plan for a new plan"));
+
+        let submit = contract
+            .tools
+            .iter()
+            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+            .expect("submit definition");
+        assert!(
+            submit
+                .description
+                .contains("complete structured implementation plan")
+        );
+        assert_eq!(
+            submit.input_schema["required"],
+            serde_json::json!(["proposal"])
+        );
+
+        let side_answer = contract
+            .tools
+            .iter()
+            .find(|tool| tool.name == cersei_tools::tool_names::INTERMEDIATE_ANSWER)
+            .expect("intermediate_answer definition");
+        assert!(
+            side_answer
+                .description
+                .contains("side question without replacing")
+        );
+        assert_eq!(
+            side_answer.input_schema["required"],
+            serde_json::json!(["full_answer"])
+        );
     }
 
     #[test]

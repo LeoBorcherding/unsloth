@@ -1224,7 +1224,6 @@ mod tests {
         let block_identities = [
             "## ENVIRONMENT",
             "### PRIMARY OBJECTIVE",
-            "### TASK INTERPRETATION",
             "### EFFECTIVE REQUEST",
             "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints.",
             "### TOOL USAGE RULES",
@@ -1244,6 +1243,8 @@ mod tests {
             positions.windows(2).all(|pair| pair[0] < pair[1]),
             "request system-prompt blocks must retain their exact identities and order"
         );
+
+        assert!(!stable.contains("### TASK INTERPRETATION"));
         assert_eq!(
             request.tools, expected_tools,
             "the production request must retain the exact rendered tool definitions"
